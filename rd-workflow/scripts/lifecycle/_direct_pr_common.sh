@@ -1083,6 +1083,12 @@ _dpr_publish_run() {
     return 1; }
   tip="$(git -C "$root" rev-parse --verify -q "refs/heads/${fr}^{commit}" 2>/dev/null)" || {
     _dpr_fail "P1 작업 worktree 확인" "$fr 브랜치를 읽을 수 없습니다" "$_DPR_PUBLISH_CMD"; return 1; }
+  # archive.sh --auto-publish 가 자격을 확인한 fr 끝(DPR_EXPECT_TIP)과 다르면 그 사이에 더해진 커밋이다 — 묻지 않고 올리지 않습니다.
+  if [[ -n "${DPR_EXPECT_TIP:-}" && "$tip" != "$DPR_EXPECT_TIP" ]]; then
+    _dpr_fail "P1 작업 worktree 확인" "$fr 의 끝(${tip:0:7})이 자동 발행 자격을 확인한 커밋(${DPR_EXPECT_TIP:0:7})과 다릅니다" \
+      "사용자에게 승인을 받은 뒤 --auto-publish 없이 다시 실행하십시오"
+    return 1
+  fi
   out="$(git -C "$wt" status --porcelain --untracked-files=all 2>/dev/null)" || out="status 조회 실패"
   if [[ -n "$out" || "$(git -C "$wt" rev-parse HEAD 2>/dev/null)" != "$tip" ]]; then
     _dpr_fail "P1 작업 worktree 확인" "작업 worktree($wt)에 미커밋 변경이 있거나 HEAD 가 $fr 의 끝과 다릅니다" \
@@ -1202,6 +1208,9 @@ _dpr_publish_run() {
         "git 진단:" "$(printf '%s\n' "$out" | head -8 | sed 's/^/  /')"
       return 1
     fi
+    printf 'archive: 원격 fr 브랜치 push 완료 — origin/%s %s\n' "$fr" "$(git -C "$root" rev-parse --short "$head")"
+  else
+    printf 'archive: 원격 fr 브랜치 이어 감 — origin/%s %s (이미 push 됨)\n' "$fr" "$(git -C "$root" rev-parse --short "$head")"
   fi
   _dpr_move_branch "$wt" "$head" || return 1
 

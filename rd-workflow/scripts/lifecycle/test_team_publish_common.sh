@@ -390,25 +390,61 @@ t_approval_required() {
 }
 t_approval_required
 
-# publish_queue.sh 의 pq_approval_mode 와 같은 입력에서 같은 판정(승인 필요 여부)인지 대조한다.
-t_approval_parity() {
+# t_approval_auto — tp_approval_required 의 판정(publish-auto-defect-record spec D1·D4). 판정은 rd_publish_approval_mode
+# 한 곳이라 복사본 대조 대신 모드·호출 세션별 결과를 직접 단언한다. rc 0 = 사용자 승인 필요.
+# 없으면 새는 실수: auto 에서 pr 반영을 여전히 묻거나, 작업 쪽에만 넣은 auto 로 팀 PR 을 묻지 않고 올립니다.
+ap() { tp_approval_required "$TMP/root" "$1" 2>/dev/null; echo $?; }
+t_approval_auto() {
   mk_world
   tasks_index_upsert pp launch=ok caller-id=wX:p1 >/dev/null
-  local c mode want got
-  for c in '{"publish_approval":"user"}' '{"publish_approval":"caller"}' '{"x":1}' '{"publish_approval":"weird"}' '{"publish_approval":null}' '{not json' '[1]'; do
-    cfg "$c"
-    mode="$( ( source "$SCRIPT_DIR/publish_queue.sh"; project_root="$TMP/root" pq_approval_mode ) 2>/dev/null )"
-    [[ "$mode" == user ]] && want=0 || want=1
-    tp_approval_required "$TMP/root" pp 2>/dev/null; got=$?
-    eq "pq_approval_mode($mode) 와 판정 일치: $c" "$got" "$want"
-  done
-  rm -f "$TMP/root/rd-workflow/config/workflow.json"
-  mode="$( ( source "$SCRIPT_DIR/publish_queue.sh"; project_root="$TMP/root" pq_approval_mode ) 2>/dev/null )"
-  tp_approval_required "$TMP/root" pp 2>/dev/null; got=$?
-  [[ "$mode" == user ]] && want=0 || want=1
-  eq "설정 파일 없음도 일치($mode)" "$got" "$want"
+  tasks_index_upsert pn launch=ok >/dev/null
+  cfg '{"publish_approval":"user"}'; eq "user → 승인 필요(호출 세션 있음)" "$(ap pp)" "0"
+  cfg '{"publish_approval":"caller"}'; eq "caller·호출 세션 있음 → 불필요" "$(ap pp)" "1"; eq "caller·호출 세션 없음 → 필요" "$(ap pn)" "0"
+  cfg '{"x":1}'; eq "키 없음(caller)·호출 세션 없음 → 필요" "$(ap pn)" "0"
+  cfg '{"publish_approval":"weird"}'; eq "허용 밖 값(user) → 필요" "$(ap pp)" "0"
+  # 있는 파일의 빈 내용은 「파일 없음」(caller)이 아니라 파싱 실패(user)다 — caller 면 호출 세션이 있을 때 묻지 않습니다.
+  printf '  \n' >"$TMP/root/rd-workflow/config/workflow.json"; eq "빈 설정 파일(파싱 실패 → user)·호출 세션 있음 → 필요" "$(ap pp)" "0"
+  cfg '{"publish_approval":"auto"}'
+  eq "auto 가 작업 쪽에만 있음(기본 브랜치 커밋에 없음) → 필요" "$(ap pn)" "0"
+  G "$TMP/root" add -A; G "$TMP/root" commit -q -m auto
+  # 로컬 전용·기본 브랜치에서 한 작업(no-fr): 승인 기준이 곧 작업 커밋이라 독립된 사전 승인이 아니다 → 팀 PR 은 승인 필요.
+  eq "로컬 전용·기본 브랜치 작업의 auto·호출 세션 없음 → 필요" "$(ap pn)" "0"
+  eq "로컬 전용·기본 브랜치 작업의 auto·호출 세션 있음 → 필요" "$(ap pp)" "0"
+  # 로컬 전용·fr 작업: 기준(로컬 기본 브랜치 끝)은 작업 커밋과 별개다 → 불필요.
+  G "$TMP/root" worktree add -q -b fr/la "$TMP/wtla" main
+  eq "로컬 전용·fr 작업, 기본 브랜치에 auto → 불필요" "$(tp_approval_required "$TMP/wtla" pn 2>/dev/null; echo $?)" "1"
+  G "$TMP/root" worktree remove --force "$TMP/wtla"; G "$TMP/root" branch -q -D fr/la
+  # 원격 모드: 로컬 추적 ref 는 auto 로 낡았고 원격 끝은 user → --fetch 로 받은 원격 기준이라 승인 필요(spec D4).
+  git init -q --bare -b main "$TMP/up.git"
+  G "$TMP/root" remote add origin "$TMP/up.git"; G "$TMP/root" push -q origin main
+  G "$TMP/root" fetch -q origin
+  eq "원격 모드·origin/main 도 auto → 불필요" "$(ap pn)" "1"
+  # 작업이 default_branch 를 바꿔 auto 가 있는 다른 원격 브랜치를 승인 출처로 고르면 쓰지 않는다(spec D0·D1).
+  G "$TMP/root" push -q origin main:main2
+  cfg '{"publish_approval":"auto","default_branch":"main2"}'
+  eq "작업이 default_branch 를 바꿈(auto 인 main2 를 고름)·호출 세션 있음 → 승인 필요" "$(ap pp)" "0"
+  cfg '{"publish_approval":"auto"}'
+  # main2 가 자기 이름을 default_branch 로 둔 auto 정책이면 작업 값과 main2 의 값이 같아진다 — 작업과 독립된 기본 체크아웃의
+  # 값으로 막는다. 작업 worktree 에서 판정한다(기본 체크아웃은 $TMP/root).
+  G "$TMP/root" checkout -q -b m2src
+  cfg '{"publish_approval":"auto","default_branch":"main2"}'; G "$TMP/root" commit -qam m2
+  G "$TMP/root" push -q -f origin m2src:main2; G "$TMP/root" checkout -q main
+  G "$TMP/root" worktree add -q -b fr/m2 "$TMP/wtm2" main
+  printf '{"publish_approval":"auto","default_branch":"main2"}\n' >"$TMP/wtm2/rd-workflow/config/workflow.json"
+  eq "작업이 자기 이름 default_branch 의 auto 브랜치(main2)로 바꿈 → 기본 체크아웃 값과 달라 user" \
+    "$(project_root="$TMP/wtm2" rd_publish_approval_mode "$TMP/wtm2" --approval --fetch 2>/dev/null)" "user"
+  G "$TMP/root" worktree remove --force "$TMP/wtm2"; G "$TMP/root" branch -q -D fr/m2 m2src
+  git clone -q "$TMP/up.git" "$TMP/upwc" 2>/dev/null
+  printf '{"publish_approval":"user"}\n' >"$TMP/upwc/rd-workflow/config/workflow.json"
+  G "$TMP/upwc" -c user.name=t -c user.email=t@t commit -qam user; G "$TMP/upwc" push -q origin main
+  eq "준비: 로컬 추적 ref 는 아직 auto" "$(git -C "$TMP/root" show refs/remotes/origin/main:rd-workflow/config/workflow.json | tr -d '\n')" '{"publish_approval":"auto"}'
+  eq "로컬 추적 ref 는 auto·원격 끝은 user → 승인 필요(--fetch)" "$(ap pn)" "0"
+  # 원격을 확인하지 못하면 caller 로 떨어뜨리지 않는다 — caller 는 호출 세션이 있으면 승인을 건너뜁니다(spec D4).
+  G "$TMP/root" remote set-url origin "$TMP/gone.git"
+  eq "원격 확인 실패·호출 세션 있음 → 승인 필요" "$(ap pp)" "0"
+  rm -rf "${TMP:?}/up.git" "${TMP:?}/upwc"
 }
-t_approval_parity
+t_approval_auto
 
 echo "== gh =="
 

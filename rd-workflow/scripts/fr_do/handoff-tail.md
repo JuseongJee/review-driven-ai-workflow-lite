@@ -1,7 +1,8 @@
 ## 발행 방법
 
 - 발행은 제품의 발행 요청 큐로 합니다. `.claude/rules/rd-workflow/core.md` 「발행 승인」 과 `rd-workflow/docs/flows/AUTONOMY.md` 「종결 마커(seal)와 발행 승인」 절을 따릅니다. 요약: seal → 기록 커밋 → `bash rd-workflow/scripts/rd publish request` → `rd publish wait` 를 백그라운드로 실행 → 허가되면 `rd publish run`. 사용자에게 발행 승인을 묻지 않습니다(이 작업은 호출 세션이 있는 `caller` 경로입니다).
-- `rd publish request` 가 종료 코드 10·11 을 내면(사용자 승인 대상) 그때만 사용자에게 묻습니다.
+- `rd publish request`·`wait` 가 종료 코드 10·11 을 내면(사용자 승인 대상) 사용자에게 묻습니다. 11 은 승인 뒤 `rd publish approve` → `rd publish run` 으로 잇고, 10 은 승인 뒤 `archive.sh` 를 실행합니다. `archive.sh --auto-publish` 가 「자동 발행 자격이 없습니다」 나 「자동 발행 자격을 확인한 뒤 … 멈춥니다」 로 멈춰도 그 사유를 보이고 사용자에게 승인을 묻습니다. 그 밖에는 묻지 않습니다.
+- `rd publish request`·`wait` 가 종료 코드 12 를 내면(`publish_approval: auto` 의 묻지 않고 발행) 묻지 않고 `bash rd-workflow/scripts/lifecycle/archive.sh --auto-publish` 를 실행합니다. 마감 보고에는 AUTONOMY.md 「묻는 대신 보고」 대로 옮깁니다: 12 의 예고 줄, 성공이면 `archive: push 완료 — …` 와 `archive: 완료. tag=…` 또는 `archive: core 완료 (정리 잔여 있음). tag=…`(정리 잔여 줄 포함), PR 방식이면 원격 fr 브랜치 줄과 `archive: PR 발행 완료 — <URL>`(기본 브랜치·tag 는 그대로), 실패·부분 실패면 그 전의 push 완료 줄과 마지막 `archive:` 줄들, 그리고 그 안내가 말한 다음 행동입니다.
 - `rd publish request`·`wait` 가 「호출 세션의 감시가 없습니다」 경고를 내면 사용자에게 알립니다. `wait` 가 종료 코드 5 로 끝났으면 알린 뒤 `rd publish wait` 를 다시 백그라운드로 실행합니다(AUTONOMY.md 「감시 없음 경고」).
 - `archive.sh` 의 자동 해소 대상은 `CURRENT_TASK.md`·`stage_metrics.tsv`·`FUTURE_REQUESTS.md`·`review-seals/verify-evidence`·`task-state` 다섯 파일입니다. `stage_metrics.tsv` 는 기본 브랜치에 파일이 없을 때 줄기끼리 같은 파일을 새로 만든 충돌(add/add)도 행 합집합으로 풉니다. 그 밖의 충돌이 예상되면(`git merge-tree --write-tree <기본 브랜치> HEAD`) 요청 대신 호출 세션에 충돌 보고를 보냅니다.
 

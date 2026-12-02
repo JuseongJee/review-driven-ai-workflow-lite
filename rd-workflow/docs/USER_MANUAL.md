@@ -124,6 +124,15 @@ FUTURE_REQUESTS에서 작업을 선택하고 전체 파이프라인을 자율 �
 "이 요구사항으로 request-to-reviewed-plan으로 진행해줘"
 ```
 
+### brainstorming
+
+무엇을·왜가 덜 정해진 요청의 설계 문답입니다. 열린 질문으로 의도를 끌어내고 접근 방식을 견줘 고른 뒤 설계를 씁니다.
+`full` spec 을 쓰기 전에 `request-to-reviewed-plan` 이 이 조건일 때만 부르고, 설계는 그 spec 이 됩니다. 자율 진행 중에는 쓰지 않습니다.
+
+```
+"brainstorming 으로 설계부터 같이 정해줘"
+```
+
 ### small-task-implement
 
 `standard` 등급(국소 변경, 산출물 구조 불변) 작업을 바로 실행합니다. 등급은 AI 가 `WORKFLOW.md` 위험 등급 절의 신호표로 판정하고, 하향은 사용자만 합니다. `light`(문구·오탈자) 는 skill 없이 커밋 1회로 끝납니다.
@@ -217,6 +226,7 @@ bash rd-workflow/scripts/typecheck.sh
 - `intake_source`: 입력 소스 유형
 - `fr_github`: GitHub Issues 연동 여부
 - `default_execution_mode`: 기본 실행 모드. **기본값은 `"semi-auto"`** 이며 파일이나 키가 없어도 `semi-auto` 로 판정합니다. 단계마다 확인받는 종전 동작으로 되돌리려면 이 키에 `"manual"` 을 적습니다. 값을 판정할 수 없으면 `manual` 로 떨어지며 경고가 표시되고, 세션 지시가 이 값보다 우선합니다.
+- `publish_approval`: 리뷰·봉인을 마친 작업의 발행 승인 주체입니다. `"caller"`(기본 — 호출 세션이 있으면 호출 세션이 허가, 없으면 사용자에게 물음), `"user"`(언제나 물음), `"auto"`(프로젝트가 발행을 미리 승인 — 호출 세션이 없어도 묻지 않고 `archive.sh --auto-publish` 로 발행하고 결과를 보고)입니다. `auto` 는 기본 브랜치에 커밋해 push 해야 인정되고, 이의를 덮은 종결·검증 안 된 마커·리뷰가 보지 않은 미push 커밋·우회 옵션이 있으면 지금처럼 묻습니다. 정본은 `rd-workflow/docs/flows/AUTONOMY.md` 「종결 마커(seal)와 발행 승인」 입니다.
 
 이 파일은 배포본에 실체로 포함되어 있으므로 **직접 편집합니다.** example 파일을 무조건 복사하면 배포한 기본값과 적어 둔 설정이 덮이므로, 복사는 **경로가 없을 때만** 합니다. `.example` 에서 최초 1회 만드는 것은 배포본에 실체가 없는 설정(예: `review-tools.json`·`models.json`)에 해당합니다.
 
@@ -284,6 +294,7 @@ effort 값은 `low`·`medium`·`high`·`xhigh`·`max`·`ultra`·`lowest`·`highe
     ├── claude_skills/
     │   ├── workflow-router/
     │   ├── request-to-reviewed-plan/
+    │   ├── brainstorming/
     │   ├── small-task-implement/
     │   ├── final-diff-review/
     │   ├── fr/

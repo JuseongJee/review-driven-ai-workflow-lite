@@ -86,14 +86,43 @@ before="$(rd_protected_tree_hash HEAD)" || {
 }
 
 evidence="${project_root}/${EVIDENCE_REL}"
-# 실패·변경 시 이전 통과 증거를 재사용할 수 없게 먼저 지웁니다.
-rm -f "$evidence"
+
+# _write_evidence <exit-code> <tree-hash> <head> — 같은 디렉터리 임시 파일에 쓴 뒤 mv 로 바꿉니다.
+_write_evidence() {
+  local tmp
+  mkdir -p "$(dirname "$evidence")" || return 1
+  tmp="$(mktemp "$(dirname "$evidence")/.verify-evidence.XXXXXX")" || return 1
+  [[ -n "$tmp" && -f "$tmp" ]] || return 1
+  cat > "$tmp" <<EOF
+schema=1
+command=${cmd_line}
+exit-code=${1}
+tree-hash=${2}
+head=${3}
+recorded-at=$(date '+%Y-%m-%d-%H%M')
+EOF
+  mv "$tmp" "$evidence"
+}
+
+# 이전 통과 증거를 재사용할 수 없게, 검증 전에 무효 표시(exit-code=pending)로 덮어씁니다.
+# 지우지 않는 이유: 증거 파일은 커밋될 수 있고, git 추적 파일 목록으로 작업 트리를 복사하는 검증 명령이
+# 사라진 추적 파일에서 실패합니다. 증거가 없던 경우에는 새로 만들지 않습니다(종전과 같음).
+# 통과가 아닌 증거에는 트리 해시를 적지 않습니다(`-`). seal 은 키마다 파일을 다시 읽으므로, 교체 중에 읽으면
+# 앞 파일의 exit-code=0 과 새 파일의 tree-hash 가 섞일 수 있습니다. 새 파일의 해시가 `-` 이면 섞여도 통과가 되지 않습니다.
+if [[ -e "$evidence" ]]; then
+  _write_evidence pending "-" "-" || {
+    echo "verify_record: 이전 증거를 무효로 바꾸지 못했습니다 — 중단합니다." >&2
+    exit 1
+  }
+fi
 
 rc=0
 "$@" || rc=$?
 
 if [[ "$rc" != "0" ]]; then
-  echo "verify_record: 검증 명령이 실패했습니다 (exit ${rc}) — 증거를 남기지 않습니다." >&2
+  # 무효 표시를 덮어쓴 경우에만 실패 결과를 남깁니다. seal 은 exit-code 가 0 이 아니면 받지 않습니다.
+  [[ -e "$evidence" ]] && _write_evidence "$rc" "-" "-"
+  echo "verify_record: 검증 명령이 실패했습니다 (exit ${rc}) — 통과 증거를 남기지 않습니다." >&2
   exit "$rc"
 fi
 
@@ -115,19 +144,8 @@ head_oid="$(rd_resolve_commit_oid HEAD)" || {
   echo "verify_record: HEAD 를 해석할 수 없습니다 — 증거를 남기지 않습니다." >&2
   exit 1
 }
-mkdir -p "$(dirname "$evidence")"
-tmp="$(mktemp "$(dirname "$evidence")/.verify-evidence.XXXXXX")" || {
-  echo "verify_record: mktemp 실패 — 증거를 남기지 않습니다." >&2
+_write_evidence 0 "$after" "$head_oid" || {
+  echo "verify_record: 증거 파일을 쓰지 못했습니다 — 증거를 남기지 않습니다." >&2
   exit 1
 }
-[[ -n "$tmp" && -f "$tmp" ]] || { echo "verify_record: mktemp 결과가 비정상입니다." >&2; exit 1; }
-cat > "$tmp" <<EOF
-schema=1
-command=${cmd_line}
-exit-code=0
-tree-hash=${after}
-head=${head_oid}
-recorded-at=$(date '+%Y-%m-%d-%H%M')
-EOF
-mv "$tmp" "$evidence"
 echo "verify_record: 증거를 기록했습니다 (tree-hash ${after:0:8}) — ${EVIDENCE_REL}"

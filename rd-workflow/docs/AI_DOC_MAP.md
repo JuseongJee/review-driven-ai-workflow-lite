@@ -55,6 +55,7 @@
 |------|------|
 | workflow-router | 다음 단계 라우팅 |
 | request-to-reviewed-plan | 요청 → 리뷰된 plan |
+| brainstorming | 설계 문답 (`full` spec 전, 외부 원본 사본) |
 | small-task-implement | `standard` 등급 바로 실행 |
 | final-diff-review | 최종 diff 리뷰 |
 | fr | Future Request 관리 |

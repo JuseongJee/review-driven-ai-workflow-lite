@@ -2,7 +2,8 @@
 # test_verify_record.sh — verify_record.sh 의 증거 기록 계약을 임시 저장소 fixture 로 검증합니다.
 #
 # 이 파일이 막는 실수:
-#   - 실패한 검증이 증거를 남기거나, 이전 통과 증거가 남아 재사용되는 것
+#   - 실패한 검증이 통과 증거를 남기거나, 이전 통과 증거가 남아 재사용되는 것
+#   - 검증 중 커밋된 증거 파일이 작업 트리에서 사라지는 것(추적 목록으로 트리를 복사하는 검증이 실패함)
 #   - 검증 중·후에 보호 경로가 바뀌었는데 증거가 남는 것
 #   - 증거 기록이 보호 트리 해시를 바꿔 seal 이 스스로 무효가 되는 것
 #
@@ -67,10 +68,33 @@ H0="$(hash_head "$R")"
 git -C "$R" add -A && git -C "$R" commit -q -m evidence
 eq "$(hash_head "$R")" "$H0" "증거 커밋 전후 보호 트리 해시 동일"
 
-# 실패 명령 + 기존 증거 → 증거 삭제
+# 검증 뒤 결함 보고 파일을 커밋해도 seal 의 증거 대조가 통과해야 합니다. 결함 보고 폴더가 기록 경로가 아니면
+# 보호 트리 해시가 바뀌어 rd_seal_evidence_check 가 hash-mismatch 로 거부하고, 검증을 처음부터 다시 돌리게 됩니다.
+RD1="$(mk_repo)" || exit 1
+vr "$RD1" true
+git -C "$RD1" add -A && git -C "$RD1" commit -q -m evidence
+mkdir -p "${RD1}/rd-workflow-workspace/reports/workflow-defects"
+printf '결함 보고\n' > "${RD1}/rd-workflow-workspace/reports/workflow-defects/r.md"
+git -C "$RD1" add -A && git -C "$RD1" commit -q -m "결함 보고"
+eq "$(hash_head "$RD1")" "$(kv "${RD1}/${EV_REL}" tree-hash)" "결함 보고 커밋 뒤 보호 트리 해시 == 증거 tree-hash"
+ev_out="$( ( project_root="$RD1"; export project_root; cd "$RD1"
+  source "${SCRIPT_DIR}/hooks/_guard_common.sh" >/dev/null 2>&1 || { echo "source-fail"; exit 0; }
+  if rd_seal_evidence_check "$(rd_protected_tree_hash HEAD)"; then echo pass; else echo "$RD_EVIDENCE_FAIL_KIND"; fi ) 2>/dev/null )"
+eq "$ev_out" "pass" "결함 보고 커밋 뒤 seal 의 증거 대조(rd_seal_evidence_check) 통과"
+
+# 검증 명령이 도는 동안 커밋된 증거 파일이 작업 트리에 남아 있고, 그 내용은 통과가 아니다. 지우면 git 추적 목록으로
+# 트리를 복사하는 검증 명령이 사라진 추적 파일에서 실패하고, 남긴 통과 증거는 실패한 검증에 재사용된다.
+# 실행 중의 증거에는 현재 트리 해시도 없어야 합니다 — seal 이 교체 중에 앞 파일의 exit-code=0 과 섞어 읽어도
+# 현재 트리를 승인하지 않게 합니다.
+vr "$R" bash -c "test -f '${EV_REL}' && ! grep -qx 'exit-code=0' '${EV_REL}' && ! grep -qx 'tree-hash=${H0}' '${EV_REL}'"; rc=$?
+eq "$rc" "0" "추적 중인 증거: 실행 중에도 파일이 있고 통과 표시·현재 트리 해시가 아님"
+eq "$(kv "${R}/${EV_REL}" exit-code)" "0" "추적 중인 증거: 통과 뒤 exit-code=0 으로 다시 씀"
+
+# 실패 명령 + 기존 증거 → 통과 증거가 남지 않음 (실패 결과로 바뀜)
 vr "$R" false; rc=$?
 eq "$rc" "1" "실패 명령: 래퍼 exit 1"
-[ -e "${R}/${EV_REL}" ] && fail "기존 증거 있음 + 실패 명령: 증거 삭제됨" || pass "기존 증거 있음 + 실패 명령: 증거 삭제됨"
+eq "$(kv "${R}/${EV_REL}" exit-code)" "1" "기존 증거 있음 + 실패 명령: 증거가 실패 결과(exit-code=1)로 바뀜"
+[ "$(kv "${R}/${EV_REL}" tree-hash)" = "$(hash_head "$R")" ] && fail "실패 결과에 현재 트리 해시 없음" || pass "실패 결과에 현재 트리 해시 없음"
 
 # 처음부터 실패 → 증거 없음
 R2="$(mk_repo)" || exit 1

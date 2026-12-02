@@ -139,6 +139,7 @@ skill 진입 직후, Step 0 이전에 `REQUEST.md` 상태를 확인한다:
 - **범위 밖 항목**: `run_review_turn.sh` 가 Reviewer 턴 뒤에 출력하는 「범위 밖으로 돌린 항목」 목록(모든 Reviewer 턴 — `FILE_BASED_REVIEW_PIPELINE.md` 「범위 규칙」. 구현에서 이 항목을 고치지 않고, 작업 마감 때 FR 등록 여부를 묻는다)을 세션이 끝날 때 리뷰 보고서(`rd-workflow-workspace/reports/reviews/`)와 사용자 응답에 옮긴다. 다음 리뷰 단계의 리뷰어 지시는 스크립트가 같은 작업의 세션에서 이 줄을 직접 모으므로 REQUEST 에 옮겨 적지 않는다. 사람이 남은 이의를 범위 밖으로 정하면 `--decision` 실행 전에 `REQUEST.md ## Constraints` 에 `- 범위 밖: <항목> — <사유> (결정: 사람, <리뷰 종류> 턴 NNN)` 줄을 쓴다.
 - Author 턴은 Reviewer 지적에 응답하기 전에 지적마다 사실을 확인하고 「수용 / 반박 / 보류」 와 근거를 적는다 (`FILE_BASED_REVIEW_PIPELINE.md` 턴 규칙).
 - spec·plan 은 이 세션이 직접 쓴다.
+- `REQUEST.md` 에 무엇을 만드는지나 왜 만드는지가 비어 있어 답에 따라 만드는 것이 달라지면, spec 을 쓰기 전에 `brainstorming` skill 을 불러 사용자와 설계 문답을 한다. 문답 결과는 이 절차의 spec 에 쓰고 설계 문서를 따로 만들지 않는다. REQUEST 로 정해지면 부르지 않는다. 자율 진행(`/autopilot`, `/fr do` 줄기)에서는 부르지 않는다(`AUTONOMY.md` 「절대 멈추지 않는다」).
 - 설계 문답·spec 작성 중 정적 목업으로 답이 안 나오는 동작 질문을 만나면 `rd-workflow/docs/flows/WORKFLOW.md` 「설계 중 동작 질문 — 일회용 시제품」 절을 따른다.
 - Update `CURRENT_TASK.md` at the major checkpoints.
 - Status 는 위 `## Status 전이` 절을 따라 기록한다.

@@ -452,36 +452,26 @@ tp_preserved() {
 
 # tp_approval_required <root> <slug> — rc 0 이면 사용자 승인이 필요합니다.
 # publish_queue.sh 의 pq_cmd_request 와 같은 규칙: publish_approval=user, 또는 색인의 caller-id 가 비었거나 launch != ok.
-# publish_approval 읽기는 pq_approval_mode 와 같은 규칙: 파일·키 없음 caller, caller|user 외 값·파싱 실패는 user(+경고).
-# publish_queue.sh 는 source 하지 않고 이 규칙을 복사해 둡니다(source 하면 main() 등 전역을 덮어쓰고 session_launch.sh·
-# _merge_precheck.sh 까지 끌고 옵니다 — tasks_list.sh 도 하위 셸에서만 source 합니다). 갈라짐은 test_team_publish_common.sh 의
-# t_approval_parity 가 pq_approval_mode 출력과 대조해 잡습니다.
+# 단 publish_approval=auto 면 호출 세션 유무와 관계없이 승인이 필요 없습니다(publish-auto-defect-record spec D4).
+# 판정은 _lifecycle_common.sh 의 rd_publish_approval_mode 한 곳이 합니다(복사본 없음). rd pr open 뒤에는 자격을
+# 다시 보는 단계가 없으므로 --fetch 로 origin 을 받은 뒤 ls-remote 로 확인한 원격 끝을 기준으로 씁니다.
 tp_approval_required() {
-  local root="${1:?root}" slug="${2:?slug}" f mode cid launch
-  f="$(_tp_cfg_file "$root")"
-  if [[ ! -f "$f" ]]; then
-    mode=caller
-  else
-    mode="$(python3 -I - "$f" <<'PY' 2>/dev/null
-import json, sys
-try:
-    d = json.load(open(sys.argv[1], encoding="utf-8"))
-except Exception:
-    print("ERR"); sys.exit(0)
-if not isinstance(d, dict):
-    print("ERR"); sys.exit(0)
-if "publish_approval" not in d:
-    print("caller"); sys.exit(0)
-v = d["publish_approval"]
-print(v if v in ("caller", "user") else "ERR")
-PY
-)" || mode=ERR
-    case "$mode" in
-      caller|user) ;;
-      *)
-        printf '경고: workflow.json 의 publish_approval 을 읽을 수 없거나 허용 값(caller|user)이 아닙니다 — user 로 처리합니다\n' >&2
-        mode=user ;;
-    esac
+  local root="${1:?root}" slug="${2:?slug}" mode cid launch
+  mode="$(project_root="$root" rd_publish_approval_mode "$root" --approval --fetch)"
+  if [[ "$mode" == auto ]]; then
+    # 로컬 전용 저장소에서 기본 브랜치에 직접 한 작업(no-fr)은 승인 기준(로컬 기본 브랜치 끝)이 곧 작업 커밋이라
+    # 작업과 독립된 사전 승인을 확인할 수 없다. 팀 PR 은 원격으로 나가므로 사용자 승인으로 돌린다(spec D1 의 예외는
+    # 원격 동작이 없는 archive 에만 해당).
+    local def cur
+    if [[ "$( cd "$root" && project_root="$root" detect_remote_mode )" != remote ]]; then
+      def="$( cd "$root" && project_root="$root" get_default_branch 2>/dev/null )" || def=""
+      cur="$(git -C "$root" symbolic-ref -q --short HEAD 2>/dev/null)" || cur=""
+      if [[ -z "$def" || "$cur" == "$def" ]]; then
+        printf '경고: 로컬 전용 저장소의 기본 브랜치 작업이라 publish_approval=auto 를 작업과 독립적으로 확인할 수 없습니다 — 팀 PR 은 사용자 승인으로 진행합니다\n' >&2
+        return 0
+      fi
+    fi
+    return 1
   fi
   cid="$(project_root="$root" tasks_index_get "$slug" caller-id 2>/dev/null || true)"
   launch="$(project_root="$root" tasks_index_get "$slug" launch 2>/dev/null || true)"

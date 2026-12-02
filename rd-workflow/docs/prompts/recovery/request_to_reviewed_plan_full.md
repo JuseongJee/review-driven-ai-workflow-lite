@@ -12,7 +12,7 @@
 6. `full` 이 아니라고 보이면 WORKFLOW.md 위험 등급 절의 하향 조건을 확인한다. 조건을 채우면 주체·근거를 `## Risk Tier` 이력에 적고 하향해 `/small-task-implement` 의 「이어받기」 로 넘긴다(Status 를 되돌리는 방법은 `request-to-reviewed-plan` skill 의 하향 항목). 되돌리기 어려운 효과가 있으면 `full` 을 유지한다
 7. 큰 작업이면 `spec/change spec -> plan -> spec/plan review` 순서로 진행한다. spec/plan review 가 REQUEST 도 함께 본다
 8. review는 `prepare_review_pipeline.sh`와 `run_review_turn.sh ...`를 사용한다
-9. 산출물은 이 세션이 직접 쓴다
+9. 산출물은 이 세션이 직접 쓴다. `REQUEST.md` 에 무엇을·왜가 비어 있어 답에 따라 만드는 것이 달라지면 spec 을 쓰기 전에 `brainstorming` skill 로 사용자와 설계 문답을 하고 결과를 spec 에 쓴다(자율 진행에서는 부르지 않는다)
 10. 구현은 하지 않는다
 11. `CURRENT_TASK.md`를 업데이트한다
 

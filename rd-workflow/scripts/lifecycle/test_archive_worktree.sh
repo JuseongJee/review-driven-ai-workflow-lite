@@ -13,6 +13,9 @@ _suite_on_exit() {
 trap _suite_on_exit EXIT
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# 템플릿 .gitignore — 호스트 프로젝트 루트의 .gitignore 가 아니라 빌드가 함께 내보낸 사본을 씁니다(Issue 62, _template_gitignore.sh).
+source "$SCRIPT_DIR/../_template_gitignore.sh"
+TEMPLATE_GITIGNORE="$(rd_template_gitignore "$SCRIPT_DIR/..")" || exit 1
 
 # **실제 herdr 호출 차단 (파일 전체 적용).** 이 스위트는 promote.sh 를 여러 번 호출하고,
 # 재설계된 promote.sh 는 session_launch 를 호출한다. 이 세션 자체가 herdr pane 안에서
@@ -141,7 +144,7 @@ mkdir -p "$REPO/rd-workflow-workspace/.lifecycle" "$REPO/rd-workflow-workspace/b
 # 를 여러 번 연속 호출할 때(이 스위트의 핵심 시나리오) 그 로그가 untracked 로 쌓여
 # 다음 archive 호출의 clean 검증(Step 0)을 방해한다 — fixture 를 손으로 고치는 대신
 # 실배포 .gitignore 자체를 고쳤다.
-cp "$SCRIPT_DIR/../../../.gitignore" "$REPO/.gitignore"
+cp "$TEMPLATE_GITIGNORE" "$REPO/.gitignore"
 bash -c "source '$SCRIPT_DIR/_lifecycle_common.sh'; emit_current_task_baseline" > "$REPO/CURRENT_TASK.md"
 printf 'schema=1\nshort-title=-\nstatus=대기 중\nfr-branch=null\nworktree-path=null\nsource-fr=-\nbase-commit=null\nreview-session=null\n' \
   > "$REPO/rd-workflow-workspace/.lifecycle/task-state"
@@ -1062,7 +1065,7 @@ cp -R "$SCRIPT_DIR/.." "$NFR/rd-workflow/scripts"
 git -C "$NFR" init -q -b main
 git -C "$NFR" config user.email t@t && git -C "$NFR" config user.name t
 mkdir -p "$NFR/rd-workflow-workspace/.lifecycle" "$NFR/rd-workflow-workspace/backlog/items"
-cp "$SCRIPT_DIR/../../../.gitignore" "$NFR/.gitignore"
+cp "$TEMPLATE_GITIGNORE" "$NFR/.gitignore"
 bash -c "source '$SCRIPT_DIR/_lifecycle_common.sh'; emit_current_task_baseline" > "$NFR/CURRENT_TASK.md"
 printf 'schema=1\nshort-title=-\nstatus=대기 중\nfr-branch=null\nworktree-path=null\nsource-fr=-\nbase-commit=null\nreview-session=null\n' \
   > "$NFR/rd-workflow-workspace/.lifecycle/task-state"
@@ -1137,7 +1140,7 @@ ap_repo() {
   git -C "$d" init -q -b main
   git -C "$d" config user.email t@t && git -C "$d" config user.name t
   mkdir -p "$d/rd-workflow-workspace/.lifecycle" "$d/rd-workflow-workspace/backlog/items"
-  cp "$SCRIPT_DIR/../../../.gitignore" "$d/.gitignore"
+  cp "$TEMPLATE_GITIGNORE" "$d/.gitignore"
   bash -c "source '$SCRIPT_DIR/_lifecycle_common.sh'; emit_current_task_baseline" > "$d/CURRENT_TASK.md"
   printf 'schema=1\nshort-title=%s\nstatus=대기 중\nfr-branch=null\nworktree-path=null\nsource-fr=-\nbase-commit=null\nreview-session=null\n' "$st" \
     > "$d/rd-workflow-workspace/.lifecycle/task-state"
@@ -1936,6 +1939,174 @@ if rt_occ_skip "$ap_out" RT4; then :; else
       && pass "RT4: rd task list 가 턴 파일을 복사하고 잠금을 풀어 worktree 를 지웠다" || fail "RT4: 지연 정리 — $rt_tl"
   fi
 fi
+
+echo "== archive.sh --auto-publish — 묻지 않고 발행의 자격 재검사와 push 결과 줄 (publish-auto-defect-record spec D2b) =="
+# 없으면 새는 실수: 자격 검사가 발행 락 밖에 남아 그사이 바뀐 마커·설정·대상 브랜치·사라진 원격을 놓쳐 사람 모르게
+# 발행하거나, lease 가 빠져 지워진 원격 브랜치를 다시 만들거나, 보고 근거 줄이 틀리거나 태그 실패 때 빠집니다.
+# 봉인 검증(archive_review_precheck)은 fixture 의 _guard_common.sh 끝에 대역을 붙여 「검증을 통과한 마커」 값만 넘깁니다.
+# 실제 봉인 검증은 다른 테스트가 맡고, 여기서는 그 값을 소비하는 재검사만 봅니다.
+AU="$(mktemp -d)" || { echo "mktemp 실패" >&2; exit 1; }
+AU="$(cd "$AU" && pwd -P)"
+_ast_cleanup+=("$AU")
+AU_SID="20261203_000000_final-diff-review"
+AU_REALGIT="$(command -v git)"
+au_cfg() { mkdir -p "$1/rd-workflow/config"; printf '%s\n' "$2" > "$1/rd-workflow/config/workflow.json"; }
+au_seal() {  # <저장소> <closure-reason> [review-base] — 마커·task-state(아카이브 보류) 를 커밋
+  local r="$1"
+  mkdir -p "$r/rd-workflow-workspace/.lifecycle/review-seals"
+  printf 'schema=1\nsession-id=%s\nreview-type=diff-review\nverified=yes\nclosure-reason=%s\n%s' "$AU_SID" "$2" "${3:+review-base=$3
+}" > "$r/rd-workflow-workspace/.lifecycle/review-seals/$AU_SID.seal"
+  local f="$r/rd-workflow-workspace/.lifecycle/task-state"
+  awk -v s="$AU_SID" 'index($0,"review-session=")==1{print "review-session=" s; next} index($0,"status=")==1{print "status=아카이브 보류"; next} {print}' "$f" > "$f.tmp" && mv "$f.tmp" "$f"
+  git -C "$r" add -A && { git -C "$r" commit -q -m "seal ${2}" || true; }
+}
+au_repo() {  # <이름> <slug> — origin(bare)·auto 설정·봉인 대역을 둔 저장소와 seal 된 fr 작업. 전역 AUR·AUW·AUB
+  AUR="$AU/$1"; AUB="$AU/$1.git"
+  ap_repo "$AUR" prev
+  au_cfg "$AUR" '{"publish_approval":"auto"}'
+  cat >> "$AUR/rd-workflow/scripts/hooks/_guard_common.sh" <<'STUB'
+# --- 테스트 대역: 봉인 검증 통과 값만 넘깁니다 (test_archive_worktree.sh --auto-publish 블록) ---
+archive_review_precheck() {
+  RD_SEAL_SESSION_ID="20261203_000000_final-diff-review"
+  if [[ -n "${5:-}" && "${5:-}" != null ]]; then RD_ARCHIVE_REVIEWED_OID="$(git rev-parse "refs/heads/$5")"; else RD_ARCHIVE_REVIEWED_OID="$(git rev-parse HEAD)"; fi
+  [[ -n "${AU_TARGET_OVERRIDE:-}" ]] && RD_ARCHIVE_REVIEWED_OID="$AU_TARGET_OVERRIDE"
+  RD_ARCHIVE_REVIEWED_TREE_HASH="$(rd_protected_tree_hash "$RD_ARCHIVE_REVIEWED_OID")"; RD_SEAL_TREE_HASH="$RD_ARCHIVE_REVIEWED_TREE_HASH"; RD_SEAL_VERIFIED=yes
+  return 0
+}
+STUB
+  git -C "$AUR" add -A && git -C "$AUR" commit -q -m "auto·대역"
+  git init -q --bare -b main "$AUB"
+  git -C "$AUR" remote add origin "$AUB" && git -C "$AUR" push -q origin main 2>/dev/null && git -C "$AUR" fetch -q origin 2>/dev/null
+  if [[ -n "${2:-}" ]]; then
+    ap_promote "$AUR" "$2"; AUW="$AUR/.worktrees/$2"
+    au_seal "$AUW" reviewer-no-objection
+  fi
+}
+au_run() {  # <cwd> — archive.sh --auto-publish. 출력 au_out, 종료코드 au_rc
+  au_rc=0; au_out="$( cd "$1" && bash rd-workflow/scripts/lifecycle/archive.sh --auto-publish 2>&1 )" || au_rc=$?
+}
+au_rmain() { "$AU_REALGIT" --git-dir="$AUB" rev-parse -q --verify refs/heads/main 2>/dev/null || echo none; }
+au_rtags() { "$AU_REALGIT" --git-dir="$AUB" tag --list | wc -l | tr -d ' '; }
+au_unchanged() {  # <사례> <원격 main 이전 값> <로컬 main 이전 값>
+  [[ "$au_rc" -eq 1 && "$au_out" == *"자동 발행 자격이 없습니다"* && "$(au_rmain)" == "$2" && "$(git -C "$AUR" rev-parse main)" == "$3" && "$(au_rtags)" == 0 ]] \
+    && pass "AU $1: 자격 없음 → rc 1, 로컬·원격 main·tag 그대로" || fail "AU $1: rc=$au_rc out=$au_out"
+}
+
+# 한 fixture 에서 자격 미달을 하나씩 만들고 되돌립니다(자격 미달은 병합 전에 멈추므로 상태가 남지 않음).
+au_repo f1 au1; R0="$(au_rmain)"; L0="$(git -C "$AUR" rev-parse main)"
+printf 'left\n' > "$AUR/leftover.txt"; git -C "$AUR" add -A; git -C "$AUR" commit -q -m "남은 병합 모양 커밋"
+L1="$(git -C "$AUR" rev-parse main)"
+au_run "$AUW"; au_unchanged "(a) 기본 브랜치에 리뷰가 보지 않은 미push 커밋" "$R0" "$L1"
+git -C "$AUR" reset -q --hard "$L0"
+git clone -q "$AUB" "$AU/f1c" 2>/dev/null; git -C "$AU/f1c" config user.email t@t; git -C "$AU/f1c" config user.name t
+au_cfg "$AU/f1c" '{"publish_approval":"user"}'; git -C "$AU/f1c" commit -qam user; git -C "$AU/f1c" push -q origin main 2>/dev/null
+R1="$(au_rmain)"
+au_run "$AUW"; au_unchanged "(b) origin/main 설정이 user" "$R1" "$L0"
+git -C "$AU/f1c" reset -q --hard "$R0"; git -C "$AU/f1c" push -q -f origin main 2>/dev/null
+W0="$(git -C "$AUW" rev-parse HEAD)"
+au_seal "$AUW" user-override
+au_run "$AUW"; au_unchanged "(c) 12 뒤 user-override 로 다시 봉인" "$R0" "$L0"
+git -C "$AUW" reset -q --hard "$W0"
+au_cfg "$AUW" '{"publish_approval":"auto","default_branch":"main2"}'; git -C "$AUW" commit -qam "default_branch 바꿈"
+au_run "$AUW"; au_unchanged "(d) fr 이 default_branch 를 바꿈" "$R0" "$L0"
+git -C "$AUW" reset -q --hard "$W0"
+au_cfg "$AUW" '{"publish_approval":"user"}'; git -C "$AUW" commit -qam "작업 쪽 user"; au_seal "$AUW" reviewer-no-objection
+au_run "$AUW"; au_unchanged "(e) 12 뒤 작업 쪽만 user 로 바꿔 다시 봉인" "$R0" "$L0"
+git -C "$AUW" reset -q --hard "$W0"
+git -C "$AUW" rm -q rd-workflow/config/workflow.json; git -C "$AUW" commit -qm "설정 삭제"
+au_run "$AUW"; au_unchanged "(f2) 발행 대상 fr 커밋에서 workflow.json 삭제" "$R0" "$L0"
+git -C "$AUW" reset -q --hard "$W0"
+"$AU_REALGIT" --git-dir="$AUB" update-ref -d refs/heads/main
+au_run "$AUW"
+[[ "$au_rc" -eq 1 && "$au_out" == *"원격에 main 가 없습니다"* && "$(au_rmain)" == none ]] \
+  && pass "AU (f) 원격 main 삭제(추적 ref 는 옛 auto) → rc 1, 원격 main 다시 생기지 않음" || fail "AU (f): rc=$au_rc rmain=$(au_rmain) out=$au_out"
+
+# (h) 정상 — push 결과 줄의 범위·수가 실제 원격 이동과 같음.
+au_repo f2 au2; R0="$(au_rmain)"
+au_run "$AUW"; R1="$(au_rmain)"
+au_n="$("$AU_REALGIT" --git-dir="$AUB" rev-list --count "$R0..$R1" 2>/dev/null)"
+[[ "$au_rc" -eq 0 && "$au_out" == *"archive: push 완료 — origin/main ${R0:0:7}..${R1:0:7} (커밋 ${au_n}개)"* && "$(au_rtags)" == 1 ]] \
+  && pass "AU (h) 정상 → 발행 완료, push 결과 줄 ${R0:0:7}..${R1:0:7} (커밋 ${au_n}개), tag 1개" || fail "AU (h): rc=$au_rc out=$au_out"
+
+# (k) 발행 방식을 앞서 읽은 커밋(push)과 봉인 검사가 넘긴 커밋(archive_publish=pr)이 다름 — 병합·PR 전에 멈춥니다.
+#   없으면 새는 실수: 봉인한 커밋은 PR 방식인데 앞서 읽은 push 분기로 기본 브랜치를 병합·push 합니다. 봉인 대역에
+#   대상 커밋을 직접 넘겨(AU_TARGET_OVERRIDE) 실행 타이밍에 기대지 않습니다.
+au_repo fk auk; R0="$(au_rmain)"; L0="$(git -C "$AUR" rev-parse main)"
+au_a="$(git -C "$AUW" rev-parse HEAD)"
+au_cfg "$AUW" '{"publish_approval":"auto","archive_publish":"pr"}'; git -C "$AUW" commit -qam "pr 방식"; au_b="$(git -C "$AUW" rev-parse HEAD)"
+git -C "$AUW" reset -q --hard "$au_a"
+au_rc=0; au_out="$( cd "$AUW" && AU_TARGET_OVERRIDE="$au_b" bash rd-workflow/scripts/lifecycle/archive.sh --auto-publish 2>&1 )" || au_rc=$?
+[[ "$au_rc" -eq 1 && "$au_out" == *"발행 방식이 봉인한 커밋(pr)과 앞서 읽은 값(push)이 다릅니다"* \
+   && "$(au_rmain)" == "$R0" && "$(git -C "$AUR" rev-parse main)" == "$L0" && "$(au_rtags)" == 0 ]] \
+  && pass "AU (k) 봉인한 커밋의 발행 방식이 앞서 읽은 값과 다름 → rc 1, 로컬·원격 main·tag 그대로" || fail "AU (k): rc=$au_rc out=$au_out"
+
+# (g) 원격이 태그만 거부 — 기본 브랜치 push 결과 줄은 태그 실패 전에 나옵니다.
+au_repo f3 au3; R0="$(au_rmain)"
+printf '#!/bin/sh\nwhile read o n r; do case "$r" in refs/tags/*) echo "tag 거부"; exit 1 ;; esac; done\nexit 0\n' > "$AUB/hooks/pre-receive"; chmod +x "$AUB/hooks/pre-receive"
+au_run "$AUW"
+[[ "$au_rc" -eq 1 && "$(au_rmain)" != "$R0" && "$(au_rtags)" == 0 && "$au_out" == *"archive: push 완료 — origin/main"* && "$au_out" == *"tag push 실패"* ]] \
+  && pass "AU (g) 태그만 거부 → rc 1, 원격 main 옮겨짐, 원격 tag 없음, push 완료 줄과 태그 실패 줄" || fail "AU (g): rc=$au_rc out=$au_out"
+
+# (i)·(j) — PATH 앞의 git 대역이 기본 브랜치 push 를 실제 git 에 넘기기 직전(첫 호출 한 번)에 원격 main 을 바꿉니다.
+#   (i) 지움: lease 가 있으면 stale info 로 거부, 빠지면 일반 push 가 브랜치를 다시 만들어 이 사례가 FAIL 합니다.
+#   (j) 발행 커밋으로 먼저 옮김: up to date 라 발행 완료, 「올린 커밋 0개」.
+au_wrap() {  # <del|set> — git 대역 디렉터리를 만들어 경로를 낸다
+  local d="$AU/wrap-$1"; mkdir -p "$d"
+  cat > "$d/git" <<WRAP
+#!/bin/bash
+if [[ "\$1" == push && ! -e "$d/done" ]]; then
+  for a in "\$@"; do
+    case "\$a" in *:refs/heads/main)
+      : > "$d/done"
+      if [[ "$1" == del ]]; then "$AU_REALGIT" --git-dir="$AUB" update-ref -d refs/heads/main
+      else "$AU_REALGIT" push -q --no-follow-tags origin "\$a" >/dev/null 2>&1; fi ;;
+    esac
+  done
+fi
+exec "$AU_REALGIT" "\$@"
+WRAP
+  chmod +x "$d/git"; printf '%s' "$d"
+}
+au_repo f4 au4
+AUWRAP="$(au_wrap del)"
+au_rc=0; au_out="$( cd "$AUW" && PATH="$AUWRAP:$PATH" bash rd-workflow/scripts/lifecycle/archive.sh --auto-publish 2>&1 )" || au_rc=$?
+[[ "$au_rc" -eq 1 && "$(au_rmain)" == none && "$(au_rtags)" == 0 && "$au_out" == *"stale info"* ]] \
+  && pass "AU (i) 자격 확인 뒤·push 직전 원격 main 삭제 → lease 로 거부 rc 1, 원격 main 미생성, tag 없음" || fail "AU (i): rc=$au_rc rmain=$(au_rmain) out=$au_out"
+au_repo f5 au5
+AUWRAP="$(au_wrap set)"
+au_rc=0; au_out="$( cd "$AUW" && PATH="$AUWRAP:$PATH" bash rd-workflow/scripts/lifecycle/archive.sh --auto-publish 2>&1 )" || au_rc=$?
+[[ "$au_rc" -eq 0 && "$(au_rtags)" == 1 && "$au_out" == *"(올린 커밋 0개)"* ]] \
+  && pass "AU (j) push 직전 원격이 이미 발행 커밋 → 발행 완료, tag, 「올린 커밋 0개」" || fail "AU (j): rc=$au_rc out=$au_out"
+
+# no-fr — 기본 체크아웃에서 직접 한 작업. review-base 뒤는 이 작업, 그 앞 미push 커밋은 이 작업 밖.
+au_nofr() {  # <이름> [foreign|reg]
+  au_repo "$1" ""
+  [[ "${2:-}" == foreign ]] && { printf 'x\n' > "$AUR/foreign.txt"; git -C "$AUR" add -A; git -C "$AUR" commit -q -m "이 작업 밖 커밋"; }
+  if [[ "${2:-}" == reg ]]; then  # push 한 FR 인덱스 위에 아직 push 하지 않은 FR 등록 커밋 하나
+    local idx="$AUR/rd-workflow-workspace/backlog/FUTURE_REQUESTS.md"
+    printf '# FR\n\n## 인덱스\n\n| 날짜 | 제목 | 요약 | 종류 | 상태 | 우선순위 | 상세 |\n|---|---|---|---|---|---|---|\n' > "$idx"
+    git -C "$AUR" add -A; git -C "$AUR" commit -q -m "FR 인덱스"; git -C "$AUR" push -q origin main 2>/dev/null
+    printf '| 2026-02-02 | nfreg | s | tooling | idea | - | [상세](items/2026-02-02-nfreg.md) |\n' >> "$idx"
+    printf '# nfreg\n- status: idea\n' > "$AUR/rd-workflow-workspace/backlog/items/2026-02-02-nfreg.md"
+    git -C "$AUR" add -A; git -C "$AUR" commit -q -m "docs: FR 등록 — nfreg"
+  fi
+  local rb; rb="$(git -C "$AUR" rev-parse HEAD)"
+  printf 'work\n' > "$AUR/src-nofr.txt"; git -C "$AUR" add -A; git -C "$AUR" commit -q -m "no-fr 작업"
+  awk -v t="$1" 'index($0,"short-title=")==1{print "short-title=" t; next}{print}' "$AUR/rd-workflow-workspace/.lifecycle/task-state" > "$AU/st.tmp" && mv "$AU/st.tmp" "$AUR/rd-workflow-workspace/.lifecycle/task-state"
+  au_seal "$AUR" reviewer-no-objection "$rb"
+}
+au_nofr nf1; R0="$(au_rmain)"
+au_run "$AUR"
+[[ "$au_rc" -eq 0 && "$(au_rmain)" != "$R0" && "$au_out" == *"archive: push 완료"* ]] \
+  && pass "AU no-fr: review-base 뒤 작업 커밋만 미push → 발행 완료, push 결과 줄" || fail "AU no-fr: rc=$au_rc out=$au_out"
+au_nofr nf2 foreign; R0="$(au_rmain)"; L0="$(git -C "$AUR" rev-parse main)"
+au_run "$AUR"; au_unchanged "no-fr review-base 이전 등록 커밋 아닌 미push" "$R0" "$L0"
+# review-base 이전의 미push 커밋이 FR 등록 커밋뿐이면 발행합니다(spec D2a 3 의 예외). 없으면 새는 실수: 예외가 빠져
+# 등록 커밋 하나 때문에 자동 발행이 늘 사용자 승인으로 떨어지는 것.
+au_nofr nf3 reg; R0="$(au_rmain)"
+au_run "$AUR"
+[[ "$au_rc" -eq 0 && "$(au_rmain)" != "$R0" && "$("$AU_REALGIT" --git-dir="$AUB" log --format=%s main | grep -c 'FR 등록 — nfreg')" == 1 ]] \
+  && pass "AU no-fr: review-base 이전 미push 가 FR 등록 커밋뿐 → 발행 완료(등록 커밋 함께 push)" || fail "AU no-fr 등록 커밋: rc=$au_rc out=$au_out"
 
 echo "== 결과: PASS=$PASS FAIL=$FAIL =="
 DONE=1

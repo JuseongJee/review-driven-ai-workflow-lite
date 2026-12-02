@@ -19,6 +19,9 @@ export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 RDW_SRC="$(cd "$SCRIPT_DIR/../.." && pwd)"
+# 템플릿 .gitignore — 호스트 프로젝트 루트의 .gitignore 가 아니라 빌드가 함께 내보낸 사본을 씁니다(Issue 62, _template_gitignore.sh).
+source "$SCRIPT_DIR/../_template_gitignore.sh"
+TEMPLATE_GITIGNORE="$(rd_template_gitignore "$SCRIPT_DIR/..")" || TEMPLATE_GITIGNORE=""
 source "$RDW_SRC/scripts/fixtures/review_run_fixture.sh"
 
 PASS=0; FAIL=0
@@ -89,7 +92,7 @@ _seed_overlay() {
   done
   mkdir -p "$R/rd-workflow"
   cp -R "$RDW_SRC/." "$R/rd-workflow/"
-  if [[ -f "$RDW_SRC/../.gitignore" ]]; then cp "$RDW_SRC/../.gitignore" "$R/.gitignore"; else printf '.worktrees/\n' >"$R/.gitignore"; fi
+  if [[ -f "$TEMPLATE_GITIGNORE" ]]; then cp "$TEMPLATE_GITIGNORE" "$R/.gitignore"; else printf '.worktrees/\n' >"$R/.gitignore"; fi
   cfg_json "$name" >"$R/rd-workflow/config/workflow.json" || return 1
   git init -q -b main "$R"
   mkdir -p "$R/rd-workflow-workspace/.lifecycle" "$R/rd-workflow-workspace/backlog/items"

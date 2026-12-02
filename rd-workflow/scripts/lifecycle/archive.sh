@@ -34,10 +34,48 @@ _archive_read_field_at() {
   fi
 }
 
+# _archive_push_default <발행 OID> <기본 브랜치> [<확인한 원격 OID>] — Step 6 의 기본 브랜치 push.
+#   stdout: git push --porcelain 출력(stderr 포함), rc: push 의 rc. 확인한 원격 OID 가 있으면(archive.sh --auto-publish)
+#   그 OID 를 lease 로 걸어, 자격을 확인한 뒤 원격이 바뀌거나 지워졌으면 git 이 거부한다(stale info). lease 는 fast-forward 가
+#   아닌 갱신도 허용하므로 확인한 OID 가 발행 OID 의 조상이 아니면 push 하지 않는다(publish-auto-defect-record spec D2b).
+_archive_push_default() {
+  local oid="$1" br="$2" chk="${3-}"
+  if [[ -n "$chk" ]]; then
+    if ! git merge-base --is-ancestor "$chk" "$oid" 2>/dev/null; then
+      printf 'non-fast-forward: 자격을 확인한 원격 끝 %s 이 발행 대상 %s 의 조상이 아닙니다\n' "${chk:0:7}" "${oid:0:7}"
+      return 1
+    fi
+    git push --porcelain --no-follow-tags "--force-with-lease=refs/heads/${br}:${chk}" origin "${oid}:refs/heads/${br}" 2>&1
+  else
+    git push --porcelain --no-follow-tags origin "${oid}:refs/heads/${br}" 2>&1
+  fi
+}
+
+# _archive_push_result_line <porcelain 출력> <기본 브랜치> — git 이 보고한 그 ref 의 실제 변경으로 결과 한 줄을 낸다.
+#   fetch 시점 값으로 세지 않으므로 그 사이 다른 체크아웃이 올린 커밋을 이번 push 로 세지 않는다.
+_archive_push_result_line() {
+  local out="$1" br="$2" line flag from summary old new n
+  line="$(printf '%s\n' "$out" | awk -F'\t' -v r=":refs/heads/${br}" 'index($2, r) && substr($2, length($2)-length(r)+1)==r {print; exit}')"
+  [[ -n "$line" ]] || return 0
+  flag="${line%%$'\t'*}"
+  from="$(printf '%s' "$line" | awk -F'\t' '{print $2}')"; from="${from%%:*}"
+  summary="${line##*$'\t'}"
+  if [[ "$flag" == "=" ]]; then
+    printf 'archive: push 완료 — origin/%s 이미 %s (올린 커밋 0개)\n' "$br" "$(git rev-parse --short "$from" 2>/dev/null || printf '%s' "${from:0:7}")"
+  elif [[ "$summary" =~ ^([0-9a-f]+)\.\.\.?([0-9a-f]+) ]]; then
+    old="${BASH_REMATCH[1]}"; new="${BASH_REMATCH[2]}"
+    n="$(git rev-list --count "${old}..${new}" 2>/dev/null)" || n="?"
+    printf 'archive: push 완료 — origin/%s %s..%s (커밋 %s개)\n' "$br" "${old:0:7}" "${new:0:7}" "$n"
+  else
+    printf 'archive: push 완료 — origin/%s %s (%s)\n' "$br" "$(git rev-parse --short "$from" 2>/dev/null || printf '%s' "${from:0:7}")" "$summary"
+  fi
+}
+
 # 파서보다 앞에서 원본 인자를 보존한다 — 파서가 shift 하므로 파싱 후에는
 # --no-remote·--dry-run·--fr-branch 등이 사라진다. 기본 worktree 재실행(Step -1)이
 # 이 배열을 그대로 전달한다.
 ORIG_ARGS=("$@")
+AUTO_PUBLISH=0; AUTO_CHECKED_OID=""; AUTO_PIN_DEF=""; AUTO_PIN_FR=""
 
 DRY_RUN=0; FORCE_DIRTY=0; NO_REMOTE=0; FR_BRANCH_OVERRIDE=""; FORCE_SKIP_REVIEW=0; SKIP_REASON=""; ALLOW_STATUS=0; STATUS_REASON=""; ALLOW_GITLINK=0; GITLINK_REASON=""; ALLOW_UNPUB=0; UNPUB_REASON=""; ALLOW_DUP=0; DUP_REASON=""; TASK_SLUG_ARG=""
 while [[ $# -gt 0 ]]; do
@@ -47,6 +85,8 @@ while [[ $# -gt 0 ]]; do
     --dry-run) DRY_RUN=1; shift ;;
     --force-dirty) FORCE_DIRTY=1; shift ;;
     --no-remote) NO_REMOTE=1; shift ;;
+    # publish_approval=auto 의 묻지 않고 발행(rd publish request 종료 코드 12). 봉인 검사 뒤 자격을 다시 본다.
+    --auto-publish) AUTO_PUBLISH=1; shift ;;
     --force-skip-review-check)
       FORCE_SKIP_REVIEW=1
       # 다음 토큰이 없거나 -로 시작하면 사유 누락 → 빈 값 유지 (precheck에서 차단)
@@ -72,7 +112,7 @@ while [[ $# -gt 0 ]]; do
       # 같은 모양 — 사유 누락은 빈 값으로 두고 중복 확인 게이트가 차단한다.
       if [[ $# -ge 2 && "$2" != -* ]]; then DUP_REASON="$2"; shift 2; else shift 1; fi
       ;;
-    -h|--help) printf '%s\n' "usage: archive.sh [--fr-branch <ref>] [--task <slug>] [--no-remote] [--force-dirty] [--force-skip-review-check <사유>] [--allow-status-mismatch <사유>] [--allow-gitlink-drop <사유>] [--allow-unpublished-submodule <사유>] [--allow-duplicate-publish <사유>] [--dry-run]"; exit 0 ;;
+    -h|--help) printf '%s\n' "usage: archive.sh [--fr-branch <ref>] [--task <slug>] [--no-remote] [--force-dirty] [--force-skip-review-check <사유>] [--allow-status-mismatch <사유>] [--allow-gitlink-drop <사유>] [--allow-unpublished-submodule <사유>] [--allow-duplicate-publish <사유>] [--auto-publish] [--dry-run]"; exit 0 ;;
     *) printf 'archive: unknown arg: %s\n' "$1" >&2; exit 1 ;;
   esac
 done
@@ -869,6 +909,87 @@ archive_team_publish_gate() {
 # 두 게이트는 서로의 판정을 바꾸지 않는 독립 게이트다(각각 자기 우회 플래그만 받는다).
 archive_status_precheck "$ALLOW_STATUS" "$STATUS_REASON" "$SLUG" "$AUDIT_LOG" "$FR_BRANCH" || exit 1
 archive_review_precheck "$FORCE_SKIP_REVIEW" "$SKIP_REASON" "$SLUG" "$AUDIT_LOG" "$FR_BRANCH" || exit 1
+
+# 묻지 않고 발행의 자격 재검사 (publish-auto-defect-record spec D2b) — 발행 락·원격 fetch 뒤, 병합 전.
+# 봉인 게이트가 방금 검증한 마커(RD_SEAL_SESSION_ID·RD_ARCHIVE_REVIEWED_OID)로 1) 마커 자격 2) 승인 출처
+# 3) 대상 브랜치 고정 4) 범위를 본다. 원격 끝은 추적 ref 가 아니라 이번에 ls-remote 로 확인한 OID 다 —
+# fetch 는 원격에서 사라진 브랜치의 추적 ref 를 지우지 않는다. 그 OID 는 Step 6 push 의 lease 로도 쓴다.
+_archive_auto_recheck() {
+  local target="${RD_ARCHIVE_REVIEWED_OID:-}" sid="${RD_SEAL_SESSION_ID:-}" marker def oid="" mode why rb=""
+  local cfg_now cfg_tgt
+  _arc_auto_fail() { printf 'archive: 자동 발행 자격이 없습니다 — %s. 사용자에게 승인을 받은 뒤 --auto-publish 없이 다시 실행하십시오\n' "$1" >&2; return 1; }
+  [[ -n "$target" && -n "$sid" ]] || { _arc_auto_fail "검증한 종결 마커가 없습니다(리뷰 검사를 건너뛴 발행)"; return 1; }
+  marker="$(git show "${target}:rd-workflow-workspace/.lifecycle/review-seals/${sid}.seal" 2>/dev/null)" || marker=""
+  [[ -n "$marker" ]] || { _arc_auto_fail "종결 마커를 읽을 수 없습니다(${sid})"; return 1; }
+  _arc_mk() { printf '%s\n' "$marker" | awk -v k="$1" 'index($0, k "=")==1 { sub(/^[^=]*=/, ""); print; exit }'; }
+  [[ "$(_arc_mk verified)" == yes ]] || { _arc_auto_fail "종결 마커가 검증된 마커가 아닙니다(verified=$(_arc_mk verified))"; return 1; }
+  [[ "$(_arc_mk closure-reason)" == reviewer-no-objection ]] || { _arc_auto_fail "리뷰가 이의 없음으로 끝나지 않았습니다(closure-reason=$(_arc_mk closure-reason))"; return 1; }
+  def="$(get_default_branch)" || { _arc_auto_fail "기본 브랜치를 정할 수 없습니다"; return 1; }
+  cfg_now="$(sed -n 's/.*"default_branch"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' rd-workflow/config/workflow.json 2>/dev/null | head -1)"
+  cfg_tgt="$(git show "${target}:rd-workflow/config/workflow.json" 2>/dev/null | sed -n 's/.*"default_branch"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -1)"
+  [[ "$cfg_now" == "$cfg_tgt" ]] || { _arc_auto_fail "작업이 default_branch 를 바꿉니다(${cfg_now:-<없음>} → ${cfg_tgt:-<없음>})"; return 1; }
+  if [[ "$REMOTE_MODE" == remote ]]; then
+    oid="$(git ls-remote origin "refs/heads/${def}" 2>/dev/null | awk 'NR==1{print $1}')"
+    [[ -n "$oid" ]] || { _arc_auto_fail "원격에 ${def} 가 없습니다"; return 1; }
+    git cat-file -e "${oid}^{commit}" 2>/dev/null || { _arc_auto_fail "원격 ${def} 끝(${oid:0:7})이 이 저장소에 없습니다 — 판정 불가"; return 1; }
+  fi
+  # 자격을 볼 로컬 끝을 먼저 고정한다. 범위 검사와 병합 전후 대조가 같은 OID 를 쓴다(읽는 사이 전진 방지).
+  AUTO_PIN_DEF="$(git rev-parse -q --verify "refs/heads/${def}^{commit}" 2>/dev/null)" || AUTO_PIN_DEF=""
+  [[ -n "$AUTO_PIN_DEF" ]] || { _arc_auto_fail "로컬 기본 브랜치(${def})를 읽을 수 없습니다"; return 1; }
+  [[ "$BRANCH_MODE" == no-fr ]] || AUTO_PIN_FR="$target"
+  # 발행 방식(archive_publish)은 봉인 검사 전에 읽었다. 봉인·자격을 본 커밋의 방식과 같아야 그 분기로 발행한다.
+  local tmode
+  tmode="$(dpr_archive_mode "$CURRENT_WT" "$target" 2>/dev/null)" || tmode=""
+  [[ "$tmode" == "$_ARCHIVE_DPR_MODE" ]] \
+    || { _arc_auto_fail "발행 방식이 봉인한 커밋(${tmode:-판정 불가})과 앞서 읽은 값(${_ARCHIVE_DPR_MODE})이 다릅니다"; return 1; }
+  mode="$(rd_publish_approval_mode "$PWD" --approval --work "$target" ${oid:+--published "$oid"} 2>/dev/null)"
+  [[ "$mode" == auto ]] || { _arc_auto_fail "publish_approval 이 auto 가 아닙니다(판정: ${mode:-알 수 없음})"; return 1; }
+  if [[ "$REMOTE_MODE" == remote && "$_ARCHIVE_DPR_MODE" != pr ]]; then
+    [[ "$BRANCH_MODE" == no-fr ]] && rb="$(_arc_mk review-base)"
+    why="$(rd_auto_publish_scope_check "$PWD" "$BRANCH_MODE" "$def" "$rb" "$oid" "$AUTO_PIN_DEF")" || { _arc_auto_fail "$why"; return 1; }
+    AUTO_CHECKED_OID="$oid"
+  fi
+  # 발행 락은 일반 git 커밋을 막지 않으므로, 위에서 고정한 두 끝(AUTO_PIN_DEF·AUTO_PIN_FR)을 병합 전·병합 뒤에
+  # 대조해 그 사이에 더해진 커밋이 발행에 섞이지 않게 한다(_archive_auto_pin_check). PR 방식은 dpr_publish 가 대조한다.
+  printf 'archive: 자동 발행 자격 확인 — publish_approval=auto, 이의 없음 종결, 리뷰가 보지 않은 미push 커밋 없음\n'
+  return 0
+}
+if [[ "$AUTO_PUBLISH" -eq 1 ]]; then
+  _archive_auto_recheck || exit 1
+fi
+
+# _archive_auto_pin_check <pre|post> — --auto-publish 에서 자격을 본 뒤 기본 브랜치·작업 브랜치가 움직였는지 본다.
+#   pre: 병합 직전. 두 로컬 끝이 고정값 그대로인가. post: 병합 기준 커밋(MERGE_BASE_COMMIT) 확정 직후.
+#   이번 실행이 병합했으면 그 병합의 부모가 정확히 (고정한 기본 브랜치 끝, 고정한 작업 끝)이고, 아니면 그 커밋이
+#   고정한 기본 브랜치 끝 그대로인가. 그 뒤에 얹힌 커밋은 Step 3.6 의 기준선 이후 얹힌 커밋 검사가 본다.
+#   어긋나면 원격을 바꾸기 전에 멈춘다(rc 1).
+_archive_auto_pin_check() {
+  [[ "$AUTO_PUBLISH" -eq 1 ]] || return 0
+  local phase="$1" def now why="" par
+  def="$(get_default_branch 2>/dev/null)" || def=""
+  if [[ "$phase" == pre ]]; then
+    now="$(git rev-parse -q --verify "refs/heads/${def}^{commit}" 2>/dev/null)" || now=""
+    [[ "$now" == "$AUTO_PIN_DEF" ]] || why="기본 브랜치(${def})가 ${AUTO_PIN_DEF:0:7} 에서 ${now:0:7} 로 움직였습니다"
+    if [[ -z "$why" && -n "$AUTO_PIN_FR" ]]; then
+      now="$(git rev-parse -q --verify "${FR_BRANCH}^{commit}" 2>/dev/null)" || now=""
+      [[ "$now" == "$AUTO_PIN_FR" ]] || why="작업 브랜치(${FR_BRANCH})가 ${AUTO_PIN_FR:0:7} 에서 ${now:0:7} 로 움직였습니다"
+    fi
+  else
+    if [[ "$ARCHIVE_MERGED_THIS_RUN" -eq 1 ]]; then
+      par="$(git rev-list --parents -n 1 "$MERGE_BASE_COMMIT" 2>/dev/null | cut -d' ' -f2-)"
+      [[ "$par" == "$AUTO_PIN_DEF $AUTO_PIN_FR" ]] \
+        || why="이번 병합의 부모($(for x in $par; do printf '%s ' "${x:0:7}"; done | sed 's/ $//'))가 자격을 본 두 끝(${AUTO_PIN_DEF:0:7} ${AUTO_PIN_FR:0:7})이 아닙니다"
+    elif [[ "$MERGE_BASE_COMMIT" != "$AUTO_PIN_DEF" ]]; then
+      why="기본 브랜치(${def})가 ${AUTO_PIN_DEF:0:7} 에서 ${MERGE_BASE_COMMIT:0:7} 로 움직였습니다"
+    fi
+  fi
+  [[ -n "$why" ]] || return 0
+  printf 'archive: 자동 발행 자격을 확인한 뒤 %s — 리뷰·자격 검사가 보지 않은 커밋이 섞일 수 있어 원격에 올리지 않고 멈춥니다\n' "$why" >&2
+  [[ "$phase" == post && "$ARCHIVE_MERGED_THIS_RUN" -eq 1 ]] \
+    && printf 'archive:   로컬 기본 브랜치에는 이번 병합이 이미 있습니다(push·tag 없음)\n' >&2
+  printf 'archive:   사용자에게 승인을 받은 뒤 --auto-publish 없이 다시 실행하십시오\n' >&2
+  return 1
+}
 # 팀 저장소 반영 게이트 (change spec D10·2026-11-18-0900 D3-2) — Status·seal 게이트 다음, merge·정리 커밋 전. 두 모드 공통이다.
 #   tip: fr 모드는 fr 브랜치, no-fr 모드는 이 시점의 HEAD OID(Step 4 정리 커밋 전). 기준점은 게이트 안에서 구한다
 #   (기준점 실패도 --allow-unpublished-submodule 우회가 닿아야 하므로).
@@ -1724,11 +1845,14 @@ EOF_RECS
 # Step 3~9(merge·태그·기본 브랜치 push·worktree·fr 브랜치 정리)는 돌지 않는다. 게이트는 위에서 모두 지났다.
 if [[ "$_ARCHIVE_DPR_MODE" == "pr" ]]; then
   _dpr_rc=0
+  # --auto-publish 면 PR 후보의 시작점을 자격을 확인한 fr 끝으로 묶는다(P1 이 대조).
+  [[ "$AUTO_PUBLISH" -eq 1 ]] && DPR_EXPECT_TIP="$AUTO_PIN_FR"
   dpr_publish "$SLUG" "$FR_BRANCH" "$(get_default_branch)" || _dpr_rc=$?
   exit "$_dpr_rc"
 fi
 
 # Step 3 — merge (idempotent)
+_archive_auto_pin_check pre || exit 1
 # no-fr 모드는 합칠 브랜치가 없습니다 — 작업 커밋이 이미 기본 브랜치 위에 있습니다 (§5.1).
 if [[ "$BRANCH_MODE" == "no-fr" ]]; then
   printf 'archive: no-fr 모드 — merge 대상 브랜치가 없어 merge 를 건너뜁니다\n'
@@ -1882,6 +2006,7 @@ MERGE_BASE_COMMIT="$(git rev-parse HEAD)" || {
   printf 'archive: merge 대상 commit 결정 실패 (rc=%s) — 중단\n' "$_mb_rc" >&2
   exit "$_mb_rc"
 }
+_archive_auto_pin_check post || exit 1
 
 # Step 3.6 — 기준선 이후 얹힌 커밋 검사 (빠른 실패)
 #
@@ -2257,7 +2382,7 @@ if [[ "$REMOTE_MODE" == "remote" ]]; then
   # 경우 재실행이 같은 실패를 반복하고, 사용자를 force push 라는 잘못된 처방으로 민다
   # (FR publish-clone-failure-init-fallback 이 같은 유형을 기록했다).
   _push_out=""
-  if ! _push_out="$(git push --no-follow-tags origin "${PUBLISH_OID}:refs/heads/${DEFAULT_BRANCH}" 2>&1)"; then
+  if ! _push_out="$(_archive_push_default "$PUBLISH_OID" "$DEFAULT_BRANCH" "$AUTO_CHECKED_OID")"; then
     printf 'archive: %s push 실패\n' "$DEFAULT_BRANCH" >&2
     printf '%s\n' "$_push_out" | sed 's/^/archive:   git: /' >&2
     case "$_push_out" in
@@ -2277,6 +2402,8 @@ if [[ "$REMOTE_MODE" == "remote" ]]; then
     esac
     exit 1
   fi
+  # 기본 브랜치 push 결과 줄 — 태그 push 전에 낸다(태그만 실패해도 기본 브랜치가 올라간 사실이 남게).
+  _archive_push_result_line "$_push_out" "$DEFAULT_BRANCH"
   # 캡처한 tag object OID 를 명시한 refspec 으로 발행한다 — ref 이름을 주면 push 시점의
   # 로컬 tag 를 다시 해석해 그 사이 force-move 된 미검증 커밋이 원격 tag 로 나간다
   # (위 TAG_OID 주석 참조). `${TAG_OID}` 의 중괄호는 refspec 문자열에서 변수 경계를

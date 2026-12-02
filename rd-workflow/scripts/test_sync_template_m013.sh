@@ -183,5 +183,41 @@ tpl_check "7 상태 FAIL" "$(printf '%s\n' "$TPL_OUT" | head -1)" "M013${TAB}FAI
 tpl_check "7 걷어낸 절 보고" "$(printf '%s\n' "$TPL_OUT" | grep -c '^removed	Intake 규칙')" "1"
 tpl_check "7 파일에서도 절이 없음" "$(has "$PJ/CLAUDE.md" '## Intake 규칙')" "no"
 
+# 8: 실제 템플릿 CLAUDE.md 의 목차 절을 `## 프로젝트 규칙` 절이 없는 프로젝트에 붙여도, 대체 규칙을 적을 곳을
+#    알 수 있어야 합니다 — 목차 절 끝 문장이 없는 절을 「위」 로 가리키던 결함(결함 6). 템플릿 CLAUDE.md 는
+#    개발 저장소의 정본(_ROOT_FILES/CLAUDE.md)에만 있습니다. 소비 프로젝트의 CLAUDE.md 는 프로젝트 소유라 건너뜁니다.
+REAL_TPL=""
+for c in "$SCRIPT_DIR/../../_ROOT_FILES/CLAUDE.md" "$SCRIPT_DIR/../../CLAUDE.md"; do
+  [[ -f "$c" && -d "$(dirname "$c")/rd-workflow" && "$(basename "$(dirname "$c")")" == "_ROOT_FILES" ]] && { REAL_TPL="$c"; break; }
+done
+if [[ -n "$REAL_TPL" ]]; then
+  CL8="$WORK/clone8"; PJ8="$WORK/proj8"
+  tpl_make_clone "$CL8"
+  cp "$REAL_TPL" "$CL8/CLAUDE.md"
+  tpl_put "$CL8" .claude/rules/rd-workflow/core.md "## Intake 규칙
+
+본문 A"
+  git -C "$CL8" init -q
+  tpl_commit "$CL8"
+  tpl_make_project "$PJ8" "$CL8"
+  tpl_put "$PJ8" CLAUDE.md "# P
+
+## 언어
+
+한국어"
+  tpl_commit "$PJ8"
+  m013 "$PJ8" "$CL8"
+  tpl_check "8 실제 템플릿: 종료 코드" "$TPL_RC" "0"
+  tpl_check "8 실제 템플릿: 목차 절 붙음" "$(has "$PJ8/CLAUDE.md" '## rd-workflow 규칙')" "yes"
+  tpl_check "8 실제 템플릿: 프로젝트에 규칙 절 없음(전제)" "$(has "$PJ8/CLAUDE.md" '## 프로젝트 규칙')" "no"
+  # 규칙 절을 가리키는 문장마다 절이 없으면 만들라는 안내가 있어야 합니다.
+  tpl_check "8 실제 템플릿: 규칙 절을 가리키는 문장이 있음" \
+    "$(grep -c '`## 프로젝트 규칙`' "$PJ8/CLAUDE.md" | awk '{print ($1>0)?"yes":"no"}')" "yes"
+  tpl_check "8 실제 템플릿: 규칙 절을 가리키는 문장이 절이 없을 때 만들라고 안내" \
+    "$(grep '`## 프로젝트 규칙`' "$PJ8/CLAUDE.md" | grep -vc '없으면 만든다')" "0"
+else
+  echo "  skip  8 실제 템플릿: 템플릿 정본 CLAUDE.md 없음(소비 프로젝트)"
+fi
+
 [[ "$FAIL" -eq 0 ]] && echo "== M013 시험 통과 ==" || echo "== M013 시험 실패 =="
 exit "$FAIL"

@@ -348,7 +348,21 @@ autopilot 에서는 이 분기가 모드 A(`full`)/모드 B(`standard`) 로 나�
 | 2 | `bash rd-workflow/scripts/rd review seal <세션>` — 종결 마커 생성 (워킹트리) | — |
 | 3 | `bash rd-workflow/scripts/rd task set-status "아카이브 보류"` | — |
 | 4 | 마커 + archive content commit (REQUEST 아카이브·FR done·completion report) | 보류 상태이고 변경이 전부 워크플로 기록 경로 안이면 **통과** |
-| 5 | `bash rd-workflow/scripts/lifecycle/archive.sh` | 마커 strict 검증 통과 시 발행 |
+| 5 | `bash rd-workflow/scripts/rd publish request` → 아래 종료 코드별 행동(발행은 `archive.sh`) | 마커 strict 검증 통과 시 발행 |
+
+5번의 종료 코드별 행동입니다(승인 주체의 정본은 `AUTONOMY.md` 「종결 마커(seal)와 발행 승인」).
+
+| 명령 | 종료 코드 | 다음 행동 |
+|---|---|---|
+| `rd publish request` | 0 | `rd publish wait` 를 백그라운드로 실행해 허가를 기다립니다 |
+| `rd publish request` | 10 | 사용자 승인 뒤 `bash rd-workflow/scripts/lifecycle/archive.sh`(우회는 사유와 함께) |
+| `rd publish request`·`wait` | 11 | 사용자 승인 뒤 `rd publish approve <slug>` → `rd publish run`(저장된 우회는 큐가 넘김) |
+| `rd publish request`·`wait` | 12 | 묻지 않고 `bash rd-workflow/scripts/lifecycle/archive.sh --auto-publish`, 마친 뒤 결과 보고 |
+| `rd publish wait` | 0 | 출력의 상태를 봅니다. 「허가됨」 이면 `rd publish run`, 「사용자 승인 대상」 이면 사용자 승인 뒤 `rd publish approve <slug>` → `rd publish run`, 그 밖(취소·실패 등)은 출력된 사유를 사용자에게 알립니다 |
+| `rd publish wait` | 5 | 감시 없음 경고를 사용자에게 알리고 `rd publish wait` 를 다시 백그라운드로 |
+| `rd publish wait` | 4 | 대기 시간 초과를 사용자에게 알립니다 |
+
+`archive.sh --auto-publish` 는 발행 락 안에서 묻지 않고 발행할 자격을 다시 보고, 자격이 없으면 아무것도 바꾸지 않고 「자동 발행 자격이 없습니다」 로 멈춥니다. 그때는 사유를 보이고 사용자 승인을 받은 뒤 옵션 없이 다시 실행합니다.
 
 - 마커와 상태 전이가 **커밋 앞에** 오는 것이 핵심입니다. 게이트는 워킹트리의 task-state 를 읽으므로 상태 전이가 커밋 없이 즉시 반영되고, 순서를 뒤집어 「기록 커밋 후 보류 전이」로 적으면 보류 상태에서만 통과하는 커밋을 보류 전에 하려는 **진입 불가 순환**이 됩니다.
 - 4번 커밋 이후에야 마커가 발행 게이트의 판정 대상 commit 에 들어갑니다 — 워킹트리에만 있는 seal 로는 발행하지 못합니다 (판정 대상 commit 의 정의는 `FILE_BASED_REVIEW_PIPELINE.md`).
@@ -379,7 +393,7 @@ overlay 의 최상위 submodule 에서 코드를 바꾼 작업은 마감 때 팀
 
 - **판정 기준**: `rd pr open` 과 archive 게이트는 둘 다 fr 브랜치에 커밋된 `rd-workflow/config/workflow.json` 과 반영 대상 기준점(seal 마커의 `review-base`, 없으면 SESSION 의 `review-base-oid`, 그다음 fr merge-base, 마지막으로 task-state 의 `base-commit`)과 리뷰한 끝(seal 마커의 `review-head`)으로 대상·반영 방식을 판정합니다. 작업 폴더의 설정이 커밋과 다르면 `rd pr open` 은 커밋한 뒤 다시 실행하라고 하고 멈춥니다. main 을 병합한 뒤에도 리뷰한 범위의 submodule 만 대상입니다. 기준점을 정할 수 없으면 `rd pr open`·`--apply`·archive 게이트는 판정하지 않고 멈추고, `rd pr check`·`rd task list` 는 「대상 판정 실패」 행에 원인과 복구 명령을 보입니다.
 - **seal 과 설정**: `workflow.json` 은 seal 이 보호하는 트리에 들어 있고, `아카이브 보류`·`PR 검토 중` 에서는 커밋 게이트가 기록 경로 밖의 커밋을 막습니다. 그래서 seal 뒤에 반영 방식을 바꾸는 방법은 셋입니다. 이번 작업만 반영하지 않으려면 `archive.sh` 에 `--allow-unpublished-submodule "<사유>"` 를 붙입니다. 다음 작업부터 바꾸려면 기본 브랜치에서 `team_publish.mode` 를 `manual` 로 바꿔 커밋합니다. 이번 fr 브랜치에서 바꾸려면 `rd task set-status "구현 중"` → 설정 커밋 → final diff review 재종결 → `rd review seal` 순서로 합니다.
-- **승인**: `pr` 반영의 승인 주체는 `publish_approval` 입니다(`AUTONOMY.md` 「종결 마커(seal)와 발행 승인」). 사용자 승인이 필요한 조건이면 `rd pr open` 은 대상 표만 보이고 종료 코드 10 으로 멈추며, 사용자 승인 뒤 `--approved` 를 붙여 다시 실행합니다. `push` 대상은 `publish_approval` 과 무관하게 `--approve-push` 없이는 대상 표만 보이고 종료 코드 10 으로 멈춥니다.
+- **승인**: `pr` 반영의 승인 주체는 `publish_approval` 입니다(`AUTONOMY.md` 「종결 마커(seal)와 발행 승인」). 사용자 승인이 필요한 조건이면 `rd pr open` 은 대상 표만 보이고 종료 코드 10 으로 멈추며, 사용자 승인 뒤 `--approved` 를 붙여 다시 실행합니다. `publish_approval: auto` 이면(원격 기본 브랜치 설정으로 판정) 호출 세션이 없어도 묻지 않습니다. `push` 대상은 `publish_approval` 과 무관하게 `--approve-push` 없이는 대상 표만 보이고 종료 코드 10 으로 멈춥니다.
 - **수정 요청·닫힘**: `rd pr check` 는 안내만 하고 Status 를 바꾸지 않습니다. 수정 요청이면 `rd task set-status "구현 중"` → 수정·검증 → final diff review 를 같은 세션에서 이어 종결 → `rd review seal` → `아카이브 보류` → `rd pr open` 을 다시 실행합니다(같은 브랜치에 push 하고 열린 PR 의 본문을 갱신하며 새 PR 은 만들지 않습니다). 열린 PR 의 대상 브랜치가 설정과 다르면 `rd pr open` 은 원격을 바꾸지 않고 멈추며, 이어 가는 두 가지를 알립니다. 가) PR 의 대상을 설정에 맞추는 `gh pr edit <URL> --base <설정 base>` 뒤 `rd pr open` 재실행. 나) 실제 대상 브랜치가 맞다면 `workflow.json` 의 `team_publish.base`(또는 `submodules.<경로>.base`)를 그 브랜치로 바꿈(seal 뒤 설정 변경은 아래 「seal 과 설정」 항목). 닫힌 PR 이 있으면 새 PR 을 만들지 않는 정책은 그대로입니다.
 - **닫힘**: PR 이 merge 없이 닫히면 `rd pr check` 가 선택지를 안내하며 Status 는 바뀌지 않습니다. 작업을 폐기하려면 `/fr status <slug> dropped` 뒤, fr 작업은 기본 체크아웃에서 `promote_rollback.sh --task <slug>`, 기본 체크아웃 작업(fr 브랜치 없음)은 기본 체크아웃에서 이 작업의 변경을 정리하고 `rd task set-status "대기 중"` 입니다(`promote_rollback.sh` 는 fr 브랜치가 아니면 멈춥니다 — `rd pr check` 의 선택지 1) 이 작업 종류에 맞는 명령을 보입니다). 다시 올리려면 `gh pr reopen <URL>`, 연결된 Issue 의 선점을 풀려면 `gh issue edit <Issue URL> --remove-assignee @me` 입니다.
 - **`--apply` 가 멈추는 경우**: merge 된 PR 에 리뷰 뒤 더해진 커밋이 있거나 merge 결과가 리뷰한 변경과 다르면(충돌 해소·merge 중 수정·squash 중 변경) 포인터를 옮기지 않고 원인을 알립니다. `rd task set-status "구현 중"` → 포인터를 merge 된 커밋으로 옮김 → final diff review 재종결 → `rd review seal` → `아카이브 보류` → 발행 순으로 다시 리뷰합니다.

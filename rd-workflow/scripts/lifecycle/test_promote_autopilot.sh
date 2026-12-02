@@ -144,6 +144,15 @@ out="$(t6_promote ct1)"
 out="$(t6_promote ct2 RD_CHILD_SESSION=1)"
 [[ -z "$(idx_get ct2 caller-id)" && "$out" != *"rd publish watch"* ]] \
   && pass "T6: 자식 세션은 caller-id 를 기록하지 않고 안내도 없다" || fail "T6 자식 세션: id=[$(idx_get ct2 caller-id)] out=$out"
+# test_promote_auto_watch — publish_approval=auto 도 호출 세션이 있으면 큐를 거치므로 watch 안내를 낸다
+#   (publish-auto-defect-record spec D5). 없으면 새는 실수: auto 프로젝트의 호출 세션이 감시를 띄우지 않아 작업 세션의
+#   발행 요청이 허가되지 않습니다.
+mkdir -p "$RLREPO/rd-workflow/config"
+printf '{"publish_approval":"auto"}\n' > "$RLREPO/rd-workflow/config/workflow.json"
+git -C "$RLREPO" add -A && git -C "$RLREPO" commit -q -m "auto"
+out="$(t6_promote ct3)"
+[[ "$out" == *"rd publish watch"* ]] && pass "T6: auto 모드 watch 안내 출력" || fail "T6 auto watch 안내 없음: $out"
+git -C "$RLREPO" rm -q rd-workflow/config/workflow.json && git -C "$RLREPO" commit -q -m "auto 해제"
 
 # T4) 깊이 1 제한 (change spec D6) — Orca 는 기동 자식에 env 를 못 넘기므로 세션 정체(launch-tab)로 자식을 판정한다.
 #     RD_LAUNCH_STUB 은 쓰지 않는다(대역 기동은 자식 검사보다 먼저 실행돼 올바른 구현도 실패시킨다).

@@ -64,6 +64,194 @@ get_default_branch() {
   return 1
 }
 
+# --- 발행 승인 주체 (publish_approval) — publish-auto-defect-record spec D1 ---
+# _rd_pa_value — stdin 의 workflow.json 내용에서 publish_approval 을 읽어 caller|user|auto|ERR 한 줄.
+#   파일 없음은 부르는 쪽이 caller 로 정하고 이 함수를 부르지 않는다. 있는 파일의 빈 내용은 파싱 실패(ERR)다.
+#   키 없음은 caller, 허용 밖 값·파싱 실패는 ERR.
+_rd_pa_value() {
+  python3 -I -c '
+import json, sys
+t = sys.stdin.read()
+try:
+    d = json.loads(t)
+except Exception:
+    print("ERR"); sys.exit(0)
+if not isinstance(d, dict):
+    print("ERR"); sys.exit(0)
+if "publish_approval" not in d:
+    print("caller"); sys.exit(0)
+v = d["publish_approval"]
+print(v if v in ("caller", "user", "auto") else "ERR")
+' 2>/dev/null || echo ERR
+}
+
+# _rd_cfg_default_branch — stdin 의 workflow.json 내용에서 default_branch 문자열(없거나 읽을 수 없으면 빈 줄).
+_rd_cfg_default_branch() {
+  python3 -I -c '
+import json, sys
+try:
+    d = json.loads(sys.stdin.read())
+    v = d.get("default_branch", "") if isinstance(d, dict) else ""
+except Exception:
+    v = ""
+print(v if isinstance(v, str) else "")
+' 2>/dev/null || echo
+}
+
+# rd_publish_approval_mode <root> [--approval [--fetch] [--work <커밋>] [--published <커밋>]]
+#   stdout: caller | user | auto. 허용 밖 값·파싱 실패는 user + stderr 경고.
+#   작업 쪽 값: --work 가 있으면 그 커밋의 rd-workflow/config/workflow.json 만(없으면 「파일 없음」=caller),
+#     없으면 <root> 의 작업 트리 파일.
+#   --approval(승인 진입점 — rd publish request·wait, rd pr open, archive.sh --auto-publish): 작업 쪽이 auto 이면
+#     발행이 향하는 기본 브랜치의 공개된 끝도 auto 여야 auto 다. 발행 대상 작업이 스스로 auto 를 켤 수 없게 하기
+#     위해서다. 공개된 끝은 --published 커밋, 없으면 원격 모드는 refs/remotes/origin/<기본 브랜치>(--fetch 면
+#     origin 을 받은 뒤 git ls-remote 로 확인한 OID — 확인하지 못하면 user), 로컬 전용은 refs/heads/<기본 브랜치>.
+#     아니면 그 커밋의 값(읽을 수 없으면 caller)을 쓰고 경고한다.
+#     작업 쪽 default_branch 가 공개된 끝의 default_branch 와 다르면(작업이 승인을 읽을 브랜치를 바꿈) user + 경고.
+#   --approval 없음(안내 전용 — promote 의 감시 안내): 작업 쪽 값만 본다. 승인에 쓰지 않는다.
+rd_publish_approval_mode() {
+  local root="${1:?root}"; shift
+  local approval=0 fetch=0 work="" pub="" w def oid ref p
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --approval) approval=1; shift ;;
+      --fetch) fetch=1; shift ;;
+      --work) work="${2-}"; shift 2 ;;
+      --published) pub="${2-}"; shift 2 ;;
+      *) shift ;;
+    esac
+  done
+  if [[ -n "$work" ]]; then
+    if git -C "$root" cat-file -e "${work}:rd-workflow/config/workflow.json" 2>/dev/null; then
+      w="$(git -C "$root" show "${work}:rd-workflow/config/workflow.json" 2>/dev/null | _rd_pa_value)"
+    else
+      w=caller
+    fi
+  elif [[ -f "$root/rd-workflow/config/workflow.json" ]]; then
+    w="$(_rd_pa_value < "$root/rd-workflow/config/workflow.json")"
+  else
+    w=caller
+  fi
+  if [[ "$w" == ERR ]]; then
+    printf '경고: workflow.json 의 publish_approval 을 읽을 수 없거나 허용 값(caller|user|auto)이 아닙니다 — user 로 처리합니다\n' >&2
+    printf 'user\n'; return 0
+  fi
+  if [[ "$w" != auto || "$approval" -ne 1 ]]; then printf '%s\n' "$w"; return 0; fi
+  if [[ -n "$pub" ]]; then
+    ref="$pub"
+  else
+    def="$( cd "$root" && project_root="$root" get_default_branch 2>/dev/null )" || def=""
+    if [[ -z "$def" ]]; then
+      printf '경고: publish_approval=auto 를 기본 브랜치에서 확인할 수 없습니다(기본 브랜치를 정할 수 없음) — caller 로 판정합니다\n' >&2
+      printf 'caller\n'; return 0
+    fi
+    if [[ "$( cd "$root" && detect_remote_mode )" == remote ]]; then
+      if [[ "$fetch" -eq 1 ]]; then
+        oid=""
+        if GIT_TERMINAL_PROMPT=0 git -C "$root" fetch -q origin "$def" >/dev/null 2>&1; then
+          oid="$(GIT_TERMINAL_PROMPT=0 git -C "$root" ls-remote origin "refs/heads/$def" 2>/dev/null | awk 'NR==1{print $1}')"
+        fi
+        if [[ -z "$oid" ]] || ! git -C "$root" cat-file -e "${oid}^{commit}" 2>/dev/null; then
+          # --fetch 는 승인 진입점이 원격에서 확인하겠다는 뜻이다. 확인하지 못하면 caller 로 떨어뜨리지 않고
+          # 사용자 승인으로 돌린다 — caller 는 호출 세션이 있으면 승인을 건너뛴다(spec D4).
+          printf '경고: publish_approval=auto 를 origin/%s 에서 확인할 수 없습니다(원격 조회 실패 또는 브랜치 없음) — user 로 판정합니다(사용자 승인)\n' "$def" >&2
+          printf 'user\n'; return 0
+        fi
+        ref="$oid"
+      else
+        ref="refs/remotes/origin/$def"
+      fi
+    else
+      ref="refs/heads/$def"
+    fi
+  fi
+  if ! git -C "$root" rev-parse -q --verify "${ref}^{commit}" >/dev/null 2>&1; then
+    printf '경고: publish_approval=auto 를 %s 에서 확인할 수 없습니다 — caller 로 판정합니다\n' "$ref" >&2
+    printf 'caller\n'; return 0
+  fi
+  if git -C "$root" cat-file -e "${ref}:rd-workflow/config/workflow.json" 2>/dev/null; then
+    p="$(git -C "$root" show "${ref}:rd-workflow/config/workflow.json" 2>/dev/null | _rd_pa_value)"
+  else
+    p=caller
+  fi
+  [[ "$p" == ERR ]] && p=user
+  if [[ "$p" == auto ]]; then
+    # 승인을 읽을 브랜치(<기본 브랜치>)는 작업 쪽 default_branch 가 고른다. 작업이 그 값을 바꿨으면 공개된 끝의 값과
+    # 달라지므로 그 판정을 쓰지 않는다 — 작업이 승인 출처를 고를 수 없게 한다(spec D0·D1).
+    local dw dp
+    if [[ -n "$work" ]]; then
+      dw="$(git -C "$root" show "${work}:rd-workflow/config/workflow.json" 2>/dev/null | _rd_cfg_default_branch)"
+    else
+      dw="$(_rd_cfg_default_branch < "$root/rd-workflow/config/workflow.json" 2>/dev/null)"
+    fi
+    dp="$(git -C "$root" show "${ref}:rd-workflow/config/workflow.json" 2>/dev/null | _rd_cfg_default_branch)"
+    if [[ "$dw" != "$dp" ]]; then
+      printf '경고: 작업의 default_branch(%s)가 %s 의 값(%s)과 달라 publish_approval=auto 를 쓰지 않습니다 — user 로 판정합니다(사용자 승인)\n' "${dw:-<없음>}" "$ref" "${dp:-<없음>}" >&2
+      printf 'user\n'; return 0
+    fi
+    # 작업과 독립된 기준: 기본 체크아웃(첫 worktree)의 설정 파일. fr 작업은 이 파일을 바꾸지 않는다. 다른 공개 브랜치가
+    # 자기 이름을 default_branch 로 둔 auto 정책을 가져도, 작업이 그쪽으로 바꾸면 여기와 달라 쓰지 않는다.
+    local mw dm
+    mw="$(git -C "$root" worktree list --porcelain 2>/dev/null | awk '/^worktree /{sub(/^worktree /,""); print; exit}')"
+    if [[ -n "$mw" && -f "$mw/rd-workflow/config/workflow.json" ]]; then
+      dm="$(_rd_cfg_default_branch < "$mw/rd-workflow/config/workflow.json" 2>/dev/null)"
+    else
+      dm="<읽을 수 없음>"
+    fi
+    if [[ "$dw" != "$dm" ]]; then
+      printf '경고: 작업의 default_branch(%s)가 기본 체크아웃(%s)의 값(%s)과 달라 publish_approval=auto 를 쓰지 않습니다 — user 로 판정합니다(사용자 승인)\n' "${dw:-<없음>}" "${mw:-<알 수 없음>}" "${dm:-<없음>}" >&2
+      printf 'user\n'; return 0
+    fi
+  fi
+  if [[ "$p" != auto ]]; then
+    printf '경고: publish_approval=auto 가 %s 에 없습니다 — %s 로 판정합니다\n' "$ref" "$p" >&2
+  fi
+  printf '%s\n' "$p"
+}
+
+# rd_auto_publish_scope_check <root> <fr|no-fr> <기본 브랜치> [<review-base>] [<원격 OID>] [<로컬 끝 OID>]
+#   묻지 않고 발행할 때 기본 브랜치에 리뷰가 보지 않은 미push 커밋이 없는가 (spec D2a 3).
+#   rc 0 통과(로컬 전용은 늘 통과) / rc 1 미달 — stdout 에 사유 한 줄.
+#   기준은 실제 push 대상 원격 끝: <원격 OID>, 없으면 refs/remotes/origin/<기본 브랜치>. fetch 하지 않는다.
+#   로컬 쪽은 <로컬 끝 OID>(부르는 쪽이 고정한 값), 없으면 refs/heads/<기본 브랜치>.
+#   범위: fr 은 <원격>..refs/heads/<기본 브랜치>, no-fr 은 <원격>..<review-base>(그 뒤는 리뷰가 본 작업).
+#   이 범위의 커밋이 모두 FR 등록 커밋 형태(registration_commit_shape)면 통과.
+rd_auto_publish_scope_check() {
+  local root="${1:?root}" mode="${2:?mode}" def="${3:?default}" rb="${4-}" up="${5-}" loc="${6-}" end n sha
+  ( cd "$root" || exit 1
+    [[ -n "$loc" ]] || loc="refs/heads/${def}"
+    project_root="$root"
+    [[ "$(detect_remote_mode)" == remote ]] || exit 0
+    if [[ -z "$up" ]]; then
+      up="$(git rev-parse -q --verify "refs/remotes/origin/${def}^{commit}" 2>/dev/null)" || up=""
+    fi
+    if [[ -z "$up" ]] || ! git cat-file -e "${up}^{commit}" 2>/dev/null; then
+      printf '원격 기본 브랜치(origin/%s)를 확인할 수 없습니다\n' "$def"; exit 1
+    fi
+    n="$(git rev-list --count "${loc}..${up}" 2>/dev/null)" || { printf '기본 브랜치(%s)를 원격과 비교할 수 없습니다\n' "$def"; exit 1; }
+    if [[ "$n" -gt 0 ]]; then
+      printf '기본 브랜치(%s)가 origin/%s 보다 %s개 뒤처졌거나 갈라졌습니다\n' "$def" "$def" "$n"; exit 1
+    fi
+    if [[ "$mode" == no-fr ]]; then
+      if [[ -z "$rb" ]] || ! git cat-file -e "${rb}^{commit}" 2>/dev/null; then
+        printf '봉인 마커에 리뷰 시작 커밋(review-base)이 없어 이 작업 밖의 커밋을 가를 수 없습니다\n'; exit 1
+      fi
+      end="$rb"
+    else
+      end="$loc"
+    fi
+    while IFS= read -r sha; do
+      [[ -n "$sha" ]] || continue
+      if ! registration_commit_shape "$sha" >/dev/null 2>&1; then
+        printf '기본 브랜치에 리뷰가 보지 않은 미push 커밋이 있습니다(%s %s)\n' "$(git rev-parse --short "$sha")" "$(git show -s --format=%s "$sha" 2>/dev/null)"
+        exit 1
+      fi
+    done <<EOF
+$(git rev-list "${up}..${end}" 2>/dev/null)
+EOF
+    exit 0 )
+}
+
 # main(기본 브랜치) worktree path 검출 — whitespace-safe full-line extraction
 get_main_worktree_path() {
   local b p

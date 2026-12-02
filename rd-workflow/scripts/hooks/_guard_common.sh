@@ -301,6 +301,17 @@ EOT
   printf '%s\n' "$hash"
 }
 
+# _rd_seal_hash_before_late <해시 함수> <인자…> — 기록 경로로 늦게 들어온 항목(RD_RECORD_PATHS_LATE)을
+# 보호 대상으로 되돌린 옛 목록으로 같은 해시를 계산합니다. 템플릿 갱신 전 목록으로 만든 종결 마커를 받아 주는
+# 대조에만 씁니다(publish-auto-defect-record spec D9). 하위 셸이라 호출자의 환경을 바꾸지 않습니다.
+_rd_seal_hash_before_late() {
+  ( RD_RECORD_PATHS_BEFORE_LATE=1 "$@" )
+}
+
+_rd_seal_before_late_warning() {
+  echo "경고: 종결 마커가 결함 보고 폴더(rd-workflow-workspace/reports/workflow-defects/)를 기록 경로로 넣기 전 목록으로 만들어졌습니다 — 그 목록으로 대조해 일치했습니다." >&2
+}
+
 # rd_seal_verify <worktree|commit> [판정 대상 commit] [fr-branch 값] [기본 쪽 commit|none]
 #
 #   네 번째 인자는 한정 해시(`fr-changes-hash`) 검증에만 씁니다. `none` 은 「기준 없음」 입니다.
@@ -447,15 +458,23 @@ rd_seal_verify() {
     cur_hash="$(rd_fr_changes_hash "$ref" ${base_in:+"$base_in"} 2>/dev/null)" \
       || { _rd_seal_fail "hash-error" "fr 변경 해시를 계산할 수 없습니다 — 판정 불가로 차단합니다"; return 1; }
     if [[ "$m_frc" != "$cur_hash" ]]; then
-      { _rd_seal_fail "hash-mismatch" \
-        "리뷰 대상 불일치 — 종결 후 코드가 변경되었습니다. 재리뷰 후 seal 을 다시 실행하세요"; return 1; }
+      if [[ "$m_frc" == "$(_rd_seal_hash_before_late rd_fr_changes_hash "$ref" ${base_in:+"$base_in"} 2>/dev/null)" ]]; then
+        _rd_seal_before_late_warning
+      else
+        { _rd_seal_fail "hash-mismatch" \
+          "리뷰 대상 불일치 — 종결 후 코드가 변경되었습니다. 재리뷰 후 seal 을 다시 실행하세요"; return 1; }
+      fi
     fi
   else
     cur_hash="$(rd_protected_tree_hash "$ref" 2>/dev/null)" \
       || { _rd_seal_fail "hash-error" "보호 트리 해시를 계산할 수 없습니다 — 판정 불가로 차단합니다"; return 1; }
     if [[ "$m_hash" != "$cur_hash" ]]; then
-      { _rd_seal_fail "hash-mismatch" \
-        "리뷰 대상 불일치 — 종결 후 코드가 변경되었습니다. 재리뷰 후 seal 을 다시 실행하세요"; return 1; }
+      if [[ "$m_hash" == "$(_rd_seal_hash_before_late rd_protected_tree_hash "$ref" 2>/dev/null)" ]]; then
+        _rd_seal_before_late_warning
+      else
+        { _rd_seal_fail "hash-mismatch" \
+          "리뷰 대상 불일치 — 종결 후 코드가 변경되었습니다. 재리뷰 후 seal 을 다시 실행하세요"; return 1; }
+      fi
     fi
   fi
 
@@ -771,6 +790,12 @@ archive_publish_rebind_check() {
     echo "archive: 발행 대상의 보호 트리 해시를 계산할 수 없습니다 — 판정 불가로 차단합니다." >&2
     return 2
   }
+  # 옛 목록(결함 보고 폴더가 기록 경로가 되기 전)으로 만든 마커의 승인 해시면 옛 목록으로 한 번 더 셉니다.
+  # 경고는 내지 않습니다 — 이 승인 해시는 rd_seal_verify 가 옛 목록으로 맞춰 이미 경고한 마커 값입니다.
+  if [[ "$cur" != "$reviewed" ]] \
+     && [[ "$(_rd_seal_hash_before_late rd_protected_tree_hash "$publish_oid" "$rec" 2>/dev/null)" == "$reviewed" ]]; then
+    cur="$reviewed"
+  fi
   if [[ "$cur" != "$reviewed" ]]; then
     echo "archive: 발행 대상이 리뷰된 트리와 다릅니다 — 종결 마커 검증 이후 보호 경로가 바뀌었습니다." >&2
     echo "archive:   리뷰된 해시=${reviewed}" >&2

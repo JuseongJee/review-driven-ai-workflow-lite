@@ -8,7 +8,8 @@
 #   Spec: rd-workflow-workspace/specs/changes/2026-11-04-0917-publish-queue-tab-close-change-spec.md
 #
 # 종료 코드: 0 성공, 1 거부, 2 사용 오류, 3 판정 불가, 4 대기 시간 초과,
-#           5 호출 세션의 감시 없음(wait — 요청은 큐에 그대로), 10 사용자 승인 대상, 11 호출 세션 소실
+#           5 호출 세션의 감시 없음(wait — 요청은 큐에 그대로), 10 사용자 승인 대상, 11 호출 세션 소실,
+#           12 묻지 않고 발행(publish_approval=auto — 다음 행동은 archive.sh --auto-publish)
 #
 # 환경 변수: RD_PQ_POLL(폴링 간격 초, 기본 2), RD_PQ_LOCK_TRIES(락 재시도 횟수, 기본 50),
 #           RD_PQ_CALLER_CHECK(wait 의 호출 세션 생존 확인 간격 초, 기본 60),
@@ -32,32 +33,14 @@ PQ_STATES="requested user-approval granted running partial done failed cancelled
 
 # ---------------------------------------------------------------- 설정 (D1)
 
-# 승인 주체 판정. stdout: caller | user. 허용 밖 값·파싱 실패는 user + stderr 경고.
+# 승인 주체 판정. stdout: caller | user | auto. 허용 밖 값·파싱 실패는 user + stderr 경고.
+#   판정은 _lifecycle_common.sh 의 rd_publish_approval_mode 한 곳이 한다. 여기는 승인 진입점이므로 --approval 로
+#   부른다 — 작업 쪽 auto 는 발행 대상 기본 브랜치의 공개된 끝(origin/<기본 브랜치>)도 auto 일 때만 auto 다.
+#   --fetch: 공개된 끝을 추적 ref 가 아니라 이번에 받은 원격 끝으로 읽는다. 큐 허가 뒤의 archive.sh 는 승인 모드를
+#   다시 보지 않으므로, 소유자가 원격에서 auto 를 끈 것을 여기서 놓치면 그 요청이 큐로 들어간다. 원격을 확인하지
+#   못하면 user(사용자 승인)다. 작업 쪽이 auto 가 아니면 fetch 하지 않는다.
 pq_approval_mode() {
-  local cfg="${project_root:-$PWD}/rd-workflow/config/workflow.json" out
-  if [[ ! -f "$cfg" ]]; then printf 'caller\n'; return 0; fi
-  out="$(python3 -I - "$cfg" <<'PY' 2>/dev/null
-import json, sys
-try:
-    with open(sys.argv[1], encoding="utf-8") as f:
-        d = json.load(f)
-except Exception:
-    print("ERR"); sys.exit(0)
-if not isinstance(d, dict):
-    print("ERR"); sys.exit(0)
-if "publish_approval" not in d:
-    print("caller"); sys.exit(0)
-v = d["publish_approval"]
-print(v if v in ("caller", "user") else "ERR")
-PY
-)" || out="ERR"
-  case "$out" in
-    caller|user) printf '%s\n' "$out" ;;
-    *)
-      printf '경고: workflow.json 의 publish_approval 을 읽을 수 없거나 허용 값(caller|user)이 아닙니다 — user 로 처리합니다\n' >&2
-      printf 'user\n'
-      ;;
-  esac
+  rd_publish_approval_mode "${project_root:-$PWD}" --approval --fetch
 }
 
 # ---------------------------------------------------------------- 저장소 · 락 (D3)
@@ -878,8 +861,74 @@ EOF3
   return 0
 }
 
+# ---------------------------------------------------------------- 묻지 않고 발행 (publish_approval=auto)
+# publish-auto-defect-record spec D2·D2a. 자격을 통과하면 큐에 쓰지 않고 archive.sh --auto-publish 로 보낸다(종료 코드 12).
+# 발행 때 archive.sh --auto-publish 가 발행 락 안에서 같은 자격을 다시 본다(spec D2b).
+
+_pq_marker_field() {  # <마커 내용> <키>
+  printf '%s\n' "$1" | awk -v k="$2" 'index($0, k "=")==1 { sub(/^[^=]*=/, ""); print; exit }'
+}
+
+# _pq_auto_eligible — spec D2a 1~3. rc 0 통과 / rc 1 미달(stdout 사유 한 줄).
+_pq_auto_eligible() {  # <slug>
+  local slug="$1" root="${project_root:-$PWD}" sid marker frb mode rb slot sst def why
+  sid="$(state_read_field review-session 2>/dev/null)"
+  case "$sid" in ''|null|-|*/*) printf '종결 마커를 찾을 수 없습니다(review-session 없음)\n'; return 1 ;; esac
+  marker="$(git -C "$root" show "HEAD:rd-workflow-workspace/.lifecycle/review-seals/${sid}.seal" 2>/dev/null)" || marker=""
+  if [[ -z "$marker" ]]; then printf '종결 마커를 읽을 수 없습니다(%s)\n' "$sid"; return 1; fi
+  if [[ "$(_pq_marker_field "$marker" verified)" != yes ]]; then
+    printf '종결 마커가 검증된 마커가 아닙니다(verified=%s)\n' "$(_pq_marker_field "$marker" verified)"; return 1
+  fi
+  if [[ "$(_pq_marker_field "$marker" closure-reason)" != reviewer-no-objection ]]; then
+    printf '리뷰가 이의 없음으로 끝나지 않았습니다(closure-reason=%s)\n' "$(_pq_marker_field "$marker" closure-reason)"; return 1
+  fi
+  slot="$(pq_slot_get)"
+  if [[ -n "$slot" && "$slot" != "$slug" ]]; then
+    sst="$(_pq_state_of "$slot" 2>/dev/null)" || sst=""
+    printf '앞 요청 %s(%s)이 허가 슬롯을 쥐고 있습니다\n' "$slot" "$(pq_label "${sst:-?}")"; return 1
+  fi
+  frb="$(state_read_field fr-branch 2>/dev/null)"
+  if [[ "$frb" == null ]]; then mode=no-fr; rb="$(_pq_marker_field "$marker" review-base)"; else mode=fr; rb=""; fi
+  def="$(_pq_default_branch)" || { printf '기본 브랜치를 정할 수 없습니다\n'; return 1; }
+  why="$(rd_auto_publish_scope_check "$root" "$mode" "$def" "$rb")" || { printf '%s\n' "$why"; return 1; }
+  return 0
+}
+
+# _pq_auto_notice <사유> — 12 의 출력(발행 전 예고, spec D2).
+_pq_auto_notice() {
+  local why="$1" root="${project_root:-$PWD}" def frb am rm n
+  def="$(_pq_default_branch)" || def="<기본 브랜치>"
+  frb="$(state_read_field fr-branch 2>/dev/null)"
+  am="$(pq_archive_mode HEAD 2>/dev/null)" || am=push
+  rm="$(cd "$root" && detect_remote_mode)"
+  printf '묻지 않고 발행합니다 — publish_approval=auto (발행 대상 기본 브랜치에 프로젝트가 켜 둔 사전 승인), 사유: %s\n' "$why"
+  if [[ "$am" == pr ]]; then
+    printf '발행 방식: PR 발행(archive_publish=pr — 기본 브랜치·tag 는 건드리지 않음)\n'
+    printf 'merge: merge 없음(PR 로 올림)\n'
+  else
+    if [[ "$rm" == remote ]]; then printf '발행 방식: 기본 브랜치 병합·push\n'; else printf '발행 방식: 기본 브랜치 병합(로컬 전용, push 없음)\n'; fi
+    if [[ "$frb" == null ]]; then printf 'merge: merge 없음(no-fr — 작업 커밋이 이미 기본 브랜치에 있음)\n'; else printf 'merge: %s → %s\n' "$frb" "$def"; fi
+    if [[ "$rm" == remote ]]; then
+      n="$(git -C "$root" rev-list --count "refs/remotes/origin/${def}..refs/heads/${def}" 2>/dev/null)" || n="셀 수 없음"
+      [[ "$n" =~ ^[0-9]+$ ]] && n="${n}개"
+      printf '함께 올라갈 기본 브랜치 미push 커밋(지금 로컬 기준): %s\n' "$n"
+    fi
+  fi
+  printf '다음 행동: bash rd-workflow/scripts/lifecycle/archive.sh --auto-publish 를 실행하고, 마친 뒤 결과를 보고하십시오\n'
+}
+
+# _pq_stored_bypass <slug> — 이번 호출에 우회 인자가 없으면 같은 작업의 기존 요청에 저장된 우회를 PQ_BP_* 로 읽는다.
+_pq_stored_bypass() {
+  local slug="$1" g r b
+  [[ -z "$PQ_BP_GITLINK$PQ_BP_REVIEW" ]] || return 0
+  [[ -f "$(_pq_req_path "$slug")" ]] || return 0
+  g="$(pq_get "$slug" bypass-gitlink 2>/dev/null)"; r="$(pq_get "$slug" bypass-review 2>/dev/null)"; b="$(pq_get "$slug" bypass-basis 2>/dev/null)"
+  if [[ -n "$g$r" ]]; then PQ_BP_GITLINK="$g"; PQ_BP_REVIEW="$r"; PQ_BP_BASIS="$b"; fi
+  return 0
+}
+
 pq_cmd_request() {
-  local slug mode backend cid launch st dirty def head frb conflicts rc lost=0 cur p bp wm=""
+  local slug mode backend cid launch st dirty def head frb conflicts rc lost=0 cur p bp wm="" nocaller=0 why autowhy=""
   _pq_parse_bypass "$@" || return 2
   slug="$(_pq_current_slug)" || { printf 'slug 를 정할 수 없습니다 — 작업 worktree 에서 실행하십시오\n' >&2; return 2; }
   _pq_slug_ok "$slug" || { printf '올바르지 않은 slug: %s\n' "$slug" >&2; return 2; }
@@ -888,7 +937,11 @@ pq_cmd_request() {
   mode="$(pq_approval_mode)"
   cid="$(tasks_index_get "$slug" caller-id 2>/dev/null || true)"
   launch="$(tasks_index_get "$slug" launch 2>/dev/null || true)"
-  if [[ "$mode" == user || -z "$cid" || "$launch" != ok ]]; then
+  [[ -z "$cid" || "$launch" != ok ]] && nocaller=1
+  # publish_approval=auto 는 저장된 우회(같은 작업의 기존 요청)도 우회로 본다 — 우회는 사람만 정한다(spec D2).
+  [[ "$mode" == auto ]] && _pq_stored_bypass "$slug"
+  # auto 이고 호출 세션이 없고 우회가 없으면 10 으로 빠지지 않고 아래 전제 확인을 거쳐 묻지 않고 발행(12)으로 간다.
+  if [[ "$mode" == user ]] || { [[ "$nocaller" -eq 1 ]] && { [[ "$mode" != auto ]] || [[ -n "$PQ_BP_GITLINK$PQ_BP_REVIEW" ]]; }; }; then
     printf '사용자 승인 대상 — 발행 전에 사용자에게 승인을 받은 뒤 archive.sh 를 실행하십시오\n'
     if [[ -n "$PQ_BP_GITLINK$PQ_BP_REVIEW" ]]; then
       local a=""
@@ -927,6 +980,31 @@ EOF2
     return 3
   fi
 
+  # publish_approval=auto · 호출 세션 없음 · 우회 없음 — 자격(spec D2a)을 보고 묻지 않고 발행(12) 또는 사용자 승인(10).
+  if [[ "$nocaller" -eq 1 ]]; then
+    pq_lock || { printf '큐 락 획득 실패 — 잠시 뒤 다시 시도하십시오\n' >&2; return 1; }
+    rc=0
+    cur="$(_pq_state_of "$slug")" || rc=$?
+    if [[ "$rc" -eq 3 ]]; then pq_unlock; return 3; fi
+    if [[ "$rc" -eq 0 ]]; then
+      case "$cur" in
+        granted|running|partial)
+          pq_unlock
+          printf '이미 %s 상태의 요청이 있습니다 — 중복 요청하지 않습니다\n' "$(pq_label "$cur")"
+          return 1 ;;
+      esac
+    fi
+    why="$(_pq_auto_eligible "$slug")"; rc=$?
+    pq_unlock
+    if [[ "$rc" -ne 0 ]]; then
+      printf '자동 발행하지 않습니다 — %s\n' "$why"
+      printf '사용자 승인 대상 — 발행 전에 사용자에게 승인을 받은 뒤 archive.sh 를 실행하십시오\n'
+      return 10
+    fi
+    _pq_auto_notice "호출 세션 없음"
+    return 12
+  fi
+
   rc=0
   session_caller_alive "$backend" "$cid" || rc=$?
   case "$rc" in
@@ -949,8 +1027,18 @@ EOF2
     esac
   fi
   if [[ "$lost" -eq 1 ]]; then
+    if [[ "$mode" == auto && -z "$PQ_BP_GITLINK$PQ_BP_REVIEW" ]]; then
+      if why="$(_pq_auto_eligible "$slug")"; then
+        [[ "$rc" -eq 0 ]] && pq_set "$slug" state=cancelled "reason=호출 세션 소실 — publish_approval=auto 라 큐를 거치지 않고 발행"
+        pq_unlock
+        _pq_auto_notice "호출 세션 소실"
+        return 12
+      fi
+      autowhy="$why"
+    fi
     _pq_write_request "$slug" user-approval "호출 세션 소실" "$backend" "$cid" "$frb" "$head"
     pq_unlock
+    [[ -n "$autowhy" ]] && printf '자동 발행하지 않습니다 — %s\n' "$autowhy"
     printf '호출 세션이 사라졌습니다 — 사용자에게 승인을 물으십시오. 승인되면 rd publish approve %s 뒤 rd publish run 을 실행합니다\n' "$slug"
     bp="$(_pq_bypass_text "$slug")"
     [[ -n "$bp" ]] && printf '%s\n' "$bp"
@@ -1418,7 +1506,7 @@ _pq_wait_report() {  # <slug> <state>
 }
 
 pq_cmd_wait() {
-  local slug timeout poll chk since=0 st rc backend cid start alive
+  local slug timeout poll chk since=0 st rc backend cid start alive why autowhy amode awarn
   timeout="$(_pq_timeout_arg 3600 "$@")" || { printf '사용법: rd publish wait [--timeout 초]\n' >&2; return 2; }
   slug="$(_pq_current_slug)" || { printf 'slug 를 정할 수 없습니다 — 작업 worktree 에서 실행하십시오\n' >&2; return 2; }
   _pq_slug_ok "$slug" || { printf '올바르지 않은 slug: %s\n' "$slug" >&2; return 2; }
@@ -1465,9 +1553,32 @@ pq_cmd_wait() {
         pq_lock || { printf '큐 락 획득 실패 — 호출 세션 소실을 기록하지 못했습니다\n' >&2; return 1; }
         st="$(_pq_state_of "$slug" 2>/dev/null)" || st=""
         if [[ "$st" == requested ]]; then
+          # publish_approval=auto · 저장된 우회 없음 — 작업 worktree 가 요청 때 그대로이고 자격(spec D2a)을 통과하면
+          # 요청을 취소로 바꾸고 묻지 않고 발행(12)으로 보낸다. 아니면 지금처럼 사용자 승인 대상(11)과 사유.
+          autowhy=""
+          # 판정 경고(원격에서 auto 를 끈 경우 등)는 사용자 승인으로 넘어갈 때 함께 보인다 — 승인이 필요한 사유다.
+          #   경고 줄이 먼저, 판정 값이 마지막 줄로 나온다.
+          amode="$(pq_approval_mode 2>&1)"; awarn="${amode%"${amode##*$'\n'}"}"; amode="${amode##*$'\n'}"
+          if [[ "$amode" == auto && -z "$(pq_get "$slug" bypass-gitlink)$(pq_get "$slug" bypass-review)" ]]; then
+            if [[ -n "$(git -C "${project_root:-$PWD}" status --porcelain 2>/dev/null)" ]]; then
+              autowhy="작업 worktree 에 미커밋 변경이 있습니다"
+            elif [[ "$(git -C "${project_root:-$PWD}" rev-parse HEAD 2>/dev/null)" != "$(pq_get "$slug" head)" ]]; then
+              autowhy="작업 브랜치 HEAD 가 요청 때와 다릅니다"
+            elif why="$(_pq_auto_eligible "$slug")"; then
+              pq_set "$slug" state=cancelled "reason=호출 세션 소실 — publish_approval=auto 라 큐를 거치지 않고 발행"
+              [[ "$(pq_slot_get)" == "$slug" ]] && pq_slot_clear
+              pq_unlock
+              _pq_auto_notice "호출 세션 소실"
+              return 12
+            else
+              autowhy="$why"
+            fi
+          fi
           pq_set "$slug" state=user-approval "reason=호출 세션 소실"
           [[ "$(pq_slot_get)" == "$slug" ]] && pq_slot_clear
           pq_unlock
+          [[ "$amode" != auto && -n "$awarn" ]] && printf '%s' "$awarn"
+          [[ -n "$autowhy" ]] && printf '자동 발행하지 않습니다 — %s\n' "$autowhy"
           printf '호출 세션이 사라졌습니다 — 사용자에게 승인을 받은 뒤 rd publish approve %s → rd publish run\n' "$slug"
           _pq_bypass_text "$slug"
           return 11
@@ -1543,7 +1654,7 @@ pq_cmd_watch() {
 # ---------------------------------------------------------------- 디스패치
 
 _pq_usage() {
-  printf '사용법: rd publish <request|wait|next|approve|run|watch|status|cancel|recover> [인자]\n  request [--allow-gitlink-drop <사유>] [--force-skip-review-check <사유>] --basis <근거>\n' >&2
+  printf '사용법: rd publish <request|wait|next|approve|run|watch|status|cancel|recover> [인자]\n  request [--allow-gitlink-drop <사유>] [--force-skip-review-check <사유>] --basis <근거>\n  request·wait 종료 코드 12: 묻지 않고 발행(publish_approval=auto) — archive.sh --auto-publish\n' >&2
 }
 
 main() {

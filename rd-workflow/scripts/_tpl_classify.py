@@ -373,9 +373,9 @@ def _classify_path(path: str, clone: str, project: str, ext_names: set, bundle: 
     if policy == CREATE:
         return entry("keep", "부재 시 생성: 경로 있음") if p_has else entry("add", "부재 시 생성: 경로 없음")
     if policy == NOSYNC:
-        if not c_has:
-            return entry("keep", "미전파")
-        return entry("keep", "미전파") if p_has else entry("add", "미전파: 경로 없음")
+        # 미전파는 경로 유무와 상관없이 건드리지 않는다(sync_template.md 「전파 정책」). 프로젝트에 없을 때 add 로 내면
+        # 템플릿 사본(예: 배포 저장소 소개문인 README.md)이 프로젝트에 새로 생긴다.
+        return entry("keep", "미전파")
     # 조건부 보존
     if not c_has:
         return entry("keep", "조건부 보존")

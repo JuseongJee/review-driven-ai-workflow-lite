@@ -70,7 +70,7 @@ PR 검토 중
 완료
 ```
 
-`아카이브 보류` 의 의미는 「**리뷰 종결·발행 대기**」이며 **완료가 아닙니다.** final diff review 가 종결되고 종결 마커(`rd review seal`)를 만든 뒤, `archive.sh` 로 발행하기 전까지의 구간입니다. 이 상태에서만 `pre_commit_archive_gate.sh` 가 archive 기록 커밋(REQUEST 아카이브·FR done·completion report 등 워크플로 기록 경로만 바꾸는 커밋)을 통과시킵니다.
+`아카이브 보류` 의 의미는 「**리뷰 종결·발행 대기**」이며 **완료가 아닙니다.** final diff review 가 종결되고 종결 마커(`rd review seal`)를 만든 뒤, `archive.sh` 로 발행하기 전까지의 구간입니다. 이 상태에서만 `pre_commit_archive_gate.sh` 가 archive 기록 커밋(REQUEST 아카이브·FR done·completion report·결함 보고 등 워크플로 기록 경로만 바꾸는 커밋)을 통과시킵니다.
 
 전이는 다음과 같습니다 (`_task_common.sh` 의 전이표가 단일 출처입니다).
 

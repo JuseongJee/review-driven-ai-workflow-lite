@@ -103,7 +103,7 @@ ${turn_limit} total turns in \`turns/*.md\`
   - 미해결 이의가 남은 \`awaiting-user\` 세션에서 사람이 남은 이의를 덮고 종결하기로 정했을 때만 \`--override "<결정한 사람> — <그 사람이 한 말>"\` 로 \`closed\` 로 바꾼다.
   - 종결을 막는 이의가 남아 있으면 Author 와 Reviewer 는 사람 없이 턴을 잇는다. Author 는 고치거나 실행 근거로 반박하고, 결함인지에 대한 이견을 사람에게 넘기지 않는다.
   - 다음 Reviewer 턴이 턴 한도를 넘어 \`run_review_turn.sh\` 가 거부하면 \`--extend-turns <N>\` 을 옵션 없는 실행·\`--decision\`·\`--reopen\` 에 함께 붙인다. 턴 한도는 리뷰가 끝없이 도는 것을 막는 장치이므로 한도에 닿아 이의를 이어 가는 연장 폭은 사람이 정한다. 수렴한 세션의 \`--reopen\` 재확인과 종결 결정 뒤 확인 턴은 거부 안내가 알려 주는 값을 그대로 쓴다. \`--override\` 에는 붙이지 않는다.
-  - \`closed\` 세션은 다시 열지 않는다. 종결 뒤 재확인은 Author 턴을 쓰기 전에 새 세션을 만들어 한다.
+  - \`closed\` 세션(seal 이 마커를 쓴 뒤 닫은 수렴 세션 포함)은 다시 열지 않는다. 종결 뒤 재확인은 Author 턴을 쓰기 전에 새 세션을 만들어 한다.
 - 턴 제한 때문에 \`awaiting-user\`가 되면 \`USER_ACTION.md\`에 남은 이의와 다음 선택지를 적는다.
 - \`awaiting-user\` 상태에서는 \`USER_ACTION.md\`에 질문을 남기고 멈춘다.
 EOF

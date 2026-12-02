@@ -1065,6 +1065,81 @@ eq "$([ -f "$(marker_path "$RN" "$SNID")" ] && echo yes || echo no)" "yes" "11b 
 # --- seal evidence ---
 # seal 은 이 트리의 새 검증 증거(verify_record.sh)를 요구합니다. seal() 헬퍼의 자동 증거를 끄고
 # (SEAL_NO_EVIDENCE) 증거 파일을 직접 조작해 거부 경로를 봅니다.
+echo "=== 11c. seal 이 수렴 세션을 closed 로 닫는다 (Issue 63) ==="
+# 막는 실수: 수렴한 세션이 awaiting-user 로 남아 /tpl update 0단계·무인 진단이 마감한 작업을 진행 중으로 보는 것,
+# 그리고 그 정리가 미해결 이의가 남은 세션이나 다른 작업의 세션까지 닫는 것.
+RC="$(mk_repo)" || { echo "  FAIL  11c: fixture 생성 실패"; exit 1; }
+CBASE="$(git -C "$RC" rev-parse HEAD)"
+git -C "$RC" checkout -q -b fr/demo
+commit_code "$RC" c1
+state_set "$RC" fr-branch "fr/demo"
+state_set "$RC" base-commit "$CBASE"
+prep "$RC"; rc=$?
+eq "$rc" "0" "11c: 세션 생성"
+SC="$(session_dir "$RC")"
+close_session "$SC"
+set_session_state "$SC" "awaiting-user" "User"
+# 같은 작업의 다른 세션 셋 — 수렴(spec/plan 처럼), 미해결 이의, 다른 작업
+mk_sib() { # mk_sib <이름> <fr-branch> <Open Issues 첫 줄> [short-title]
+  local d="${RC}/${SESS_REL}/$1"
+  mkdir -p "$d"
+  if [[ -n "${4:-}" ]]; then
+    sed -e "s#^- fr-branch: .*#- fr-branch: $2#" -e "s#^- short-title: .*#- short-title: $4#" "${SC}/SESSION.md" > "${d}/SESSION.md"
+  else
+    sed "s#^- fr-branch: .*#- fr-branch: $2#" "${SC}/SESSION.md" > "${d}/SESSION.md"
+  fi
+  printf '# Review Checkpoint\n\n## Open Issues\n%s\n' "$3" > "${d}/CHECKPOINT.md"
+  printf '%s\n' "$d"
+}
+SC_CONV="$(mk_sib 20260101_000000_demo-spec-plan-review fr/demo '- 없음')"
+SC_OPEN="$(mk_sib 20260101_000001_demo_final-diff-review fr/demo '- F1 남은 이의')"
+SC_OTHER="$(mk_sib 20260101_000002_other_final-diff-review fr/other '- 없음')"
+# 기본 체크아웃에서 만들어 promote 가 옮긴 기획 세션 — promote 는 SESSION.md 를 그대로 복사하므로 fr-branch 가 null 입니다.
+# promote 의 귀속 기준 그대로: spec/plan 리뷰는 폴더 이름의 slug(작업 이름을 정하기 전에 열면 short-title 이 unknown),
+# request-review 는 short-title 이 slug 인 세션입니다.
+SC_CARRIED="$(mk_sib 20260101_000003_0900-demo-spec-plan-review null '- 없음' unknown)"
+SC_REQREV="$(mk_sib 20260101_000005_request-review null '- 없음' demo)"
+SC_MAINOTHER="$(mk_sib 20260101_000004_0900-other-spec-plan-review null '- 없음' unknown)"
+SC_REQOTHER="$(mk_sib 20260101_000006_request-review null '- 없음' other)"
+seal "$RC" "${SC#${RC}/}"; rc=$?
+eq "$rc" "0" "11c: seal 성공"
+eq "$(session_section "$SC" "Status")" "closed" "11c: 봉인한 세션 closed"
+eq "$(awk '$0=="## Closure Reason"{f=1;next} f&&/^## /{exit} f&&NF&&$0!~/^<!--/{print;exit}' "${SC}/SESSION.md")" \
+  "reviewer-no-objection" "11c: 봉인한 세션 Closure Reason reviewer-no-objection"
+eq "$(session_section "$SC_CONV" "Status")" "closed" "11c: 같은 fr 브랜치의 수렴 세션 closed"
+eq "$(session_section "$SC_OPEN" "Status")" "awaiting-user" "11c: 미해결 이의가 남은 세션은 그대로"
+eq "$(session_section "$SC_OTHER" "Status")" "awaiting-user" "11c: 다른 작업의 세션은 그대로"
+eq "$(session_section "$SC_CARRIED" "Status")" "closed" "11c: promote 가 옮긴 같은 작업의 spec/plan 리뷰(fr-branch null, short-title unknown) closed"
+eq "$(session_section "$SC_REQREV" "Status")" "closed" "11c: promote 가 옮긴 같은 작업의 request-review(short-title=slug) closed"
+eq "$(session_section "$SC_MAINOTHER" "Status")" "awaiting-user" "11c: 기본 체크아웃의 다른 작업 spec/plan 리뷰는 그대로"
+eq "$(session_section "$SC_REQOTHER" "Status")" "awaiting-user" "11c: 기본 체크아웃의 다른 작업 request-review 는 그대로"
+has "기록 커밋에 함께 넣으십시오" "$(cat "${OUT}/seal.out")" "11c: 닫은 파일을 기록 커밋에 넣으라고 안내"
+# 닫힌 세션을 다시 seal 해도(재실행 no-op) 성공해야 합니다 — 기록 커밋 뒤 재seal 경로.
+seal "$RC" "${SC#${RC}/}"; rc=$?
+eq "$rc" "0" "11c: 닫힌 세션 재seal 성공"
+
+echo "=== 11d. 작업 이름이 unknown 이어도 이름으로 옮겨 온 spec/plan 리뷰를 닫는다 ==="
+# promote 는 slug `unknown` 작업의 spec/plan 리뷰도 폴더 이름으로 옮기고, request-review 만 short-title `unknown` 을
+# 귀속 불가로 봅니다. 막는 실수: seal 이 slug `unknown` 을 통째로 버려 옮겨 온 세션이 열린 채 남는 것, 또는 이름 없는
+# request-review(short-title unknown)를 그 작업의 것으로 닫는 것.
+RC="$(mk_repo)" || { echo "  FAIL  11d: fixture 생성 실패"; exit 1; }
+CBASE="$(git -C "$RC" rev-parse HEAD)"
+git -C "$RC" checkout -q -b fr/unknown
+commit_code "$RC" c1
+state_set "$RC" fr-branch "fr/unknown"
+state_set "$RC" base-commit "$CBASE"
+prep "$RC"; rc=$?
+eq "$rc" "0" "11d: 세션 생성"
+SC="$(session_dir "$RC")"
+close_session "$SC"
+set_session_state "$SC" "awaiting-user" "User"
+SD_SPEC="$(mk_sib 20260101_000003_0900-unknown-spec-plan-review null '- 없음' unknown)"
+SD_REQ="$(mk_sib 20260101_000005_request-review null '- 없음' unknown)"
+seal "$RC" "${SC#${RC}/}"; rc=$?
+eq "$rc" "0" "11d: seal 성공"
+eq "$(session_section "$SD_SPEC" "Status")" "closed" "11d: slug unknown 작업의 옮겨 온 spec/plan 리뷰 closed"
+eq "$(session_section "$SD_REQ" "Status")" "awaiting-user" "11d: short-title unknown 인 request-review 는 그대로"
+
 echo "=== 12. seal 새 검증 증거 요구 ==="
 RV="$(mk_repo)" || { echo "  FAIL  seal evidence: fixture 생성 실패"; exit 1; }
 BV="$(git -C "$RV" rev-parse HEAD)"

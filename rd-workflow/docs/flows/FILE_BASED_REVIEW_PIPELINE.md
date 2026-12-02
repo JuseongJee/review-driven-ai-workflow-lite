@@ -126,7 +126,9 @@ Reviewer 턴이 턴 한도에 닿아 `awaiting-user` 로 끝나거나 한도 때
 
 리뷰 head 가 고정된(`review-head-policy: pinned`) 세션은 `--decision` 으로도 같은 head 를 보므로, 안내는 새 세션(`prepare_review_pipeline.sh diff`)을 권합니다.
 
-`--reopen`은 이의 없음으로 수렴한 세션에 재확인 턴을 잇는 경로입니다. seal 직전 전체 검증이 실패했거나 기록 커밋·main 병합 뒤 바뀐 부분을 확인받을 때 씁니다. 새 세션과 달리 diff 전체를 처음부터 다시 리뷰하지 않습니다. 수렴 여부는 seal 과 같은 Open Issues 판정(`hooks/_open_issues.awk`)으로 가립니다. awaiting-user 는 「이의 없음 수렴」 과 「사람 질문 대기」 가 같은 상태값이기 때문입니다. `awaiting-user` 가 아닌 세션에 `--reopen`을 붙이면 거부합니다. `closed` 세션(사람의 `--override` 종결 포함)은 `--reopen` 으로 다시 열지 않습니다.
+`--reopen`은 이의 없음으로 수렴한 세션에 재확인 턴을 잇는 경로입니다. seal 직전 전체 검증이 실패했을 때처럼 seal 전에 바뀐 부분을 확인받을 때 씁니다. 새 세션과 달리 diff 전체를 처음부터 다시 리뷰하지 않습니다. 수렴 여부는 seal 과 같은 Open Issues 판정(`hooks/_open_issues.awk`)으로 가립니다. awaiting-user 는 「이의 없음 수렴」 과 「사람 질문 대기」 가 같은 상태값이기 때문입니다. `awaiting-user` 가 아닌 세션에 `--reopen`을 붙이면 거부합니다. `closed` 세션(사람의 `--override` 종결 포함)은 `--reopen` 으로 다시 열지 않습니다.
+
+**seal 이 닫는 세션**: `rd review seal` 은 마커를 쓴 뒤 그 세션과, 같은 작업의 수렴한 세션(`awaiting-user` + Open Issues 종결)을 `closed` 로 닫고 Closure Reason 이 비어 있으면 `reviewer-no-objection` 을 적습니다. 같은 작업의 세션은 Branch Context 로 고릅니다. `fr-branch` 가 같은 세션, 그리고 기본 체크아웃에서 만들어 promote 가 옮긴 기획 세션(`fr-branch: null`)입니다. 뒤쪽은 promote 의 귀속 기준을 그대로 씁니다 — spec/plan 리뷰는 폴더 이름 끝 `_<HHMM>-<slug>-spec-plan-review`, request-review 는 `short-title` 이 작업 slug 인 세션입니다. 미해결 이의가 남은 세션은 그대로 둡니다. 닫은 `SESSION.md` 는 seal 뒤 기록 커밋에 함께 넣습니다(`handoffs/review_pipeline/` 은 기록 경로라 보호 트리 해시가 바뀌지 않습니다). 그래서 마감한 작업의 세션이 `awaiting-user` 로 쌓이지 않고, seal 뒤(기록 커밋·main 병합 뒤)의 재확인은 아래 「종결된 세션 뒤 재확인」 순서를 따릅니다.
 
 **종결된 세션 뒤 재확인**: `closed` 세션 뒤에 코드를 고쳐 재확인받으려면 새 세션을 엽니다. 커밋 게이트(`pre_commit_archive_gate.sh`)는 종결 세션이 최신이고 Status 가 `diff review 대기` 인 커밋을 막습니다. 그래서 순서가 정해져 있습니다.
 

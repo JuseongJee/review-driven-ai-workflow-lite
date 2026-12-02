@@ -27,7 +27,7 @@ rd-workflow 워크플로 템플릿을 사용하는 소비 프로젝트에서, �
 
 ## 보고 파일 규약
 
-- 위치: `rd-workflow-workspace/reports/workflow-defects/` (디렉토리가 없으면 생성)
+- 위치: `rd-workflow-workspace/reports/workflow-defects/` (디렉토리가 없으면 생성). 이 폴더는 워크플로 기록 경로라, 검증·봉인 뒤에 보고 파일을 커밋해도 검증 증거와 종결 마커가 무효가 되지 않습니다
 - 파일명: `YYYY-MM-DD-HHMM-<short-slug>.md` (동일 파일명이 있으면 `-2`, `-3` suffix)
 - 결함마다 새 파일을 만듭니다 (기존 파일에 append 금지).
 

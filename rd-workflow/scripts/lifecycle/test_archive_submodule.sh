@@ -13,6 +13,9 @@ _on_exit() {
 trap _on_exit EXIT
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# 템플릿 .gitignore — 호스트 프로젝트 루트의 .gitignore 가 아니라 빌드가 함께 내보낸 사본을 씁니다(Issue 62, _template_gitignore.sh).
+source "$SCRIPT_DIR/../_template_gitignore.sh"
+TEMPLATE_GITIGNORE="$(rd_template_gitignore "$SCRIPT_DIR/..")" || exit 1
 export HERDR_ENV=
 export ORCA_AGENT_SESSION_ID= ORCA_TERMINAL_HANDLE=
 export RD_CHILD_SESSION=1
@@ -93,7 +96,7 @@ mk_sub_consumer() {
   cp -R "$SCRIPT_DIR/.." "$r/rd-workflow/scripts"
   git init -q -b main "$r"
   mkdir -p "$r/rd-workflow-workspace/.lifecycle" "$r/rd-workflow-workspace/backlog/items"
-  cp "$SCRIPT_DIR/../../../.gitignore" "$r/.gitignore"
+  cp "$TEMPLATE_GITIGNORE" "$r/.gitignore"
   # 기존 케이스는 팀 main 이 아닌 케이스 브랜치로 submodule 을 push 한다 — 팀 저장소 반영 게이트(기본 pr)를 끄고 종전 동작을 유지한다.
   mkdir -p "$r/rd-workflow/config"
   printf '{"team_publish": {"mode": "manual"}}\n' > "$r/rd-workflow/config/workflow.json"

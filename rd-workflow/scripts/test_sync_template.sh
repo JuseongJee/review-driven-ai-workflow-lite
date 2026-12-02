@@ -480,6 +480,66 @@ check "N1 2회차 종료코드 0" "$?" "0"
 check "N1 2회차 전체 diff 공백" \
   "$(diff "$M9_DIR/n1.after1" "$(m9_fr N1)" | wc -l | tr -d ' ')" "0"
 
+echo "== M009: 배포본 형태 인정·옛 인덱스의 「파일 분리」 보충 =="
+# 배포본 「파일 분리」 는 「이 파일」 행 본문에 blocked 서술을 품는다. 이 인덱스에 전용 행을 더하면 서술이 두 번 남는다
+# (배포본 문구를 손으로 옮긴 뒤 다시 돌린 경우와 신규 부트스트랩 인덱스).
+DIST_SPLIT='- **이 파일**: 활성 항목(idea, validated, ready-for-request) + set-aside 된 `blocked` 항목. `blocked` 은 인덱스에 **잔류**하되 auto-pick·`/fr pri`·`/fr push` 대상에서 제외되고 `/fr list` 에는 set-aside 요약으로만 표기된다 (parked 처럼 별도 파일로 이동하지 않음)'
+m9_fixture D1
+DIST_SPLIT="$DIST_SPLIT" python3 - "$(m9_fr D1)" <<'M9D1'
+import os, sys
+p = sys.argv[1]
+s = open(p, encoding="utf-8").read()
+s = s.replace("- **이 파일**: 활성 항목(idea, validated, ready-for-request)", os.environ["DIST_SPLIT"])
+s = s.replace("- `done` / `dropped`", "- `blocked`: 무인 드레인(ralph)이 중단조건에 걸려 set-aside 한 항목.\n- `done` / `dropped`")
+open(p, "w", encoding="utf-8").write(s)
+M9D1
+cp "$(m9_fr D1)" "$M9_DIR/d1.before"
+m9_run D1 > "$M9_DIR/d1.out" 2>&1
+check "D1 배포본 형태 → 종료코드 0" "$?" "0"
+check "D1 배포본 형태 → 파일 무변경" "$(diff "$M9_DIR/d1.before" "$(m9_fr D1)" | wc -l | tr -d ' ')" "0"
+check "D1 해당 없음 출력" "$(grep -q '^  M009: 두 섹션에 이미 blocked 서술' "$M9_DIR/d1.out" && echo yes || echo no)" "yes"
+
+# 옛 인덱스 — 「## 파일 분리」 절 자체가 없다. 배포본 절을 옮겨 넣고, 전용 행은 더하지 않는다.
+M9_CLONE="$M9_DIR/clone-with-fr"
+cp -R "$M8_CLONE" "$M9_CLONE"
+mkdir -p "$M9_CLONE/rd-workflow-workspace/backlog"
+cat > "$M9_CLONE/rd-workflow-workspace/backlog/FUTURE_REQUESTS.md" <<FR
+# FUTURE_REQUESTS
+
+## 상태 값
+
+- \`idea\`: 아직 검증 안 됨
+
+## 파일 분리
+
+$DIST_SPLIT
+- **\`FUTURE_REQUESTS_PARKED.md\`**: 보류 항목 (parked)
+
+## 항목 템플릿
+
+## 인덱스
+FR
+m9_fixture D2
+python3 - "$(m9_fr D2)" <<'M9D2'
+import re, sys
+p = sys.argv[1]
+s = open(p, encoding="utf-8").read()
+s = re.sub(r"## 파일 분리\n.*?(?=## 인덱스)", "", s, flags=re.S)
+open(p, "w", encoding="utf-8").write(s)
+M9D2
+check "D2 전제: 파일 분리 절 없음" "$(grep -c '^## 파일 분리' "$(m9_fr D2)")" "0"
+mig "$M9_DIR/D2" "$M9_CLONE" M009 > "$M9_DIR/d2.out" 2>&1
+check "D2 옛 인덱스 → 종료코드 0" "$?" "0"
+check "D2 파일 분리 절 1개" "$(grep -c '^## 파일 분리$' "$(m9_fr D2)")" "1"
+check "D2 파일 분리가 인덱스 앞" \
+  "$(awk '/^## 파일 분리$/{a=NR} /^## 인덱스$/{b=NR} END{print (a&&a<b)?"yes":"no"}' "$(m9_fr D2)")" "yes"
+check "D2 blocked 서술 한 번 (배포본 행)" "$(grep -c '인덱스에 \*\*잔류\*\*' "$(m9_fr D2)")" "1"
+check "D2 전용 행 더하지 않음" "$(grep -c '^- \*\*`blocked` 항목\*\*:' "$(m9_fr D2)")" "0"
+check "D2 상태 값 blocked 삽입" "$(grep -c '^- `blocked`:' "$(m9_fr D2)")" "1"
+cp "$(m9_fr D2)" "$M9_DIR/d2.after1"
+mig "$M9_DIR/D2" "$M9_CLONE" M009 > /dev/null 2>&1
+check "D2 2회차 무변경" "$(diff "$M9_DIR/d2.after1" "$(m9_fr D2)" | wc -l | tr -d ' ')" "0"
+
 echo "== M009: fail-safe =="
 # 헤딩 부재 — sed -i 를 쓰지 않는다 (spec D9: 신규 코드에 BSD 비호환 구문 금지)
 m9_fixture F1

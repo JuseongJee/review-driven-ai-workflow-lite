@@ -510,6 +510,17 @@ git -C "$FX" add -A >/dev/null 2>&1
 run_hook "$FX"
 assert_eq "gate 1a: 보류 상태 + 기록 경로만 staged → 통과" "0" "$_hook_last_exit"
 
+# 게이트: 보류 상태 + 결함 보고 파일만 staged → 통과. 없으면 새는 실수: 게이트가 RD_RECORD_PATHS 가 아닌
+# 다른 목록을 써서, 검증·봉인 뒤 결함 보고를 커밋하려면 상태를 되돌려야 합니다.
+git -C "$FX" reset --hard -q HEAD >/dev/null 2>&1
+mkdir -p "$FX/rd-workflow-workspace/reports/workflow-defects"
+printf '결함 보고\n' > "$FX/rd-workflow-workspace/reports/workflow-defects/2026-01-01-d1.md"
+git -C "$FX" add -A >/dev/null 2>&1
+run_hook "$FX"
+assert_eq "gate 1a-2: 보류 상태 + 결함 보고 파일만 staged → 통과" "0" "$_hook_last_exit"
+git -C "$FX" reset -q HEAD >/dev/null 2>&1
+rm -rf "$FX/rd-workflow-workspace/reports/workflow-defects"
+
 # 게이트: 보류 상태 + 보호 경로 변경 staged → 차단
 # T7 의 완화 분기는 차단 시 기존 세 줄 앞에 사유 한 줄을 덧붙이므로 부분 문자열로 봅니다.
 git -C "$FX" reset --hard -q HEAD >/dev/null 2>&1
@@ -775,13 +786,14 @@ expected_record_paths="$(printf '%s\n' \
   "rd-workflow-workspace/raw-captures/" \
   "rd-workflow-workspace/reports/autopilot/" \
   "rd-workflow-workspace/reports/completions/" \
-  "rd-workflow-workspace/reports/reviews/")"
+  "rd-workflow-workspace/reports/reviews/" \
+  "rd-workflow-workspace/reports/workflow-defects/")"
 actual_record_paths="$(sc_run "$FX" "$FX" "$FX" 'printf "%s\n" "${RD_RECORD_PATHS[@]}"' | LC_ALL=C sort)"
 # 이 검사는 값을 확인하는 것이 아니라 **tripwire** 입니다 (선행 change-spec §6-4).
 # 목록에 항목을 더하려면 반드시 여기 기대값도 고쳐야 하므로, 제외 확대가 diff 에 두 번
 # 나타나 리뷰어 눈에 띕니다. 「구현 상수를 그대로 베낀 기대값」 금지 규칙의 예외이며,
 # 자동 생성으로 바꾸면 tripwire 로서의 목적이 사라집니다.
-assert_eq "record-paths 4b: RD_RECORD_PATHS 가 change-spec §3.1 의 13개 항목과 정확히 일치(team-prs.tsv 는 publish-via-pull-request spec 3.1·D4)" \
+assert_eq "record-paths 4b: RD_RECORD_PATHS 가 change-spec §3.1 의 14개 항목과 정확히 일치(team-prs.tsv 는 publish-via-pull-request spec 3.1·D4, workflow-defects/ 는 publish-auto-defect-record spec D8)" \
   "$expected_record_paths" "$actual_record_paths"
 
 # 목록 밖 `.lifecycle/` 파일은 보호 대상이어야 합니다 — 바꾸면 해시가 바뀝니다.

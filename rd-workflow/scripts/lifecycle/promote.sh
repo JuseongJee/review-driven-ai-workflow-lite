@@ -1655,8 +1655,9 @@ if [[ -n "$LAUNCH_TOKEN" ]]; then
   # D9 — caller 승인 모드에서 호출 세션 식별을 기록했으면 watch 안내를 낸다.
   #      판독은 하위 셸에서 source 해 promote 의 환경에 함수·변수가 새지 않게 한다.
   if [[ "$_rec_ok" -eq 1 && "$LAUNCH_RESULT" == "ok" && ${#_CALLER_KV[@]} -gt 0 ]]; then
-    _pa_mode="$( (source "${SCRIPT_DIR}/publish_queue.sh" >/dev/null 2>&1; pq_approval_mode 2>/dev/null) )" || _pa_mode=""
-    if [[ "$_pa_mode" == "caller" ]]; then
+    # 안내 문구만 고르는 호출이라 --approval 없이 작업 쪽 값만 본다(publish-auto-defect-record spec D1).
+    _pa_mode="$(rd_publish_approval_mode "${project_root:-$PWD}" 2>/dev/null)" || _pa_mode=""
+    if [[ "$_pa_mode" == "caller" || "$_pa_mode" == "auto" ]]; then
       echo "promote: 호출 세션은 발행 요청을 받으려면 bash rd-workflow/scripts/rd publish watch 를 백그라운드로 실행해 두십시오"
     fi
   fi

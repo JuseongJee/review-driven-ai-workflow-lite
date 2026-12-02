@@ -436,7 +436,9 @@ handoff_design_qa() {
   st="$(bash -c "source '$r/rd-workflow/scripts/fr_do/_state.sh'; fr_do_state_dir")"
   has "$n" "$st/waves/w-on/handoff-s1.md" "## 설계 문답"
   has "$n" "$st/waves/w-on/handoff-s1.md" "설계 질문을 이 탭에서 사용자에게 직접 묻고 답을 기다립니다"
-  has "$n" "$st/waves/w-on/handoff-s1.md" "「설계·스펙 승인 대기 생략」 보다 이 절이 우선합니다"
+  has "$n" "$st/waves/w-on/handoff-s1.md" "설계·스펙 승인을 기다리지 말라는 다른 규칙보다 이 절이 우선합니다"
+  has "$n" "$st/waves/w-on/handoff-s1.md" "앞 결정에 달린 결정은 앞 질문의 답을 받은 뒤에 묻습니다"
+  has "$n" "$st/waves/w-on/handoff-s1.md" "질문마다 추천 답과 그 이유를 붙입니다"
   for q in on off; do
     has "$n" "$st/waves/w-$q/handoff-s1.md" "## 사용자에게 직접 묻는 질문"
     has "$n" "$st/waves/w-$q/handoff-s1.md" "$st/reports/s1-question.md"

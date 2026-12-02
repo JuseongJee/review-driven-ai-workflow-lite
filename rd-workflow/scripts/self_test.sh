@@ -606,8 +606,9 @@ mktemp_guard_scan_shell() {
 # 스텝 — 개발 트리 저장소 루트의 `scripts/`. 배포 스캐너(`shell`)는 `${SCRIPT_DIR}` 하위만
 # 보므로 저장소 루트 `scripts/` (계열 A·D)를 보지 못한다. 같은 강한 템플릿 판정을 그대로
 # 재사용해 별도로 스캔한다 (`_mktemp_scan_run` 재사용 — 표식 형식·reason 어휘가 자동 일치).
-# dev-only 스텝은 개발 트리에서만 도는 것이 보장되므로 정본 디렉터리 부재는 skip 이 아니라
-# fail 이다 (`mktemp_guard_scan_canon_snippet` 과 같은 판단).
+# 청중 `dev-only` 는 `consumer` 모드에서만 빠지고, 인자 없는 전수 실행은 소비 프로젝트에서도 이 스텝을
+# 돌린다(Issue 64). 그래서 개발 저장소가 아니면(`_selftest_is_dev_repo`) 다른 dev 전용 스텝처럼 건너뛰고,
+# 개발 저장소인데 디렉터리가 없을 때만 fail 이다 (`mktemp_guard_scan_canon_snippet` 과 같은 판단).
 mktemp_guard_scan_dev_shell() {
   local root dir f
   local -a keep=()
@@ -615,6 +616,7 @@ mktemp_guard_scan_dev_shell() {
     _mktemp_scan_marker dev-shell fail missing-dir 0 0 0 0 0
     echo "  정본 저장소 루트를 찾지 못했습니다" >&2; return 1
   }
+  _selftest_is_dev_repo "$root" || { _selftest_skip_optional "dev repo 아님"; return $?; }
   dir="${root}/scripts"
   if [[ ! -d "$dir" ]]; then
     _mktemp_scan_marker dev-shell fail missing-dir 0 0 0 0 0
@@ -659,6 +661,7 @@ mktemp_guard_scan_dev_file() {
     _mktemp_scan_marker dev-file fail missing-dir 0 0 0 0 0
     echo "  정본 저장소 루트를 찾지 못했습니다" >&2; return 1
   }
+  _selftest_is_dev_repo "$root" || { _selftest_skip_optional "dev repo 아님"; return $?; }
   dir="${root}/scripts"
   if [[ ! -d "$dir" ]]; then
     _mktemp_scan_marker dev-file fail missing-dir 0 0 0 0 0
@@ -722,6 +725,7 @@ mktemp_guard_scan_canon_snippet() {
     _mktemp_scan_marker canon-snippet fail missing-dir 0 0 0 0 0
     echo "  정본 저장소 루트를 찾지 못했습니다" >&2; return 1
   }
+  _selftest_is_dev_repo "$root" || { _selftest_skip_optional "dev repo 아님"; return $?; }
   _mktemp_scan_snippet canon-snippet "${root}/_ROOT_FILES/rd-workflow/claude_skills/tpl" fail
 }
 
@@ -1021,7 +1025,7 @@ _skill_authority_tree() {  # $1=트리 경로
   # 호출 가능으로 고정할 12개 — 제거 8 + 판정표의 "변경 없음" 3 + fr-groom (플래그가 다시 붙는 회귀도 잡는다)
   # lite 빌드에 없는 skill(rules.conf [lite-exclude])은 full 에서만 요구한다 — lite 는 7개, 유지 대상 없음.
   local -a must_absent=(request-to-reviewed-plan final-diff-review small-task-implement fr fr-groom \
-                        autopilot workflow-router)
+                        autopilot workflow-router brainstorming)
   local -a keep_always=()
   local -a keep_if_present=(tpl ship publish)
   [[ -d "$tree" ]] || { echo "  $tree: 필수 디렉터리 부재" >&2; return 1; }
@@ -1097,6 +1101,11 @@ _hook_repo_root() {
   fi
 }
 
+# 개발 저장소(템플릿 정본 저장소)인지 — 빌더 `scripts/build_template.sh` 나 정본 트리 `_ROOT_FILES/rd-workflow/` 가
+# 있으면 개발 저장소다. 배포본에는 둘 다 없다. 판정을 검사 대상(`scripts/`·`_ROOT_FILES/`) 하나에만 걸면 그 디렉터리가
+# 빠진 개발 트리가 배포본으로 보여 FAIL 대신 건너뛴다. 사용: _selftest_is_dev_repo "<저장소 루트>"
+_selftest_is_dev_repo() { [[ -f "${1}/scripts/build_template.sh" || -d "${1}/_ROOT_FILES/rd-workflow" ]]; }
+
 # `_hook_repo_root()` 가 정본·설치본 양쪽 레이아웃에서 프로젝트 루트를 맞히는지 검사한다.
 # 검사 함수(canonical)를 직접 부르지 않는 이유: 그 함수는 TASK·STATE·문서를 함께 읽어
 # 실패 원인이 섞인다. 경로 계산의 정확성만 고립해 본다.
@@ -1132,6 +1141,88 @@ root_dir_layout_check() {
   fi
 
   [[ -n "$tmp" ]] && rm -rf "$tmp"
+  return "$rc"
+}
+
+# dev-only mktemp 가드 스텝 셋이 배포본 레이아웃(<proj>/rd-workflow/scripts, 빌더 없음)에서 실패하지 않고
+# 건너뛰는지 본다(Issue 64). 개발 저장소에서는 이 스텝들이 실제 스캔으로 돌아 소비 프로젝트 경로를 지나지 않으므로,
+# 이 검사가 없으면 소비 프로젝트에서만 나는 고정 FAIL 이 다시 들어와도 개발 저장소의 self_test 는 모른다.
+mktemp_dev_steps_installed_layout_check() {
+  local rc=0 tmp f out
+  tmp="$(mktemp -d)" || { echo "mktemp_dev_steps_installed_layout_check: 임시 디렉터리 생성 실패 (mktemp rc≠0, TMPDIR='${TMPDIR:-}')" >&2; return 1; }
+  [[ -n "$tmp" && -d "$tmp" ]] || { echo "mktemp_dev_steps_installed_layout_check: 임시 디렉터리 경로 검증 실패 (TMPDIR='${TMPDIR:-}')" >&2; return 1; }
+  mkdir -p "${tmp}/proj/rd-workflow/scripts"
+  for f in mktemp_guard_scan_dev_shell mktemp_guard_scan_dev_file mktemp_guard_scan_canon_snippet; do
+    if ! out="$( SCRIPT_DIR="${tmp}/proj/rd-workflow/scripts"; _SELFTEST_STEP_PICKED=0; "$f" 2>&1 )"; then
+      echo "  배포본 레이아웃에서 ${f} 가 실패했습니다 (건너뛰어야 합니다):" >&2
+      printf '%s\n' "$out" | sed -n '1,3s/^/    /p' >&2
+      rc=1
+    elif [[ "$out" != *"skip: dev repo 아님"* ]]; then
+      echo "  배포본 레이아웃에서 ${f} 가 건너뜀을 알리지 않았습니다: ${out}" >&2
+      rc=1
+    fi
+  done
+  # 개발 트리에서 검사 대상 디렉터리가 빠지면 건너뛰지 않고 FAIL 이어야 합니다 — 정본 트리는 있고 루트 scripts/ 가 없는 배치.
+  mkdir -p "${tmp}/dev/_ROOT_FILES/rd-workflow/scripts" "${tmp}/dev/rd-workflow/scripts"
+  for f in mktemp_guard_scan_dev_shell mktemp_guard_scan_dev_file; do
+    if out="$( SCRIPT_DIR="${tmp}/dev/rd-workflow/scripts"; _SELFTEST_STEP_PICKED=0; "$f" 2>&1 )"; then
+      echo "  scripts/ 가 빠진 개발 트리에서 ${f} 가 통과했습니다 (FAIL 이어야 합니다): ${out}" >&2
+      rc=1
+    fi
+  done
+  rm -rf "$tmp"
+  return "$rc"
+}
+
+# archive·발행 테스트가 시험용 저장소에 넣을 .gitignore 를 고르는 경로(`_template_gitignore.sh`)를 소비 프로젝트 배치에서
+# 확인한다(Issue 62). 막는 실수: 호스트 프로젝트 루트의 .gitignore(프로젝트가 고친 것)를 고르는 것 — 사본이 있으면 사본,
+# 사본이 없으면 호스트로 돌아가지 않고 실패, 빌드 전 정본 트리에서만 정본 .gitignore.
+template_gitignore_layout_check() {
+  local rc=0 tmp out
+  tmp="$(mktemp -d)" || { echo "template_gitignore_layout_check: 임시 디렉터리 생성 실패 (mktemp rc≠0, TMPDIR='${TMPDIR:-}')" >&2; return 1; }
+  [[ -n "$tmp" && -d "$tmp" ]] || { echo "template_gitignore_layout_check: 임시 디렉터리 경로 검증 실패 (TMPDIR='${TMPDIR:-}')" >&2; return 1; }
+  tmp="$(cd "$tmp" && pwd)"
+  mkdir -p "${tmp}/proj/rd-workflow/scripts/fixtures" "${tmp}/dev/_ROOT_FILES/rd-workflow/scripts"
+  printf 'rd-workflow-workspace/handoffs/\n' > "${tmp}/proj/.gitignore"
+  printf '.worktrees/\n' > "${tmp}/proj/rd-workflow/scripts/fixtures/template.gitignore"
+  printf '.worktrees/\n' > "${tmp}/dev/_ROOT_FILES/.gitignore"
+  # shellcheck source=/dev/null
+  source "${SCRIPT_DIR}/_template_gitignore.sh" || { rm -rf "$tmp"; return 1; }
+  out="$(rd_template_gitignore "${tmp}/proj/rd-workflow/scripts" 2>/dev/null)"
+  if [[ "$out" != "${tmp}/proj/rd-workflow/scripts/fixtures/template.gitignore" ]]; then
+    echo "  소비 프로젝트 배치: 템플릿 사본이 아니라 [${out}] 를 골랐습니다" >&2; rc=1
+  fi
+  rm -f "${tmp}/proj/rd-workflow/scripts/fixtures/template.gitignore"
+  if out="$(rd_template_gitignore "${tmp}/proj/rd-workflow/scripts" 2>/dev/null)"; then
+    echo "  사본이 없는 소비 프로젝트 배치: 실패하지 않고 [${out}] 를 골랐습니다(호스트 .gitignore 금지)" >&2; rc=1
+  fi
+  out="$(rd_template_gitignore "${tmp}/dev/_ROOT_FILES/rd-workflow/scripts" 2>/dev/null)"
+  if [[ "$out" != "${tmp}/dev/_ROOT_FILES/.gitignore" ]]; then
+    echo "  빌드 전 정본 트리: 정본 .gitignore 가 아니라 [${out}] 를 골랐습니다" >&2; rc=1
+  fi
+  rm -rf "$tmp"
+  return "$rc"
+}
+
+# 테스트를 소비 프로젝트 모양 배치에서 돌린다 — 호스트 프로젝트 루트 .gitignore 가 rd-workflow-workspace/handoffs/ 를
+# 무시하는 배치(Issue 62). 개발 저장소에서는 rd-workflow/ 를 임시 호스트로 복사해 그 안에서 돌리고, 소비 프로젝트에서는
+# 이미 그 배치이므로 제자리에서 돌린다. archive fixture 가 호스트 .gitignore 를 복사하면 개발 저장소에서도 FAIL 한다.
+# 실행 횟수는 그대로이고 복사(rd-workflow/ 전체)만 더한다. 사용: _selftest_run_in_consumer_layout <scripts 아래 상대 경로>
+_selftest_run_in_consumer_layout() {
+  local root tmp rc=0
+  root="$(_hook_repo_root)" || { echo "  저장소 루트를 찾지 못했습니다" >&2; return 1; }
+  if ! _selftest_is_dev_repo "$root"; then
+    bash "${SCRIPT_DIR}/$1"; return $?
+  fi
+  tmp="$(mktemp -d)" || { echo "_selftest_run_in_consumer_layout: 임시 디렉터리 생성 실패 (mktemp rc≠0, TMPDIR='${TMPDIR:-}')" >&2; return 1; }
+  [[ -n "$tmp" && -d "$tmp" ]] || { echo "_selftest_run_in_consumer_layout: 임시 디렉터리 경로 검증 실패 (TMPDIR='${TMPDIR:-}')" >&2; return 1; }
+  mkdir -p "${tmp}/proj" || { rm -rf "$tmp"; return 1; }
+  cp -R "${SCRIPT_DIR}/.." "${tmp}/proj/rd-workflow" || { echo "  rd-workflow/ 를 임시 호스트로 복사하지 못했습니다" >&2; rm -rf "$tmp"; return 1; }
+  { cat "${SCRIPT_DIR}/fixtures/template.gitignore" && printf 'rd-workflow-workspace/handoffs/\n'; } > "${tmp}/proj/.gitignore" \
+    || { echo "  임시 호스트 .gitignore 를 만들지 못했습니다(템플릿 사본: ${SCRIPT_DIR}/fixtures/template.gitignore)" >&2; rm -rf "$tmp"; return 1; }
+  git init -q "${tmp}/proj" 2>/dev/null || { rm -rf "$tmp"; return 1; }
+  bash "${tmp}/proj/rd-workflow/scripts/$1" || rc=$?
+  rm -rf "$tmp"
   return "$rc"
 }
 
@@ -1818,6 +1909,7 @@ run_step hooks consumer "hook 입력 바이너리 배선 (test_hook_input.sh)" b
 run_step hooks consumer "커밋 판정 바이너리 배선 (test_commit_scan.sh)" bash "${SCRIPT_DIR}/hooks/test_commit_scan.sh"
 run_step lifecycle consumer "LC-19 3자 일치 검증 (TASK/STATE/task-tracking.md)" canonical_status_triple_drift_check
 run_step lifecycle consumer "task CLI 단위 테스트" bash "${SCRIPT_DIR}/test_task_cli.sh"
+run_step lifecycle consumer "시험용 저장소의 템플릿 .gitignore 선택 (template_gitignore_layout_check)" template_gitignore_layout_check
 run_step lifecycle consumer "stage_metrics 계측 테스트 (test_stage_metrics.sh)" bash "${SCRIPT_DIR}/test_stage_metrics.sh"
 run_step skills consumer "install_claude_skills 단위 테스트" bash "${SCRIPT_DIR}/test_install_claude_skills.sh"
 run_step skills consumer "skill 참조 경로 실재 (skill_reference_existence_check)" skill_reference_existence_check
@@ -1837,14 +1929,14 @@ run_step lifecycle consumer "promote autopilot 표식 테스트 (test_promote_au
 run_step lifecycle consumer "작업 목록 단위 테스트 (test_tasks_list.sh)" bash "${SCRIPT_DIR}/lifecycle/test_tasks_list.sh"
 run_step lifecycle consumer "발행 큐 단위 테스트 (test_publish_queue.sh)" bash "${SCRIPT_DIR}/lifecycle/test_publish_queue.sh"
 run_step lifecycle consumer "발행 큐 다음 행동 배선 (test_publish_action.sh)" bash "${SCRIPT_DIR}/lifecycle/test_publish_action.sh"
-run_step lifecycle consumer "worktree archive 테스트 (test_archive_worktree.sh)" bash "${SCRIPT_DIR}/lifecycle/test_archive_worktree.sh"
+run_step lifecycle consumer "worktree archive 테스트 (test_archive_worktree.sh)" _selftest_run_in_consumer_layout lifecycle/test_archive_worktree.sh
 run_step lifecycle consumer "팀 저장소 PR 반영 공용 함수 테스트 (test_team_publish_common.sh)" bash "${SCRIPT_DIR}/lifecycle/test_team_publish_common.sh"
 run_step lifecycle consumer "팀 저장소 PR 반영 open·check·발행 테스트 (test_team_publish.sh)" bash "${SCRIPT_DIR}/lifecycle/test_team_publish.sh"
 run_step lifecycle consumer "직접 설치 PR 발행 테스트 (test_direct_pr.sh)" bash "${SCRIPT_DIR}/lifecycle/test_direct_pr.sh"
 run_step lifecycle consumer "seal 해시의 PR merge 치환 테스트 (test_seal_team_pr_subst.sh)" bash "${SCRIPT_DIR}/test_seal_team_pr_subst.sh"
 run_step lifecycle consumer "seal 뒤 main 병합 위치 archive 테스트 (test_archive_merge_position.sh)" bash "${SCRIPT_DIR}/lifecycle/test_archive_merge_position.sh"
 run_step lifecycle consumer "fr 한정 해시 단위 테스트 (test_fr_changes_hash.sh)" bash "${SCRIPT_DIR}/test_fr_changes_hash.sh"
-run_step lifecycle consumer "submodule 발행·정리 (test_archive_submodule.sh)" bash "${SCRIPT_DIR}/lifecycle/test_archive_submodule.sh"
+run_step lifecycle consumer "submodule 발행·정리 (test_archive_submodule.sh)" _selftest_run_in_consumer_layout lifecycle/test_archive_submodule.sh
 run_step lifecycle consumer "FR 등록 helper 격리 테스트 (test_fr_register.sh)" bash "${SCRIPT_DIR}/test_fr_register.sh"
 run_step lifecycle consumer "미병합 브랜치 backlog 대조 (test_fr_backlog_scan.sh)" bash "${SCRIPT_DIR}/test_fr_backlog_scan.sh"
 run_step lifecycle consumer "인덱스 행 집합 병합 (test_merge_fr_index.sh)" bash "${SCRIPT_DIR}/lifecycle/test_merge_fr_index.sh"
@@ -1940,6 +2032,11 @@ test_publish_remote_state_check() {
   local t="${SCRIPT_DIR}/../../scripts/test_publish_remote_state.sh"
   if [[ -f "$t" ]]; then bash "$t"; else _selftest_skip_optional "dev repo 아님"; fi
 }
+# 외부 skill 사본의 원본 점검(check_upstream_skill.sh). 스크립트와 테스트가 dev repo 에만 있어 설치본에서는 skip.
+test_check_upstream_skill_check() {
+  local t="${SCRIPT_DIR}/../../scripts/test_check_upstream_skill.sh"
+  if [[ -f "$t" ]]; then bash "$t"; else _selftest_skip_optional "dev repo 아님"; fi
+}
 
 
 run_step hooks consumer "hook 경로 도달 증명 (hook_path_reachability_check)" hook_path_reachability_check
@@ -1948,12 +2045,14 @@ run_step hooks consumer "hook 대상 실재 (hook_target_existence_check)" hook_
 run_step hooks consumer "차단 계측 규약 (guard_deny_convention_check)" guard_deny_convention_check
 run_step hooks dev-only "reason 인자 판정 회귀 (guard_deny_reason_detection_regression_check)" guard_deny_reason_detection_regression_check
 run_step build dev-only "프로젝트 루트 계산 양쪽 레이아웃 (root_dir_layout_check)" root_dir_layout_check
+run_step build dev-only "dev 전용 mktemp 스텝의 배포본 레이아웃 건너뜀 (mktemp_dev_steps_installed_layout_check)" mktemp_dev_steps_installed_layout_check
 run_step build dev-only "템플릿 build 검증 (build_template.sh verify)" build_verify_check
 run_step build dev-only "템플릿 빌더 단위 테스트 (test_build_template.sh)" test_build_template_check
 run_step build dev-only "rd-core 단위 테스트 (cargo test)" rd_core_test_check
 run_step build dev-only "루트 정본 drift 가드 테스트 (test_root_mirror_drift_gate.sh)" test_root_mirror_drift_gate_check
 run_step build dev-only "배포 미러 계약 (test_publish_mirror.sh)" test_publish_mirror_check
 run_step build dev-only "publish 원격 상태 판정 회귀 (test_publish_remote_state.sh)" test_publish_remote_state_check
+run_step build dev-only "외부 skill 원본 점검 (test_check_upstream_skill.sh)" test_check_upstream_skill_check
 claudemd_size_check() {
   local checker="${SCRIPT_DIR}/check_claudemd_size.sh"
   if [[ -f "$checker" ]]; then bash "$checker"; else _selftest_skip_optional "check_claudemd_size.sh 없음 — lite 산출물"; fi

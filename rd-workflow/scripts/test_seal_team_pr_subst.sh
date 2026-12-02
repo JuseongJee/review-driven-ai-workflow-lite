@@ -189,6 +189,25 @@ assert_eq "t_rebind_empty_record: rc 1" "rc=1" "${out##*|}"
 case "$out" in *"승인한 커밋을 알 수 없어"*) pass "t_rebind_empty_record: 안내" ;;
   *) fail "t_rebind_empty_record: 안내 없음 — [$out]" ;; esac
 
+# t_rebind_before_late_record (publish-auto-defect-record spec D9) — 결함 보고 폴더가 기록 경로가 되기 전 목록으로
+# 승인한 해시도 재대조가 기록 커밋(셋째 인자)을 그대로 써서 받아 줍니다. 없으면 새는 실수: 옛 목록 대조가 셋째 인자를
+# 버려, PR 기록을 지운 정리 커밋이 옛 마커로는 발행되지 않거나(거짓 차단) 기록 없이 셈한 해시로 통과합니다.
+mkdir -p "$R/rd-workflow-workspace/reports/workflow-defects"
+printf '결함 보고\n' > "$R/rd-workflow-workspace/reports/workflow-defects/r.md"
+git -C "$R" add rd-workflow-workspace/reports/workflow-defects
+B2="$(commit_state "$SM" "$(rline "$SH" merged "$SM" 1)")"
+Y2="$(commit_state "$SM" "")"
+OB2="$(RD_RECORD_PATHS_BEFORE_LATE=1 ph "$B2")"
+assert_ne "t_rebind_before_late_record: 준비 — 옛·새 목록 전체 해시가 다름" "$(ph "$B2")" "$OB2"
+assert_eq "t_rebind_before_late_record: 준비 — 옛 목록에서 ph Y2 B2 = ph B2" "$OB2" "$(RD_RECORD_PATHS_BEFORE_LATE=1 ph "$Y2" "$B2")"
+assert_ne "t_rebind_before_late_record: 준비 — 옛 목록에서 기록 커밋 없는 ph Y2 는 다름" "$OB2" "$(RD_RECORD_PATHS_BEFORE_LATE=1 ph "$Y2")"
+out="$(rb "$OB2" "$Y2" "$B2")"
+assert_eq "t_rebind_before_late_record: 기록 커밋을 넘기면 rc 0" "rc=0" "${out##*|}"
+case "$out" in *"넣기 전 목록"*) fail "t_rebind_before_late_record: 재대조가 경고를 냄 — [$out]" ;;
+  *) pass "t_rebind_before_late_record: 재대조는 경고하지 않음" ;; esac
+out="$(rb "$OB2" "$Y2")"
+assert_eq "t_rebind_before_late_record: 기록 커밋이 없으면 rc 1" "rc=1" "${out##*|}"
+
 # t_preserved_laundered_on_head (seal) — 그 M 을 기록 H→M merged 로 적어도 치환하지 않음
 SXL="$(mkc "$S" y EVIL -p "$SH")"
 SXLT="$(git -C "$S" rev-parse "$SXL^{tree}")"

@@ -15,7 +15,9 @@ trap _suite_on_exit EXIT
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 RDW_SRC="$(cd "$SCRIPT_DIR/../.." && pwd)"          # rd-workflow 디렉터리
-GITIGNORE_SRC="$RDW_SRC/../.gitignore"
+# 템플릿 .gitignore — 호스트 프로젝트 루트의 .gitignore 가 아니라 빌드가 함께 내보낸 사본을 씁니다(Issue 62, _template_gitignore.sh).
+source "$SCRIPT_DIR/../_template_gitignore.sh"
+GITIGNORE_SRC="$(rd_template_gitignore "$SCRIPT_DIR/..")" || GITIGNORE_SRC=""
 # seal 은 리뷰어 턴 실행 기록을 대조하므로 종결 helper 가 제품 함수로 기록을 남깁니다.
 source "$RDW_SRC/scripts/fixtures/review_run_fixture.sh"
 

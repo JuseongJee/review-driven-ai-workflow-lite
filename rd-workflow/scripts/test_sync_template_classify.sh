@@ -51,10 +51,10 @@ tpl_run "$WORK/프로젝트 dir" "$WORK/c1/clone" classify --no-save
 tpl_check "C1 종료 코드" "$TPL_RC" "0"
 tpl_check "C1 stderr 비어 있음" "$TPL_ERR" ""
 tpl_check "C1 머리 줄" "$(printf '%s\n' "$TPL_OUT" | head -1)" "# rd-tpl-plan v1${TAB}clone-version=2026-11-13-000000"
-tpl_check "C1 요약 줄(same 제외)" "$(printf '%s\n' "$TPL_OUT" | grep '^# 요약' | cut -f1-6)" "# 요약${TAB}update=2${TAB}add=4${TAB}delete=1${TAB}keep=5${TAB}ask=3"
+tpl_check "C1 요약 줄(same 제외)" "$(printf '%s\n' "$TPL_OUT" | grep '^# 요약' | cut -f1-6)" "# 요약${TAB}update=2${TAB}add=3${TAB}delete=1${TAB}keep=6${TAB}ask=3"
 tpl_check "C1 본문" "$(body)" "keep	.claude/settings.json	M003 이 만듦
 keep	CLAUDE.md	부재 시 생성: 경로 있음
-add	README.md	미전파: 경로 없음
+keep	README.md	미전파
 update	rd-workflow/VERSION	내용 다름
 add	rd-workflow/claude_skills/s/SKILL.md	템플릿에만 있음
 keep	rd-workflow/claude_skills/verify/SKILL.md	extension 스킬

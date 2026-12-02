@@ -956,7 +956,9 @@ if grep -q 'git tag "\$TARGET_TAG" "\$PUBLISH_OID"' "$_arch"; then
   PASS=$((PASS+1)); echo "  PASS: tag 가 PUBLISH_OID 를 명시 소비"
 else FAIL=$((FAIL+1)); echo "  FAIL: tag 가 여전히 암묵 HEAD 를 가리킴" >&2; fi
 
-if grep -q 'push .*origin "\${PUBLISH_OID}:refs/heads/' "$_arch"; then
+# 기본 브랜치 push 는 _archive_push_default 가 맡습니다: 호출부가 PUBLISH_OID 를 넘기고, 함수의 두 push 가 그 인자를 씁니다.
+if grep -q '_archive_push_default "\$PUBLISH_OID" ' "$_arch" \
+   && [[ "$(grep -c 'push .*origin "\${oid}:refs/heads/\${br}"' "$_arch")" == 2 ]]; then
   PASS=$((PASS+1)); echo "  PASS: 기본 브랜치 push 가 PUBLISH_OID 를 명시 소비"
 else FAIL=$((FAIL+1)); echo "  FAIL: push 가 여전히 브랜치 tip 을 해석" >&2; fi
 

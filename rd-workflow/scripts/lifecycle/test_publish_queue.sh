@@ -3,6 +3,9 @@
 # 임시 저장소(+로컬 bare 원격)에서만 돈다. 뒤 task 가 run/wait/watch 사례를 이어 붙인다.
 set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# 템플릿 .gitignore — 호스트 프로젝트 루트의 .gitignore 가 아니라 빌드가 함께 내보낸 사본을 씁니다(Issue 62, _template_gitignore.sh).
+source "$SCRIPT_DIR/../_template_gitignore.sh"
+TEMPLATE_GITIGNORE="$(rd_template_gitignore "$SCRIPT_DIR/..")" || exit 1
 export GIT_CONFIG_GLOBAL=/dev/null
 export GIT_CONFIG_SYSTEM=/dev/null
 PASS=0; FAIL=0
@@ -1221,7 +1224,7 @@ test_real_archive_partial_recovery() {
   git init -q -b main "$REPO"; git init -q --bare -b main "$BARE"
   git -C "$REPO" config user.email t@t; git -C "$REPO" config user.name t
   mkdir -p "$REPO/rd-workflow-workspace/.lifecycle" "$REPO/rd-workflow-workspace/backlog/items"
-  cp "$SCRIPT_DIR/../../../.gitignore" "$REPO/.gitignore"
+  cp "$TEMPLATE_GITIGNORE" "$REPO/.gitignore"
   bash -c "source '$SCRIPT_DIR/_lifecycle_common.sh'; emit_current_task_baseline" >"$REPO/CURRENT_TASK.md"
   printf 'schema=1\nshort-title=-\nstatus=대기 중\nfr-branch=null\nworktree-path=null\nsource-fr=-\nbase-commit=null\nreview-session=null\n' >"$REPO/rd-workflow-workspace/.lifecycle/task-state"
   printf '# Change Request\n\n## Source FR\n-\n' >"$REPO/REQUEST.md"
@@ -1478,8 +1481,177 @@ test_request_dup_own_remote_ahead() {
   [[ "$RC" -eq 0 && "$OUT" != *"같은 작업의 다른 구현"* ]] && pass "Q4 원격 fr 이 HEAD 보다 앞서도 자기 것 → 중복 거절 없음" || fail "Q4: rc=$RC out=$OUT"
 }
 
+# --- publish_approval=auto (publish-auto-defect-record spec D1·D2·D2a) ---
+AUTO_SID="20261203_000000_final-diff-review"
+# mk_seal <repo> <마커 추가 줄(printf 서식)> — 종결 마커를 쓰고 task-state 의 review-session 을 가리킨 뒤 커밋한다.
+mk_seal() {
+  local r="$1" extra="$2" ts="$1/rd-workflow-workspace/.lifecycle/task-state"
+  mkdir -p "$r/rd-workflow-workspace/.lifecycle/review-seals"
+  printf "schema=1\nsession-id=${AUTO_SID}\nreview-type=diff-review\n${extra}\n" >"$r/rd-workflow-workspace/.lifecycle/review-seals/${AUTO_SID}.seal"
+  awk -v s="$AUTO_SID" 'index($0,"review-session=")==1{print "review-session=" s; next}{print}' "$ts" >"$ts.n" && cat "$ts.n" >"$ts" && rm -f "$ts.n"
+  git -C "$r" add -A && git -C "$r" commit -q -m seal
+}
+set_origin_cfg() {  # <main> <json> — 기본 브랜치(master)에 설정을 커밋해 push
+  mkdir -p "$1/rd-workflow/config"
+  printf '%s\n' "$2" >"$1/rd-workflow/config/workflow.json"
+  git -C "$1" add -A && git -C "$1" commit -q -m "cfg $2" && git -C "$1" push -q origin master 2>/dev/null
+}
+# mk_auto <이름> <slug> [nocaller] — origin/master 와 작업 쪽 모두 auto, 이의 없음 종결 마커를 커밋한 작업 worktree.
+AUTO_OK_SEAL='verified=yes\nclosure-reason=reviewer-no-objection'
+mk_auto() {
+  local wt main
+  wt="$(mk_work "$1" "$2" "${3:-}")"; main="$TMP/$1"
+  { set_origin_cfg "$main" '{"publish_approval":"auto"}'
+    git -C "$wt" merge -q --no-edit master
+    mk_seal "$wt" "${4:-$AUTO_OK_SEAL}"; } >/dev/null 2>&1
+  printf '%s\n' "$wt"
+}
+test_auto_mode_source() {
+  local W M got; W="$(mk_auto am1 am-a nocaller)"; M="$TMP/am1"
+  got="$(pqf "$W" pq_approval_mode 2>/dev/null)"
+  [[ "$got" == auto ]] && pass "auto: 작업·origin/master 모두 auto → auto" || fail "auto 양쪽: $got"
+  got="$(RD_LIFECYCLE_NO_REMOTE=1 pqf "$W" pq_approval_mode 2>/dev/null)"
+  [[ "$got" == auto ]] && pass "auto: 로컬 전용은 refs/heads/master 기준 → auto" || fail "auto 로컬 전용: $got"
+  # 과거 auto 커밋을 base-commit 으로 바꿔도 출처는 지금 origin/master 끝이다(task-state 를 읽지 않음).
+  local past; past="$(git -C "$M" rev-parse HEAD)"
+  # 소유자가 다른 클론에서 auto 를 끄고 push 한다. 작업 쪽 추적 ref 는 낡은 auto 로 남는다 — 요청은 원격 끝을 받아
+  # 읽어야 합니다(큐 허가 뒤의 archive.sh 는 승인 모드를 다시 보지 않음).
+  { git clone -q "$TMP/am1.git" "$TMP/am1-o"
+    git -C "$TMP/am1-o" config user.name rd-test; git -C "$TMP/am1-o" config user.email rd-test@example.invalid
+    set_origin_cfg "$TMP/am1-o" '{"publish_approval":"user"}'
+    git -C "$M" fetch -q origin; git -C "$M" merge -q --ff-only origin/master
+    git -C "$M" update-ref refs/remotes/origin/master "$past"; } >/dev/null 2>&1
+  [[ "$(git -C "$W" show refs/remotes/origin/master:rd-workflow/config/workflow.json 2>/dev/null)" == *auto* ]] || fail "준비: 추적 ref 가 auto 가 아님"
+  awk -v b="$past" 'index($0,"base-commit=")==1{print "base-commit=" b; next}{print}' "$W/rd-workflow-workspace/.lifecycle/task-state" >"$TMP/am1.ts" && cat "$TMP/am1.ts" >"$W/rd-workflow-workspace/.lifecycle/task-state"
+  got="$(pqf "$W" pq_approval_mode 2>"$TMP/am1.err")"
+  if [[ "$got" == user ]] && grep -q 'publish_approval=auto 가' "$TMP/am1.err"; then pass "auto: 작업만 auto·원격 끝 user(추적 ref 는 낡은 auto, base-commit 을 과거 auto 로 바꿔도) → user + 경고"; else fail "auto 작업만: $got $(cat "$TMP/am1.err")"; fi
+  got="$(pqf "$W" 'rd_publish_approval_mode "$project_root"' 2>/dev/null)"
+  [[ "$got" == auto ]] && pass "auto: --approval 없는 안내 전용 호출은 작업 쪽 값" || fail "auto 안내 전용: $got"
+  set_origin_cfg "$M" '{"other":1}'
+  git -C "$W" fetch -q origin 2>/dev/null
+  got="$(pqf "$W" pq_approval_mode 2>/dev/null)"
+  [[ "$got" == caller ]] && pass "auto: origin/master 에 키 없음 → caller" || fail "auto origin 키 없음: $got"
+}
+test_auto_request_direct() {
+  local W; W="$(mk_auto ar1 ar-a nocaller)"
+  pq "$W" request
+  if [[ "$RC" -eq 12 && ! -f "$(pqf "$W" pq_dir)/ar-a.req" && "$OUT" == *"발행 방식: 기본 브랜치 병합·push"* && "$OUT" == *"merge: fr/ar-a → master"* \
+        && "$OUT" == *"미push 커밋(지금 로컬 기준): 0개"* && "$OUT" == *"archive.sh --auto-publish"* ]]; then
+    pass "auto·호출 세션 없음·자격 충족 → rc 12, 요청 파일 없음, 예고 줄"
+  else
+    fail "auto 직접: rc=$RC out=$OUT"
+  fi
+  RD_LIFECYCLE_NO_REMOTE=1 pq "$W" request
+  [[ "$RC" -eq 12 && "$OUT" == *"로컬 전용, push 없음"* && "$OUT" != *"미push 커밋"* ]] && pass "auto 예고: 로컬 전용 → push 없음, 미push 줄 없음" || fail "auto 로컬 전용 예고: rc=$RC out=$OUT"
+}
+test_auto_request_pr_mode() {
+  local W M; W="$(mk_work apr1 apr-a nocaller)"; M="$TMP/apr1"
+  { set_origin_cfg "$M" '{"publish_approval":"auto","archive_publish":"pr"}'
+    git -C "$W" merge -q --no-edit master
+    mk_seal "$W" "$AUTO_OK_SEAL"; } >/dev/null 2>&1
+  pq "$W" request
+  [[ "$RC" -eq 12 && "$OUT" == *"PR 발행(archive_publish=pr"* && "$OUT" == *"merge 없음(PR 로 올림)"* && "$OUT" != *"미push 커밋"* ]] \
+    && pass "auto 예고: archive_publish=pr → PR 발행, merge 없음, 미push 줄 없음" || fail "auto pr 예고: rc=$RC out=$OUT"
+}
+test_auto_request_preconditions() {
+  local W; W="$(mk_auto ap1 ap-a nocaller)"
+  set_status "$W" "구현 중"
+  pq "$W" request
+  [[ "$RC" -eq 1 && ! -f "$(pqf "$W" pq_dir)/ap-a.req" ]] && pass "auto·호출 세션 없음·Status 아님 → rc 1" || fail "auto Status: rc=$RC out=$OUT"
+  set_status "$W" "아카이브 보류"
+  printf 'dirty\n' >"$W/dirty.txt"
+  pq "$W" request
+  [[ "$RC" -eq 1 && "$OUT" == *"미커밋 변경"* ]] && pass "auto·호출 세션 없음·미커밋 변경 → rc 1" || fail "auto dirty: rc=$RC out=$OUT"
+  rm -f "$W/dirty.txt"
+  pq "$W" request --allow-gitlink-drop gx --basis bx
+  [[ "$RC" -eq 10 ]] && pass "auto·호출 세션 없음·우회 옵션 → rc 10" || fail "auto 우회: rc=$RC out=$OUT"
+}
+test_auto_request_ineligible() {
+  local W M c _ai=0
+  for c in 'verified=yes\nclosure-reason=user-override' 'verified=legacy-unverified\nclosure-reason=reviewer-no-objection' 'verified=yes'; do
+    _ai=$((_ai+1)); W="$(mk_auto "ai$_ai" "ai-$_ai" nocaller "$c")"
+    pq "$W" request
+    [[ "$RC" -eq 10 && "$OUT" == *"자동 발행하지 않습니다"* ]] && pass "auto 자격 미달(마커: ${c//\\n/ }) → rc 10 + 사유" || fail "auto 마커 미달 ${c}: rc=$RC out=$OUT"
+  done
+  W="$(mk_auto ai9 ai-9 nocaller)"
+  mkreq "$W" other state=partial seq=1; pqf "$W" "pq_slot_set other"
+  pq "$W" request
+  [[ "$RC" -eq 10 && "$OUT" == *"허가 슬롯"* && "$(pqf "$W" pq_slot_get)" == other ]] && pass "auto: 다른 작업이 슬롯을 쥠 → rc 10 + 사유, 슬롯 그대로" || fail "auto 슬롯: rc=$RC out=$OUT"
+  W="$(mk_auto ai8 ai-8 nocaller)"; M="$TMP/ai8"
+  printf 'left\n' >"$M/leftover.txt"; git -C "$M" add -A; git -C "$M" commit -q -m "남은 병합 모양 커밋"
+  pq "$W" request
+  [[ "$RC" -eq 10 && "$OUT" == *"리뷰가 보지 않은 미push 커밋"* ]] && pass "auto fr: 기본 브랜치에 등록 커밋 아닌 미push 커밋 → rc 10 + 사유" || fail "auto 미push: rc=$RC out=$OUT"
+}
+# no-fr: 기본 체크아웃에서 직접 한 작업. review-base 뒤의 커밋은 이 작업, 그 앞 미push 커밋은 이 작업 밖.
+mk_nofr() {  # <이름> <slug> [foreign] — stdout: 기본 체크아웃 경로
+  local W M rb; W="$(mk_work "$1" "$1-fr" nocaller)"; M="$TMP/$1"
+  { set_origin_cfg "$M" '{"publish_approval":"auto"}'
+    if [[ "${3:-}" == foreign ]]; then printf 'x\n' >"$M/foreign.txt"; git -C "$M" add -A; git -C "$M" commit -q -m "이 작업 밖 커밋"; fi
+    rb="$(git -C "$M" rev-parse HEAD)"
+    printf 'work\n' >>"$M/code.txt"
+    mkdir -p "$M/rd-workflow-workspace/.lifecycle"
+    printf 'schema=1\nshort-title=%s\nstatus=아카이브 보류\nfr-branch=null\nworktree-path=null\nsource-fr=-\nreview-session=null\nbase-commit=%s\n' "$2" "$rb" >"$M/rd-workflow-workspace/.lifecycle/task-state"
+    git -C "$M" add -A && git -C "$M" commit -q -m "no-fr 작업"
+    mk_seal "$M" "verified=yes\nclosure-reason=reviewer-no-objection\nreview-base=${rb}"
+    pqf "$M" "tasks_index_upsert '$2' launch=ok"; } >/dev/null 2>&1
+  printf '%s\n' "$M"
+}
+test_auto_nofr() {
+  local M; M="$(mk_nofr an1 an-a)"
+  pq "$M" request
+  [[ "$RC" -eq 12 && "$OUT" == *"merge 없음(no-fr"* ]] && pass "auto no-fr: review-base 뒤 작업 커밋만 미push → rc 12, merge 없음 예고" || fail "auto no-fr: rc=$RC out=$OUT"
+  M="$(mk_nofr an2 an-b foreign)"
+  pq "$M" request
+  [[ "$RC" -eq 10 && "$OUT" == *"리뷰가 보지 않은 미push 커밋"* ]] && pass "auto no-fr: review-base 이전 등록 커밋 아닌 미push → rc 10 + 사유" || fail "auto no-fr 밖 커밋: rc=$RC out=$OUT"
+}
+test_auto_request_lost() {
+  local W; W="$(mk_auto al1 al-a)"
+  pq "$W" request
+  [[ "$RC" -eq 0 ]] || fail "auto 소실 준비: 호출 세션 있음 → rc 0 이어야 함 (rc=$RC out=$OUT)"
+  [[ "$(getk_in "$W" al-a state)" == requested ]] && pass "auto·호출 세션 있음 → 큐 requested, rc 0" || fail "auto 호출 세션 있음: $(getk_in "$W" al-a state)"
+  pqf "$W" "tasks_index_upsert al-a caller-id=wX:p9" >/dev/null
+  pq "$W" request
+  [[ "$RC" -eq 12 && "$(getk_in "$W" al-a state)" == cancelled ]] && pass "auto·요청 때 소실 → 기존 요청 cancelled, rc 12" || fail "auto 소실: rc=$RC state=$(getk_in "$W" al-a state) out=$OUT"
+  W="$(mk_auto al2 al-b)"
+  pqf "$W" "tasks_index_upsert al-b caller-id=wX:p9" >/dev/null
+  pq "$W" request --allow-gitlink-drop gx --basis bx
+  [[ "$RC" -eq 11 && "$(getk_in "$W" al-b state)" == user-approval && "$(getk_in "$W" al-b bypass-gitlink)" == gx ]] && pass "auto·소실+우회 → rc 11, user-approval, 우회 보존" || fail "auto 소실 우회: rc=$RC out=$OUT"
+  pq "$W" request
+  [[ "$RC" -eq 11 && "$(getk_in "$W" al-b bypass-gitlink)" == gx && "$(getk_in "$W" al-b bypass-basis)" == bx ]] && pass "auto·저장된 우회 요청을 인자 없이 재요청 → rc 11, 우회 기록 그대로" || fail "auto 재요청: rc=$RC gl=$(getk_in "$W" al-b bypass-gitlink) out=$OUT"
+}
+test_auto_wait_lost() {
+  local W rc; W="$(mk_auto aw1 aw-a)"
+  pqf "$W" "tasks_index_upsert aw-a caller-id=wX:p9" >/dev/null
+  mkreq "$W" aw-a state=requested seq=1 "head=$(git -C "$W" rev-parse HEAD)"
+  bgrun "$W" "$TMP/aw1.out" wait --timeout 60; local p=$BGPID
+  wait "$p"; rc=$?; bgend "$p"
+  [[ "$rc" -eq 12 && "$(getk_in "$W" aw-a state)" == cancelled && "$(cat "$TMP/aw1.out")" == *"archive.sh --auto-publish"* ]] && pass "auto·대기 중 소실 → rc 12, cancelled" || fail "auto wait 소실: rc=$rc state=$(getk_in "$W" aw-a state) out=$(cat "$TMP/aw1.out")"
+  W="$(mk_auto aw2 aw-b)"
+  pqf "$W" "tasks_index_upsert aw-b caller-id=wX:p9" >/dev/null
+  mkreq "$W" aw-b state=requested seq=1 "head=$(git -C "$W" rev-parse HEAD)" bypass-gitlink=gx bypass-basis=bx
+  bgrun "$W" "$TMP/aw2.out" wait --timeout 60; p=$BGPID
+  wait "$p"; rc=$?; bgend "$p"
+  [[ "$rc" -eq 11 && "$(getk_in "$W" aw-b state)" == user-approval && "$(getk_in "$W" aw-b bypass-basis)" == bx ]] && pass "auto·대기 중 소실+저장된 우회 → rc 11, user-approval, 우회 보존" || fail "auto wait 우회: rc=$rc out=$(cat "$TMP/aw2.out")"
+  W="$(mk_auto aw3 aw-c)"
+  pqf "$W" "tasks_index_upsert aw-c caller-id=wX:p9" >/dev/null
+  mkreq "$W" aw-c state=requested seq=1 "head=$(git -C "$W" rev-parse HEAD)"
+  printf 'dirty\n' >"$W/dirty.txt"
+  bgrun "$W" "$TMP/aw3.out" wait --timeout 60; p=$BGPID
+  wait "$p"; rc=$?; bgend "$p"
+  [[ "$rc" -eq 11 && "$(getk_in "$W" aw-c state)" == user-approval && "$(cat "$TMP/aw3.out")" == *"미커밋 변경"* ]] && pass "auto·대기 중 소실+요청 뒤 미커밋 변경 → rc 11 + 사유" || fail "auto wait dirty: rc=$rc out=$(cat "$TMP/aw3.out")"
+  # 대기 중 소유자가 원격에서 auto 를 끔 → 소실 때 사용자 승인으로 가며 그 사유(정책 경고)를 함께 보입니다.
+  W="$(mk_auto aw4 aw-d)"
+  pqf "$W" "tasks_index_upsert aw-d caller-id=wX:p9" >/dev/null
+  mkreq "$W" aw-d state=requested seq=1 "head=$(git -C "$W" rev-parse HEAD)"
+  set_origin_cfg "$TMP/aw4" '{"publish_approval":"user"}' >/dev/null 2>&1
+  bgrun "$W" "$TMP/aw4.out" wait --timeout 60; p=$BGPID
+  wait "$p"; rc=$?; bgend "$p"
+  [[ "$rc" -eq 11 && "$(getk_in "$W" aw-d state)" == user-approval && "$(cat "$TMP/aw4.out")" == *"publish_approval=auto 가"*"호출 세션이 사라졌습니다"* ]] \
+    && pass "auto·대기 중 원격에서 auto 끔+소실 → rc 11, user-approval, 정책 경고와 승인 안내" || fail "auto wait 정책 철회: rc=$rc out=$(cat "$TMP/aw4.out")"
+}
+
 SEQ_CASES="test_config_default_caller test_config_invalid_user test_config_file_without_key test_cancel_granted_releases_slot test_cancel_running_refused test_cancel_terminal_and_missing test_cancel_more_states test_status_line test_status_orders_by_seq test_corrupt_req_is_undecidable test_stale_lock_reclaimed test_stale_guard_cleared test_lock_reclaim_rechecks_pid test_lock_without_pid test_unlock_not_owner test_live_lock_blocks test_unimplemented_and_usage"
-PAR_CASES="test_slot_state_must_hold test_prune_done_path_with_space test_request_user_mode test_request_no_caller test_request_preconditions test_request_auto_files_ok test_request_hangul_conflict test_request_auto_plus_code test_request_newline_path test_precheck_task_state_auto test_precheck_index_merge_fails test_precheck_index_merge_ok test_precheck_merger_missing test_gitlink_desc_and_optin test_gitlink_pr_mode_no_auto test_gitlink_diverged test_gitlink_fetch_timeout test_gitlink_rollback test_gitlink_crisscross test_gitlink_base_not_gitlink test_request_undecidable test_request_caller_lost test_request_duplicate_updates test_next_blocked_by_merge_head test_next_oldest_first test_next_parallel_single_grant test_next_refuses_with_corrupt test_approve_user_approval test_run_without_grant test_run_twice test_run_head_changed test_run_success test_partial_retry test_partial_reverify_keeps_slot test_partial_recover_with_worktree test_detached_request_branch test_partial_other_checkout test_partial_orphan_recover_published test_partial_orphan_unpublished test_partial_orphan_publish_choice test_recover_alive_pid test_recover_not_merged test_recover_orphan_archive test_recover_lock_owner test_exec_refused_after_recover test_exec_records_pgid_then_recover_refused test_exec_stale_token_next_generation test_exec_refused_non_running_state test_run_failed_reason_last_line test_wait_wakes_on_grant test_wait_timeout test_wait_caller_lost test_request_watch_warning test_wait_watch_gone test_watch_no_default_timeout test_watch_on_request test_watch_on_result test_watch_result_between_watches test_real_archive_partial_recovery test_status_wait_reason test_recover_ps_fail test_exec_ps_fail test_request_bypass_rejects test_request_bypass_passes test_request_bypass_cleared test_run_bypass_hint test_user_approval_bypass_shown test_request_dup_published test_request_dup_same_slug test_request_dup_rerun_ok test_request_dup_claim_warns test_request_dup_own_remote_ahead"
+PAR_CASES="test_slot_state_must_hold test_prune_done_path_with_space test_request_user_mode test_request_no_caller test_request_preconditions test_request_auto_files_ok test_request_hangul_conflict test_request_auto_plus_code test_request_newline_path test_precheck_task_state_auto test_precheck_index_merge_fails test_precheck_index_merge_ok test_precheck_merger_missing test_gitlink_desc_and_optin test_gitlink_pr_mode_no_auto test_gitlink_diverged test_gitlink_fetch_timeout test_gitlink_rollback test_gitlink_crisscross test_gitlink_base_not_gitlink test_request_undecidable test_request_caller_lost test_request_duplicate_updates test_next_blocked_by_merge_head test_next_oldest_first test_next_parallel_single_grant test_next_refuses_with_corrupt test_approve_user_approval test_run_without_grant test_run_twice test_run_head_changed test_run_success test_partial_retry test_partial_reverify_keeps_slot test_partial_recover_with_worktree test_detached_request_branch test_partial_other_checkout test_partial_orphan_recover_published test_partial_orphan_unpublished test_partial_orphan_publish_choice test_recover_alive_pid test_recover_not_merged test_recover_orphan_archive test_recover_lock_owner test_exec_refused_after_recover test_exec_records_pgid_then_recover_refused test_exec_stale_token_next_generation test_exec_refused_non_running_state test_run_failed_reason_last_line test_wait_wakes_on_grant test_wait_timeout test_wait_caller_lost test_request_watch_warning test_wait_watch_gone test_watch_no_default_timeout test_watch_on_request test_watch_on_result test_watch_result_between_watches test_real_archive_partial_recovery test_status_wait_reason test_recover_ps_fail test_exec_ps_fail test_request_bypass_rejects test_request_bypass_passes test_request_bypass_cleared test_run_bypass_hint test_user_approval_bypass_shown test_request_dup_published test_request_dup_same_slug test_request_dup_rerun_ok test_request_dup_claim_warns test_request_dup_own_remote_ahead test_auto_mode_source test_auto_request_direct test_auto_request_pr_mode test_auto_request_preconditions test_auto_request_ineligible test_auto_nofr test_auto_request_lost test_auto_wait_lost"
 want() { [[ -z "${PQ_TEST_ONLY:-}" || "$PQ_TEST_ONLY" == "$1" ]]; }
 # 실제 ps 를 한 번 실행해 쓸 수 있는지 정한다(샌드박스 등에서는 실패).
 PQ_PS_OK=0

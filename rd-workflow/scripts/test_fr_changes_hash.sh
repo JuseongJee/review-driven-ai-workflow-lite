@@ -54,6 +54,22 @@ verify_msg() {
     if rd_seal_verify commit "$@"; then printf 'OK'; else printf '%s|%s' "$RD_SEAL_FAIL_KIND" "$RD_SEAL_FAIL_MSG"; fi ) 2>/dev/null
 }
 
+# verify_msg_err <target> <fr> — verify_msg 와 같고, stderr 를 "$TROOT/vm.err" 에 남깁니다(경고 줄 수 확인용).
+verify_msg_err() {
+  ( project_root="$R"; export project_root; cd "$R"
+    export TASK_STATE_PATH="$R/rd-workflow-workspace/.lifecycle/task-state"
+    source "$GUARD" 2>/dev/null || exit 99
+    if rd_seal_verify commit "$@"; then printf 'OK'; else printf '%s|%s' "$RD_SEAL_FAIL_KIND" "$RD_SEAL_FAIL_MSG"; fi ) 2>"$TROOT/vm.err"
+}
+# ph <commit> — 전체 보호 트리 해시
+ph() {
+  ( project_root="$R"; export project_root; cd "$R"
+    source "$GUARD" || exit 99
+    rd_protected_tree_hash "$@" ) 2>/dev/null
+}
+late_warn_count() { grep -c '기록 경로로 넣기 전 목록' "$1" 2>/dev/null || true; }
+add_defect() { mkdir -p "$R/rd-workflow-workspace/reports/workflow-defects"; printf '결함 보고\n' > "$R/rd-workflow-workspace/reports/workflow-defects/r.md"; g add -A; g commit -qm "결함 보고"; }
+
 echo "--- T1: 한정 해시 단위 ---"
 R="$(mk_repo)"; H0="$(fh fr/x)"
 [[ -n "$H0" ]] || { fail "T1 준비: 기준 해시 계산 실패"; H0=""; }
@@ -122,7 +138,7 @@ mk_marker() {
     "$frb" "$SID" > "$R/rd-workflow-workspace/.lifecycle/task-state"
   {
     printf 'schema=1\nsession-id=%s\nreview-type=diff-review\n' "$SID"
-    printf 'tree-hash=%s\n' "0000000000000000000000000000000000000000"
+    printf 'tree-hash=%s\n' "${MARK_TREE:-0000000000000000000000000000000000000000}"
     [[ $# -gt 0 ]] && printf '%s\n' "$@"
     printf 'head=%s\nbranch-mode=%s\nfr-branch=%s\nrd-version=9.9.9\nverified=yes\nsealed-at=2026-11-04-1200\n' \
       "$(git -C "$R" rev-parse HEAD)" "$mode" "$( [[ "$mode" == no-fr ]] && echo null || echo "$frb" )"
@@ -152,6 +168,41 @@ MARK_MODE=no-fr MARK_FR=null mk_marker "fr-changes-hash=${H0}"
 r="$(verify_msg HEAD null)"
 assert_eq "T5c: no-fr 마커에 fr-changes-hash → malformed" "malformed" "${r%%|*}"
 case "$r" in *"no-fr 마커에"*) pass "T5c: no-fr 사유 안내" ;; *) fail "T5c: no-fr 사유 없음 [$r]" ;; esac
+
+echo "--- T6: 결함 보고 폴더가 기록 경로가 되기 전 목록으로 만든 마커 (publish-auto-defect-record spec D9) ---"
+# 없으면 새는 실수: 템플릿 갱신 전에 봉인한 작업이 발행에서 「리뷰 대상 불일치」 로 막히거나(호환 대조 누락),
+# 호환 대조가 실제 코드 변경까지 통과시키거나, 경고가 나오지 않거나 두 번 나옵니다.
+R="$(mk_repo)"; add_defect
+HN="$(fh fr/x)"; HO="$(RD_RECORD_PATHS_BEFORE_LATE=1 fh fr/x)"
+assert_ne "T6 준비: 옛·새 목록 한정 해시가 다름(사례가 옛 목록 경로를 탐)" "$HN" "$HO"
+mk_marker "fr-changes-hash=${HO}"
+assert_eq "T6a: 옛 목록 한정 해시 마커 → 통과" "OK" "$(verify_msg_err fr/x fr/x)"
+assert_eq "T6a: 경고 한 줄" "1" "$(late_warn_count "$TROOT/vm.err")"
+echo "seal 뒤 변경" >> "$R/b.txt"; g commit -qam "fr: b.txt"
+r="$(verify_msg_err fr/x fr/x)"
+assert_eq "T6c: 옛 목록 마커 뒤 보호 경로 변경 → hash-mismatch" "hash-mismatch" "${r%%|*}"
+
+R="$(mk_repo)"; add_defect
+mk_marker "fr-changes-hash=$(fh fr/x)"
+assert_eq "T6b: 새 목록 한정 해시 마커 → 통과" "OK" "$(verify_msg_err fr/x fr/x)"
+assert_eq "T6b: 경고 없음" "0" "$(late_warn_count "$TROOT/vm.err")"
+
+# T7: 전체 해시(no-fr) 마커 → 발행 재대조까지. 재대조는 rd_seal_verify 가 남긴 승인 해시로 부르고 경고를 다시 내지 않습니다.
+R="$(mk_repo)"; g checkout -q main; add_defect
+PN="$(ph HEAD)"; PO="$(RD_RECORD_PATHS_BEFORE_LATE=1 ph HEAD)"
+assert_ne "T7 준비: 옛·새 목록 전체 해시가 다름" "$PN" "$PO"
+MARK_MODE=no-fr MARK_FR=null MARK_TREE="$PO" mk_marker
+t7="$( ( project_root="$R"; export project_root; cd "$R"
+  export TASK_STATE_PATH="$R/rd-workflow-workspace/.lifecycle/task-state"
+  source "$GUARD" 2>/dev/null || exit 99
+  rd_seal_verify commit HEAD null 2>"$TROOT/t7v.err" || { echo "verify-fail:$RD_SEAL_FAIL_KIND"; exit 0; }
+  archive_publish_rebind_check "$RD_SEAL_TREE_HASH" "$(git rev-parse HEAD)" 2>"$TROOT/t7r.err"; echo "rebind=$?" ) )"
+assert_eq "T7a: 옛 목록 전체 해시 마커 → 검증 통과 뒤 재대조 rc 0" "rebind=0" "$t7"
+assert_eq "T7a: 검증에서 경고 한 줄" "1" "$(late_warn_count "$TROOT/t7v.err")"
+assert_eq "T7a: 재대조에서 경고 없음" "0" "$(late_warn_count "$TROOT/t7r.err")"
+echo "changed" > "$R/a.txt"; g commit -qam "보호 파일 변경"
+r="$(verify_msg_err HEAD null)"
+assert_eq "T7b: 옛 목록 전체 해시 마커 뒤 보호 파일 변경 → hash-mismatch" "hash-mismatch" "${r%%|*}"
 
 echo ""
 echo "PASS=${PASS} FAIL=${FAIL}"

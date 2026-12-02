@@ -395,6 +395,7 @@ compact 후에도 한계에 가까워지면:
      **발행 승인 먼저 (대화형 공통):** 기록 커밋 뒤 `bash rd-workflow/scripts/rd publish request` 를 실행한다. 승인 주체와 순서의 정본은 `rd-workflow/docs/flows/AUTONOMY.md` 「종결 마커(seal)와 발행 승인」 절이다.
      - 호출 세션 허가 경로(종료 코드 0): `rd publish wait` 로 허가를 기다린 뒤 `rd publish run` 으로 발행한다. 아래 (a)·(b) 의 `archive.sh` 는 직접 부르지 않는다.
      - 사용자 승인 경로(종료 코드 10): 사용자에게 1회 묻고, 승인 뒤 아래 (a)·(b) 로 `archive.sh` 를 실행한다.
+     - 묻지 않고 발행(`publish_approval: auto`, `request` 또는 `wait` 의 종료 코드 12): 묻지 않고 아래 (a)·(b) 의 `archive.sh` 에 `--auto-publish` 를 붙여 실행한다. 보고는 `rd-workflow/docs/flows/AUTONOMY.md` 「묻는 대신 보고」 대로 한다(12 의 예고 줄, push 완료·tag 줄 또는 PR URL 줄, 실패·부분 실패면 마지막 `archive:` 줄들과 그 안내). `자동 발행 자격이 없습니다`·`자동 발행 자격을 확인한 뒤 … 멈춥니다` 로 멈추면 그 사유를 보이고 사용자 승인 경로로 간다.
 
      `archive.sh`·`rd publish run` 호출 직전에 `bash rd-workflow/scripts/autopilot_driver.sh end` 를 실행해 실행 주체 표식을 지운다(아래 (a)·(b) 공통).
 

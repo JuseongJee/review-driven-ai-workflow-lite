@@ -370,6 +370,34 @@ SPLIT_ITEM = (
     "set-aside 요약으로만 표기됩니다."
 )
 MARKERS = {"상태 값": "- `blocked`:", "파일 분리": "- **`blocked` 항목**:"}
+# 배포본(신규 부트스트랩) 「파일 분리」 는 전용 행 대신 「이 파일」 행 본문에 blocked 서술을 품는다. 이 행도
+# 정식 서술로 인정한다 — 인정하지 않으면 배포본 문구를 가진 인덱스에 전용 행이 하나 더 들어가 서술이 두 번 남는다.
+DIST_SPLIT_PREFIX = "- **이 파일**:"
+DIST_SPLIT_MARK = "`blocked` 은 인덱스에 **잔류**"
+
+
+def _has_blocked_item(name: str, body: list) -> bool:
+    if any(l.startswith(MARKERS[name]) for l in body):
+        return True
+    return name == "파일 분리" and any(l.startswith(DIST_SPLIT_PREFIX) and DIST_SPLIT_MARK in l for l in body)
+
+
+def _split_section_from_clone(ctx: Ctx):
+    """배포본 FUTURE_REQUESTS.md 의 「## 파일 분리」 절(제목~다음 절 직전, 끝 빈 줄 제외)과 그 뒤 절 제목 목록. 없으면 (None, [])."""
+    try:
+        with open(ctx.c(FR_PATH), encoding="utf-8") as f:
+            cl = f.read().split("\n")
+    except (OSError, UnicodeDecodeError):
+        return None, []
+    hits = [i for i, l in enumerate(cl) if l.strip() == "## 파일 분리"]
+    if len(hits) != 1:
+        return None, []
+    end = next((i for i in range(hits[0] + 1, len(cl)) if cl[i].startswith("## ")), len(cl))
+    sec = cl[hits[0]:end]
+    while sec and not sec[-1].strip():
+        sec.pop()
+    after = [l.strip() for l in cl[end:] if l.startswith("## ")]
+    return sec, after
 
 
 def _m009(ctx: Ctx) -> list:
@@ -381,6 +409,31 @@ def _m009(ctx: Ctx) -> list:
             lines = f.read().split("\n")
     except (OSError, UnicodeDecodeError) as e:
         return [_fail("M009", "읽기 오류 — 원본을 바꾸지 않았습니다: %s" % e)]
+
+    # 옛 인덱스에는 「## 파일 분리」 절이 아예 없다. 배포본 절을 그대로 옮겨 넣는다(추가만 — 기존 줄은 바꾸지 않는다).
+    # 이름이 바뀐 변형 제목(`## 파일 분리 …`)이 있으면 프로젝트가 손댄 것이므로 아래 헤딩 검사가 실패로 돌린다.
+    inserted_split = False
+    if not any(l.strip().startswith("## 파일 분리") for l in lines):
+        sec, after = _split_section_from_clone(ctx)
+        if not sec:
+            return [_fail(
+                "M009",
+                "'## 파일 분리' 절이 없고 배포본에서도 그 절을 읽지 못했습니다 — 원본을 바꾸지 않았습니다.",
+                ["  조치: %s 에 배포본의 「## 파일 분리」 절 문구를 직접 옮겨 적으십시오." % FR_PATH],
+            )]
+        at = len(lines)
+        for h in after:
+            pos = next((i for i, l in enumerate(lines) if l.strip() == h), None)
+            if pos is not None:
+                at = pos
+                break
+        block = sec + [""]
+        if at == len(lines):
+            while lines and not lines[-1].strip():
+                lines.pop()
+            block = [""] + sec + [""]
+        lines[at:at] = block
+        inserted_split = True
 
     targets = {}
     for name in ("상태 값", "파일 분리"):
@@ -403,7 +456,7 @@ def _m009(ctx: Ctx) -> list:
     for name, item in (("상태 값", STATUS_ITEM), ("파일 분리", SPLIT_ITEM)):
         start = targets[name]
         body = lines[start + 1:section_end(start)]
-        if any(l.startswith(MARKERS[name]) for l in body):
+        if _has_blocked_item(name, body):
             continue
         offset = None
         if name == "상태 값":
@@ -424,7 +477,7 @@ def _m009(ctx: Ctx) -> list:
             )]
         pending.append((start + 1 + offset, item))
 
-    if not pending:
+    if not pending and not inserted_split:
         return [Result("M009", "NOOP", "두 섹션에 이미 blocked 서술이 있습니다",
                        ["M009: 두 섹션에 이미 blocked 서술이 있습니다 — 해당 없음"])]
 
@@ -434,7 +487,12 @@ def _m009(ctx: Ctx) -> list:
         _write_tracked(ctx, FR_PATH, "\n".join(lines).encode("utf-8"))
     except OSError as e:
         return [_fail("M009", "쓰기 오류 — 원본을 바꾸지 않았습니다: %s" % e)]
-    msg = "%d개 섹션에 blocked 서술을 삽입했습니다." % len(pending)
+    parts = []
+    if inserted_split:
+        parts.append("배포본의 「## 파일 분리」 절을 옮겨 넣었습니다(blocked 서술 포함).")
+    if pending:
+        parts.append("%d개 섹션에 blocked 서술을 삽입했습니다." % len(pending))
+    msg = " ".join(parts)
     return [Result("M009", "APPLIED", msg, ["M009: " + msg])]
 
 

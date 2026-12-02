@@ -8,6 +8,9 @@ set -u
 # 고친다(2026-10-29 실제 저장소에 fr/rounda·fr/roundf 가 생긴 사고).
 unset project_root TASK_STATE_PATH
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# 템플릿 .gitignore — 호스트 프로젝트 루트의 .gitignore 가 아니라 빌드가 함께 내보낸 사본을 씁니다(Issue 62, _template_gitignore.sh).
+source "$SCRIPT_DIR/_template_gitignore.sh"
+TEMPLATE_GITIGNORE="$(rd_template_gitignore "$SCRIPT_DIR")" || exit 1
 RD="${SCRIPT_DIR}/rd"
 LC="${SCRIPT_DIR}/lifecycle/_lifecycle_common.sh"
 
@@ -104,7 +107,7 @@ cp -R "$SCRIPT_DIR" "$REPO/rd-workflow/scripts"
 git -C "$REPO" init -q -b main
 git -C "$REPO" config user.email t@t && git -C "$REPO" config user.name t
 mkdir -p "$REPO/rd-workflow-workspace/.lifecycle" "$REPO/rd-workflow-workspace/backlog/items"
-cp "$SCRIPT_DIR/../../.gitignore" "$REPO/.gitignore"
+cp "$TEMPLATE_GITIGNORE" "$REPO/.gitignore"
 emit_current_task_baseline > "$REPO/CURRENT_TASK.md"
 printf 'schema=1\nshort-title=-\nstatus=대기 중\nfr-branch=null\nworktree-path=null\nsource-fr=-\nbase-commit=null\nreview-session=null\n' \
   > "$REPO/rd-workflow-workspace/.lifecycle/task-state"
