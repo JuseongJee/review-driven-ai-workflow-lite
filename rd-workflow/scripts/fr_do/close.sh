@@ -2,7 +2,7 @@
 # 발행을 마친 줄기 정리: 기본 체크아웃 갱신 → 작업 탭 닫기 → rd task list(worktree·브랜치 정리) → 판정 → CLOSED 면 감시 목록에서 빼기.
 # CLOSED 면 reports/<slug>-question.md·<slug>-closing.md 를 waves/closed/<slug>-<YYYYMMDD-HHMM>-<종류>.md 로 옮깁니다(같은 slug 재사용 시 옛 보고 오판 방지).
 # 사용: bash rd-workflow/scripts/fr_do/close.sh <slug> [--stale]
-#   --stale: pick.py 의 stale 줄(낡은 감시 목록 줄) 정리용. 로컬 브랜치 fr/<slug> 가 다시 있으면 낡은 줄이 아니므로
+#   --stale: pick.sh 의 stale 줄(낡은 감시 목록 줄) 정리용. 로컬 브랜치 fr/<slug> 가 다시 있으면 낡은 줄이 아니므로
 #            worktree·목록을 건드리지 않고 NOT-CLOSED 로 끝냅니다. 탭은 닫지 않습니다. 탭은 에이전트 이름으로만 찾으므로
 #            같은 이름을 쓰는 다른 줄기(다른 체크아웃 포함)의 탭일 수 있고, 낡은 줄기의 세션은 이미 끝나 있습니다
 #            (롤백은 살아 있는 세션을 거부하고, 발행 뒤 탭은 rd task list 정리가 소유를 확인해 닫음).

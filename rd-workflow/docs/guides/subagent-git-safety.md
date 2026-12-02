@@ -1,6 +1,6 @@
 # Subagent Git 안전 가이드
 
-subagent-driven-development으로 dispatch한 subagent는 **공유 git 워킹트리**에서 실행된다. subagent가 브랜치를 전환하면 진행 중인 fr branch가 바뀌어 메인 세션의 REQUEST.md/CURRENT_TASK.md/FR items가 baseline 상태로 노출된다. 이 가이드는 그 교란을 막는 단일 출처다.
+구현을 나눠 dispatch한 subagent는 **공유 git 워킹트리**에서 실행된다. subagent가 브랜치를 전환하면 진행 중인 fr branch가 바뀌어 메인 세션의 REQUEST.md/CURRENT_TASK.md/FR items가 baseline 상태로 노출된다. 이 가이드는 그 교란을 막는 단일 출처다.
 
 **worktree 격리가 기본이 되어도 이 문제가 사라지지 않는다.** 각 FR 작업은 서로 다른 worktree 로 격리되지만, **같은 worktree 안에서 동시에 dispatch한 병렬 subagent 들은 여전히 그 worktree 의 git index 를 공유한다** — worktree 격리는 작업(FR) 사이의 교란만 막을 뿐, 한 작업 안의 병렬 구현자 사이의 index 경합까지 해결하지는 않는다(FR `shared-worktree-index-race`). 병렬 구현자에게 커밋을 맡기지 않고(아래 "phase 병렬 dispatch" 참조) orchestrator 가 barrier 후 일괄 커밋하는 규칙은 이 문제 때문에 여전히 필요하다.
 
@@ -46,10 +46,8 @@ subagent dispatch 후 워킹트리가 교란된 것으로 의심되면:
 
 아래 dispatch 지점은 subagent dispatch 시 1번의 Subagent Git 안전 문구를 dispatch prompt에 포함한다. 각 dispatch 지점은 1-2 의 진행 기록 문구도 포함한다.
 
-- `.claude/rules/rd-workflow/core.md` 실행 모드 규칙 (subagent-driven-development 기본 dispatch)
+- `.claude/rules/rd-workflow/core.md` 「Workflow 우선순위」 (subagent 로 나눌 때의 dispatch)
 - `rd-workflow/claude_skills/autopilot/SKILL.md` (§4 자율 구현)
-
-외부 superpowers skill(`subagent-driven-development`, `using-git-worktrees`)은 본 repo에서 직접 수정할 수 없으므로, 위 통제 지점에서 dispatch prompt에 1번 문구를 주입하는 방식으로 우회한다.
 
 ## phase 병렬 dispatch
 

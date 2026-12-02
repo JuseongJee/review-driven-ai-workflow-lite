@@ -92,7 +92,7 @@ ${turn_limit} total turns in \`turns/*.md\`
 ## Stop Rule
 - 기본값: 최신 Reviewer 턴이 \`이의 없음\`을 명시할 때까지 Author와 Reviewer가 번갈아 검토한다.
 - Author는 Reviewer 지적에 답한 뒤 최신 Reviewer 재확인 없이 \`awaiting-user\`로 넘기지 않는다.
-- 추가 진행 전에 사람 결정이 필요하면 \`awaiting-user\`로 전환한다.
+- \`awaiting-user\`로 전환하는 경우는 둘뿐이다: 요구사항·범위가 바뀌는 선택이 필요할 때, 총 턴 수가 턴 한도에 닿았을 때. 이의 없음으로 수렴한 세션도 \`awaiting-user\`로 끝난다.
 - 총 턴 수가 ${turn_limit}에 도달하면 더 이상 다음 턴을 만들지 않고 \`awaiting-user\`로 전환한다.
 
 ## Finalize Rule
@@ -101,7 +101,8 @@ ${turn_limit} total turns in \`turns/*.md\`
   - 미해결 이의가 남은 \`awaiting-user\` 세션에 사람이 결정했으면 결정을 반영한 Author 턴을 쓰고 \`--decision "<사용자 결정>"\` 으로 Reviewer 턴을 받는다.
   - 이의 없음으로 수렴한 \`awaiting-user\` 세션을 다시 확인하려면 바뀐 내용을 Author 턴으로 쓰고 \`--reopen "<사유>"\` 로 다시 연다.
   - 미해결 이의가 남은 \`awaiting-user\` 세션에서 사람이 남은 이의를 덮고 종결하기로 정했을 때만 \`--override "<결정한 사람> — <그 사람이 한 말>"\` 로 \`closed\` 로 바꾼다.
-  - 다음 Reviewer 턴이 턴 한도를 넘어 \`run_review_turn.sh\` 가 거부하면 사람이 정한 연장 폭 \`--extend-turns <N>\` 을 옵션 없는 실행·\`--decision\`·\`--reopen\` 에 함께 붙인다. \`--override\` 에는 붙이지 않는다.
+  - 종결을 막는 이의가 남아 있으면 Author 와 Reviewer 는 사람 없이 턴을 잇는다. Author 는 고치거나 실행 근거로 반박하고, 결함인지에 대한 이견을 사람에게 넘기지 않는다.
+  - 다음 Reviewer 턴이 턴 한도를 넘어 \`run_review_turn.sh\` 가 거부하면 \`--extend-turns <N>\` 을 옵션 없는 실행·\`--decision\`·\`--reopen\` 에 함께 붙인다. 턴 한도는 리뷰가 끝없이 도는 것을 막는 장치이므로 한도에 닿아 이의를 이어 가는 연장 폭은 사람이 정한다. 수렴한 세션의 \`--reopen\` 재확인과 종결 결정 뒤 확인 턴은 거부 안내가 알려 주는 값을 그대로 쓴다. \`--override\` 에는 붙이지 않는다.
   - \`closed\` 세션은 다시 열지 않는다. 종결 뒤 재확인은 Author 턴을 쓰기 전에 새 세션을 만들어 한다.
 - 턴 제한 때문에 \`awaiting-user\`가 되면 \`USER_ACTION.md\`에 남은 이의와 다음 선택지를 적는다.
 - \`awaiting-user\` 상태에서는 \`USER_ACTION.md\`에 질문을 남기고 멈춘다.

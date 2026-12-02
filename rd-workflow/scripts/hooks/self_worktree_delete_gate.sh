@@ -9,6 +9,8 @@
 #   대상과 같거나 대상 아래에 있으면 차단한다. 세션 루트를 CLAUDE_PROJECT_DIR 이 아니라 스크립트
 #   위치로 정하는 이유: 지워지면 hook 이 꺼지는 폴더가 바로 이 파일이 든 폴더다.
 # fail-open 범위: 명령·해석 결과를 구할 수 없는 경우(필드 없음, awk 해석 불가, 대상 U)는 통과한다.
+#   awk 가 해석 불가(3)가 아닌 코드로 죽으면 해석기 결함으로 보고 통과하되 세션마다 한 번 화면 알림을 낸다.
+#   바이너리를 쓸 수 없으면(rd-hook-input 없음·실행 실패) 알림을 내고 통과한다.
 #   단 차단 때 하는 _guard_common.sh source 의 실패는 삼키지 않고 0 이 아닌 코드로 끝난다.
 # 한계: eval, bash -c, find -exec, xargs, glob, rmdir, 스크립트 안의 삭제, $'…' 인용, 셸 함수·alias,
 #   후보 집합이 8개를 넘는 경우와 조건부 대입 변수를 쓰는 대상은 막지 못한다.
@@ -37,38 +39,50 @@ fi
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 project_root="$(cd "${script_dir}/../../.." && pwd)"
 
-# 명령과 cwd 를 한 번의 jq(없으면 python3) 호출로 읽는다. 첫 줄이 cwd(개행 제거), 나머지가 명령이다.
-# _guard_common.sh 는 차단할 때만 source 한다 — 삭제 이름이 든 명령마다 source(약 75ms)와
-# jq 두 번(약 100ms)을 쓰지 않기 위해서다. 판독 순서(jq → python3 → 판정 안 함)는
-# _rd_guard_json_get 과 같다.
-_pair=""
-if command -v jq >/dev/null 2>&1; then
-  _pair="$(printf '%s' "$_hook_input" | jq -j '((.cwd // "") | tostring | gsub("\n"; "")) + "\n" + ((.tool_input.command // "") | tostring)' 2>/dev/null)" || _pair=""
-elif command -v python3 >/dev/null 2>&1; then
-  _pair="$(printf '%s' "$_hook_input" | python3 -c '
-import json, sys
-try:
-    d = json.load(sys.stdin)
-except Exception:
-    sys.exit(0)
-if not isinstance(d, dict):
-    sys.exit(0)
-ti = d.get("tool_input")
-c = ti.get("command") if isinstance(ti, dict) else None
-w = d.get("cwd")
-sys.stdout.write((w if isinstance(w, str) else "").replace("\n", "") + "\n" + (c if isinstance(c, str) else ""))
-' 2>/dev/null)" || _pair=""
-fi
-[[ "$_pair" == *$'\n'* ]] || exit 0
-cwd="${_pair%%$'\n'*}"
-cmd="${_pair#*$'\n'}"
+# 명령과 cwd 는 rd-hook-input 바이너리로 한 번에 읽는다. _guard_common.sh 는 차단할 때만 source 한다 —
+# 삭제 이름이 든 명령마다 source(약 75ms)를 쓰지 않기 위해서다. _hook_input.sh 는 source 때 바이너리를 부르지 않는다.
+source "${script_dir}/_hook_input.sh"
+hook_input_load || { hook_input_off_notice; exit 0; }
+cwd="${_hi_cwd//$'\n'/}"
+cmd="$_hi_command"
 [[ -n "$cmd" ]] || exit 0
 [[ -n "$cwd" && -d "$cwd" ]] || cwd="$PWD"
 
 RL="$project_root"
 RP="$(cd -P "$project_root" && pwd)"
 
-scan="$(printf '%s' "$cmd" | awk -v start_dir="$cwd" -v home="${HOME:-/}" -f "${script_dir}/_delete_scan.awk" 2>/dev/null)" || exit 0
+# 해석기는 LC_ALL=C 로 부른다. macOS awk 는 substr 를 바이트 단위로 자르고 UTF-8 로캘의 정규식은
+# 문자 단위로 비교한다. 그래서 `~주성`·`$한글`·`>메모.txt` 처럼 기호 바로 뒤에 한글이 오면 첫 바이트만
+# 정규식에 들어가 awk 가 rc=2(towc: multibyte conversion failure)로 죽는다. C 로캘에서는 둘 다 바이트
+# 단위라 어긋나지 않고, 해석기가 보는 구분 문자는 모두 ASCII 라 판정이 같다.
+_scan_awk() { LC_ALL=C awk -v start_dir="$cwd" -v home="${HOME:-/}" -f "${script_dir}/_delete_scan.awk"; }
+scan_rc=0
+scan="$(printf '%s' "$cmd" | _scan_awk 2>/dev/null)" || scan_rc=$?
+if [[ "$scan_rc" != 0 ]]; then
+  # 3 은 해석기가 정한 해석 불가(닫히지 않은 따옴표)라 조용히 통과한다.
+  [[ "$scan_rc" == 3 ]] && exit 0
+  # 그 밖의 코드는 해석기 결함이다. 통과하되 세션마다 한 번 화면 알림을 낸다 — 조용히 통과하면
+  # 결함이 드러나지 않는다. 알림 문구에는 awk 오류의 첫 줄을 출력 가능한 ASCII 만 남겨 넣는다
+  # (원문에 명령의 바이트 조각이 섞여 JSON 이 깨질 수 있다).
+  # 세션 표시는 rd_core_off_notice 와 같다: 표시를 만들었거나, 만들지 못했는데 표시도 없으면(임시 폴더에
+  # 쓸 수 없음) 알린다. 표시가 이미 있을 때만 조용하다. session_id 가 없으면 매번 알린다.
+  # 「다시 알리지 않습니다」 는 표시를 만들었을 때만 붙인다 — 못 만들었으면 다음 실패에도 알림이 나온다.
+  _sid="" _notify=1 _once=""
+  if [[ $_hook_input =~ \"session_id\"[[:space:]]*:[[:space:]]*\"([A-Za-z0-9_-]+)\" ]]; then _sid="${BASH_REMATCH[1]}"; fi
+  if [[ -n "$_sid" ]]; then
+    _mark="${TMPDIR:-/tmp}/rd-delete-scan-err.${_sid}"
+    if mkdir "$_mark" 2>/dev/null; then _once=" 이 세션에서는 다시 알리지 않습니다."
+    elif [[ -d "$_mark" ]]; then _notify=0; fi
+  fi
+  if [[ "$_notify" == 1 ]]; then
+    # awk 는 여기서도 0 이 아닌 코드로 끝나므로 pipefail 을 끄고 받는다.
+    _err="$(set +o pipefail; printf '%s' "$cmd" | _scan_awk 2>&1 >/dev/null | head -n 1 | LC_ALL=C tr -cd ' -~' | cut -c 1-160)" || _err=""
+    _err="${_err//\\/\\\\}"; _err="${_err//\"/\\\"}"
+    printf '{"systemMessage":"[guard] 자기 worktree 삭제 가드가 이 명령을 판정하지 못해 통과시켰습니다 — 해석기 _delete_scan.awk 가 비정상 종료했습니다(종료 코드 %s%s). 해석기 결함이니 이 명령으로 재현해 보고해 주십시오.%s"}\n' \
+      "$scan_rc" "${_err:+, $_err}" "$_once"
+  fi
+  exit 0
+fi
 
 # _swd_under <대상> <루트>: 루트가 대상과 같거나 대상 아래에 있으면 참 (디렉터리 경계 기준).
 _swd_under() { [[ "$2" == "$1" || "$2" == "$1"/* || "$1" == / ]]; }

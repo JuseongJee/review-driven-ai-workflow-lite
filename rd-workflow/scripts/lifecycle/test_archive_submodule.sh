@@ -154,7 +154,17 @@ run_archive() {  # <repo> <slug> [--force-dirty] — 기본 worktree 에서 --ta
 echo "== W1: 푸시·gitlink 반영 완료 — submodule worktree 제거 =="
 prep_case w1
 sub_commit "$CASE_WT"; sub_push "$CASE_WT"; record_gitlink "$CASE_WT"
+# 무시된 리뷰 턴 파일 하나 — submodule worktree 의 강제 제거(--force) 직전에도 기본 체크아웃으로 복사돼야 합니다
+#   (change spec 2026-12-02-0415 D3, final diff review 턴 002 F3). 없으면 새는 실수: 강제 제거 경로의 복사 호출 누락.
+W1_TURN="rd-workflow-workspace/handoffs/review_pipeline/s-w1/turns/001_author.md"
+mkdir -p "$(dirname "$CASE_WT/$W1_TURN")"; printf 'turn-w1-%s\n' "$RANDOM" > "$CASE_WT/$W1_TURN"
+cp "$CASE_WT/$W1_TURN" "$TMP/w1-turn.orig"
 run_archive "$CASE_REPO" w1
+if [[ "$ARCH_RC" == 0 && ! -d "$CASE_WT" ]] && cmp -s "$TMP/w1-turn.orig" "$CASE_REPO/$W1_TURN"; then
+  pass "W1: submodule worktree 를 강제로 지우기 전에 무시된 턴 파일을 기본 체크아웃으로 복사했다"
+else
+  fail "W1: 턴 파일 보존 — rc=$ARCH_RC worktree=$([[ -d "$CASE_WT" ]] && echo 있음 || echo 없음) 기본쪽=$(cat "$CASE_REPO/$W1_TURN" 2>&1)"
+fi
 if [[ "$ARCH_RC" == 0 && ! -d "$CASE_WT" ]] && ! git -C "$CASE_REPO" rev-parse --verify --quiet refs/heads/fr/w1 >/dev/null; then
   pass "W1: archive rc=0, worktree 디렉터리와 fr/w1 브랜치가 없다"
 else

@@ -134,7 +134,7 @@ mk_task_file "$TMP" "실행 중" "x"
 t "alias 실행 중→완료 차단 (task-state='구현 중')" 4 "-" bash "$RD" task set-status "완료"
 
 # 전이표 전수 (11×11, 자기 전이 제외 110건): 허용 목록 외 전부 차단인지 기계 검증
-ALLOWED="대기 중→REQUEST review 대기|대기 중→구현 중|REQUEST review 대기→spec/plan 작성 중|REQUEST review 대기→구현 중|spec/plan 작성 중→spec/plan review 대기|spec/plan 작성 중→구현 중|spec/plan review 대기→spec/plan 작성 중|spec/plan review 대기→구현 대기|spec/plan review 대기→구현 중|구현 대기→구현 중|구현 대기→spec/plan 작성 중|구현 중→spec/plan 작성 중|구현 중→검증 중|검증 중→구현 중|검증 중→diff review 대기|diff review 대기→구현 중|diff review 대기→완료|diff review 대기→아카이브 보류|아카이브 보류→완료|아카이브 보류→구현 중|아카이브 보류→검증 중|아카이브 보류→PR 검토 중|PR 검토 중→아카이브 보류|PR 검토 중→구현 중"
+ALLOWED="대기 중→REQUEST review 대기|대기 중→구현 중|대기 중→spec/plan 작성 중|REQUEST review 대기→spec/plan 작성 중|REQUEST review 대기→구현 중|spec/plan 작성 중→spec/plan review 대기|spec/plan 작성 중→구현 중|spec/plan review 대기→spec/plan 작성 중|spec/plan review 대기→구현 대기|spec/plan review 대기→구현 중|구현 대기→구현 중|구현 대기→spec/plan 작성 중|구현 중→spec/plan 작성 중|구현 중→검증 중|검증 중→구현 중|검증 중→diff review 대기|diff review 대기→구현 중|diff review 대기→완료|diff review 대기→아카이브 보류|아카이브 보류→완료|아카이브 보류→구현 중|아카이브 보류→검증 중|아카이브 보류→PR 검토 중|PR 검토 중→아카이브 보류|PR 검토 중→구현 중"
 STATUSES=("대기 중" "REQUEST review 대기" "spec/plan 작성 중" "spec/plan review 대기" "구현 대기" "구현 중" "검증 중" "diff review 대기" "아카이브 보류" "PR 검토 중" "완료")
 for from in "${STATUSES[@]}"; do
   for to in "${STATUSES[@]}"; do
@@ -1133,7 +1133,7 @@ rt_make_root() { # rt_make_root <dir>
            "$d/sub/deeper"
   cp "$SCRIPT_DIR/rd" "$SCRIPT_DIR/_task_common.sh" "$SCRIPT_DIR/_state_common.sh" \
      "$SCRIPT_DIR/_submodule_common.sh" "$d/rd-workflow/scripts/"
-  cp "$SCRIPT_DIR/hooks/_guard_common.sh" "$d/rd-workflow/scripts/hooks/"
+  cp "$SCRIPT_DIR/hooks/_guard_common.sh" "$SCRIPT_DIR/hooks/_hook_input.sh" "$d/rd-workflow/scripts/hooks/"
   cp "$SCRIPT_DIR/lifecycle/slug.sh" "$d/rd-workflow/scripts/lifecycle/"
 }
 rt_make_bare() { # rt_make_bare <dir> — 마커 없는 배치
@@ -1141,7 +1141,7 @@ rt_make_bare() { # rt_make_bare <dir> — 마커 없는 배치
   mkdir -p "$d/rd-workflow/scripts/hooks" "$d/rd-workflow/scripts/lifecycle"
   cp "$SCRIPT_DIR/rd" "$SCRIPT_DIR/_task_common.sh" "$SCRIPT_DIR/_state_common.sh" \
      "$SCRIPT_DIR/_submodule_common.sh" "$d/rd-workflow/scripts/"
-  cp "$SCRIPT_DIR/hooks/_guard_common.sh" "$d/rd-workflow/scripts/hooks/"
+  cp "$SCRIPT_DIR/hooks/_guard_common.sh" "$SCRIPT_DIR/hooks/_hook_input.sh" "$d/rd-workflow/scripts/hooks/"
   cp "$SCRIPT_DIR/lifecycle/slug.sh" "$d/rd-workflow/scripts/lifecycle/"
 }
 

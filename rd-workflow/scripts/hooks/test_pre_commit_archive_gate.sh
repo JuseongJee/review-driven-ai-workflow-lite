@@ -5,6 +5,11 @@ set -uo pipefail
 
 HOOK_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SCRIPTS_DIR="$(cd "$HOOK_DIR/.." && pwd)"
+source "$SCRIPTS_DIR/_rd_core_common.sh"
+if [[ "$RD_CORE_PLATFORM" != darwin-arm64 ]]; then
+  echo "env-skip: test_pre_commit_archive_gate.sh — rd-core 바이너리가 없는 플랫폼(${RD_CORE_PLATFORM})" >&2
+  exit 0
+fi
 HOOK_SOURCE="$HOOK_DIR/pre_commit_archive_gate.sh"
 GUARD_COMMON="$HOOK_DIR/_guard_common.sh"
 STATE_COMMON="$SCRIPTS_DIR/_state_common.sh"
@@ -122,10 +127,11 @@ make_fx_base() {
   mkdir -p "$b/rd-workflow/scripts/hooks"
   cp "$HOOK_SOURCE" "$b/rd-workflow/scripts/hooks/pre_commit_archive_gate.sh"
   cp "$GUARD_COMMON" "$b/rd-workflow/scripts/hooks/_guard_common.sh"
+  cp "$HOOK_DIR/_hook_input.sh" "$b/rd-workflow/scripts/hooks/_hook_input.sh"
+  cp "$HOOK_DIR/../_rd_core_common.sh" "$b/rd-workflow/scripts/_rd_core_common.sh"
+  cp -R "$HOOK_DIR/../rd-core-bin" "$b/rd-workflow/scripts/rd-core-bin"
   cp "$STATE_COMMON" "$b/rd-workflow/scripts/_state_common.sh"
   # **조건부(`[[ -f ]] &&`)로 두지 않는다.** 이 스크립트에는 `set -e` 가 없으므로 실패도 명시적으로 중단시킨다.
-  cp "$HOOK_DIR/_commit_scan.awk" "$b/rd-workflow/scripts/hooks/" \
-    || { echo "test_pre_commit_archive_gate.sh: _commit_scan.awk 복사 실패 (HOOK_DIR='$HOOK_DIR')" >&2; return 1; }
   cp "$HOOK_DIR/_open_issues.awk" "$b/rd-workflow/scripts/hooks/" \
     || { echo "test_pre_commit_archive_gate.sh: _open_issues.awk 복사 실패 (HOOK_DIR='$HOOK_DIR')" >&2; return 1; }
   cp "$SCRIPTS_DIR/_fr_status.sh" "$b/rd-workflow/scripts/" \
@@ -207,7 +213,7 @@ run_scenario 14 "미종결 세션 + 해석 불가 값 → 통과(iteration commi
 # A1: 아카이브 신호 재료 충족 + 데이터 구간(홑따옴표)의 커밋 문자열 → 오탐 해소
 run_scenario A1 "데이터 구간 커밋 문자열 → 통과(오탐 해소)" \
   '`'"$ITEM"'`' "$ITEM" "idea" 0 "-" \
-  "echo '"'"'git commit -m x'"'"'"
+  "echo 'git commit -m x'"
 
 # A2: 같은 fixture + 실제 커밋(-C 형태) → 기존 차단 동작 유지
 #     현행 글롭은 git -C … commit 을 미탐으로 통과시켰다. 새 판정은 차단한다.

@@ -31,10 +31,9 @@
 | fr 브랜치 (`promote.sh`, worktree 기본 생성) | 생략 | 필수 (`--size small`) | 필수 (`--size large`) |
 | raw-capture·short-title 3-way | 생략 | 생략 (short-title 은 promote 가 기록) | 필수 |
 | REQUEST | 생략 | 필수 — 축약형 | 필수 |
-| REQUEST review | 생략 | 생략 | 필수 |
 | spec / plan | 생략 | 생략 — 필요하면 REQUEST `Change Description` 안에 한 문단 spec + 한 목록 plan | 필수 (별도 파일) |
 | 동작 질문 시제품 (아래 「설계 중 동작 질문 — 일회용 시제품」) | 생략 | 선택 | 선택 |
-| spec/plan review | 생략 | 생략 | 필수 |
+| spec/plan review (REQUEST 포함) | 생략 | 생략 | 필수 |
 | 구현 | 필수 | 필수 | 필수 |
 | 검증 (고친 영역) | 필수 | 필수 | 필수 |
 | task review (subagent) | 생략 | 생략 | 필수 (`mechanical` 제외) |
@@ -45,7 +44,7 @@
 | completion report | 생략 | 생략 | `auto_completion_report` 설정 |
 | 감사 기록 | `reports/tier-log.md` 한 줄 | REQUEST `## Risk Tier` | REQUEST `## Risk Tier` |
 
-`standard` 의 **축약 REQUEST** 는 `Task Type`·`Execution Path`·`User Goal`·`Change Description`·`Acceptance Criteria`·`Risk Tier`·`Source FR` 만 채우고 나머지는 `-` 로 둡니다. 범위 밖 후속을 FR 로 넘겼으면 `## Constraints` 에 `- 후속 FR: <slug>` 줄을 남깁니다(아카이브 때 등록 여부를 대조합니다). `promote.sh --size` 는 `standard = small`, `full = large` 입니다. autopilot 의 모드 A = `full`, 모드 B = `standard` 이고 `light` FR 은 autopilot 에서 `standard` 로 실행합니다.
+`standard` 의 **축약 REQUEST** 는 `Task Type`·`Execution Path`·`User Goal`·`Change Description`·`Acceptance Criteria`·`Risk Tier`·`Source FR` 만 채우고 나머지는 `-` 로 둡니다. 범위 밖 항목은 `## Constraints` 에 `- 정리 후보: <항목> — <사유>` 줄로 남기고 완료 보고 「정리 후보」 로 넘깁니다. AI 는 FR 로 등록하지 않습니다. `promote.sh --size` 는 `standard = small`, `full = large` 입니다. autopilot 의 모드 A = `full`, 모드 B = `standard` 이고 `light` FR 은 autopilot 에서 `standard` 로 실행합니다.
 
 ### 시작 계약 (`light`·`standard` 공통)
 
@@ -237,7 +236,7 @@ Orca 에서 띄운 작업 세션은 Orca 사이드바의 `fr/<slug>` 아래 에�
 
 ### 감사 기록
 
-단일 스키마 `baseline HEAD | 최초 등급 | 최종 등급 | 근거 신호 | override·상향 이력 | 변경 파일 요약`. 기록 시점: `standard`·`full` 은 활성 REQUEST 를 만들 때 `최종 등급` 에 **현재 등급**을 즉시 적고(`-`·빈 값으로 두지 않음 — `full` 은 REQUEST review 부터, `standard` 는 final diff review 에서 이 값을 읽습니다) 재분류 직후 확인·갱신합니다. `light` 는 재분류 직후 tier-log 에 확정 행을 **1회 append** 합니다(시작 시점에는 쓰지 않음 — light 커밋 전 상태는 Git 에 남지 않아 2회 쓰기가 이력을 더하지 않고, 중단되면 `-` 행만 남습니다). 표 값의 `|` 는 `\|` 로, 개행은 공백으로 바꾸고, 변경 파일 요약은 `파일 수 + 대표 경로 ≤ 3` 로 적습니다.
+단일 스키마 `baseline HEAD | 최초 등급 | 최종 등급 | 근거 신호 | override·상향 이력 | 변경 파일 요약`. 기록 시점: `standard`·`full` 은 활성 REQUEST 를 만들 때 `최종 등급` 에 **현재 등급**을 즉시 적고(`-`·빈 값으로 두지 않음 — `full` 은 spec/plan review 부터, `standard` 는 final diff review 에서 이 값을 읽습니다) 재분류 직후 확인·갱신합니다. `light` 는 재분류 직후 tier-log 에 확정 행을 **1회 append** 합니다(시작 시점에는 쓰지 않음 — light 커밋 전 상태는 Git 에 남지 않아 2회 쓰기가 이력을 더하지 않고, 중단되면 `-` 행만 남습니다). 표 값의 `|` 는 `\|` 로, 개행은 공백으로 바꾸고, 변경 파일 요약은 `파일 수 + 대표 경로 ≤ 3` 로 적습니다.
 
 - `light`: `rd-workflow-workspace/reports/tier-log.md` 에 `| 날짜 | baseline HEAD | 최초 등급 | 최종 등급 | 근거 신호 | override·상향 이력 | 변경 파일 요약 |` 한 행을 append 하고 같은 커밋에 포함합니다. 커밋 메시지에는 넣지 않습니다.
 - `standard`·`full`: `REQUEST.md ## Risk Tier` 의 항목에 적고 아카이브와 함께 보존합니다. `- 최종 등급: <token>` 줄은 `prepare_review_pipeline.sh` 가 읽는 기계 판독 줄이므로 형식을 지킵니다(`standard` 면 Codex 리뷰 effort 가 `models.json` 의 `review.codex.small_task_effort` 를 따릅니다).
@@ -252,9 +251,9 @@ Orca 에서 띄운 작업 세션은 Orca 사이드바의 `fr/<slug>` 아래 에�
 
 ### 설계 중 동작 질문 — 일회용 시제품
 
-`full` 의 brainstorming·spec 작성 중, 또는 `standard` 의 축약 REQUEST 작성 뒤 구현 전에, 실제로 실행해 봐야 답이 나오는 질문을 만나면 일회용 시제품으로 확인합니다. 시제품 코드는 결정을 기록한 뒤 버립니다.
+`full` 의 설계 문답·spec 작성 중, 또는 `standard` 의 축약 REQUEST 작성 뒤 구현 전에, 실제로 실행해 봐야 답이 나오는 질문을 만나면 일회용 시제품으로 확인합니다. 시제품 코드는 결정을 기록한 뒤 버립니다.
 
-1. **동작 질문 판정 기준**: 정적 목업이나 말로는 답이 갈리고, 실행해 봐야 고를 수 있는 질문입니다. 예는 드래그·스크롤 연동의 손맛, 애니메이션 타이밍, 실제 데이터 양·지연에서의 흐름입니다. 화면 배치·색상처럼 정적으로 보이는 질문은 brainstorming 의 Visual Companion 목업으로 충분하므로 대상이 아닙니다.
+1. **동작 질문 판정 기준**: 정적 목업이나 말로는 답이 갈리고, 실행해 봐야 고를 수 있는 질문입니다. 예는 드래그·스크롤 연동의 손맛, 애니메이션 타이밍, 실제 데이터 양·지연에서의 흐름입니다. 화면 배치·색상처럼 정적으로 보이는 질문은 정적 목업(화면 그림·HTML 시안)으로 충분하므로 대상이 아닙니다.
 2. **판정 주체**: 모델이 "시제품으로 확인할 질문" 을 한 문장으로 제안하고, 사용자가 승인하면 만듭니다. 사용자가 먼저 요청해도 만듭니다. `standard` 는 축약 REQUEST 를 쓴 뒤 구현에 들어가기 전에 판정합니다.
 3. **전제 조건**: `rd-workflow/claude_skills/tpl/status.md` 3b 의 판정 블록이 `run=작성됨` 을 낼 때만 만듭니다. `미작성`·`절 없음` 이면 제안하지 않고 "앱 실행 방법이 `PROJECT_CONTEXT.md` 의 `## Run` 절에 없어 시제품 경로를 쓸 수 없습니다" 를 알립니다.
 4. **만드는 곳과 기준 커밋**: fr 브랜치가 아닌 `proto/<slug>` 브랜치의 별도 worktree 에 만듭니다. 기준 커밋은 현재 작업 worktree 의 HEAD(fr 브랜치)입니다. 시제품이 실제 구현과 같은 코드 위에서 돌게 하기 위해서입니다. 작업 worktree 에서 `git worktree add -b proto/<slug> <경로> HEAD` 를 실행합니다. 경로는 기본 체크아웃의 `.worktrees/proto-<slug>` 입니다. 만든 뒤 기준 커밋(`git rev-parse --short HEAD`)과 경로를 사용자에게 알립니다.
@@ -316,7 +315,7 @@ submodule 반영 방식이 `pr` 인 overlay 작업은 기록 커밋 뒤 `rd pr o
 
 ### `full`
 
-`FR 등록 → REQUEST 정리 → REQUEST review → spec/change spec → plan → spec/plan review → 구현 → 검증 → final diff review → seal → 아카이브 보류 → 기록 커밋 → (반영 방식 pr 인 submodule 이 있으면 `rd pr open → PR 검토 중 → rd pr check --apply → 아카이브 보류`) → REQUEST 아카이브`
+`FR 등록 → REQUEST 정리 → spec/change spec → plan → spec/plan review(REQUEST 포함) → 구현 → 검증 → final diff review → seal → 아카이브 보류 → 기록 커밋 → (반영 방식 pr 인 submodule 이 있으면 `rd pr open → PR 검토 중 → rd pr check --apply → 아카이브 보류`) → REQUEST 아카이브`
 
 FR 승격은 `bash rd-workflow/scripts/lifecycle/promote.sh --short-title <slug> --size large|small` (`full` = large, `standard` = small). rollback 은 `promote_rollback.sh`.
 
@@ -533,6 +532,8 @@ archive 매칭은 frontmatter exact match (filename prefix collision + body-cont
 
 `rd-workflow-workspace/raw-captures/` 는 git 추적 대상이다 (정책 변경 — 이전엔 `.gitignore` 제외). capture 본문은 입력 원문이라 민감정보 (token / API key / password) 포함 가능 — commit 전 검토와 노출 시 secret rotation 은 프로젝트 책임 (`raw-captures/README.md` 보안 경고 참조).
 
+리뷰 턴 파일(`rd-workflow-workspace/handoffs/review_pipeline/<세션>/turns/`)은 git 추적 대상이 아닙니다(`.gitignore`). 리뷰를 돌린 체크아웃에만 남고, archive·`rd task list` 가 작업 worktree 를 지울 때 기본 체크아웃의 같은 경로로 복사합니다. 복사하지 못하면 worktree 를 지우지 않습니다. 세션의 나머지 파일(`SESSION.md`·`reviewer_runs.tsv`·측정 파일)과 리뷰 요약 보고는 커밋합니다. 다른 컴퓨터의 clone 에는 턴 파일이 없으므로 진행 중인 리뷰는 시작한 컴퓨터에서 이어 갑니다. 이전에 추적하던 턴 파일을 빼는 방법은 `MIGRATIONS.md` M020 입니다.
+
 `/fr add` 의 등록 결과(인덱스 행·`items/` 상세·`fr` 캡처)는 `rd task fr-register` 가 호출 브랜치와 무관하게 **기본 브랜치에 커밋**합니다(내용 단위 합성, plumbing + CAS, push 안 함, 실패는 fail-open). fr 브랜치의 워킹트리에도 같은 파일이 남아 iteration commit 에 실리며 archive merge 에서 같은 변경으로 수렴합니다. 상세는 `rd-workflow/scripts/lifecycle/README.md`.
 
 ## Lifecycle 자동화
@@ -554,7 +555,7 @@ fr branch lifecycle 관련 스크립트 요약:
 
 ### 관련 `workflow.json` 설정 키
 
-- `fr_do_max_streams`(기본 `4`) — `/fr do` 대화형의 동시 줄기 수 상한. `scripts/fr_do/pick.py` 가 읽고, 없거나 1 미만·정수가 아니면 `4` 를 씁니다.
+- `fr_do_max_streams`(기본 `4`) — `/fr do` 대화형의 동시 줄기 수 상한. `scripts/fr_do/pick.sh` 가 읽고, 없거나 1 미만·정수가 아니면 `4` 를 씁니다.
 - `stale_behind_threshold`(기본 `20`) — `rd task list` 가 작업을 "묵은 작업"(`⚠ N커밋 뒤처짐`)으로 표시하는 기준. 판정은 기본 브랜치 대비 그 fr 브랜치가 뒤처진 커밋 수(`git rev-list --count <fr-branch>..<default-branch>`)입니다. `tasks_list.sh` 가 이 키를 읽고, 없거나 파싱할 수 없으면 `20` 을 씁니다.
 - `worktree_root`(기본값 `.worktrees`) — `promote.sh` 가 worktree 를 만드는 기본 위치. 상대 경로는 main worktree 기준이고(`<main worktree>/<worktree_root>/<slug>`), 절대 경로와 `~/...` 도 씁니다. 부모 디렉터리가 없으면 만듭니다(새로 만들 때 안내 한 줄). `--worktree-path` 로 넘긴 명시 경로가 이 키보다 우선하며, 그 경우는 부모가 이미 있어야 합니다. 저장소 밖으로 옮기면 `.gitignore` 의 `.worktrees/` 항목이 더는 의미가 없으므로, 새 위치가 저장소 안이면 그 경로를 직접 무시 목록에 넣어야 합니다.
 

@@ -1,0 +1,20 @@
+[package]
+name = "rd-fr-index"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+serde_json = "1"
+rd-core-common = { path = "../common" }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+# 빈 워크스페이스 표: cargo 가 이 크레이트 위 폴더에서 워크스페이스 루트(Cargo.toml)를 찾지 않게 합니다.
+# 빌드 stage 는 모든 계정이 쓰는 /private/tmp 아래에 있어, 위 폴더의 Cargo.toml 이 프로필·의존을 바꿀 수 있습니다.
+[workspace]

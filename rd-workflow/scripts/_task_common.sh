@@ -87,12 +87,14 @@ assert_no_symlink_in_path() {
 # 리뷰 단계 3종('REQUEST review 대기'·'spec/plan 작성 중'·'spec/plan review 대기')→'구현 중'
 # 은 full→standard 하향 경로다. '대기 중' 을 거치면 진행 중 판정(Status ≠ 대기 중)에서 빠진다.
 # 하향 사유의 정본은 REQUEST.md ## Risk Tier 이력이고, task_set_status 가 그 기록을 안내한다.
+# '대기 중→spec/plan 작성 중' 은 full 의 기본 경로다(REQUEST review 를 spec/plan review 에 합침, 하네스 감사 2026-12).
+# 'REQUEST review 대기' 값과 그 전이는 옛 작업 호환으로 남긴다.
 TASK_DOWNGRADE_FROM_STATUSES="REQUEST review 대기|spec/plan 작성 중|spec/plan review 대기"
 task_transition_allowed() {
   local from="$1" to="$2"
   [[ "$to" == "대기 중" ]] && return 0
   case "${from}→${to}" in
-    "대기 중→REQUEST review 대기"|"대기 중→구현 중"|\
+    "대기 중→REQUEST review 대기"|"대기 중→구현 중"|"대기 중→spec/plan 작성 중"|\
     "REQUEST review 대기→spec/plan 작성 중"|"REQUEST review 대기→구현 중"|\
     "spec/plan 작성 중→spec/plan review 대기"|"spec/plan 작성 중→구현 중"|\
     "spec/plan review 대기→spec/plan 작성 중"|"spec/plan review 대기→구현 대기"|\

@@ -1,4 +1,4 @@
-"""migrate 하위 명령 — 마이그레이션 M000~M019 (spec 4.6).
+"""migrate 하위 명령 — 마이그레이션 M000~M020 (spec 4.6).
 
 `migrate pre|post|<Mxxx> [--decide '<제목>=adopt|keep|defer']...`
 항목마다 첫 줄 `<Mxxx><TAB><APPLIED|NOOP|ASK|NOTICE|FAIL><TAB><한 줄 요약>`, 그 아래 세부 줄은 두 칸 들여씁니다.
@@ -525,6 +525,40 @@ def _m014(ctx: Ctx) -> list:
     ])]
 
 
+def _m020_detect(ctx: Ctx) -> list:
+    """작업 worktree(fr)에서 이 버전을 들여오는 경우를 알립니다 (MIGRATIONS.md M020 「첫 발행 순서」).
+
+    기본 체크아웃의 옛 archive 가 이 작업을 발행하면, 옛 정리 함수가 무시된 턴 파일을 복사하지 않고 worktree 를 지웁니다.
+    그 실행은 이 버전이 고칠 수 없으므로, 이 버전으로 넘어가는 갱신(이전 VERSION 이 2026-12-02 이하)을 작업 worktree 에서
+    할 때 그 자리에서 발행 순서를 보입니다. 기본 체크아웃에서 갱신하면 할 일이 없습니다."""
+    if ctx.prev_date and ctx.prev_date > "2026-12-02":
+        return [Result("M020", "NOOP", "이미 넘어온 버전", [])]
+    gd = _git(ctx.project, "rev-parse", "--path-format=absolute", "--git-dir")
+    cd = _git(ctx.project, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    if gd.returncode != 0 or cd.returncode != 0:
+        return [Result("M020", "NOOP", "git 저장소가 아님", [])]
+    if os.path.realpath(os.fsdecode(gd.stdout).strip()) == os.path.realpath(os.fsdecode(cd.stdout).strip()):
+        return [Result("M020", "NOOP", "기본 체크아웃에서 갱신", [])]
+    # 이 worktree 를 턴 파일 보존 잠금으로 잠급니다(_submodule_common.sh 의 RD_TURNS_LOCK_REASON). git 은 잠긴 worktree 를
+    # `worktree remove` 와 `--force` 한 번으로 지우지 않으므로, 옛 정리 함수(기본 체크아웃의 archive·무인 발행·rd task list)는
+    # (이유는 ASCII 로 씁니다 — git 은 ASCII 가 아닌 이유를 porcelain 출력에서 따옴표로 감쌉니다.)
+    # worktree 를 남기고 정리 잔여로 알립니다. 새 정리 함수는 턴 파일을 복사한 뒤 이 잠금만 풉니다. 이미 잠겨 있으면 그대로 둡니다.
+    top = _git(ctx.project, "rev-parse", "--show-toplevel")
+    wt = os.fsdecode(top.stdout).rstrip("\n") if top.returncode == 0 else ctx.project
+    lk = _git(ctx.project, "worktree", "lock", "--reason",
+              "rd-turns-carry: keep review turns - run bash rd-workflow/scripts/rd task list in the main checkout", wt)
+    if lk.returncode == 0:
+        lock_line = "잠금: 이 worktree 를 잠갔습니다(이유 rd-turns-carry). 기본 체크아웃의 옛 정리 함수는 이 worktree 를 지우지 못하고 정리 잔여로 남깁니다. 새 코드의 rd task list·archive 가 턴 파일을 복사한 뒤 잠금을 풉니다"
+    else:
+        lock_line = "잠금: 이 worktree 를 잠그지 못했습니다(%s) — 아래 순서를 꼭 따르십시오" % (os.fsdecode(lk.stderr).strip().split("\n")[0] or "이유 불명")
+    return [Result("M020", "ASK", "작업 worktree 에서 리뷰 턴 파일 추적 제외를 들여옵니다 — 이 작업은 작업 worktree 안에서 발행하십시오", [
+        "이 작업을 기본 체크아웃에서 archive.sh --task 로 발행하거나 무인 발행(autopilot·/fr do --headless)하면, 기본 체크아웃의 옛 정리 함수가 이 작업의 리뷰 턴 파일을 복사하지 않고 worktree 째 지웁니다",
+        lock_line,
+        "발행: 이 작업 worktree 안에서 bash rd-workflow/scripts/lifecycle/archive.sh 를 실행합니다 (archive 가 이 worktree 를 남깁니다)",
+        "정리: 세션이 끝난 뒤 기본 체크아웃에서 bash rd-workflow/scripts/rd task list 를 실행하면 턴 파일을 기본 체크아웃으로 복사하고 worktree 를 지웁니다",
+    ])]
+
+
 def _m017_detect(ctx: Ctx) -> list:
     if os.path.exists(ctx.p("rd-workflow-workspace/.batch-manifest.json")):
         return [Result("M017", "ASK", "남은 batch manifest 항목을 /fr do 로 이어 처리하십시오", [
@@ -582,6 +616,7 @@ _N016 = _notice("M016", "2026-11-07", "자기 worktree 삭제 가드 — MIGRATI
 _N017 = _notice("M017", "2026-11-08", "/fr batch 별칭화 — MIGRATIONS.md M017 안내를 읽으십시오")
 _N018 = _notice("M018", "2026-11-16", "마감 때 팀 저장소 PR 단계·기본 반영 방식 pr — MIGRATIONS.md M018 안내를 읽으십시오 (설정 파일은 자동으로 쓰지 않음)")
 _N019 = _notice("M019", "2026-11-21", "구현 subagent 모델·effort 표시 hook — MIGRATIONS.md M019 안내를 읽으십시오 (등록은 M003 이 처리)")
+_N020 = _notice("M020", "2026-12-02", "리뷰 턴 파일 추적 제외·worktree 삭제 전 기본 체크아웃으로 복사 — MIGRATIONS.md M020 안내를 읽으십시오 (.gitignore 줄은 M003 이 더함, 기존 추적분 해제는 선택)")
 
 REGISTRY: dict = {
     "M000": _entry("procedure", "pre", None, detect=_m000),
@@ -604,11 +639,12 @@ REGISTRY: dict = {
     "M017": _entry("mixed", "post", "2026-11-08", detect=_m017_detect, notice=_N017),
     "M018": _entry("notice", "post", "2026-11-16", notice=_N018),
     "M019": _entry("notice", "post", "2026-11-21", notice=_N019),
+    "M020": _entry("mixed", "post", "2026-12-02", detect=_m020_detect, notice=_N020),
 }
 
 PRE_ORDER = ["M000", "M001", "M002", "M005", "M008", "M003", "M015", "M009"]
-POST_DETECT = ["M004", "M013", "M011", "M014", "M017"]
-POST_NOTICE = ["M006", "M007", "M010", "M011", "M012", "M016", "M017", "M018", "M019"]
+POST_DETECT = ["M004", "M013", "M011", "M014", "M017", "M020"]
+POST_NOTICE = ["M006", "M007", "M010", "M011", "M012", "M016", "M017", "M018", "M019", "M020"]
 
 
 # ---------------------------------------------------------------- 실행

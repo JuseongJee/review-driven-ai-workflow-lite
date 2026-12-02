@@ -8,12 +8,16 @@ set -uo pipefail
 
 HOOK_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 HOOK="$HOOK_DIR/headless_background_gate.sh"
+source "$HOOK_DIR/../_rd_core_common.sh"
+if [[ "$RD_CORE_PLATFORM" != darwin-arm64 ]]; then
+  echo "env-skip: test_headless_background_gate.sh — rd-core 바이너리가 없는 플랫폼(${RD_CORE_PLATFORM})" >&2
+  exit 0
+fi
 # macOS Bash 3.2 경로를 실제로 검증한다 — PATH 의 bash 는 3.2 가 아닐 수 있다.
 BASH_BIN="/bin/bash"
 [[ -x "$BASH_BIN" ]] || BASH_BIN="$(command -v bash)"
 PASS=0
 FAIL=0
-ISO_DIR=""
 LAST_OUT=""
 
 
@@ -27,46 +31,11 @@ export RD_GUARD_BLOCK_LOG
 _rd_gbl_cleanup() {
   [ "$RD_GUARD_BLOCK_LOG" = "/dev/null" ] || rm -f "$RD_GUARD_BLOCK_LOG"
 }
-cleanup() { if [[ -n "$ISO_DIR" && -d "$ISO_DIR" ]]; then rm -rf "$ISO_DIR"; ISO_DIR=""; fi; _rd_gbl_cleanup; }
+cleanup() { _rd_gbl_cleanup; }
 trap cleanup EXIT INT TERM
 
 ok()  { PASS=$((PASS+1)); }
 bad() { FAIL=$((FAIL+1)); echo "  FAIL: $*" >&2; }
-
-# --- 테스트 환경 자체의 전제 ---
-# 판독기가 원래 없는 환경이면 "있음" 이라는 이름으로 다른 경로를 도는 셈이므로 드러낸다.
-command -v jq      >/dev/null 2>&1 && ok || bad "환경: jq 미설치 — jq 경로를 검증할 수 없습니다"
-command -v python3 >/dev/null 2>&1 && ok || bad "환경: python3 미설치 — python3 경로를 검증할 수 없습니다"
-
-# 격리 PATH: 지정한 도구를 뺀 실행 환경을 만든다.
-# hook 본체와 _guard_common.sh source 가 dirname 을 호출하므로 실행 의존성을 빠짐없이
-# 넣어야 한다. 하나라도 없으면 판정 이전에 경로 해석에서 죽고, 그것을 "통과" 로 오독한다.
-ISO_BASE_DEPS="bash dirname cat sed grep env mktemp rm ln head tr"
-# make_iso <추가로 넣을 도구들…>
-make_iso() {
-  local extra="$*" b src missing=""
-  cleanup
-  # 템플릿을 쓸 수 없다: 실패를 `bad` 로 집계해야 FAIL 카운터에 반영된다. 마커는 집계 보존을
-  # 위한 것이라 경로 안전성을 대신하지 않으므로 경로 검증을 같은 규약으로 따로 둔다 — 없으면
-  # `rc=0 + 빈 출력`에서 아래 `ln -s "$src" "$ISO_DIR/$b"` 가 `/bash` 를 만든다.
-  ISO_DIR="$(mktemp -d)" || { bad "환경: mktemp 실패 — 격리 PATH 를 만들 수 없습니다"; return 1; }   # mktemp-scan: custom-handler
-  [[ -n "$ISO_DIR" && -d "$ISO_DIR" ]] || { bad "환경: mktemp 경로 검증 실패 (TMPDIR='${TMPDIR:-}')"; return 1; }   # mktemp-scan: custom-handler
-  for b in $ISO_BASE_DEPS $extra; do
-    src="$(command -v "$b" 2>/dev/null)"
-    if [[ -z "$src" || ! -x "$src" ]]; then missing="${missing} ${b}"; continue; fi
-    ln -s "$src" "$ISO_DIR/$b" 2>/dev/null || missing="${missing} ${b}"
-  done
-  if [[ -n "$missing" ]]; then bad "환경: 격리 PATH 에 실행 의존성 누락 —${missing}"; return 1; fi
-  # 빼기로 한 도구가 정말 안 보이는지 확인한다.
-  for b in jq python3; do
-    case " $extra " in *" $b "*) continue ;; esac
-    if PATH="$ISO_DIR" command -v "$b" >/dev/null 2>&1; then
-      bad "환경: 격리 PATH 에서 $b 가 여전히 보입니다 — 해당 경로가 검증되지 않습니다"
-      return 1
-    fi
-  done
-  return 0
-}
 
 # run_case <이름> <FR 값|__UNSET__> <기대 exit> <입력> <라벨>
 # env 옵션(-u)은 반드시 대입 인자(PATH=…)보다 앞에 온다.
@@ -78,7 +47,6 @@ run_case() {
   local -a cmd
   cmd=(env)
   [[ "$frval" == "__UNSET__" ]] && cmd+=(-u RD_AUTOPILOT_FR)
-  [[ -n "$ISO_DIR" ]] && cmd+=("PATH=$ISO_DIR")
   [[ "$frval" != "__UNSET__" ]] && cmd+=("RD_AUTOPILOT_FR=$frval")
   LAST_OUT="$(printf '%s' "$input" | "${cmd[@]}" "$BASH_BIN" "$HOOK" 2>&1)"; rc=$?
   if [[ "$rc" -eq "$want" ]]; then
@@ -113,19 +81,16 @@ PRETTY='{
   }
 }'
 
-# run_table <라벨> <판독기 있음 = 1 | 없음 = 0>
+# run_table <라벨>
 run_table() {
-  local label="$1" parser="$2"
+  local label="$1"
   local blk=2
-  [[ "$parser" == "0" ]] && blk=0     # 판독기가 없으면 차단하지 않고 통과한다
 
   run_case "1 background"          "slug"      "$blk" "$BG"          "$label"
-  if [[ "$parser" == "1" ]]; then
-    case "$LAST_OUT" in
-      *timeout*WAIT_TIMEOUT*|*WAIT_TIMEOUT*timeout*) ok ;;
-      *) bad "[$label] 1 차단 메시지에 대안(timeout / WAIT_TIMEOUT)이 없습니다" ;;
-    esac
-  fi
+  case "$LAST_OUT" in
+    *timeout*WAIT_TIMEOUT*|*WAIT_TIMEOUT*timeout*) ok ;;
+    *) bad "[$label] 1 차단 메시지에 대안(timeout / WAIT_TIMEOUT)이 없습니다" ;;
+  esac
   run_case "2 false"               "slug"      0      "$FALSE_V"     "$label"
   run_case "3 필드 생략"           "slug"      0      "$OMIT"        "$label"
   run_case "4 변수 unset"          "__UNSET__" 0      "$BG"          "$label"
@@ -147,9 +112,8 @@ run_table() {
   run_case "20 중복 키"            "slug"      0      "$DUP_KEY"     "$label"
 }
 
-echo "=== jq 경로 (기본 PATH) ==="
-ISO_DIR=""
-run_table "jq" 1
+echo "=== rd-core 경로 ==="
+run_table "rd-core"
 
 # guard-block-reason-identifier: 이 분기(headless_background_gate.sh 유일 차단 지점)가
 # 실제로 유발됐을 때 기대한 reason 값이 감사 로그에 기록되는지 값 대응 검증.
@@ -158,12 +122,6 @@ if tail -n1 "$RD_GUARD_BLOCK_LOG" 2>/dev/null | grep -qE 'reason=headless_backgr
 else
   bad "감사 로그에 reason=headless_background_gate.background-dispatch 가 없습니다"
 fi
-
-echo "=== python3 경로 (jq 제거) ==="
-if make_iso python3; then run_table "py" 1; fi
-
-echo "=== 판독기 없음 (jq·python3 제거) ==="
-if make_iso; then run_table "none" 0; fi
 
 echo "test_headless_background_gate: PASS=$PASS FAIL=$FAIL"
 [[ "$FAIL" -eq 0 ]]

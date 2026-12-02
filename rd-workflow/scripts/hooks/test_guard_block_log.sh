@@ -8,6 +8,11 @@
 set -uo pipefail
 
 HOOK_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$HOOK_DIR/../_rd_core_common.sh"
+if [[ "$RD_CORE_PLATFORM" != darwin-arm64 ]]; then
+  echo "env-skip: test_guard_block_log.sh — rd-core 바이너리가 없는 플랫폼(${RD_CORE_PLATFORM})" >&2
+  exit 0
+fi
 BASH_BIN="/bin/bash"
 [[ -x "$BASH_BIN" ]] || BASH_BIN="$(command -v bash)"
 PASS=0
@@ -147,8 +152,8 @@ done
 # 이미 `dirname` 을 쓰므로 빈 PATH 에서는 계측과 무관하게 죽는다(실측). 그래서 **가드가 실제로
 # 돌아야 하는 최소 환경**에서 종료 코드가 보존되는지를 본다.
 ISO="$WORK/isoPATH"; mkdir -p "$ISO"
-# **의존 집합은 test_headless_background_gate.sh 의 ISO_BASE_DEPS 와 같게 둔다.** 그 값이
-# 「가드가 실제로 돌아야 하는 최소 환경」의 기준이고, 초판 버그를 잡은 것도 그 집합이다.
+# **의존 집합은 아래 for 루프의 목록(bash dirname cat sed grep env mktemp rm ln head tr)이 기준이다.**
+# 「가드가 실제로 돌아야 하는 최소 환경」이고, 초판 버그를 잡은 것도 이 집합이다.
 # 여기서 임의로 줄이면 계측과 무관한 이유로 먼저 죽어 이 검사가 버그를 놓친다 — 초판을
 # 되살려 실측했더니 `cat` 이 빠진 집합에서는 원인 구별이 되지 않았다.
 # 이 집합에 `cut`·`basename`·`date`·`mkdir` 은 **없다** — 계측이 그것들에 의존하면 잡힌다.
@@ -218,27 +223,6 @@ run_guard "$R" "$ENVASSIGN"
 line="$(head -n1 "$R/$LOG_REL" 2>/dev/null)"
 case "$line" in *SENTINEL2*) bad "F1b 환경변수 값이 로그에 남았습니다: '$line'" ;; *) ok ;; esac
 case "$line" in *"<env-assign>"*) ok ;; *) bad "F1b 환경변수 대입 표식이 없습니다: '$line'" ;; esac
-
-# --- F2: jq 가 없어도 필드가 기록된다 (python3 폴백) ---
-# 판정(hook_input_bool_true)은 python3 폴백을 갖는데 계측만 jq 를 요구하면, jq 없는 지원
-# 환경에서 차단은 되고 로그는 `tool=- target=- session=-` 만 남아 목적이 무너진다.
-ISO2="$WORK/isoNoJq"; mkdir -p "$ISO2"
-for b in bash dirname cat sed grep env mktemp rm ln head tr date mkdir python3; do
-  src="$(command -v "$b" 2>/dev/null)" && ln -s "$src" "$ISO2/$b" 2>/dev/null
-done
-if env "PATH=$ISO2" "$BASH_BIN" -c 'command -v jq' >/dev/null 2>&1; then
-  bad "F2 전제: 격리 PATH 에 jq 가 남아 있어 폴백을 검증할 수 없습니다"
-else ok; fi
-if env "PATH=$ISO2" "$BASH_BIN" -c 'command -v python3' >/dev/null 2>&1; then ok; else
-  bad "F2 전제: 격리 PATH 에 python3 이 없어 폴백을 검증할 수 없습니다"; fi
-R="$WORK/f2"; mk_guard "$R" 2
-printf '%s' "$INPUT_BASH" | env -u RD_GUARD_BLOCK_LOG "PATH=$ISO2" "$BASH_BIN" "$R/fake_guard.sh" >/dev/null 2>&1
-rc=$?
-[[ "$rc" -eq 2 ]] && ok || bad "F2 jq 부재에서 종료 코드 — 기대 2, 실제 $rc"
-line="$(head -n1 "$R/$LOG_REL" 2>/dev/null)"
-case "$line" in *"tool=Bash"*)        ok ;; *) bad "F2 jq 부재에서 tool 누락: '$line'" ;; esac
-case "$line" in *"session=sess-abc"*) ok ;; *) bad "F2 jq 부재에서 session 누락: '$line'" ;; esac
-case "$line" in *"target=git"*)       ok ;; *) bad "F2 jq 부재에서 target 누락: '$line'" ;; esac
 
 # --- F4: 기록 실패를 사용자에게 알린다 ---
 # 무음으로 흡수하면 「차단한 적 없음」이라는 반대 결론으로 이어진다. 셸의 원시 오류는 막고

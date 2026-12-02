@@ -1004,7 +1004,7 @@ elif [[ -n "$WORKTREE_PATH" ]]; then
   if [[ -n "$IDX_WT_PATH" && "$IDX_WT_PATH" != "$TARGET_DIR" && "$NEED_ATTACH" -eq 1 ]]; then
     echo "promote: 색인에 등록된 경로(${IDX_WT_PATH})와 인자로 준 경로(${TARGET_DIR})가 다릅니다 (상태 변경 없음)." >&2
     echo "  등록된 경로를 쓰려면 --worktree-path 를 생략하세요." >&2
-    echo "  정말 옮기려면 먼저 등록된 경로를 정리하세요: git worktree remove ${IDX_WT_PATH}" >&2
+    echo "  정말 옮기려면 먼저 등록된 경로를 정리하세요(리뷰 턴 파일을 기본 체크아웃으로 복사한 뒤 지웁니다): $(rd_worktree_remove_cmd "$project_root" "$IDX_WT_PATH")" >&2
     exit 1
   fi
 elif [[ -n "$IDX_WT_PATH" && "$NEED_ATTACH" -eq 1 ]]; then

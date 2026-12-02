@@ -31,6 +31,7 @@ make_base_fixture() {
   mkdir -p "$fixture/rd-workflow/scripts/hooks"
   mkdir -p "$fixture/rd-workflow-workspace/.lifecycle"
   cp "$GUARD_COMMON" "$fixture/rd-workflow/scripts/hooks/_guard_common.sh"
+  cp "$HOOK_DIR/_hook_input.sh" "$fixture/rd-workflow/scripts/hooks/_hook_input.sh"
   cp "$STATE_COMMON"  "$fixture/rd-workflow/scripts/_state_common.sh"
   printf '%s' "$fixture"
 }
@@ -226,6 +227,7 @@ make_seal_fixture() {
            "$f/rd-workflow-workspace/handoffs/review_pipeline" \
            "$f/src"
   cp "$GUARD_COMMON" "$f/rd-workflow/scripts/hooks/_guard_common.sh"
+  cp "$HOOK_DIR/_hook_input.sh" "$f/rd-workflow/scripts/hooks/_hook_input.sh"
   cp "$STATE_COMMON"  "$f/rd-workflow/scripts/_state_common.sh"
   echo "9.9.9" > "$f/rd-workflow/VERSION"
   echo "code" > "$f/src/code.txt"

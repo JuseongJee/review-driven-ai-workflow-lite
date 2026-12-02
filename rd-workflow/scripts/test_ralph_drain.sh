@@ -347,17 +347,26 @@ assert_contains "stderr: fr_relations.sh: 마지막 오류 줄"
 
 # 프로젝트 경로에 공백이 있어도 기본 관계 판정(훅 미설정)이 실제 fr_relations.sh 로 돈다.
 SP="${TMP}/with space"; mkdir -p "$SP/scripts/lifecycle" "$SP/proj/rd-workflow-workspace/backlog/items"
-cp "${SCRIPT_DIR}/ralph_drain.sh" "${SCRIPT_DIR}/fr_relations.sh" "${SCRIPT_DIR}/_fr_status.sh" "${SCRIPT_DIR}/model_select.sh" "$SP/scripts/"
+cp "${SCRIPT_DIR}/ralph_drain.sh" "${SCRIPT_DIR}/fr_relations.sh" "${SCRIPT_DIR}/_rd_core_common.sh" "${SCRIPT_DIR}/model_select.sh" "$SP/scripts/"
+cp -R "${SCRIPT_DIR}/rd-core-bin" "$SP/scripts/"
 cp "${SCRIPT_DIR}/lifecycle/cleanup_pending.sh" "$SP/scripts/lifecycle/"
 printf '# 2026-01-01 b\n- status: validated\n- kind: feature\n- summary: fixture\n' > "$SP/proj/rd-workflow-workspace/backlog/items/2026-01-01-b.md"
 { printf '## 인덱스\n\n| 날짜 | 제목 | 요약 | 종류 | 상태 | 우선순위 | 관계 | 상세 |\n|------|------|------|------|------|----------|------|------|\n'
   printf '| 2026-01-01 | b | 요약 | feature | validated | P1 | - | [상세](items/2026-01-01-b.md) |\n'; } > "$SP/proj/rd-workflow-workspace/backlog/FUTURE_REQUESTS.md"
-DRAIN_SAVED="$DRAIN"; DRAIN="$SP/scripts/ralph_drain.sh"; cd "$SP/proj" || exit 1
-SENV3="${TMP}/slugenv3"; : > "$SENV3"
-run_case "slugs_space_path_default_relations" 0 "0" RD_RALPH_SLUGS="b" RD_STUB_ENVLOG="$SENV3"
-cd "$SCRIPT_DIR" || exit 1; DRAIN="$DRAIN_SAVED"
-assert_contains "queue-empty (지정 목록 소진)"
-if [ "$(cat "$SENV3")" = "FR=b MODE=A FINISH=merge" ]; then echo "  ok [slugs] 공백 경로에서 FR=b 선택"; else echo "  FAIL [slugs] envlog: $(cat "$SENV3")"; fail=1; fi
+# 이 케이스만 실제 fr_relations.sh → rd-fr-index auto-pick 을 부른다. 바이너리를 쓸 수 없고 지원 플랫폼(darwin-arm64)이 아니면 건너뛴다.
+DEF_REL_PLAT="$(bash -c '. "$1"; printf %s "$RD_CORE_PLATFORM"' _ "${SCRIPT_DIR}/_rd_core_common.sh")"
+DEF_REL_OK=0
+bash -c '. "$1"; rd_core_run fr-index 1 check' _ "${SCRIPT_DIR}/_rd_core_common.sh" >/dev/null 2>&1 && DEF_REL_OK=1
+if [ "$DEF_REL_OK" = 0 ] && [ "$DEF_REL_PLAT" != "darwin-arm64" ]; then
+  echo "env-skip: test_ralph_drain slugs_space_path_default_relations — rd-fr-index 를 쓸 수 없는 환경(${DEF_REL_PLAT})" >&2
+else
+  DRAIN_SAVED="$DRAIN"; DRAIN="$SP/scripts/ralph_drain.sh"; cd "$SP/proj" || exit 1
+  SENV3="${TMP}/slugenv3"; : > "$SENV3"
+  run_case "slugs_space_path_default_relations" 0 "0" RD_RALPH_SLUGS="b" RD_STUB_ENVLOG="$SENV3"
+  cd "$SCRIPT_DIR" || exit 1; DRAIN="$DRAIN_SAVED"
+  assert_contains "queue-empty (지정 목록 소진)"
+  if [ "$(cat "$SENV3")" = "FR=b MODE=A FINISH=merge" ]; then echo "  ok [slugs] 공백 경로에서 FR=b 선택"; else echo "  FAIL [slugs] envlog: $(cat "$SENV3")"; fail=1; fi
+fi
 
 COUNTER_EMPTY="${TMP}/counter"
 run_case "slugs_empty_set" 1 "0" RD_RALPH_SLUGS="" RD_RALPH_RELATIONS_CMD="bash $REL_STUB" RD_REL_DIR="$TMP"

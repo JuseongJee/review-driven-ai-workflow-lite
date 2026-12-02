@@ -23,6 +23,8 @@ RD_SRC="$(cd "${SCRIPT_DIR}/.." && pwd)"
 # 전역·시스템 git 설정 간섭 차단 (test_integration.sh 와 같은 이유).
 export GIT_CONFIG_GLOBAL=/dev/null
 export GIT_CONFIG_SYSTEM=/dev/null
+# 다회차 재리뷰·턴 한도 연장 시나리오는 기본 턴 한도(20)를 전제로 합니다. 바깥 환경값이 끼어들지 않게 지웁니다.
+unset REVIEW_TURN_LIMIT
 
 FAIL=0
 pass() { printf '  PASS  %s\n' "$1"; }
@@ -91,7 +93,7 @@ mk_repo() {
      "${RD_SRC}/scripts/rd" \
      "${RD_SRC}/scripts/verify_record.sh" \
      "${d}/rd-workflow/scripts/" || return 1
-  cp "${RD_SRC}/scripts/hooks/_guard_common.sh" "${d}/rd-workflow/scripts/hooks/" || return 1
+  cp "${RD_SRC}/scripts/hooks/_guard_common.sh" "${RD_SRC}/scripts/hooks/_hook_input.sh" "${d}/rd-workflow/scripts/hooks/" || return 1
   # 판정 규칙이 담긴 awk 를 함께 복사한다. 누락하면 fixture 안에서 판정이 항상 실패해
   # 정상 종결 세션의 seal 성공 케이스가 깨진다.
   cp "${RD_SRC}/scripts/hooks/_open_issues.awk" "${d}/rd-workflow/scripts/hooks/" || return 1
@@ -279,6 +281,7 @@ prep "$R1" --base main~1; rc=$?
 eq "$rc" "0" "우선순위 1(--base): 성공"
 eq "$(session_count "$R1")" "1" "우선순위 1: 세션 1개 생성"
 S1="$(session_dir "$R1")"
+eq "$(session_section "$S1" "Turn Limit")" '20 total turns in `turns/*.md`' "턴 한도: 환경값 없이 만든 세션은 기본 20"
 eq "$(bc_field "$S1" review-base-oid)" "$C0" "우선순위 1: ref 입력이 full OID 로 resolve 되어 기록됨"
 eq "$(bc_field "$S1" review-head-oid)" "$C1" "우선순위 1: head 가 현재 HEAD OID"
 eq "$(session_section "$S1" "Review Target")" "git diff ${C0}..${C1}" \
@@ -304,10 +307,12 @@ git -C "$R2" checkout -q main
 commit_code "$R2" main-advance
 MAINTIP="$(git -C "$R2" rev-parse HEAD)"
 git -C "$R2" checkout -q fr/demo
+# autopilot 처럼 환경값으로 턴 한도를 주면 그 값이 SESSION 에 기록되어야 합니다.
 state_set "$R2" fr-branch "fr/demo"
-prep "$R2"; rc=$?
+REVIEW_TURN_LIMIT=50 prep "$R2"; rc=$?
 eq "$rc" "0" "우선순위 2(fr-branch): 성공"
 S2="$(session_dir "$R2")"
+eq "$(session_section "$S2" "Turn Limit")" '50 total turns in `turns/*.md`' "턴 한도: REVIEW_TURN_LIMIT=50 환경값을 SESSION 에 기록"
 eq "$(bc_field "$S2" review-base-oid)" "$FORK" "우선순위 2: base 는 merge-base(기본 브랜치, fr tip)"
 ne "$(bc_field "$S2" review-base-oid)" "$MAINTIP" "우선순위 2: base 가 기본 브랜치 tip 이 아님"
 eq "$(bc_field "$S2" review-head-oid)" "$FRTIP" "우선순위 2: head 는 현재 HEAD"
@@ -1553,6 +1558,19 @@ rr_run_hint --decision "F1 반영" 2
 # 그래서 rc 대신 연장 거부가 없고 리뷰어 턴 022 가 생겼는지 봅니다.
 case "$(cat "${OUT}/hint.err")" in *"안에 들지 않습니다"*) fail "R15: 안내한 최솟값(2)이 연장 거부됨" ;; *) pass "R15: 안내한 최솟값(2)이 연장 거부되지 않음" ;; esac
 [ -f "${SRR14}/turns/022_reviewer.md" ] && pass "R15: 리뷰어 턴 022 에 도달" || fail "R15: 리뷰어 턴 022 에 도달하지 않음"
+
+# R15b: Turn Limit 절이 없는 세션(환경값도 없음)은 기본 한도 20 을 쓰므로, 턴 006 뒤 seal 안내에 --extend-turns 를 붙이지 않는다
+rr_reset
+for i in $(seq 2 5); do
+  if [ $((i % 2)) -eq 0 ]; then r=reviewer; else r=author; fi
+  printf '# Turn %03d\n내용\n' "$i" > "${SRR14}/turns/$(printf '%03d' "$i")_${r}.md"
+done
+fixture_reviewer_turn "$SRR14" "$RRR_SCRIPTS" "- F1 (턴 006) — 남은 이의"
+set_session_state "$SRR14" "awaiting-user" "User"
+awk '/^## Turn Limit$/{skip=1; next} skip && /^## /{skip=0} !skip' "${SRR14}/SESSION.md" > "${OUT}/session.tmp" && mv "${OUT}/session.tmp" "${SRR14}/SESSION.md"
+rr_seal
+has "--decision \"<사용자 결정>\"" "$RR_ERR" "R15b: 한도 절 없는 세션도 --decision 을 안내"
+case "$RR_ERR" in *"--extend-turns"*) fail "R15b: 한도 절 없는 세션(턴 006)에 불필요한 --extend-turns 를 안내함" ;; *) pass "R15b: 한도 절 없는 세션(턴 006)은 기본 20 으로 보고 --extend-turns 를 안내하지 않음" ;; esac
 
 # R17: rd-workflow/ 하위 디렉터리에서 seal 을 부르면, 같은 위치에서 안내한 명령을 그대로 실행할 수 있다
 rr_reset

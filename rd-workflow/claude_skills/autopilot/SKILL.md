@@ -7,29 +7,6 @@ description: Use when wanting to pick a task from FUTURE_REQUESTS.md and run the
 
 FUTURE_REQUESTS에서 작업을 선택하고 파이프라인을 자율 실행한다. 실행 모드는 두 가지다 — 모드 A(`full` 등급: 모든 리뷰를 포함한 정식 절차 전부), 모드 B(`standard` 등급: final diff review 만). 모드는 `WORKFLOW.md` 위험 등급 절의 신호표로 판정한 등급이 정한다 ("실행 모드" 섹션).
 
-## rd-workflow 버전 대조
-
-이 skill 은 아래 `RD_SKILL_BASE` 보다 나중에 배포된 rd-workflow 를 전제한다. 첫 작업 단계보다 먼저, 프로젝트 루트에서 아래 명령을 이 호출에서 한 번 실행한다.
-
-- 출력이 없으면 그대로 진행한다.
-- 출력이 있으면 출력 전문을 사용자에게 알리고, 템플릿을 sync 할지 그대로 계속할지 묻고 멈춘다. 사용자가 계속을 지시하면 진행한다.
-- autopilot·무인 실행처럼 물을 사람이 없으면 계속하지 않고 그 출력을 중단 사유로 보고한다.
-
-```bash
-bash -s <<'RD_SKILL_COMPAT'
-RD_SKILL_BASE=2026-11-21-001711 RD_SKILL_NAME=autopilot
-vf="rd-workflow/VERSION"
-if [ ! -f "$vf" ] && [ -f "_ROOT_FILES/rd-workflow/VERSION" ]; then exit 0; fi
-v=""; [ -f "$vf" ] && v="$(cat "$vf")"; v="${v#lite-}"
-if [[ "$v" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{6}$ ]] && [[ "$v" > "$RD_SKILL_BASE" ]]; then exit 0; fi
-echo "rd-workflow 버전 불일치 — skill '$RD_SKILL_NAME' 은 $RD_SKILL_BASE 보다 나중에 배포된 rd-workflow 가 필요합니다."
-echo "프로젝트: $PWD"
-echo "프로젝트 VERSION: ${v:-없음} (파일: $vf)"
-echo "이 상태로 진행하면 skill 이 가리키는 문서 절·스크립트·인자가 없어 중간에 실패할 수 있습니다."
-echo "해결: 템플릿을 sync 하십시오 (/tpl update 또는 rd-workflow/docs/guides/sync_template.md 절차)."
-RD_SKILL_COMPAT
-```
-
 ## Pipeline
 
 ```dot
@@ -41,19 +18,18 @@ digraph autopilot {
     mode [label="2. 등급 판정 → 실행 모드\n(full=A / standard=B, light 는 B)" shape=diamond];
     branch [label="3. fr 브랜치 승격 (promote.sh --size)"];
     request [label="4. REQUEST.md 생성"];
-    request_review [label="5. REQUEST review (Reviewer)"];
-    design [label="6. brainstorming → spec → plan"];
-    spec_review [label="7. spec/plan review (Reviewer)"];
-    implement [label="8. 구현 (TDD + auto-debug)"];
-    verify [label="9. 검증 (test/lint/typecheck/build)"];
-    diff_review [label="10. final diff review (Reviewer)"];
-    finish [label="11. 마무리 (추천 옵션 자동 선택)"];
-    archive [label="12. REQUEST 아카이브"];
-    report [label="13. 최종 보고"];
+    design [label="5. spec → plan"];
+    spec_review [label="6. spec/plan review (REQUEST 포함, Reviewer)"];
+    implement [label="7. 구현 (TDD + auto-debug)"];
+    verify [label="8. 검증 (test/lint/typecheck/build)"];
+    diff_review [label="9. final diff review (Reviewer)"];
+    finish [label="10. 마무리 (발행은 승인 뒤)"];
+    archive [label="11. REQUEST 아카이브"];
+    report [label="12. 최종 보고"];
 
     select -> mode -> branch -> request;
-    request -> request_review [label="모드 A"];
-    request_review -> design -> spec_review -> implement;
+    request -> design [label="모드 A"];
+    design -> spec_review -> implement;
     request -> implement [label="모드 B"];
     implement -> verify -> diff_review -> finish -> archive -> report;
 
@@ -71,7 +47,7 @@ digraph autopilot {
 
 ## Autonomy Override (모든 하위 skill에 우선)
 
-autopilot 실행 중에는 **자율 실행 공용 규칙**(`rd-workflow/docs/flows/AUTONOMY.md`)이 모든 하위 skill·prompt·기본 행동보다 우선한다 — "절대 멈추지 않는다"·"자율 판단 기준"·"중단 조건"을 그대로 따른다 (review 50턴, 디버깅 3회, loop-guard 등 중단 조건 포함).
+autopilot 실행 중에는 **자율 실행 공용 규칙**(`rd-workflow/docs/flows/AUTONOMY.md`)이 모든 하위 skill·prompt·기본 행동보다 우선한다 — "절대 멈추지 않는다"·"자율 판단 기준"·"중단 조건"을 그대로 따른다 (review 턴 한도, 디버깅 3회, loop-guard 등 중단 조건 포함).
 
 **autopilot 특화 예외 게이트 (AUTONOMY.md 공용 규칙보다 우선):**
 - §1의 작업 선택은 AskUserQuestion으로 **사용자가 결정한다**. 실행 모드는 등급 판정이 정하며 사용자는 이의가 있을 때만 바꾼다(하향 조건은 "실행 모드" 섹션). 이 게이트 이후부터 AUTONOMY.md 규칙이 적용된다.
@@ -99,8 +75,8 @@ autopilot은 두 실행 모드를 제공한다. 모드는 작업 선택 직후 `
 
 | 모드 | 등급 | 파이프라인 |
 |------|------|-----------|
-| **모드 A** | `full` | 정식 절차 전부 — REQUEST review → brainstorming → spec → plan → spec/plan review → 구현 → 검증 → final diff review |
-| **모드 B** | `standard` (그리고 `light` — autopilot 은 FR 큐 기반이라 REQUEST·아카이브가 있는 경로로 실행한다) | REQUEST review·spec/plan 작성·spec/plan review 생략, 나머지 동일 |
+| **모드 A** | `full` | 정식 절차 전부 — spec → plan → spec/plan review(REQUEST 포함) → 구현 → 검증 → final diff review |
+| **모드 B** | `standard` (그리고 `light` — autopilot 은 FR 큐 기반이라 REQUEST·아카이브가 있는 경로로 실행한다) | spec/plan 작성·spec/plan review 생략, 나머지 동일 |
 
 ### 모드 결정 규칙
 
@@ -109,7 +85,7 @@ autopilot은 두 실행 모드를 제공한다. 모드는 작업 선택 직후 `
 
 ### 모드 B 실행 규칙
 
-- **생략**: REQUEST review, brainstorming → spec → plan 설계 단계, spec/plan review
+- **생략**: spec → plan 설계 단계, spec/plan review
 - **유지**: REQUEST.md 생성(§1 — 축약형, `## Risk Tier` 최종 등급 `standard`), fr 브랜치 승격(§3), 구현·검증(§4), 커밋 전 재분류, **final diff review(`standard`·`full` 필수)**, 마무리·아카이브(§6), 최종 보고(§7)
 - **promote 타이밍**: 모드 A·B 모두 FR 등록 커밋 직후 promote 한다 (§3). 모드만 `--size` 값이 다르다 — A 는 `large`, B 는 `small`.
 - **AC 게이트**: REQUEST.md의 Acceptance Criteria가 비어 있거나 모호하면 구현을 시작하지 않는다. request seed로부터 구체적 AC를 생성하는 것이 REQUEST 생성 단계의 책임이며, seed가 빈약해 AC를 만들 수 없으면 `awaiting-user`로 멈춘다.
@@ -127,7 +103,7 @@ autopilot은 두 실행 모드를 제공한다. 모드는 작업 선택 직후 `
 4. spec/plan review를 실행한다 (§2 리뷰 패턴과 동일). Reviewer가 기존 구현의 문제를 지적하면 자율 수정한다.
 5. 리뷰 통과 후 잔여 구현부터 모드 A와 완전히 동일하게 진행한다.
 
-- **REQUEST review는 소급하지 않는다** — 범위 이탈은 규모 추정의 문제이지 REQUEST의 문제가 아니다. REQUEST 자체의 전제가 깨진 경우(요구사항 변화)는 기존 예외("사람의 우선순위 결정이 반드시 필요한 경우")에 따라 멈춘다.
+- 승격 뒤 spec/plan review 가 REQUEST 도 본다. 범위 이탈은 규모 추정의 문제이므로 REQUEST 를 다시 쓰지 않는다. REQUEST 자체의 전제가 깨진 경우(요구사항 변화)는 기존 예외("사람의 우선순위 결정이 반드시 필요한 경우")에 따라 멈춘다.
 - 승격은 단방향이다 (모드 A → B 강등 없음).
 - 승격 사실과 사유를 최종 보고서 "주요 결정" 테이블에 기록한다.
 
@@ -167,7 +143,6 @@ autopilot은 두 실행 모드를 제공한다. 모드는 작업 선택 직후 `
 
    | 리뷰 종류 | 실측 소요 |
    |---|---|
-   | REQUEST review (턴당) | 64~89초 |
    | spec/plan review | 약 26분 |
    | final diff review | 600초 초과 |
 
@@ -255,7 +230,7 @@ autopilot_headless: 실행 비용 $0.4213 (정가 환산) · 토큰 입력 1,204
 
 ### 중단조건 → blocked 매핑 (무인 특화)
 
-무인 모드에서는 사람을 기다릴 수 없다. AUTONOMY.md 중단조건(review 50턴 / 디버깅 3회 / loop-guard / 본질적 사람 결정 / 판단 근거 없음)에 도달하면, "awaiting-user 로 멈춰 대기" 하는 대신 아래를 수행하고 종료한다:
+무인 모드에서는 사람을 기다릴 수 없다. AUTONOMY.md 중단조건(review 턴 한도 / 디버깅 3회 / loop-guard / 본질적 사람 결정 / 판단 근거 없음)에 도달하면, "awaiting-user 로 멈춰 대기" 하는 대신 아래를 수행하고 종료한다:
 
 1. `blocked:<reason>` outcome 을 `$RD_AUTOPILOT_OUTCOME_FILE` 에 기록한다.
 2. 해당 FR 의 status 를 `blocked` 로 기록한다 (FUTURE_REQUESTS.md 인덱스 status 컬럼 + `items/` 상세 파일 status, 상세에 중단 사유 한 줄 병기). auto-pick 화이트리스트(validated/ready-for-request)가 이 FR 을 자동 제외한다.
@@ -271,7 +246,7 @@ autopilot 이 이 작업을 맡는 동안 `bash rd-workflow/scripts/autopilot_dr
 ### 1. 작업 선택
 
 - `rd-workflow-workspace/backlog/FUTURE_REQUESTS.md`를 읽는다
-- `bash rd-workflow/scripts/fr_relations.sh readiness --root .` 를 먼저 돌린다. `rc=2` 면 판정 없이 진행하되 "관계 판정 불가 — 의존 확인 없이 선택합니다" 를 경고로 보인다. `rc=0` 이면 status 화이트리스트를 통과한 `eligible` 중 판정이 `ready` 인 `selectable` 만 AskUserQuestion 목록에 올린다. 나머지는 목록 아래에 `대기 N건(선행 미완) · 확인 필요 M건(선행 dropped) · 오류 K건` 요약 줄과 각 사유로 보여 준다
+- `bash rd-workflow/scripts/fr_relations.sh readiness --root .` 를 먼저 돌린다. `rc=2` 면 판정 없이 진행하되 "관계 판정 불가 — 의존 확인 없이 선택합니다 — <사유>" 를 경고로 보인다. `<사유>` 는 `readiness` stderr 첫 줄(`fr_relations.sh: ` 접두를 뗀 값)이다. `rc=0` 이면 status 화이트리스트를 통과한 `eligible` 중 판정이 `ready` 인 `selectable` 만 AskUserQuestion 목록에 올린다. 나머지는 목록 아래에 `대기 N건(선행 미완) · 확인 필요 M건(선행 dropped) · 오류 K건` 요약 줄과 각 사유로 보여 준다
 - `validated` 또는 `ready-for-request` 상태 항목만 후보로 제시한다
 - 후보가 없으면 `idea` 상태도 포함하되, 사용자에게 알린다
 - 후보 내에서 priority 순으로 정렬한다: P1 → P2 → P3 → unranked(priority가 `-`이거나 필드 없음). 동순위는 날짜 오름차순
@@ -284,7 +259,7 @@ autopilot 이 이 작업을 맡는 동안 `bash rd-workflow/scripts/autopilot_dr
 - §3 승격 완료 후, 선택된 항목의 `request seed`를 기반으로 `REQUEST.md`를 생성한다. REQUEST의 `## Source FR`에는 위에서 §3에 넘긴 것과 같은 경로를 쓴다 (권위는 task-state이고 REQUEST는 사람이 읽는 기록이다)
 - REQUEST.md 생성 후 `CURRENT_TASK.md` Notes에 `started_at: YYYY-MM-DD HH:MM` 형식으로 현재 시각을 기록한다. autopilot 재실행 시 이전 값을 덮어쓴다.
 
-### 2. 리뷰 — 모드 A는 3단계 전부, 모드 B는 final diff review만
+### 2. 리뷰 — 모드 A는 spec/plan review 와 final diff review, 모드 B는 final diff review만
 
 모드별 리뷰 범위는 "실행 모드" 섹션을 따른다. 모든 리뷰는 아래 패턴을 따른다:
 
@@ -301,17 +276,17 @@ bash rd-workflow/scripts/run_review_turn.sh <session-path>
 
 | 단계 | review-kind | 타이밍 |
 |------|------------|--------|
-| REQUEST review | `request` | REQUEST.md 생성 직후 |
-| Spec/Plan review | `spec-plan [spec] [plan]` | spec + plan 작성 직후 |
+| Spec/Plan review (REQUEST 포함) | `spec-plan [spec] [plan]` | spec + plan 작성 직후 |
 | Final diff review | `diff` | 구현 + 검증 완료 후 |
 
 - **task별 리뷰 생략 (mechanical)**: plan의 review flag가 `mechanical`인 task는 task별 리뷰어 dispatch를 생략하고 final diff review에 위임한다. `needs-review`(또는 flag 부재)인 task만 리뷰어를 dispatch한다. 판정 기준(3조건)과 final diff 불변은 `rd-workflow/docs/guides/plan-parallel-phases.md` 참조. 이 생략은 리뷰에만 적용되며 검증(test/lint/build)과 loop-guard 시그널에는 영향을 주지 않는다.
 
 **수렴 규칙:**
 - 최신 Reviewer 턴이 "이의 없음"을 명시할 때까지 반복한다
+- 종결을 막는 이의가 남아 있으면 사람 없이 턴을 잇는다. 결함인지 아닌지에 대한 이견은 코드·실행으로 확인해 고치거나 반박한다
 - 50턴 도달 시 `awaiting-user`로 전환하고 사용자에게 보고한다 (일반 review의 20턴 대신 50턴)
+- 리뷰어의 `범위 밖:` 줄(드문 환경 지적)은 고치지 않는다. 묻지 않고 완료 보고 「정리 후보」 에 목록으로 남긴다
 - Reviewer 피드백으로 수정이 필요하면 자율적으로 반영한다
-- REQUEST review 의 `분할:` 발견은 `rd-workflow/claude_skills/request-to-reviewed-plan/SKILL.md` Execution rules 의 분할 반영 항목대로 반영하고, 최종 보고서에 남긴 범위와 `후속 FR:` 목록을 적는다
 
 ### 3. fr 브랜치 승격 (promote)
 
@@ -331,22 +306,22 @@ bash rd-workflow/scripts/run_review_turn.sh <session-path>
   ```
   - **모드에 맞는 블록을 골라 쓴다.** 두 모드를 한 블록으로 두면 그대로 복사하는 실행자가 작은 작업도 `large` 로 시작해, 추가 전이·`--force` 우회 문제가 되살아난다. 이 계약은 `rd-workflow/scripts/check_autopilot_promote_contract.sh` 가 정적으로 점검한다 — 모드 라벨과 `--size` 값의 대응, 명령마다의 `--source-fr` canonical 경로까지 본다. 자연어 문장의 의미 반전은 점검 범위가 아니므로 사람 리뷰가 받는다.
   - **모드 B 는 promote 호출 전에 WORKFLOW.md 시작 계약 5항**(Status 대기 중 → 기본 브랜치 clean 선확인 → `start_preflight.sh` exit 10 이면 시작하지 않고 인계(등록 커밋만 ahead 면 자동 채택), 사용자 명시 채택 시 진행 → baseline HEAD) 을 확인하고 **그 직후 시작 보고 블록을 1회** 낸다. 모드 A 는 모드 결정 시점에 이미 냈으므로 여기서 다시 내지 않는다.
-  - `large` 는 시작 상태 `대기 중`(다음 단계 `REQUEST review 대기` 로 `--force` 없이 전이), `small` 은 `구현 중` 이다.
+  - `large` 는 시작 상태 `대기 중`(다음 단계 `spec/plan 작성 중` 으로 `--force` 없이 전이), `small` 은 `구현 중` 이다.
   - **`--source-fr` 를 반드시 명시한다.** 이 호출은 REQUEST.md 작성보다 앞서므로 REQUEST 본문에서 Source FR 을 읽을 수 없다. 생략하면 baseline REQUEST 의 `-` 가 기록되어(또는 stale REQUEST 가 남아 있으면 이전 작업 경로가 기록되어) §6 archive 의 FR done 자동 처리가 무동작하거나 다른 FR 을 건드린다. 값은 §1 에서 기억한 그 경로다.
   - `<slug>` 는 선택한 FR 의 short-title(상세 파일명의 `YYYY-MM-DD-` 뒤)이다.
   - promote.sh가 `fr/<slug>` 브랜치 + task-state fr 필드 기록(commit) + CURRENT_TASK 갱신을 생성한다. 이는 §6 step 7 archive.sh가 요구하는 형식과 일치한다. **브랜치는 별도 worktree 에 부착되며, 호출 세션의 체크아웃은 기본 브랜치에 그대로 남는다** — `git switch` 는 `--no-worktree` 분기에만 있다(`promote.sh` 8단계). 이어서 아래 `launch` 처리를 반드시 수행한다.
 - **promote 직후 `launch` 결과 처리 (건너뛰지 않는다)**: promote 는 마지막에 `promote: 세션 기동 결과 — <값>` 을 출력한다. 그 값에 따라 갈린다.
   - `ok` — 이 세션은 여기서 멈춘다. 이후 단계는 기동된 세션이 진행한다. promote 가 `--autopilot` 으로 실행 주체 표식을 기동 전에 이미 두었고, 자식 세션은 인계 문구의 autopilot 줄로 이 skill 의 절차와 `end` 호출 지시를 받는다. 이 세션이 표식을 대신 두지 않는다. 자식이 그 지시를 따를지는 강제하지 못한다 — 따르지 않으면 `end` 가 실행되지 않아 표식이 남을 수 있고, 그 한계는 조건 문구 안내로 허용한다.
+    - 멈추기 전에 promote 출력에 「호출 세션은 발행 요청을 받으려면 … `rd publish watch` 를 백그라운드로 실행해 두십시오」 줄이 있으면 `bash rd-workflow/scripts/rd publish watch` 를 백그라운드로 실행한다. 이후 감시가 끝날 때마다 `rd-workflow/docs/flows/AUTONOMY.md` 「종결 마커(seal)와 발행 승인」 절의 「호출 세션의 몫」 대로 처리한다 — 요청이 오면 `rd publish next` 로 허가하고, 결과·부분 완료·사용자 승인 대상·발행 실패를 사용자에게 알린 뒤 감시를 다시 띄운다. 그 줄이 없으면(사용자 승인 경로) 감시를 띄우지 않는다. 작업 세션이 §6 에서 사용자에게 직접 묻는다.
   - `none`·`failed` — 이 세션이 이어간다. **단 §4 로 넘어가기 전에 promote 출력의 `worktree <path>` 로 이동한다.** 이동하지 않으면 기본 브랜치 체크아웃에서 구현하게 되어, 작업이 fr 브랜치가 아닌 기본 브랜치에 쌓인다. `--no-worktree` 로 호출했을 때만 이동이 불필요하다(그 경우 promote 가 현재 체크아웃을 직접 전환한다). 이동한 직후(`unknown` 을 `failed` 로 확정해 이어가는 경우 포함) `bash rd-workflow/scripts/autopilot_driver.sh begin` 을 실행한다.
   - `unknown` — 이 세션도 아직 이어받지 않는다. `bash rd-workflow/scripts/rd task resolve-launch <slug>` 로 확정한 뒤에만 갈린다(살아 있으면 멈춤 / `failed` 로 확정되면 위 이동 후 진행).
   - 무인(headless) 실행은 `autopilot_headless.sh` 가 `RD_CHILD_SESSION=1` 을 export 하므로 항상 `none` 이다. 즉 **무인 경로의 기본값이 「이동해서 이어가기」**다.
 - 구현 중 커밋은 이 `fr/<slug>` 브랜치에 쌓인다
-- 마무리 단계에서 merge/PR/cleanup 중 추천 옵션을 자동 선택한다
 
 ### 4. 자율 구현
 
-- **Superpowers가 사용 가능하면 반드시 사용한다:** `brainstorming` → `writing-plans` → `.claude/rules/rd-workflow/core.md` 실행 모드 규칙에 따른 실행 모드. 사용 가능한데 건너뛰지 않는다.
-- 테스트 실패, 빌드 에러 발생 시 `superpowers:systematic-debugging`으로 자율 디버깅한다
+- 구현은 이 세션이 직접 한다. plan 이 파일이 겹치지 않는 task 여럿으로 나뉠 때만 subagent 로 나눈다(`.claude/rules/rd-workflow/core.md` 「Workflow 우선순위」).
+- 테스트 실패, 빌드 에러 발생 시 원인을 재현·확인하며 자율 디버깅한다
 - 디버깅 3회 실패 시 현재 상태를 보고하고 사용자에게 넘긴다
 - **subagent 모델·effort**: 첫 subagent dispatch 전에 `bash rd-workflow/scripts/model_select.sh subagent` 를 한 번 실행하고, 이 skill 이 하는 모든 subagent dispatch(구현자·task reviewer)에 아래대로 Agent 도구 인자를 넘긴다.
   - `model=` 줄에 값이 있으면 `model` 인자로 넘긴다. 비어 있으면 `model` 인자를 넘기지 않는다.
@@ -375,7 +350,7 @@ compact 후에도 한계에 가까워지면:
 ### 6. 마무리
 
 - **Final diff review가 완료(Reviewer "이의 없음" 명시)되기 전에는 마무리 단계로 넘어가지 않는다.**
-- `superpowers:finishing-a-development-branch` skill의 옵션 중 추천을 자동 선택한다
+- 발행(merge·tag·push)은 자동 선택 대상이 아니다. 승인 주체와 경로는 `rd-workflow/docs/flows/AUTONOMY.md` 「종결 마커(seal)와 발행 승인」 절을 따르고, 무인 실행은 아래 무인 분기의 `RD_FINISH_POLICY` 가 승인이다.
 - REQUEST 아카이브 절차 (아래 5단계를 순서대로 실행):
 
   1. **Short Title 읽기**: 아래 명령으로 `SHORT_TITLE` 변수를 설정한다.
@@ -417,7 +392,11 @@ compact 후에도 한계에 가까워지면:
 
      **대화형 경로:** **§3 에서 어느 경로로 왔는지에 따라 (a)·(b) 중 하나로 갈린다** — (a)·(b) 두 경로를 섞으면 실행되지 않는다.
 
-     `archive.sh` 호출 직전에 `bash rd-workflow/scripts/autopilot_driver.sh end` 를 실행해 실행 주체 표식을 지운다(아래 (a)·(b) 공통).
+     **발행 승인 먼저 (대화형 공통):** 기록 커밋 뒤 `bash rd-workflow/scripts/rd publish request` 를 실행한다. 승인 주체와 순서의 정본은 `rd-workflow/docs/flows/AUTONOMY.md` 「종결 마커(seal)와 발행 승인」 절이다.
+     - 호출 세션 허가 경로(종료 코드 0): `rd publish wait` 로 허가를 기다린 뒤 `rd publish run` 으로 발행한다. 아래 (a)·(b) 의 `archive.sh` 는 직접 부르지 않는다.
+     - 사용자 승인 경로(종료 코드 10): 사용자에게 1회 묻고, 승인 뒤 아래 (a)·(b) 로 `archive.sh` 를 실행한다.
+
+     `archive.sh`·`rd publish run` 호출 직전에 `bash rd-workflow/scripts/autopilot_driver.sh end` 를 실행해 실행 주체 표식을 지운다(아래 (a)·(b) 공통).
 
      **(a) 별도 worktree 로 진행한 경우 (무인 실행의 기본):** 지금 있는 작업 worktree 에서 `bash rd-workflow/scripts/lifecycle/archive.sh` 를 인자 없이 호출한다. archive 가 기본 worktree 로 옮겨 merge·tag·push 를 한다.
 
@@ -464,12 +443,11 @@ compact 후에도 한계에 가까워지면:
 
 ## 리뷰 요약
 <!-- 모드 B에서 생략된 리뷰는 `생략 (모드 B)`로 표기하고 링크 대신 `-`를 적는다. Final diff review는 모든 모드에서 필수 (링크 생략 불가). 중간 승격 시 Spec/Plan review는 수행되므로 링크를 기록한다. -->
-- REQUEST review: [한줄 요약 | 생략 (모드 B)] → [`rd-workflow-workspace/reports/reviews/...-request-review.md` | -]
 - Spec/Plan review: [한줄 요약 | 생략 (모드 B)] → [`rd-workflow-workspace/reports/reviews/...-spec-plan-review.md` | -]
 - Final diff review: [한줄 요약] → `rd-workflow-workspace/reports/reviews/...-diff-review.md`
 
 ## 정리 후보
-<!-- final-diff-review Final output 의 정리 후보를 옮긴다. 후보마다 `FR 등록: <slug>` 또는 `목록만` 을 붙인다. 없으면 `없음`. 등록한 FR 을 언제 할지는 사람이 정한다. -->
+<!-- final-diff-review Final output 의 정리 후보를 목록으로 옮긴다. 없으면 `없음`. autopilot 은 후보를 FR 로 등록하지 않는다. 등록은 사람이 `/fr add` 로 고른다. -->
 
 ## 정리 잔여
 <!-- 무인 분기: `무인 발행 — 결과는 wrapper 출력과 발행 로그에 남습니다` 한 줄만 적는다. 대화형 경로: `bash rd-workflow/scripts/lifecycle/cleanup_pending.sh show <slug>` 출력을 그대로 옮긴다. 기록이 없으면 `없음`. rc 2 면 `조회 실패 — <사유>`.

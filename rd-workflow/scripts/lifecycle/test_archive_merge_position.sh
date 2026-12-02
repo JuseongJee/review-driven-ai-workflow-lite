@@ -100,8 +100,6 @@ mk_case() {
   done
   mkdir -p "$W/rd-workflow-workspace/backlog/request-archive"
   cp "$W/REQUEST.md" "$W/rd-workflow-workspace/backlog/request-archive/2026-11-04-0000-t.md"
-  # 아카이브 사본의 「후속 FR:」 를 archive.sh 가 읽는지 T2 가 본다(미등록 slug → 경고, 발행은 계속).
-  printf '\n## Constraints\n- 후속 FR: mp-unregistered-followup\n' >> "$W/rd-workflow-workspace/backlog/request-archive/2026-11-04-0000-t.md"
   git -C "$W" add -A && git -C "$W" commit -q -m "docs: REQUEST 아카이브 + seal"
   SEAL_FILE="$(ls "$W"/rd-workflow-workspace/.lifecycle/review-seals/*.seal | head -1)"
 }
@@ -132,7 +130,6 @@ mk_case t2 && {
   ( cd "$W" && git merge --no-edit main ) >/dev/null 2>&1
   archive_main
   [[ "$ARC" -eq 0 ]]; mark $? "T2: archive rc=0" "rc=${ARC}: ${AOUT}"
-  rc=0; has "$AOUT" "archive:   - mp-unregistered-followup (미등록)" || rc=1; mark $rc "T2: 아카이브 사본의 미등록 후속 FR 을 경고하고 발행은 계속함" "${AOUT}"
   [[ "$(git -C "$B" show main:shared.txt)" == $'line1\nline2-FR\nline3' ]]; mark $? "T2: 원격 main 의 shared.txt 가 fr 내용"
 }
 

@@ -15,6 +15,12 @@ PASS=0
 FAIL=0
 FX=""
 
+source "$SCRIPTS_DIR/_rd_core_common.sh"
+if [[ "$RD_CORE_PLATFORM" != darwin-arm64 ]]; then
+  echo "env-skip: test_subagent_dispatch_display.sh — rd-core 바이너리가 없는 플랫폼(${RD_CORE_PLATFORM})" >&2
+  exit 0
+fi
+
 # hook 이 차단하지 않아도 _guard_common.sh 의 감사 로그 경로가 운영 로그를 가리키지 않게 한다.
 RD_GUARD_BLOCK_LOG="$(mktemp -t rd-guard-block-test.XXXXXX 2>/dev/null)" \
   || RD_GUARD_BLOCK_LOG="/dev/null"
@@ -36,8 +42,12 @@ FX="$(mktemp -d)" || { echo "환경: mktemp 실패" >&2; exit 1; }
 # --- fixture 구성 ---
 mkdir -p "$FX/rd-workflow/scripts/hooks" "$FX/rd-workflow/config" "$FX/rd-workflow-workspace/.lifecycle" \
   || { echo "환경: fixture 폴더 생성 실패" >&2; exit 1; }
-cp "$HOOK_DIR/subagent_dispatch_display.sh" "$HOOK_DIR/_guard_common.sh" "$FX/rd-workflow/scripts/hooks/" 2>/dev/null \
-  || bad "fixture: hook·_guard_common.sh 복사 실패 (hook 파일 없음?)"
+cp "$HOOK_DIR/subagent_dispatch_display.sh" "$HOOK_DIR/_guard_common.sh" "$HOOK_DIR/_hook_input.sh" "$FX/rd-workflow/scripts/hooks/" 2>/dev/null \
+  || bad "fixture: hook·_guard_common.sh·_hook_input.sh 복사 실패 (hook 파일 없음?)"
+cp "$SCRIPTS_DIR/_rd_core_common.sh" "$FX/rd-workflow/scripts/" 2>/dev/null \
+  || bad "fixture: _rd_core_common.sh 복사 실패"
+cp -R "$SCRIPTS_DIR/rd-core-bin" "$FX/rd-workflow/scripts/rd-core-bin" 2>/dev/null \
+  || bad "fixture: rd-core-bin 복사 실패"
 for f in "$HOOK_DIR"/*.awk; do [[ -f "$f" ]] && cp "$f" "$FX/rd-workflow/scripts/hooks/"; done
 cp "$SCRIPTS_DIR/_state_common.sh" "$SCRIPTS_DIR/model_select.sh" "$FX/rd-workflow/scripts/" 2>/dev/null \
   || bad "fixture: _state_common.sh·model_select.sh 복사 실패"

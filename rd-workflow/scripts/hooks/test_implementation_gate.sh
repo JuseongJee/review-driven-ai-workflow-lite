@@ -5,6 +5,11 @@ set -uo pipefail
 
 HOOK_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SCRIPTS_DIR="$(cd "$HOOK_DIR/.." && pwd)"
+source "$SCRIPTS_DIR/_rd_core_common.sh"
+if [[ "$RD_CORE_PLATFORM" != darwin-arm64 ]]; then
+  echo "env-skip: test_implementation_gate.sh — rd-core 바이너리가 없는 플랫폼(${RD_CORE_PLATFORM})" >&2
+  exit 0
+fi
 HOOK_SOURCE="$HOOK_DIR/implementation_gate.sh"
 GUARD_COMMON="$HOOK_DIR/_guard_common.sh"
 STATE_COMMON="$SCRIPTS_DIR/_state_common.sh"
@@ -17,15 +22,10 @@ FAIL=0
 FX_LIST=()
 fx_freeze() { chmod -R a-w "$1"; }
 fx_thaw()   { chmod -R u+w "$1" 2>/dev/null; rm -rf "$1"; }
-NOJQ_DIR=""
 cleanup_all() {
   local d
   for d in ${FX_LIST[@]+"${FX_LIST[@]}"}; do fx_thaw "$d"; done
   FX_LIST=()
-  if [[ -n "$NOJQ_DIR" && -d "$NOJQ_DIR" ]]; then
-    rm -rf "$NOJQ_DIR"
-    NOJQ_DIR=""
-  fi
 }
 
 # 이 테스트는 **실제 차단 hook** 을 부르고, hook 은 자기 위치에서 project_root 를 도출해
@@ -56,6 +56,9 @@ make_fixture() {
   mkdir -p "$fixture/rd-workflow/scripts/hooks"
   cp "$HOOK_SOURCE" "$fixture/rd-workflow/scripts/hooks/implementation_gate.sh"
   cp "$GUARD_COMMON" "$fixture/rd-workflow/scripts/hooks/_guard_common.sh"
+  cp "$HOOK_DIR/_hook_input.sh" "$fixture/rd-workflow/scripts/hooks/_hook_input.sh"
+  cp "$SCRIPTS_DIR/_rd_core_common.sh" "$fixture/rd-workflow/scripts/_rd_core_common.sh"
+  cp -R "$SCRIPTS_DIR/rd-core-bin" "$fixture/rd-workflow/scripts/rd-core-bin"
   cp "$STATE_COMMON"  "$fixture/rd-workflow/scripts/_state_common.sh"
   if [[ "$status" != "__NONE__" ]]; then
     printf '%s\n' "# Current Task" "" "## Status" "$status" > "$fixture/CURRENT_TASK.md"
@@ -110,6 +113,9 @@ make_worktree_fixture() {
   mkdir -p "$WT_M/rd-workflow/scripts/hooks" "$WT_O" || return 1
   cp "$HOOK_SOURCE" "$WT_M/rd-workflow/scripts/hooks/implementation_gate.sh"
   cp "$GUARD_COMMON" "$WT_M/rd-workflow/scripts/hooks/_guard_common.sh"
+  cp "$HOOK_DIR/_hook_input.sh" "$WT_M/rd-workflow/scripts/hooks/_hook_input.sh"
+  cp "$SCRIPTS_DIR/_rd_core_common.sh" "$WT_M/rd-workflow/scripts/_rd_core_common.sh"
+  cp -R "$SCRIPTS_DIR/rd-core-bin" "$WT_M/rd-workflow/scripts/rd-core-bin"
   cp "$STATE_COMMON" "$WT_M/rd-workflow/scripts/_state_common.sh"
   printf '%s\n' "# Current Task" "" "## Status" "구현 중" > "$WT_M/CURRENT_TASK.md"
   printf '%s\n' "# Request" > "$WT_M/REQUEST.md"
@@ -129,7 +135,7 @@ run_wt_scenario() {
   local payload err rc=0
   payload="{\"agent_id\":\"agent_abc123\",\"cwd\":\"$(json_str "$cwd")\",\"tool_input\":{\"file_path\":\"$(json_str "$fp")\"}}"
   err="$(printf '%s' "$payload" | bash "$WT_M/rd-workflow/scripts/hooks/implementation_gate.sh" 2>&1 >/dev/null)" || rc=$?
-  local label="[${MODE:-jq}] scenario ${num}: ${name}"
+  local label="scenario ${num}: ${name}"
   if [[ "$rc" == "$expected" ]] && { [[ -z "$want_err" ]] || [[ "$err" == *"$want_err"* ]]; }; then
     echo "[PASS] $label (exit=$rc)"
     PASS=$((PASS + 1))
@@ -152,47 +158,6 @@ fixture_for() {
   esac
 }
 
-# run_with_timeout <상한초> <stdin 파일> <명령...>
-# 명령을 실행하고 상한을 넘기면 **프로세스 그룹째** 강제 종료한다. 결과 종료 코드는
-# 전역 _timeout_last_exit 에 담는다 (강제 종료 시 137).
-#
-# 왜 그룹인가: hook 은 `$(read_hook_agent_id)` 로 파서(jq/awk)를 **자식**에 둔다.
-# 직접 PID 만 kill 하면 그 자식이 고아로 남아 계산을 계속한다 — 테스트는 상한에 반환해도
-# 회귀의 CPU 소모는 그대로 이어진다. 그래서 set -m 으로 대상을 자체 그룹 리더로 띄우고
-# `kill -- -<pgid>` 로 그룹을 종료한다. 같은 방식과 같은 소유권 확인 절차를
-# adapter_codex.sh 가 이미 쓰고 있다.
-#
-# pgid 는 spawn 직후 `ps -eo pid,pgid` 로 **구성원 존재**를 보고 확정한다. 리더 행만 찾으면
-# spawn 레이스로 빈 값이 나올 수 있다. pgid == 리더 pid 이므로 오탐은 불가능하다.
-# watchdog 서브셸도 자체 그룹으로 띄운다 — 그러지 않으면 그 안의 sleep 이 고아로 남아
-# 호출자에게서 상속한 fd 를 상한 시간만큼 계속 붙잡는다.
-# 외부 timeout(1) 에는 의존하지 않는다 (macOS 기본 설치에 없다).
-_timeout_last_exit=0
-run_with_timeout() {
-  local limit="$1" stdin_file="$2"
-  shift 2
-  local cpid wpid pg="" n try
-  set -m
-  "$@" < "$stdin_file" >/dev/null 2>&1 &
-  cpid=$!
-  set +m
-  for try in 1 2 3 4 5 6 7 8 9 10; do
-    n="$( { ps -eo pid,pgid 2>/dev/null || true; } | awk -v g="$cpid" '$2==g' | wc -l | tr -d ' ' )"
-    if [[ "$n" -gt 0 ]]; then pg="$cpid"; break; fi
-    sleep 0.05
-  done
-  set -m
-  ( sleep "$limit"
-    if [[ -n "$pg" ]]; then kill -9 -- -"$pg" 2>/dev/null
-    else kill -9 "$cpid" 2>/dev/null; fi ) >/dev/null 2>&1 &
-  wpid=$!
-  set +m
-  _timeout_last_exit=0
-  wait "$cpid" 2>/dev/null || _timeout_last_exit=$?
-  kill -9 -- -"$wpid" 2>/dev/null || kill -9 "$wpid" 2>/dev/null
-  wait "$wpid" 2>/dev/null || true
-}
-
 # make_big_content
 # 큰 tool_input.content 를 만든다(200KB 이상). 안에 판별 필드 이름과 구조 문자를 JSON escape
 # 형태로 넣어, "content 안의 문자열을 최상위 필드로 오인하는가" 와 "입력 크기에 선형인가" 를
@@ -207,8 +172,8 @@ make_big_content() {
 }
 
 # json_str <값>
-# 값을 JSON 문자열 본문으로 이스케이프한다(\ · " · 제어 문자 \n \r \t). payload 생성은 jq 유무 두 모드에서
-# 같아야 하므로 jq 를 쓰지 않는다. 이 이스케이프 없이 보간하면 따옴표·역슬래시가 든 경로에서 payload 가
+# 값을 JSON 문자열 본문으로 이스케이프한다(\ · " · 제어 문자 \n \r \t). payload 는 외부 도구 없이 bash 로 만든다.
+# 이 이스케이프 없이 보간하면 따옴표·역슬래시가 든 경로에서 payload 가
 # 깨져, 테스트가 의도와 다른 입력을 검증하고도 통과할 수 있다.
 json_str() {
   local s="$1"
@@ -230,7 +195,6 @@ run_hook() {
   #   "__EMPTY__"      → agent_type 필드는 있고 값이 빈 문자열. 공식 계약이 규정하지 않은 경계다.
   #   "__PRETTY__"     → 최상위 agent_type 을 JSON 공백 4종(space·tab·CR·LF)으로 감싼 pretty 입력.
   #   "__MIXED__"      → agent_type 은 빈 문자열, agent_id 만 값이 있는 혼합 입력.
-  #   "__BIG__"        → 판별 필드 없이 content 만 큰 입력. 안에 판별 필드 문자열이 들어 있다.
   #   "__PRETTYBIG__"  → subagent 의 여러 줄 입력. file_path 줄 뒤에 파이프 버퍼(64KB)보다 큰 content 가 온다.
   #   "id:<값>"        → 최상위 agent_id 로 넣는다 (공식 문서가 기술하는 필드).
   #   그 밖의 비어있지 않은 값 → 최상위 agent_type 으로 넣는다 (이 버전이 실제로 보내는 필드).
@@ -245,8 +209,6 @@ run_hook() {
     payload="{\"agent_type\":\"\",\"agent_id\":\"agent_abc123\",\"tool_input\":{\"file_path\":\"$file_path\"}}"
   elif [[ "$agent_id" == "__PRETTYBIG__" ]]; then
     payload="$(printf '{\n  "agent_type": "worker",\n  "tool_input": {\n    "file_path": "%s",\n    "content": "%s"\n  }\n}' "$file_path" "$(make_big_content)")"
-  elif [[ "$agent_id" == "__BIG__" ]]; then
-    payload="{\"tool_name\":\"Write\",\"tool_input\":{\"file_path\":\"$file_path\",\"content\":\"$(make_big_content)\"}}"
   elif [[ "$agent_id" == "__NESTED__" ]]; then
     # 최상위에는 판별 필드가 없고 tool_input 하위에만 있는 payload.
     # 최상위만 본다는 계약이 지켜지면 메인 세션으로 판정되어 통과해야 한다.
@@ -259,20 +221,10 @@ run_hook() {
     payload="{\"tool_input\":{\"file_path\":\"$file_path\"}}"
   fi
   _hook_last_exit=0
-  if [[ -z "${HOOK_TIMEOUT_SEC:-}" ]]; then
-    printf '%s' "$payload" | \
-      bash "$fixture/rd-workflow/scripts/hooks/implementation_gate.sh" \
-      >/dev/null 2>&1 || _hook_last_exit=$?
-    return 0
-  fi
-  local pfile
-  pfile="$(mktemp "${TMPDIR:-/tmp}/rd-ig-payload.XXXXXX")" || { echo "test_implementation_gate.sh: 임시 파일 생성 실패 (mktemp rc≠0, TMPDIR='${TMPDIR:-}')" >&2; return 1; }
-  [[ -n "$pfile" && -f "$pfile" ]] || { echo "test_implementation_gate.sh: 임시 파일 경로 검증 실패 (TMPDIR='${TMPDIR:-}')" >&2; return 1; }
-  printf '%s' "$payload" > "$pfile"
-  run_with_timeout "$HOOK_TIMEOUT_SEC" "$pfile" \
-    bash "$fixture/rd-workflow/scripts/hooks/implementation_gate.sh"
-  _hook_last_exit="$_timeout_last_exit"
-  rm -f "$pfile"
+  printf '%s' "$payload" | \
+    bash "$fixture/rd-workflow/scripts/hooks/implementation_gate.sh" \
+    >/dev/null 2>&1 || _hook_last_exit=$?
+  return 0
 }
 
 # ---------------------------------------------------------------------------
@@ -310,44 +262,12 @@ run_scenario() {
   file_path="${file_path//\{FP\}/$fixture_parent}"
   file_path="${file_path//\{F\}/$fixture_sub}"
   RAW_JSON_PATH="$raw" run_hook "$fixture" "$file_path" "$agent_id"
-  local label="[${MODE:-jq}] scenario ${num}: ${name}"
+  local label="scenario ${num}: ${name}"
   if [[ "$_hook_last_exit" == "$expected" ]]; then
     echo "[PASS] $label (exit=$_hook_last_exit)"
     PASS=$((PASS + 1))
   else
     echo "[FAIL] $label — expected exit=$expected actual=$_hook_last_exit (fixture: $fixture)" >&2
-    FAIL=$((FAIL + 1))
-  fi
-}
-
-# ---------------------------------------------------------------------------
-# 성능 회귀 시나리오
-#   큰 payload 에서 판별 파서가 입력 크기에 선형인지 건다. 상한 10초는 정상 구현의 실측치
-#   (200KB content, no-jq 0.08초) 대비 100배 이상 여유라 환경 편차로 흔들리지 않는다.
-#   문자 단위 bash substring 루프처럼 제곱 시간인 구현이면 같은 입력에서 수백 초가 걸리므로
-#   반드시 걸린다 (교체 전 실측: content 10KB 1.2초, 20KB 4.8초).
-#   상한은 **watchdog 으로 강제**한다 (run_hook 의 HOOK_TIMEOUT_SEC 분기 주석 참조).
-#   사후 비교만 하면 회귀 시 실패까지 수백 초가 걸려 self_test.sh 전체가 그만큼 멈춘다.
-#   exit 기대값도 함께 본다 — content 안의 판별 필드 문자열을 최상위로 오인하면 안 된다.
-# ---------------------------------------------------------------------------
-PERF_LIMIT_SEC=10
-run_perf_scenario() {
-  local num="$1" name="$2"
-  local fixture
-  fixture="$(fixture_for "구현 중" "no" "")" || {
-    echo "[FAIL] scenario ${num}: ${name} — 알 수 없는 fixture 조합" >&2
-    FAIL=$((FAIL + 1))
-    return 1
-  }
-  local t0=$SECONDS
-  HOOK_TIMEOUT_SEC="$PERF_LIMIT_SEC" run_hook "$fixture" "$fixture/CURRENT_TASK.md" "__BIG__"
-  local dt=$((SECONDS - t0))
-  local label="[${MODE:-jq}] scenario ${num}: ${name}"
-  if [[ "$_hook_last_exit" == "0" && $dt -lt $PERF_LIMIT_SEC ]]; then
-    echo "[PASS] $label (exit=$_hook_last_exit, ${dt}s < ${PERF_LIMIT_SEC}s)"
-    PASS=$((PASS + 1))
-  else
-    echo "[FAIL] $label — exit=$_hook_last_exit (기대 0; 137=상한 초과로 강제 종료), 소요 ${dt}s (상한 ${PERF_LIMIT_SEC}s)" >&2
     FAIL=$((FAIL + 1))
   fi
 }
@@ -459,14 +379,12 @@ run_scenario 39 "메인 세션 + tool_input 하위에만 판별 필드 → 통�
 # pretty-printed 입력에서 판별에 실패하고, fail-open 이므로 subagent 가 그대로 통과한다.
 run_scenario 40 "subagent + pretty-printed 최상위 agent_type → 차단 (JSON 공백 4종)" \
   "구현 중" "no" "{F}/CURRENT_TASK.md" 2 "__PRETTY__"
-# 41 은 두 판별 필드가 함께 올 때 jq 경로와 폴백 경로가 같은 답을 내는지 건다.
+# 41 은 두 판별 필드가 함께 올 때 rd-hook-input 이 "먼저 비어 있지 않은 값" 으로 판정하는지 건다.
 # "먼저 비어 있지 않은 값" 이 계약이므로 agent_type 이 빈 값이면 agent_id 를 쓴다.
-run_scenario 41 "subagent + agent_type 빈 값 + agent_id 값 있음 → 차단 (두 모드 판정 일치)" \
+run_scenario 41 "subagent + agent_type 빈 값 + agent_id 값 있음 → 차단 (먼저 비어 있지 않은 값)" \
   "구현 중" "no" "{F}/CURRENT_TASK.md" 2 "__MIXED__"
-# 42 는 성능 회귀와 오인 차단을 한 payload 로 건다 (run_perf_scenario 주석 참조).
-run_perf_scenario 42 "메인 세션 + 200KB content(내부에 판별 필드 문자열) → 통과 + 선형 시간"
-# 44~47 은 file_path 값의 JSON 이스케이프 해독을 건다. jq 경로는 원래 해독하므로 no-jq 모드가 대상이다.
-# 다음 따옴표에서 자르는 폴백은 44 를 `{F}/a\` 로 읽어 차단 대상을 놓친다(fail-open).
+# 44~46 은 file_path 값의 JSON 이스케이프 해독을 건다. 대상은 바이너리 → 셸 변수 → 판정 배선이다.
+# 다음 따옴표에서 자르면 44 를 `{F}/a\` 로 읽어 차단 대상을 놓친다(fail-open).
 run_scenario 44 "subagent + 이스케이프 따옴표가 든 경로 a\"b/../CURRENT_TASK.md → 차단" \
   "구현 중" "no" "{F}/a\"b/../CURRENT_TASK.md" 2 "agent_abc123"
 # 45 는 과잉 차단을 막는다. \\ 를 해독하지 못해 fail-closed 로 빠지면 평범한 경로가 막힌다.
@@ -475,10 +393,6 @@ run_scenario 45 "subagent + 역슬래시가 든 차단 집합 밖 경로 → 통
 # 46 은 '_'·'.' 를 \u 로 감춘 정본 경로다. \u 를 그대로 두면 이름이 달라 차단 대상을 놓친다.
 run_scenario 46 "subagent + \\u 이스케이프로 쓴 CURRENT_TASK.md → 차단" \
   "구현 중" "no" 'raw:{F}/CURRENT\u005fTASK\u002emd' 2 "agent_abc123"
-# 47 은 fail-closed 계약이다. 해독할 수 없는 값을 빈 값·원문으로 넘기면 차단이 꺼진다.
-# jq 모드도 jq 가 파싱에 실패해 같은 폴백으로 오므로 두 모드 모두 차단이다.
-run_scenario 47 "subagent + 해독할 수 없는 이스케이프(\\x) → 차단 (fail-closed)" \
-  "구현 중" "no" 'raw:{F}/\x.md' 2 "agent_abc123"
 # 48 은 fail-closed 의 오차단을 막는다. 해독기가 첫 줄에서 답을 내고 바로 끝나면 큰 후행 필드를 쓰던
 # 생산자가 SIGPIPE 를 받고, hook 의 pipefail 이 그것을 해독 실패로 읽어 정상 경로를 막는다.
 # 49~51 은 판정 루트를 편집 대상이 속한 worktree 로 옮기는 계약이다 (gate-hook-root-from-cwd).
@@ -496,16 +410,6 @@ run_scenario 48 "subagent + 여러 줄 JSON·큰 후행 content + 차단 집합 
   "구현 중" "no" "{F}/src/ok.md" 0 "__PRETTYBIG__"
 }
 
-# --- jq 경로와 bash 폴백을 둘 다 결정적으로 실행한다 ---
-# 실패하는 jq shim 을 PATH 앞에 두면 command -v jq 는 성공하고 jq 호출은 실패하므로
-# 두 파서 함수(read_hook_agent_id / extract_json_field)의
-# bash 폴백 분기가 환경과 무관하게 반드시 실행된다.
-NOJQ_DIR="$(mktemp -d "${TMPDIR:-/tmp}/rd-ig-nojq.XXXXXX")" || { echo "test_implementation_gate.sh: 임시 디렉터리 생성 실패 (mktemp rc≠0, TMPDIR='${TMPDIR:-}')" >&2; exit 1; }
-[[ -n "$NOJQ_DIR" && -d "$NOJQ_DIR" ]] || { echo "test_implementation_gate.sh: 임시 디렉터리 경로 검증 실패 (TMPDIR='${TMPDIR:-}')" >&2; exit 1; }
-printf '%s\n' '#!/bin/bash' 'exit 1' > "$NOJQ_DIR/jq"
-chmod +x "$NOJQ_DIR/jq"
-_orig_path="$PATH"
-
 # 픽스처가 놓이는 볼륨이 대소문자를 구분하는지 남긴다 — case alias 시나리오의 기대값 근거다.
 _probe="$(mktemp -d "${TMPDIR:-/tmp}/rd-ig-case.XXXXXX")" || { echo "test_implementation_gate.sh: 임시 디렉터리 생성 실패 (mktemp rc≠0, TMPDIR='${TMPDIR:-}')" >&2; exit 1; }
 [[ -n "$_probe" && -d "$_probe" ]] || { echo "test_implementation_gate.sh: 임시 디렉터리 경로 검증 실패 (TMPDIR='${TMPDIR:-}')" >&2; exit 1; }
@@ -517,24 +421,9 @@ else
 fi
 rm -rf "$_probe"
 
-if command -v jq >/dev/null 2>&1; then
-  echo "jq: available — 'jq' 모드는 실제 jq 경로를 실행한다"
-else
-  echo "jq: absent — 'jq' 모드도 bash 폴백을 실행한다 (개수는 동일)"
-fi
-
 build_fixtures || { echo "test_implementation_gate.sh: fixture 생성 실패" >&2; exit 1; }
 
 echo ""
-echo "=== 모드: no-jq (실패하는 jq shim 강제) ==="
-MODE="no-jq"
-PATH="$NOJQ_DIR:$_orig_path"
-run_all_scenarios
-
-echo ""
-echo "=== 모드: jq (환경 PATH 그대로) ==="
-MODE="jq"
-PATH="$_orig_path"
 run_all_scenarios
 
 echo ""

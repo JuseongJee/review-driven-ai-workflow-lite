@@ -283,6 +283,7 @@ bash "$C/rd-workflow/scripts/sync_template.sh" migrate post
 - `NOTICE` — clone 의 `MIGRATIONS.md` 에서 그 항목의 「동작 변화」·「사용자가 할 일」 을 읽고 9단계 보고에 요약합니다.
 - `ASK` M004 — `rd task status` 가 exit 3 입니다. `CURRENT_TASK.md` 의 `## Status` 를 canonical 값으로 수동 복구한 뒤 `bash rd-workflow/scripts/rd task status` 를 다시 실행합니다 (`rd-workflow/docs/guides/task-state-guide.md` 「실패 시 복구」).
 - `ASK` M011·M014·M017 — 세부 줄의 안내(고칠 `.gitignore` 규칙, 추적 해제 명령, 남은 batch manifest 처리)를 사용자에게 그대로 보입니다. 사용자 파일 편집과 커밋은 사용자 몫입니다.
+- `ASK` M020 — 작업 worktree 에서 이 갱신을 들여온 경우입니다. 그 worktree 는 이유 `rd-turns-carry:` 로 잠깁니다(옛 정리 함수가 턴 파일째 지우지 못하게). 세부 줄의 발행 순서(이 작업은 작업 worktree 안에서 `archive.sh` 로 발행하고, 무인 발행하지 않고, 발행 뒤 기본 체크아웃에서 `rd task list` 로 정리)를 사용자에게 그대로 보이고 그 작업의 마감에서 따릅니다.
 - `<Mxxx><TAB>ASK<TAB>스크립트에 없는 항목 — MIGRATIONS.md 를 읽고 처리하십시오` — 스크립트가 모르는 새 항목입니다. clone 의 `MIGRATIONS.md` 에서 그 항목을 읽고, 조건과 절차를 사용자와 함께 처리합니다. 건너뛰지 않습니다.
 - `FAIL` — 세부 줄의 원인을 보고하고 사용자 판단을 받습니다. 고친 뒤 `migrate <Mxxx>` 로 그 항목만 다시 실행합니다.
 

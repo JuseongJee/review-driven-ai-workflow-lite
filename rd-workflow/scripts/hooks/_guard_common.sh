@@ -907,90 +907,6 @@ is_nonblocking_status() {
   esac
 }
 
-# read_hook_agent_id
-# _hook_input(read_hook_input이 채운 전역)에서 subagent 판별 마커를 읽어 출력합니다.
-# 값이 비어 있지 않으면 subagent 안에서 발동한 hook 입니다.
-#
-# 두 필드 중 **먼저 비어 있지 않은 값**을 씁니다 (agent_type 우선, agent_id 폴백).
-#   agent_type — 이 버전(Claude Code 2.1.228)이 실제로 보내는 필드입니다. subagent 입력에만
-#                존재하고(예: "general-purpose") 메인 세션 입력에는 없음을 hook 입력 덤프로
-#                실측했습니다. 메인 세션에는 대신 prompt_id·effort 가 옵니다.
-#   agent_id   — 공식 문서가 기술하는 필드입니다. 실측한 버전의 입력에는 없었으나 upstream 이
-#                추가하거나 다른 배포 형태에서 보낼 수 있으므로 함께 봅니다.
-# "먼저 비어 있지 않은 값" 이 계약인 이유: agent_type 이 빈 문자열이고 agent_id 만 값을 가진
-# 입력에서 한쪽 경로만 빈 값을 반환하면 같은 입력이 모드에 따라 다르게 판정된다.
-# jq 필터와 awk 폴백이 이 규칙을 똑같이 구현해야 한다.
-#
-# **반드시 최상위만 봅니다.** tool_input 하위에 같은 이름의 필드가 있어도 판별에 쓰면
-# 메인 세션이 subagent 로 오인되어 자기 진행 상태를 쓸 수 없게 됩니다(과잉 차단).
-# 부재 시 빈 문자열 — 호출측은 메인 스레드로 간주합니다 (fail-open).
-# extract_json_field 는 .tool_input. 하위만 보므로 이 필드들에 쓸 수 없습니다.
-read_hook_agent_id() {
-  local val=""
-  if command -v jq &>/dev/null; then
-    # jq 실행이 성공하면 그 결과가 곧 답이다. 최상위에 없으면 빈 값이 정답이므로
-    # 여기서 폴백으로 넘어가면 안 된다 — 넘어가면 중첩 필드를 최상위로 오인한다.
-    if val="$(printf '%s' "$_hook_input" | jq -r \
-        '[.agent_type?, .agent_id?] | map(select(type == "string" and . != "")) | (.[0] // "")' \
-        2>/dev/null)"; then
-      printf '%s' "$val"
-      return 0
-    fi
-    val=""
-  fi
-  # awk 폴백 — jq 부재 또는 jq 실행 실패 시에만 온다.
-  #
-  # 왜 awk 인가: 앞선 구현은 bash 로 문자 하나씩 훑었는데, bash 3.2 의 ${s:i:1} 은 호출마다
-  # 문자열 전체를 다시 훑으므로 사실상 제곱 시간이다. 판별 필드가 없는 메인 세션 입력은
-  # 끝까지 순회하므로 tool_input.content 가 큰 평범한 Write 마다 지연이 사용자에게 보였다
-  # (실측: 10KB 1.2초, 20KB 4.8초). awk 는 같은 입력을 선형으로 처리한다 (1MB 0.09초).
-  #
-  # 파싱 전략: RS 를 큰따옴표로 두어 입력을 "문자열 밖 / 문자열 안" 레코드로 번갈아 자른다.
-  # 큰 content 는 통째로 한 레코드가 되어 문자 단위 검사를 아예 받지 않는다. 문자열 밖
-  # 레코드만 짧게 검사해 중괄호/대괄호 개수로 깊이를 세고(gsub 반환값 = 치환 횟수),
-  # 첫 비공백 문자가 ':' 인지로 직전 문자열이 키였는지 값이었는지를 가른다 —
-  # 이 판정이 space·tab·CR·LF 를 모두 공백으로 처리하므로 pretty-printed 입력도 같다.
-  # 닫는 따옴표가 escape 된 것인지는 레코드 끝 역슬래시 개수의 홀짝으로 판정한다.
-  printf '%s\n' "$_hook_input" | awk '
-    BEGIN { RS = "\""; depth = 0; instr = 0; cur = ""; have = 0; last = ""; key = ""; vt = ""; vi = "" }
-    {
-      r = $0
-      if (instr) {
-        if (depth == 1) cur = cur r
-        esc = 0
-        i = length(r)
-        while (i > 0 && substr(r, i, 1) == "\\") { esc = 1 - esc; i-- }
-        if (esc) {
-          if (depth == 1) cur = cur "\""
-        } else {
-          instr = 0
-          if (depth == 1) { last = cur; have = 1 }
-        }
-        next
-      }
-      s = r
-      sub(/^[ \t\r\n]+/, "", s)
-      first = substr(s, 1, 1)
-      if (have) {
-        if (first == ":") key = last
-        else {
-          if (last != "") {
-            if (key == "agent_type" && vt == "") vt = last
-            else if (key == "agent_id" && vi == "") vi = last
-          }
-          key = ""
-        }
-        have = 0
-      } else if (first != ":") key = ""
-      depth += gsub(/[{[]/, "", s)
-      depth -= gsub(/[}\]]/, "", s)
-      instr = 1
-      cur = ""
-    }
-    END { printf "%s", (vt != "" ? vt : vi) }
-  '
-}
-
 # --- 차단 계측 (guard-block-instrumentation) ---
 #
 # 가드가 실제로 무엇을 막았는지 한 줄씩 남긴다. 목적은 나중에 사람이 「이 가드가 실수를
@@ -1065,44 +981,6 @@ _rd_guard_cmd_summary() {
     *[!A-Za-z0-9_.+/-]*) printf '%s' '<unparsed>'; return 0 ;;
   esac
   printf '%s' "${first##*/}"                        # 경로가 붙어 있으면 이름만
-}
-
-# _rd_guard_json_get <jq 표현> — jq → python3 순으로 읽는다.
-#
-# **jq 만 있는 경로로 만들면 안 된다.** 판정(`hook_input_bool_true`)은 python3 폴백을 갖는데
-# 계측만 jq 를 요구하면, jq 가 없는 지원 환경에서 차단은 정상 동작하면서 로그는 `tool=-
-# target=- session=-` 만 남는다 — 「언제 무엇을 막았나」라는 목적 자체가 무너진다.
-# 둘 다 없으면 필드를 비우고 진행한다(기능 축소이며, 차단 판정에는 영향이 없다).
-_rd_guard_json_get() {
-  local expr="${1-}" out=""
-  if command -v jq >/dev/null 2>&1; then
-    out="$(printf '%s' "$_hook_input" | jq -r "$expr // \"\"" 2>/dev/null)" || out=""
-    printf '%s' "$out"; return 0
-  fi
-  if command -v python3 >/dev/null 2>&1; then
-    # jq 표현을 그대로 쓸 수 없으므로 키 이름만 넘긴다 — 호출측이 단순 경로만 쓴다.
-    out="$(printf '%s' "$_hook_input" | python3 -c '
-import json, sys
-try:
-    d = json.load(sys.stdin)
-except Exception:
-    sys.exit(0)
-if not isinstance(d, dict):
-    sys.exit(0)
-cur = d
-for k in sys.argv[1].split("."):
-    if not k:
-        continue
-    if isinstance(cur, dict) and k in cur:
-        cur = cur[k]
-    else:
-        sys.exit(0)
-if isinstance(cur, (str, int, float)) and not isinstance(cur, bool):
-    sys.stdout.write(str(cur))
-' "${2-}" 2>/dev/null)" || out=""
-    printf '%s' "$out"; return 0
-  fi
-  printf '%s' ""
 }
 
 # guard_deny — 차단을 기록하고 exit 2 로 끝낸다. **가드의 마지막 줄에서 `exit 2` 대신 쓴다.**
@@ -1181,39 +1059,17 @@ guard_deny() {
 }
 
 # --- JSON 파싱 ---
-
-_hook_input="${_hook_input-}"
-
-read_hook_input() {
-  [[ "${_hook_input_read:-0}" == 1 ]] && return 0
-  _hook_input="$(cat)"
-  _hook_input_read=1
-}
+# hook 입력 읽기(read_hook_input·extract_json_field·read_hook_agent_id·hook_input_cwd·
+# hook_input_bool_true·_rd_guard_json_get)는 rd-hook-input 바이너리를 부르는 _hook_input.sh 에 있다.
+# 이 파일만 source 하던 hook·사용자 hook 이 그대로 쓰도록 여기서 source 한다.
+_gc_d="."
+case "${BASH_SOURCE[0]}" in */*) _gc_d="${BASH_SOURCE[0]%/*}" ;; esac
+source "${_gc_d}/_hook_input.sh"
+unset _gc_d
 
 # --- 판정 루트 해석 (gate-hook-root-from-cwd) ---
 # gate 는 판정 루트(project_root)를 hook 파일 위치로 정한다. 세션이 다른 worktree 를 건드리면
 # 건드린 대상이 속한 worktree 로 판정 루트를 옮긴다.
-
-# hook_input_cwd — hook 입력 .cwd 를 출력한다. 존재하는 디렉터리가 아니면 빈 문자열. 항상 rc 0.
-# read_hook_input 뒤에 부른다. jq 우선, 실패하면 python3 폴백 (subagent_dispatch_display.sh 와 같은 방식).
-hook_input_cwd() {
-  local c=""
-  if command -v jq >/dev/null 2>&1; then
-    c="$(printf '%s' "$_hook_input" | jq -r '(.cwd // "") | tostring' 2>/dev/null)" || c=""
-  fi
-  if [[ -z "$c" ]] && command -v python3 >/dev/null 2>&1; then
-    c="$(printf '%s' "$_hook_input" | python3 -c '
-import json, sys
-try:
-    d = json.load(sys.stdin)
-    v = d.get("cwd") if isinstance(d, dict) else None
-    sys.stdout.write(v if isinstance(v, str) else "")
-except Exception:
-    pass' 2>/dev/null)" || c=""
-  fi
-  if [[ -n "$c" && -d "$c" ]]; then printf '%s' "$c"; fi
-  return 0
-}
 
 # _git_common_dir <디렉터리> — git 공용 디렉터리의 물리 경로. git 밖이면 빈 문자열.
 _git_common_dir() {
@@ -1291,183 +1147,84 @@ gate_root_notice() {
   return 0
 }
 
-extract_json_field() {
-  local field="$1"
-  local value=""
-
-  if command -v jq &>/dev/null; then
-    value="$(printf '%s' "$_hook_input" | jq -r ".tool_input.${field} // empty" 2>/dev/null || true)"
-  fi
-
-  if [[ -z "$value" ]]; then
-    # bash 폴백: "field" 뒤의 : 과 " 사이 공백을 허용
-    local tmp="${_hook_input#*\"${field}\"}"
-    if [[ "$tmp" != "$_hook_input" ]]; then
-      tmp="${tmp#*:}"     # : 이후
-      tmp="${tmp#*\"}"    # 첫 번째 " 이후 — 여기부터 값 문자열 본문
-      # 값은 이스케이프를 해독하며 닫는 따옴표까지 읽는다. 다음 " 에서 자르면 \" 가 든
-      # 경로(`/p/a\"b/../CURRENT_TASK.md`)를 `/p/a\` 로 읽어 차단 대상을 놓친다(fail-open).
-      #
-      # 해독할 수 없는 값은 통과시키지 않고 막는다(fail-closed). guard_deny 는 이 명령 치환
-      # 서브셸만 exit 2 로 끝내므로, 호출측 hook 이 `set -e` 로 그 2 를 hook 종료 코드로
-      # 전파한다 — implementation_gate.sh · pre_commit_archive_gate.sh 가 그렇다.
-      if ! value="$(printf '%s\n' "$tmp" | _json_string_decode)"; then
-        echo "[guard] hook 입력의 ${field} 값을 해석할 수 없어 막습니다 (jq 없이 읽는 경로)." >&2
-        echo "        jq 를 설치하면 이 경로를 쓰지 않습니다." >&2
-        # reason: jq 폴백이 JSON 문자열 값을 해독하지 못한 분기 (fail-closed).
-        guard_deny "extract_json_field.undecodable"
-      fi
-    fi
-  fi
-
-  printf '%s' "$value"
-}
-
-# _json_string_decode — stdin 첫 줄을 「여는 따옴표 뒤의 JSON 문자열 본문」으로 읽어,
-# 닫는 따옴표까지 해독한 값을 stdout 으로 낸다. 해독할 수 없으면 rc 3 으로 끝난다.
-#
-# 첫 줄만 보는 이유: JSON 문자열 안에는 날 개행이 올 수 없다. 닫기 전에 줄이 끝나면
-# 닫히지 않은 문자열이다. 이스케이프는 RFC 8259 의 8종과 \uXXXX 이며 \uXXXX 는 UTF-8
-# 바이트로 낸다(서로게이트 쌍은 합친다). 경로의 '/'·'.' 를 \u 로 감춘 입력도 jq 와 같은
-# 값으로 읽어야 정규화가 같은 판정을 낸다.
-# 해독 불가로 보는 것: 모르는 이스케이프, 4자리 16진이 아닌 \u, \u0000(bash 변수에 담을
-# 수 없다), 짝 없는 서로게이트, 닫히지 않은 문자열.
-# 문자 단위가 아니라 match 로 다음 \ 또는 " 까지 덩어리로 건너뛰므로 값 길이에 선형이다.
-# LC_ALL=C 는 바이트 단위 처리와 %c 의 바이트 출력을 보장한다.
-_json_string_decode() {
-  LC_ALL=C awk '
-    function hexval(h,   i, n, d) {
-      if (h !~ /^[0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f]$/) return -1
-      n = 0
-      for (i = 1; i <= 4; i++) {
-        d = index("0123456789abcdef", tolower(substr(h, i, 1))) - 1
-        n = n * 16 + d
-      }
-      return n
-    }
-    function utf8(c) {
-      if (c < 128) return sprintf("%c", c)
-      if (c < 2048) return sprintf("%c%c", 192 + int(c / 64), 128 + c % 64)
-      if (c < 65536) return sprintf("%c%c%c", 224 + int(c / 4096), 128 + int(c / 64) % 64, 128 + c % 64)
-      return sprintf("%c%c%c%c", 240 + int(c / 262144), 128 + int(c / 4096) % 64, \
-        128 + int(c / 64) % 64, 128 + c % 64)
-    }
-    # 값 본문 s 를 해독해 전역 res 에 담는다. 반환 0 = 성공, 3 = 해독 불가.
-    function decode(s,   p, ch, e, c, lo, out) {
-      out = ""
-      while (1) {
-        p = match(s, /[\\"]/)
-        if (p == 0) return 3                   # 닫는 따옴표 없음
-        out = out substr(s, 1, p - 1)
-        ch = substr(s, p, 1)
-        if (ch == "\"") { res = out; return 0 }
-        e = substr(s, p + 1, 1)
-        s = substr(s, p + 2)
-        if (e == "\"" || e == "\\" || e == "/") out = out e
-        else if (e == "b") out = out "\b"
-        else if (e == "f") out = out "\f"
-        else if (e == "n") out = out "\n"
-        else if (e == "r") out = out "\r"
-        else if (e == "t") out = out "\t"
-        else if (e == "u") {
-          c = hexval(substr(s, 1, 4)); s = substr(s, 5)
-          if (c <= 0) return 3                 # 형식 오류(-1) 또는 \u0000
-          if (c >= 56320 && c <= 57343) return 3 # 짝 없는 하위 서로게이트
-          if (c >= 55296 && c <= 56319) {
-            if (substr(s, 1, 2) != "\\u") return 3
-            lo = hexval(substr(s, 3, 4)); s = substr(s, 7)
-            if (lo < 56320 || lo > 57343) return 3
-            c = 65536 + (c - 55296) * 1024 + (lo - 56320)
-          }
-          out = out utf8(c)
-        }
-        else return 3                          # 모르는 이스케이프 또는 줄 끝의 역슬래시
-      }
-    }
-    # 답은 첫 줄에서 정해지지만 둘째 줄부터도 끝까지 읽는다. 먼저 끝내면 pretty JSON 의
-    # 큰 후행 필드를 쓰던 printf 가 SIGPIPE(141)를 받고, 호출측 pipefail 이 그 실패를
-    # 해독 실패로 읽어 정상 입력을 막는다.
-    NR == 1 { rc = decode($0) }
-    END {
-      if (NR == 0 || rc != 0) exit 3
-      printf "%s", res
-    }
-  '
-}
-
-# hook_input_bool_true <key>
-# _hook_input 의 .tool_input.<key> 가 JSON literal true 이면 0, 그 외·판정 불가면 1.
-#
-# **extract_json_field 를 이 용도에 쓰면 안 된다.** 그 헬퍼는 값이 문자열이라고
-# 가정한다 — jq 경로의 `// empty` 는 boolean false 를 빈 값으로 만들고, bash 폴백은
-# 따옴표를 찾으므로 boolean 값에는 뒤따르는 **다른 필드의 값**을 집어온다.
-#
-# **판독은 실제 JSON 파서로만 한다.** 문자열 안/밖만 가르는 조각 인식기는 문법
-# 검증기가 아니어서 후행 쉼표·쉼표 누락·괄호 짝 불일치·잘못된 escape·중복 키에서
-# 파서와 다른 답을 낸다(리뷰에서 실행으로 확인). boolean 하나를 위해 awk 로 JSON
-# 파서를 새로 쓰는 것은 유지비가 맞지 않으므로 python3 을 2순위로 둔다.
-#
-# 둘 다 없으면 판정하지 않고 1(=통과)을 반환한다. 그 환경에서는 이 hook 의 강제가
-# 없고 산문 규율만 남는다 — 계약의 축소이며 change spec 2.1 에 명시돼 있다.
-#
-# 판정 실패는 곧 "true 아님"(return 1)이며, 호출측 hook 은 이를 통과로 다룬다 —
-# positive 감지 한정 fail-open. 이 fail-open 은 hook 전용이며 완료 판정에 쓰지 않는다.
-hook_input_bool_true() {
-  local key="$1"
-  [[ -n "$_hook_input" ]] || return 1
-
-  if command -v jq &>/dev/null; then
-    # -e 는 결과를 exit code 에 싣는다 — `//` 함정을 원천 회피한다.
-    # tool_input 부재는 empty 로 비0, 깨진 JSON 은 파싱 실패로 비0 이다.
-    printf '%s' "$_hook_input" \
-      | jq -e --arg k "$key" '(.tool_input // empty) | (.[$k]? == true)' >/dev/null 2>&1
-    return $?
-  fi
-
-  if command -v python3 &>/dev/null; then
-    printf '%s' "$_hook_input" | python3 -c '
-import json, sys
-try:
-    d = json.load(sys.stdin)
-except Exception:
-    sys.exit(1)
-ti = d.get("tool_input") if isinstance(d, dict) else None
-sys.exit(0 if isinstance(ti, dict) and ti.get(sys.argv[1]) is True else 1)
-' "$key" >/dev/null 2>&1
-    return $?
-  fi
-
-  return 1
-}
-
 # --- commit scan 계약 (guard-hook-commit-target-scope) ---
-# 이 아래는 커밋 판정 스캐너의 bash 계약이다. 위쪽 기존 함수와 독립적이며,
-# 성능 테스트가 이 마커를 경계로 변경 전 상태를 재구성한다. 마커를 지우지 말 것.
+# 이 아래는 커밋 판정 해석기(rd-commit-scan 바이너리)의 bash 계약이다. 위쪽 기존 함수와 독립적이다.
+# 이 마커는 지우지 말 것.
 
-_commit_scan_awk() { printf '%s/_commit_scan.awk' "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"; }
+# 이 파일과 바이너리 사이의 규약 번호. 바이너리의 `--abi` 와 다르면 바이너리가 78 로 거절한다.
+RD_COMMIT_SCAN_ABI=1
+
+# commit_target_roots 의 1단 필터 정규식. `commit` 글자 사이에 `\`·`'`·`"` 한 글자 또는 `\`+개행(줄 이음)이 몇 번 끼어도 찾는다.
+_rd_cp_g='([\'"'"'"]|\\'$'\n'')*'
+_RD_COMMIT_PROBE_RE="c${_rd_cp_g}o${_rd_cp_g}m${_rd_cp_g}m${_rd_cp_g}i${_rd_cp_g}t"
+
+# _commit_scan_run <명령> <시작> — 바이너리로 판정하고 결과를 _cs_* 변수에 담는다(공개 계약 아님, 내부 함수).
+#   _cs_gate·_cs_uncertain·_cs_ncand·_cs_cand_<i>·_cs_npath·_cs_path_<i>
+# 반환: 0 판정 / 1 판정 불가(바이너리 1·65) / 그 밖 = 쓸 수 없음(rd_core_run 의 69 또는 바이너리의 원래 코드, 2 포함)
+# 입력(사실 JSON 한 줄 + 명령 원문)은 변수에 담지 않고 파이프로 바로 넘긴다(명령 치환 하나에 약 0.6ms).
+# cdpath 는 CDPATH 가 내보낸 변수이고 비어 있지 않을 때만 넘긴다(awk 는 ENVIRON 만 읽었다).
+# stderr 는 버린다. 사유는 알릴 때 commit_scan_check 로 다시 얻는다.
+_commit_scan_run() {
+  local cmd="$1" start="$2" out rc
+  _cs_gate=0; _cs_uncertain=0; _cs_ncand=0; _cs_npath=0
+  _hook_input_core 2>/dev/null || return 69
+  if out="$( { printf '{"start_dir":'; rd_json_str "$start"; printf ',"cdpath":'
+               if compgen -e -X '!CDPATH' CDPATH >/dev/null 2>&1 && [[ -n "${CDPATH-}" ]]; then rd_json_str "$CDPATH"; else printf null; fi
+               printf '}\n'; printf '%s' "$cmd"; } | rd_core_run commit-scan "$RD_COMMIT_SCAN_ABI" scan 2>/dev/null)"; then
+    rc=0
+  else
+    rc=$?
+  fi
+  case "$rc" in
+    0) eval "$out"; return 0 ;;
+    1|65) return 1 ;;
+    *) return "$rc" ;;
+  esac
+}
+
+# commit_scan_check — 바이너리를 쓸 수 있는지(규약 번호 일치 포함) 확인한다. 종료 코드를 돌려주고 stderr 를 그대로 낸다.
+commit_scan_check() {
+  _hook_input_core || return $?
+  rd_core_run commit-scan "$RD_COMMIT_SCAN_ABI" check
+}
+
+# commit_scan_off_exit [<종료 코드> [<명령>]] — 커밋 판정 가드가 꺼졌음을 알리고 hook 을 0 으로 끝낸다(통과).
+# 사유는 commit_scan_check 의 stderr 첫 줄(끝 마침표 뗌). check 가 성공하면 <명령>(기본 scan)이 비정상 종료한 것이다.
+commit_scan_off_exit() {
+  local code="${1:-?}" sub="${2:-scan}" reason="" rc=0
+  if reason="$(commit_scan_check 2>&1 >/dev/null)"; then rc=0; else rc=$?; fi
+  reason="${reason%%$'\n'*}"
+  if [[ "$rc" == 0 ]]; then
+    reason="rd-commit-scan ${sub} 이 비정상 종료했습니다 (종료 코드 ${code})"
+  elif [[ -z "$reason" ]]; then
+    reason="rd-commit-scan check 가 비정상 종료했습니다 (종료 코드 ${rc})"
+  fi
+  reason="${reason%.}"
+  rd_core_off_notice "커밋 판정 가드가" "$reason"
+  exit 0
+}
 
 # 실행 위치의 git commit 호출을 **모두** 집계한다.
 # 인자 : $1=명령 문자열, $2=시작 디렉토리(생략 시 project_root)
 # stdout: 1행  gate=<0|1> uncertain=<0|1> ncand=<N>
 #         2..N+1행  차단 후보 커밋의 실행 위치 절대경로
-# 반환  : 0 판정 성공 / 2 판정 불가(호출측이 현행 문자열 판정으로 폴백)
+# 반환  : 0 판정 성공 / 2 판정 불가 또는 바이너리를 쓸 수 없음(호출측이 현행 문자열 판정으로 폴백)
 #
 # 명령 하나에 커밋이 여러 개일 수 있다. 첫 커밋만 보면
 # `git -C <밖> commit; git commit` 의 두 번째 커밋이 통과해버리므로 끝까지 집계한다.
 scan_command_commit() {
-  local cmd="$1" start="${2:-${project_root}}" awkf out rc head
-  awkf="$(_commit_scan_awk)"
-  [[ -f "$awkf" ]] || return 2
-  command -v awk >/dev/null 2>&1 || return 2
-  out="$(printf '%s' "$cmd" | awk -v start_dir="$start" -f "$awkf" 2>/dev/null)"; rc=$?
-  [[ $rc -eq 0 ]] || return 2
-  # 계약 형식 검증 — malformed 출력은 판정 불가로 취급
-  head="${out%%$'\n'*}"
-  [[ "$head" =~ ^gate=[01][[:space:]]uncertain=[01][[:space:]]ncand=[0-9]+$ ]] || return 2
-  printf '%s\n' "$out"
+  local cmd="$1" start="${2:-${project_root}}" i=1
+  _commit_scan_run "$cmd" "$start" || return 2
+  printf 'gate=%s uncertain=%s ncand=%s\n' "$_cs_gate" "$_cs_uncertain" "$_cs_ncand"
+  while [[ $i -le $_cs_ncand ]]; do
+    eval "printf '%s\\n' \"\${_cs_cand_$i}\""
+    i=$((i + 1))
+  done
+  return 0
 }
 
-# 현행(폴백) 문자열 판정 — 스캐너를 쓸 수 없을 때만 사용한다.
+# 현행(폴백) 문자열 판정 — 스캐너가 판정 불가(바이너리 종료 코드 1·65)를 낼 때만 사용한다.
+# 바이너리를 쓸 수 없으면(없음·규약 번호 불일치 등) 이 판정으로 폴백하지 않고 커밋 판정 가드를 끈 뒤 알린다(commit_scan_off_exit).
 # 제거된 fr_branch_gate 가 자기 경계 정규식을 폴백으로 쓰던 자리라 이 함수는 쓰지 않습니다.
 _legacy_commit_glob() {
   local cmd="$1"
@@ -1484,45 +1241,6 @@ commit_target_is_outside() {
   pr="$(cd -P "${project_root}" 2>/dev/null && pwd -P)" || return 1
   [[ "${phys}/" == "${pr}/"* ]] && return 1
   return 0
-}
-
-# _abs_path_tokens <명령> — 명령 문자열에 나온 절대 경로 후보를 한 줄에 하나씩(중복 제거) 출력한다.
-#   명령을 셸 워드로 나눈 뒤 워드 전체만 후보로 쓴다. 워드는 인용 밖 공백·;·|·&·(·)·<·>·백틱에서 끊고,
-#   작은따옴표 안은 그대로, 큰따옴표 안은 \" \\ \$ \` 만, 인용 밖은 모든 \<문자> 를 풀어 붙인다.
-#   그래서 `"/a b"/c`·`/a\ b`·`'GIT_DIR=/a b'` 처럼 인용·escape 가 섞인 한 인자가 조각으로 갈라지지 않는다
-#   (조각은 이름 앞부분이 같은 다른 worktree 를 가리켜 엉뚱한 곳을 판정한다).
-#   워드 시작의 인용 밖 # 부터 줄 끝까지는 주석이라 건너뛴다(스캐너와 같은 규칙 — 주석의 따옴표가 뒤 줄을 인용으로 삼키지 않게).
-#   `/` 로 시작하는 워드와 `NAME=/…`·`--opt=/…` 워드의 = 뒤 값을 쓴다. : 로 나누지 않는다
-#   (git 위치를 정하는 값은 목록이 아니고, 나누면 `/a/sp:backup` 이 `/a/sp` 로 잘려 다른 worktree 를 가리킨다).
-#   변수 확장·명령 치환·글롭은 풀지 않는다. 경로가 실재하지 않아도 내보낸다(호출측이 가까운 상위 디렉터리로 푼다).
-_abs_path_tokens() {
-  printf '%s' "$1" | awk '
-    function flush(   v) {
-      if (!inw) return
-      v = w; w = ""; inw = 0
-      if (v !~ /^\//) { if (v ~ /^[-A-Za-z0-9_]*=\//) sub(/^[^=]*=/, "", v); else return }
-      if (!seen[v]++) print v
-    }
-    BEGIN { RS = "\001" }
-    {
-      s = $0; L = length(s); q = ""; w = ""; inw = 0
-      for (i = 1; i <= L; i++) {
-        c = substr(s, i, 1)
-        if (q == "\047") { if (c == "\047") q = ""; else w = w c; continue }
-        if (q == "\"") {
-          if (c == "\"") { q = ""; continue }
-          if (c == "\\" && i < L && index("\"\\$`", substr(s, i + 1, 1))) { i++; w = w substr(s, i, 1); continue }
-          w = w c; continue
-        }
-        if (c == "\\") { if (i < L) { i++; if (substr(s, i, 1) != "\n") { w = w substr(s, i, 1); inw = 1 } } continue }
-        if (c == "\047" || c == "\"") { q = c; inw = 1; continue }
-        if (c == "#" && !inw) { while (i < L && substr(s, i + 1, 1) != "\n") i++; continue }
-        if (c ~ /[ \t\n;|&()<>`]/) { flush(); continue }
-        w = w c; inw = 1
-      }
-      flush()
-    }' 2>/dev/null
-  return 0   # awk 가 없거나 실패해도 호출측의 set -e·pipefail 에 실패로 번지지 않게 한다(후보 없음 = 종전 판정)
 }
 
 # _git_dir_owner <경로> — 경로가 git 디렉터리(`GIT_DIR=<x>/.git` 같은 값) 안이면 그 index 를 쓰는 worktree 를, 아니면 경로를 그대로 출력한다.
@@ -1542,16 +1260,21 @@ _git_dir_owner() {
 }
 
 # commit_target_roots <명령> <hook 이름> — 커밋 gate 용. 판정할 루트를 한 줄에 하나씩(중복 제거, 물리 경로) 출력한다.
-# 0줄 = 판정할 커밋 없음. 항상 rc 0.
-# 1단 필터 — 인용·백슬래시·줄 이음을 걷어낸 뒤 `commit` 부분 문자열을 찾는다. `$'…'`(ANSI-C 인용)는 escape 로
-# 문자를 만들 수 있어 있으면 무조건 스캐너로 보낸다. 여기서의 과탐은 무해하다(최종 판정은 스캐너가 한다).
+# 0줄 = 판정할 커밋 없음. 반환 0, 또는 바이너리를 쓸 수 없을 때 그 종료 코드(호출부가 commit_scan_off_exit 로 알리고 통과).
+# 1단 필터 — 정규식 하나(_RD_COMMIT_PROBE_RE)로 `commit` 을 찾는다. 글자 사이의 따옴표·`\`+개행(줄 이음)은 건너뛴다.
+# archive gate 의 1단 필터와 같은 통과 집합이다(그쪽은 JSON 표기 기준).
+# 비교는 LC_ALL=C 에서 하고 원래 상태로 되돌린다.
+# `$'…'`(ANSI-C 인용)는 escape 로 문자를 만들 수 있어 있으면 무조건 스캐너로 보낸다.
+# 여기서의 과탐은 무해하다(최종 판정은 스캐너가 한다).
 # 진단: 후보가 모두 밖이면 「판정 생략」, 위치가 불확실하면 「대상 디렉토리를 확정할 수 없어」 를 stderr 에 낸다.
 # 스캐너 출발점은 hook 입력 cwd 그대로다(cd ..·git -C ../x 를 실제 위치에서 계산). cwd 가 없거나 git 밖이면 hook_root_default.
 commit_target_roots() {
-  local cmd="$1" hook="${2:-guard}" probe out start start_res start_root head gate unc ncand t res r
+  local cmd="$1" hook="${2:-guard}" _lc_set _lc_val _hit start start_res start_root gate unc ncand t res r rc i
   local roots="" inside=0 seen=0
-  probe="${cmd//\\$'\n'/}"; probe="${probe//\'/}"; probe="${probe//\"/}"; probe="${probe//\\/}"
-  [[ "$probe" == *commit* || "$cmd" == *\$\'* ]] || return 0
+  _lc_set="${LC_ALL+1}"; _lc_val="${LC_ALL-}"; LC_ALL=C
+  if [[ $cmd =~ $_RD_COMMIT_PROBE_RE || "$cmd" == *\$\'* ]]; then _hit=1; else _hit=0; fi
+  if [[ -n "$_lc_set" ]]; then LC_ALL="$_lc_val"; else unset LC_ALL; fi
+  [[ "$_hit" == 1 ]] || return 0
   start="$(hook_input_cwd)"; start_res=none
   [[ -n "$start" ]] && start_res="$(resolve_target_root "$start")"
   case "$start_res" in
@@ -1562,15 +1285,18 @@ commit_target_roots() {
   _roots_add() {
     case $'\n'"$roots"$'\n' in *$'\n'"$1"$'\n'*) ;; *) roots="${roots:+${roots}$'\n'}$1" ;; esac
   }
-  if ! out="$(scan_command_commit "$cmd" "$start")"; then
-    printf '[%s] 스캐너 폴백(scan-unavailable) — 문자열 판정으로 처리합니다.\n' "$hook" >&2
-    _legacy_commit_glob "$cmd" && printf '%s\n' "$start_root"
-    return 0
-  fi
-  head="${out%%$'\n'*}"
-  gate="${head#gate=}";      gate="${gate%% *}"
-  unc="${head#*uncertain=}"; unc="${unc%% *}"
-  ncand="${head##*ncand=}"
+  # set -e 아래에서도 끝나지 않게 if 로 받는다.
+  if _commit_scan_run "$cmd" "$start"; then rc=0; else rc=$?; fi
+  case "$rc" in
+    0) ;;
+    1)
+      printf '[%s] 스캐너 폴백(scan-unavailable) — 문자열 판정으로 처리합니다.\n' "$hook" >&2
+      _legacy_commit_glob "$cmd" && printf '%s\n' "$start_root"
+      return 0
+      ;;
+    *) return "$rc" ;;
+  esac
+  gate="$_cs_gate"; unc="$_cs_uncertain"; ncand="$_cs_ncand"
   [[ "$gate" == 1 ]] || return 0
   if [[ "$unc" == 1 ]]; then
     # 위치를 모르면 넓게 검사한다. 셸 문법을 더 해석하지 않고 명령 문자열의 절대 경로 토큰을 모두 모아
@@ -1578,13 +1304,16 @@ commit_target_roots() {
     # 커밋 메시지 안의 경로처럼 위치가 아닌 경로도 세므로 검사가 늘 수 있다(사용자 결정 — 놓치는 것보다 낫다).
     _roots_add "$start_root"
     local extra=0 before
-    while IFS= read -r t; do
+    i=1
+    while [[ $i -le $_cs_npath ]]; do
+      eval "t=\${_cs_path_$i}"
+      i=$((i + 1))
       [[ -n "$t" ]] || continue
       res="$(resolve_target_root "$(_git_dir_owner "$t")")"
       case "$res" in
         same\ *) before="$roots"; _roots_add "${res#same }"; [[ "$roots" != "$before" ]] && extra=$((extra + 1)) ;;
       esac
-    done <<< "$(_abs_path_tokens "$cmd")"
+    done
     if [[ $extra -gt 0 ]]; then
       printf '[%s] 대상 디렉토리를 확정할 수 없어 세션 프로젝트와 명령에 나온 같은 저장소의 worktree %d곳을 함께 판정합니다.\n' "$hook" "$extra" >&2
     else
@@ -1592,7 +1321,10 @@ commit_target_roots() {
     fi
   fi
   if [[ "$ncand" -gt 0 ]]; then
-    while IFS= read -r t; do
+    i=1
+    while [[ $i -le $ncand ]]; do
+      eval "t=\${_cs_cand_$i}"
+      i=$((i + 1))
       [[ -n "$t" ]] || continue
       seen=$((seen + 1))
       if [[ "$t" == "?" || "$t" == "-" ]]; then
@@ -1609,7 +1341,7 @@ commit_target_roots() {
         case "$res" in same\ *) r="${res#same }" ;; *) r="$start_root" ;; esac
       fi
       inside=1; _roots_add "$r"
-    done <<< "${out#*$'\n'}"
+    done
   else
     _roots_add "$start_root"   # gate=1 인데 후보 목록이 비면 fail-closed
   fi

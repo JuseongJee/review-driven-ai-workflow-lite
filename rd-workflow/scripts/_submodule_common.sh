@@ -616,18 +616,158 @@ EOF
   return 1
 }
 
-# rd_worktree_remove_safe <path> — 0: 제거함 / 1: dirty 라 지우지 않음(stdout: rd_submodule_tree_clean 한 줄)
-# / 2: git 실패(stdout: git 출력 첫 줄). submodule 이 없으면 종전과 같은 `git worktree remove <path>` 입니다.
+# ---------------------------------------------------------------------------
+# 리뷰 턴 파일 보존 — 턴 파일(`review_pipeline/<세션>/turns/`)은 커밋하지 않는 로컬 기록입니다(.gitignore).
+# `git worktree remove` 는 무시 파일을 확인 없이 지우므로, worktree 를 지우기 전에 기본 체크아웃의
+# 같은 경로로 복사합니다. 복사하지 못하면 지우지 않습니다.
+# ---------------------------------------------------------------------------
+RD_TURNS_PREFIX="rd-workflow-workspace/handoffs/review_pipeline/"
+# 턴 파일 보존용 worktree 잠금의 이유 머리. 이 기능을 들여오는 작업 worktree 를 `migrate post`(M020)가 이 이유로 잠가,
+# 기본 체크아웃의 옛 정리 함수(복사 없이 `git worktree remove [--force]`)가 지우지 못하게 합니다. git 은 잠긴 worktree 를
+# `--force` 한 번으로도 지우지 않습니다. 새 정리 함수는 턴 파일을 복사한 뒤에만 이 이유의 잠금을 풉니다.
+RD_TURNS_LOCK_REASON="rd-turns-carry"
+
+# _rd_main_checkout <wt> — 기본 체크아웃(worktree 목록의 첫 항목)의 실제 경로를 stdout 으로. bare 거나 못 구하면 rc 1.
+_rd_main_checkout() {
+  local out first="" bare=0 line
+  out="$(git -C "$1" worktree list --porcelain 2>/dev/null)" || return 1
+  while IFS= read -r line; do
+    if [[ -z "$first" ]]; then
+      [[ "$line" == "worktree "* ]] || return 1
+      first="${line#worktree }"; continue
+    fi
+    [[ -z "$line" ]] && break
+    [[ "$line" == "bare" ]] && bare=1
+  done <<EOF
+$out
+EOF
+  [[ -n "$first" && "$bare" -eq 0 ]] || return 1
+  _rd_realdir "$first"
+}
+
+# _rd_carry_fail <상대 경로> <사유> — 실패 한 줄(review-turns<TAB>경로<TAB>사유)을 stdout 에 냅니다. TAB·개행은 공백으로.
+_rd_carry_fail() {
+  local p="${1//[$'\t\n']/ }" r="${2//[$'\t\n']/ }"
+  printf 'review-turns\t%s\t%s\n' "$p" "$r"
+}
+
+# _rd_realdir <폴더> — 폴더의 실제 경로(pwd -P)를 stdout 으로 바이트 그대로 냅니다. 명령 치환이 끝 개행을 지우지 않도록
+# 끝 표지를 붙여 받고 떼어 냅니다(경로가 개행으로 끝나도 같은 경로를 가리키게). 열 수 없으면 rc 1.
+_rd_realdir() {
+  local r
+  r="$(cd "$1" 2>/dev/null && pwd -P && printf x)" || return 1
+  r="${r%$'\n'x}"
+  printf '%s' "$r"
+}
+
+# rd_worktree_carry_review_turns <wt> — <wt> 의 추적되지 않은 턴 파일을 기본 체크아웃의 같은 경로로 복사합니다.
+#   0: 복사함(또는 할 일 없음). 복사한 파일이 있으면 stderr 에 한 줄을 냅니다.
+#   1: 복사하지 못함. stdout 에 `review-turns<TAB><상대 경로><TAB><사유>` 한 줄. 이미 복사한 파일은 그대로 둡니다
+#      (원본과 같은 내용이라 다음 시도에서 건너뜁니다). 기본 체크아웃의 기존 파일은 덮어쓰지 않습니다.
+# 대상: `ls-files --others`(무시된 파일 포함, --exclude-standard 없음) 중 `<세션>/turns/` 아래 경로.
+# 설치는 같은 폴더 임시 파일 → cmp → 하드 링크(`ln`, 대상이 있으면 실패)이고, 끝에 정확한 대상 경로가
+# 링크가 아닌 일반 파일이며 원본과 같은지 다시 봅니다 — macOS `ln` 은 대상이 디렉터리면 그 안에 링크하고 0 을 돌려줍니다.
+rd_worktree_carry_review_turns() {
+  local wt="$1" main wtr list rel src dst dir rdir tmp name n=0
+  wtr="$(_rd_realdir "$wt" && printf x)" && wtr="${wtr%x}" || { _rd_carry_fail "." "worktree 경로를 열 수 없음"; return 1; }
+  main="$(_rd_main_checkout "$wtr" && printf x)" && main="${main%x}" || { _rd_carry_fail "." "기본 체크아웃을 찾지 못함"; return 1; }
+  [[ "$main" == "$wtr" ]] && return 0
+  list="$(mktemp "${TMPDIR:-/tmp}/rd-turns.XXXXXX")" || { _rd_carry_fail "." "임시 파일을 만들지 못함"; return 1; }
+  if ! git -C "$wtr" ls-files -z --others -- "$RD_TURNS_PREFIX" > "$list" 2>/dev/null; then
+    rm -f "$list"; _rd_carry_fail "." "추적되지 않은 파일 목록을 읽지 못함"; return 1
+  fi
+  while IFS= read -r -d '' rel; do
+    [[ "$rel" == "$RD_TURNS_PREFIX"* ]] || continue
+    [[ "${rel#"$RD_TURNS_PREFIX"}" =~ ^[^/]+/turns/ ]] || continue
+    src="$wtr/$rel"; dst="$main/$rel"
+    if [[ -L "$src" || ! -f "$src" ]]; then
+      rm -f "$list"; _rd_carry_fail "$rel" "원본이 일반 파일이 아님"; return 1
+    fi
+    # 경로 조각은 명령 치환(`basename`·`dirname`) 없이 매개변수 확장으로 나눕니다 — 명령 치환은 이름 끝 개행을 지웁니다.
+    name="${rel##*/}"; dir="$main/${rel%/*}"
+    if ! mkdir -p "$dir" 2>/dev/null || ! rdir="$(_rd_realdir "$dir" && printf x)"; then
+      rm -f "$list"; _rd_carry_fail "$rel" "대상 폴더를 만들 수 없음"; return 1
+    fi
+    rdir="${rdir%x}"
+    if [[ "$rdir/" != "$main/"* || "$rdir/" == "$wtr/"* ]]; then
+      rm -f "$list"; _rd_carry_fail "$rel" "대상 폴더가 기본 체크아웃 밖이나 지울 worktree 를 가리킴(${rdir})"; return 1
+    fi
+    dst="$rdir/$name"
+    if [[ -e "$dst" || -L "$dst" ]]; then
+      if [[ ! -L "$dst" && -f "$dst" ]] && cmp -s "$src" "$dst"; then continue; fi
+      rm -f "$list"; _rd_carry_fail "$rel" "기본 체크아웃에 다른 내용이 있어 덮어쓰지 않음"; return 1
+    fi
+    tmp="$(mktemp "$rdir/.rd-turn.XXXXXX" 2>/dev/null)" || { rm -f "$list"; _rd_carry_fail "$rel" "임시 파일을 만들 수 없음"; return 1; }
+    if ! cp -p "$src" "$tmp" 2>/dev/null || ! cmp -s "$src" "$tmp"; then
+      rm -f "$tmp" "$list"; _rd_carry_fail "$rel" "복사 실패"; return 1
+    fi
+    ln "$tmp" "$dst" 2>/dev/null || true
+    # 대상이 그사이 디렉터리로 생겼으면 ln 이 안쪽에 임시 이름으로 링크를 만듭니다 — 그 링크를 지웁니다.
+    [[ -d "$dst" && ! -L "$dst" && -f "$dst/${tmp##*/}" ]] && rm -f "$dst/${tmp##*/}"
+    rm -f "$tmp"
+    if [[ -L "$dst" || ! -f "$dst" ]] || ! cmp -s "$src" "$dst"; then
+      rm -f "$list"; _rd_carry_fail "$rel" "기본 체크아웃에 다른 내용이 있어 덮어쓰지 않음"; return 1
+    fi
+    n=$((n + 1))
+  done < "$list"
+  rm -f "$list"
+  [[ "$n" -gt 0 ]] && printf '리뷰 턴 파일 %d개를 기본 체크아웃(%s)으로 옮겼습니다\n' "$n" "$main" >&2
+  return 0
+}
+
+# _rd_turns_unlock <wt> — <wt> 가 턴 파일 보존 잠금(이유 머리 RD_TURNS_LOCK_REASON)으로 잠겼으면 풉니다.
+#   0: 풀었거나 그 잠금이 아님(다른 이유의 잠금은 건드리지 않고 git 이 제거를 거부하게 둡니다) / 1: 풀지 못함.
+#   git 은 ASCII 가 아닌 이유를 porcelain 에서 따옴표로 감싸므로(`locked "…"`) 앞 따옴표를 떼고 봅니다.
+_rd_turns_unlock() {
+  local wt="$1" wtr out reason
+  wtr="$(_rd_realdir "$wt" && printf x)" && wtr="${wtr%x}" || return 1
+  out="$(git -C "$wtr" worktree list --porcelain 2>/dev/null)" || return 1
+  reason="$(printf '%s\n' "$out" | WT="$wtr" awk '
+    BEGIN { RS = ""; FS = "\n" }
+    { p = ""; r = ""
+      for (i = 1; i <= NF; i++) {
+        if ($i ~ /^worktree /) p = substr($i, 10)
+        else if ($i ~ /^locked /) { r = substr($i, 8); if (substr(r, 1, 1) == "\"") r = substr(r, 2) }
+      }
+      if (p == ENVIRON["WT"]) { print r; exit } }')"
+  [[ "$reason" == "${RD_TURNS_LOCK_REASON}:"* ]] || return 0
+  git -C "$wtr" worktree unlock "$wtr" >/dev/null 2>&1
+}
+
+# rd_worktree_prepare_remove <wt> — worktree 를 지우기 전 단계: 턴 파일을 기본 체크아웃으로 복사하고, 성공하면 턴 파일 보존
+# 잠금(RD_TURNS_LOCK_REASON)만 풉니다. 0: 지워도 됨 / 1: 복사하지 못함(stdout: review-turns 한 줄) / 2: 잠금을 풀지 못함.
+rd_worktree_prepare_remove() {
+  rd_worktree_carry_review_turns "$1" || return 1
+  _rd_turns_unlock "$1" || { printf '턴 파일 보존 잠금을 풀지 못했습니다\n'; return 2; }
+}
+
+# rd_worktree_remove_cmd <저장소> <wt> — 사람이 붙여 실행할 「턴 파일 복사·보존 잠금 해제 && worktree 제거」 한 줄을 stdout 으로.
+# 복사가 실패하면 `&&` 로 제거가 돌지 않고, 복사 함수가 사유 한 줄을 냅니다.
+rd_worktree_remove_cmd() {
+  local root="$1" wt="$2"
+  printf "bash -c 'source \"\$1\" && rd_worktree_prepare_remove \"\$2\"' _ %q %q && git -C %q worktree remove %q" \
+    "${root}/rd-workflow/scripts/_submodule_common.sh" "$wt" "$root" "$wt"
+}
+
+# rd_worktree_remove_safe <path> — 0: 제거함 / 1: 지우지 않음(stdout: rd_submodule_tree_clean 한 줄, 또는
+# 턴 파일 복사 실패 `review-turns<TAB>경로<TAB>사유`) / 2: git 실패(stdout: git 출력 첫 줄).
+# submodule 이 없으면 종전과 같은 `git worktree remove <path>` 입니다.
 # submodule 이 있으면 `--require-pushed` 검사를 통과한 경우에만 `--force` 로 지웁니다.
+# 어느 쪽이든 지우기 직전에 리뷰 턴 파일을 기본 체크아웃으로 복사하고, 복사하지 못하면 지우지 않습니다.
+# 복사한 뒤 턴 파일 보존 잠금(RD_TURNS_LOCK_REASON)만 풉니다. 다른 이유의 잠금이면 git 이 제거를 거부합니다(rc 2).
 rd_worktree_remove_safe() {
-  local wt="$1" out
+  local wt="$1" out rc
   if rd_worktree_has_submodule "$wt"; then
     if out="$(rd_submodule_tree_clean "$wt" --require-pushed)"; then
+      rc=0; out="$(rd_worktree_prepare_remove "$wt")" || rc=$?
+      [[ "$rc" -eq 0 ]] || { printf '%s\n' "$out"; return "$rc"; }
       if out="$(git worktree remove --force "$wt" 2>&1)"; then return 0; fi
       printf '%s\n' "${out%%$'\n'*}"; return 2
     fi
     printf '%s\n' "$out"; return 1
   fi
+  rc=0; out="$(rd_worktree_prepare_remove "$wt")" || rc=$?
+  [[ "$rc" -eq 0 ]] || { printf '%s\n' "$out"; return "$rc"; }
   if out="$(git worktree remove "$wt" 2>&1)"; then return 0; fi
   printf '%s\n' "${out%%$'\n'*}"; return 2
 }
@@ -639,6 +779,13 @@ rd_worktree_hold_info() {
   # 사유 문구에 넣는 경로의 TAB·개행은 사유<TAB>명령 형식을 깨므로 공백으로 바꿉니다. 명령 쪽 %q 는 원래 경로를 씁니다.
   lbl="${sub//[$'\t\n']/ }"
   case "$cause" in
+    review-turns)
+      # sub 는 `<상대 경로><TAB><사유>` 입니다(rd_worktree_carry_review_turns).
+      local rel="${sub%%$'\t'*}" why="" main
+      [[ "$sub" == *$'\t'* ]] && why="${sub#*$'\t'}"
+      main="$(_rd_main_checkout "$wt")" || main="<기본 체크아웃>"
+      printf '리뷰 턴 파일을 기본 체크아웃으로 옮기지 못해 worktree 를 지우지 않았습니다 (%s: %s). 지우면 그 턴 기록을 잃습니다. 두 파일을 비교해 남길 쪽을 정리한 뒤 다시 정리하십시오\tcmp %q %q\n' \
+        "${rel//[$'\t\n']/ }" "${why//[$'\t\n']/ }" "$wt/$rel" "$main/$rel" ;;
     unrecorded-commit)
       printf 'submodule %s 에 gitlink 로 올리지 않은 커밋이 체크아웃되어 있어 지우지 않았습니다\tgit -C %q log --oneline -1\n' "$lbl" "$wt/$sub" ;;
     unpushed)

@@ -24,6 +24,8 @@ source "$_PQ_SELF_DIR/_tasks_index.sh"
 source "$_PQ_SELF_DIR/session_launch.sh"
 source "$_PQ_SELF_DIR/_merge_precheck.sh"
 source "$_PQ_SELF_DIR/_dup_guard.sh"
+[[ -f "$_PQ_SELF_DIR/../_rd_core_common.sh" ]] && source "$_PQ_SELF_DIR/../_rd_core_common.sh"
+RD_PUBLISH_ACTION_ABI=1
 
 # 큐 상태 값 (허용 목록). 이 밖의 값은 손상으로 본다.
 PQ_STATES="requested user-approval granted running partial done failed cancelled"
@@ -218,43 +220,62 @@ _pq_state_valid() {
   return 1
 }
 
-# 다음 행동 한 줄. 허가됨·부분 완료의 run 은 요청의 작업 worktree 에서만 돈다 — 실행 위치를 적고, 체크아웃이 이 작업이
-#   아니면(_pq_wt_mismatch — 다른 작업 브랜치, detached) 거부될 run 대신 체크아웃을 fr 브랜치로 되돌리라고 안내한다.
+# 다음 행동 한 줄. 문구는 rd-publish-action 바이너리가 정하고 셸은 사실만 모은다(_pq_action_facts).
+#   문구 규칙은 rd-core/publish-action/src/action.rs 와 규약 문서(rd-core-contract.md)를 따른다.
+#   바이너리를 쓸 수 없으면 「다음 행동 판정 불가 — <사유>」 를 낸다. 언제나 rc 0, 개행 없는 한 줄.
 #   status·next·wait·watch·cancel·recover 와 rd task list 의 지연 정리 보류 줄(tasks_list.sh)이 모두 이 함수를 쓴다.
-_pq_next_action() {
-  local slug="$1" wt frb why
-  case "$2" in
+_pq_next_action() {  # <slug> <state>
+  local res out err rc n why
+  if ! declare -F rd_core_run >/dev/null; then
+    printf '다음 행동 판정 불가 — rd-core 셸 헬퍼가 없습니다: %s' "$_PQ_SELF_DIR/../_rd_core_common.sh"; return 0
+  fi
+  # 한 번 실행에서 stdout(fd 3 → 바깥 치환)·종료 코드·stderr(안쪽 치환)를 받는다. 다시 부르지 않는다(spec D5 2).
+  # 끝에 <stderr>\037<stderr 길이>\037<종료 코드> 를 붙이고 오른쪽부터 숫자 두 칸을 떼어 길이로 나눈다.
+  res="$( { err="$(_pq_action_facts "$1" "$2" | rd_core_run publish-action "$RD_PUBLISH_ACTION_ABI" next 2>&1 >&3 3>&-)"; n=$?; printf '%s\037%s\037%s' "$err" "${#err}" "$n"; } 3>&1 )"
+  rc="${res##*$'\037'}"; res="${res%$'\037'*}"
+  n="${res##*$'\037'}"; res="${res%$'\037'*}"
+  if [[ "$n" -gt 0 ]]; then err="${res: -$n}"; out="${res:0:${#res}-$n}"; else err=""; out="$res"; fi
+  if [[ "$rc" == 0 ]]; then printf '%s' "$out"; return 0; fi
+  # 실패: stdout 은 버린다. <첫 줄> 은 stderr 첫 줄에서 끝 마침표 하나를 뗀 것이다.
+  why="${err%%$'\n'*}"
+  why="${why%.}"
+  case "$rc" in
+    65|69|78) [[ -n "$why" ]] || why="rd-publish-action next 가 비정상 종료했습니다 (종료 코드 $rc)" ;;
+    *)
+      n="$why"
+      why="rd-publish-action next 가 비정상 종료했습니다 (종료 코드 $rc)"
+      [[ -z "$n" ]] || why="$why: $n" ;;
+  esac
+  printf '다음 행동 판정 불가 — %s' "$why"
+  return 0
+}
+
+# 다음 행동 판정 입력(spec D2)의 JSON 한 줄을 끝 개행 없이 stdout 에 낸다. 조회 오류는 버린다. 항상 0.
+#   채우는 때: worktree·fr_branch·wt_gone 은 granted·partial, wt_title·wt_branch 는 wt_gone 이 false,
+#   main_checkout·blocking_registration·path_blocked 는 granted 이고 wt_gone 이 true. 그 밖은 null.
+#   wt_title·wt_branch 는 이관 전보다 넓게(제목이 달라도 브랜치까지) 조회한다 — 조건을 바이너리 한 곳에 두기 위함이다(spec D2·D7 3).
+_pq_action_facts() {  # <slug> <state>
+  local slug="$1" st="$2" wt="" frb="" gone="null" title="" wbr="" main="" reg="" blocked="null"
+  case "$st" in
     granted|partial)
       wt="$(pq_get "$slug" worktree 2>/dev/null)"
-      frb="$(_pq_req_branch "$slug")" ;;
-  esac
-  case "$2" in
-    requested) printf '호출 세션이 rd publish next 로 허가' ;;
-    user-approval) printf '사용자 승인 뒤 rd publish approve %s' "$slug" ;;
-    granted)
-      if _pq_wt_gone "$slug"; then
-        _pq_granted_gone_action "$slug" "$wt" "$frb"
-      elif why="$(_pq_wt_mismatch "$slug" "$wt" "$frb")" && [[ -z "$why" ]]; then
-        printf '작업 worktree(%s)에서 rd publish run' "$wt"
-      else
-        printf '작업 worktree(%s)%s — 버리려면 rd publish cancel %s, 발행을 마치려면 git -C %s status 로 그 worktree 의 체크아웃을 확인해 fr 브랜치(%s)로 되돌린 뒤 그 worktree 에서 rd publish run' \
-          "$wt" "$why" "$slug" "$(_pq_shq "$wt")" "$frb"
+      frb="$(_pq_req_branch "$slug" 2>/dev/null)"
+      if _pq_wt_gone "$slug" 2>/dev/null; then gone=true; else gone=false; fi
+      if [[ "$gone" == false ]]; then
+        title="$(_pq_wt_title "$wt" 2>/dev/null)"
+        wbr="$(git -C "$wt" rev-parse --abbrev-ref HEAD 2>/dev/null)"
+      elif [[ "$st" == granted ]]; then
+        main="$(_pq_main_checkout 2>/dev/null)" || main=""
+        [[ -n "$main" ]] && reg="$(_pq_blocking_registration "$wt" "$frb" "$main" 2>/dev/null)"
+        if _pq_path_blocked "$wt" 2>/dev/null; then blocked=true; else blocked=false; fi
       fi ;;
-    running) printf '프로세스가 없으면 rd publish recover %s' "$slug" ;;
-    partial)
-      if _pq_wt_gone "$slug"; then
-        printf 'worktree 없음 — rd publish recover %s 로 판정' "$slug"
-      elif why="$(_pq_wt_mismatch "$slug" "$wt" "$frb")" && [[ -z "$why" ]]; then
-        printf '작업 worktree(%s)에서 rd publish run 으로 복구' "$wt"
-      else
-        # recover·cancel 은 worktree 가 있는 부분 완료를 받지 않으므로 대안으로 내지 않는다.
-        printf '작업 worktree(%s)%s — git -C %s status 로 그 worktree 의 체크아웃을 확인해 fr 브랜치(%s)로 되돌린 뒤 그 worktree 에서 rd publish run 으로 복구' \
-          "$wt" "$why" "$(_pq_shq "$wt")" "$frb"
-      fi ;;
-    done) printf '없음' ;;
-    failed) printf '원인 해소 뒤 rd publish request' ;;
-    cancelled) printf '필요하면 rd publish request' ;;
   esac
+  printf '{"slug":'; rd_json_str "$slug"; printf ',"state":'; rd_json_str "$st"
+  printf ',"worktree":'; _pq_json_nstr "$wt"; printf ',"fr_branch":'; _pq_json_nstr "$frb"
+  printf ',"wt_gone":%s,"wt_title":' "$gone"; _pq_json_nstr "$title"; printf ',"wt_branch":'; _pq_json_nstr "$wbr"
+  printf ',"main_checkout":'; _pq_json_nstr "$main"; printf ',"blocking_registration":'; _pq_json_nstr "$reg"
+  printf ',"path_blocked":%s}' "$blocked"
+  return 0
 }
 
 # <worktree> 체크아웃의 task-state short-title — rd publish run 이 slug 를 정하는 값(_pq_current_slug)이다.
@@ -278,59 +299,44 @@ _pq_req_branch() {  # <slug>
   return 0
 }
 
-# 작업 worktree 의 체크아웃이 이 작업이 아닌 이유 — 「작업 worktree(<경로>)」 뒤에 붙는 말. 이 작업이면 빈 값.
-#   run 은 그 체크아웃의 task-state short-title 로 slug 를 정하고(_pq_current_slug), 허가됨이면 HEAD 가 요청 때와 같아야
-#   한다(_pq_reverify). 같은 작업의 옛 커밋을 detached 로 열면 short-title 은 같아도 run 이 재검증에서 요청을 실패로 바꾸므로
-#   요청한 fr 브랜치(_pq_req_branch)도 대조한다. 그 브랜치를 모르면 대조하지 않는다.
-_pq_wt_mismatch() {  # <slug> <worktree> <fr-branch>
-  local cur
-  if [[ "$(_pq_wt_title "$2")" != "$1" ]]; then
-    printf '의 task-state 가 이 작업(%s)이 아니라 거기서 rd publish run 이 slug 를 정하지 못함' "$1"
-    return 0
-  fi
-  [[ -n "$3" ]] || return 0
-  cur="$(git -C "$2" rev-parse --abbrev-ref HEAD 2>/dev/null)"
-  [[ "$cur" == "$3" ]] && return 0
-  [[ "$cur" == HEAD ]] && cur="detached HEAD"
-  printf '의 체크아웃(%s)이 요청한 fr 브랜치(%s)가 아님' "${cur:-판정 불가}" "$3"
-}
-
-# 작업 worktree 가 없는 허가됨의 다음 행동. run 을 부를 곳이 없으니 취소(cancel 은 허가됨을 받는다)와 worktree 를 다시
-#   만드는 길을 낸다. 디렉터리만 지워지고 git 등록이 남았으면 worktree add 가 거부하므로, 재개 안내(_pq_resume_hint)처럼
-#   등록 확인·정리를 안내하고 정리 명령은 내지 않는다(prune 은 다른 worktree 의 등록도 지운다). 정리 뒤 다음 안내가 add
-#   명령을 낸다. add 는 그 경로의 등록(브랜치와 상관없이)과 그 fr 브랜치를 쓰는 등록(경로와 상관없이)을 모두 거부하므로
-#   둘 다 찾는다. 요청은 심볼릭 링크 경로를 적을 수 있고 git 은 등록을 실제 경로로 적으므로, 경로는 실제 경로로 풀어
-#   대조한다 — 디렉터리가 없으니 남아 있는 가장 가까운 상위 디렉터리를 풀고 나머지 이름을 붙인다.
-#   등록이 없어도 그 경로에 파일이 남았으면(git 연결만 끊긴 디렉터리) add 가 거부한다(빈 디렉터리는 받는다).
-#   그 파일은 지우라고 하지 않고 확인해 옮기라고 안내한다 — 작업 파일일 수 있다. 항목은 glob 로 센다 — ls 출력을
-#   명령 치환으로 받으면 개행뿐인 파일 이름이 사라지고, 점으로 시작하는 파일(.DS_Store)도 add 를 막는다.
-_pq_granted_gone_action() {  # <slug> <worktree> <fr-branch>
-  local slug="$1" wt="$2" frb="$3" main rp rest base reg ents
-  main="$(_pq_main_checkout)"
+# 막는 git 등록의 경로 한 줄. 없으면 빈 값. 작업 worktree 가 없는 허가됨에서 worktree add 가 거부하는 이유를 찾는다.
+#   add 는 그 경로의 등록(브랜치와 상관없이)과 그 fr 브랜치를 쓰는 등록(경로와 상관없이)을 모두 거부하므로 둘 다 찾는다.
+#   요청은 심볼릭 링크 경로를 적을 수 있고 git 은 등록을 실제 경로로 적으므로, 경로는 실제 경로로 풀어 대조한다 —
+#   디렉터리가 없으니 남아 있는 가장 가까운 상위 디렉터리를 풀고 나머지 이름을 붙인다.
+#   경로는 awk -v 로 넘기지 않는다 — -v 는 \t 같은 이스케이프를 풀어 백슬래시가 든 경로가 달라진다(ENVIRON 으로 넘김).
+#   등록을 prune 하라고 하지 않는다 — prune 은 다른 worktree 의 등록도 지운다.
+_pq_blocking_registration() {  # <worktree> <fr-branch> <기본 체크아웃>
+  local wt="$1" frb="$2" main="$3" rp rest base
   rp="$wt"; rest=""
   while [[ "$rp" == /?* && ! -d "$rp" ]]; do rest="/${rp##*/}$rest"; rp="${rp%/*}"; done
   if base="$(cd "${rp:-/}" 2>/dev/null && pwd -P)"; then rp="${base%/}$rest"; else rp="$wt"; fi
-  # 경로는 awk -v 로 넘기지 않는다 — -v 는 \t 같은 이스케이프를 풀어 백슬래시가 든 경로가 달라진다.
-  reg="$(git -C "$main" worktree list --porcelain 2>/dev/null | PQ_W="worktree $rp" PQ_B="branch refs/heads/$frb" awk '
+  git -C "$main" worktree list --porcelain 2>/dev/null | PQ_W="worktree $rp" PQ_B="branch refs/heads/$frb" awk '
     /^worktree /{ if (m && !d) { print p; d = 1 } p = substr($0, 10); m = ($0 == ENVIRON["PQ_W"]); next }
     $0 == ENVIRON["PQ_B"] { m = 1 }
-    END { if (m && !d) print p }')"
+    END { if (m && !d) print p }'
+  return 0
+}
+
+# <worktree> 경로가 git worktree add 를 막는지. rc 0 이면 막음.
+#   등록이 없어도 그 경로에 파일이 남았으면(git 연결만 끊긴 디렉터리) add 가 거부한다(빈 디렉터리는 받는다).
+#   항목은 glob 로 센다 — ls 출력을 명령 치환으로 받으면 개행뿐인 파일 이름이 사라지고,
+#   점으로 시작하는 파일(.DS_Store)도 add 를 막는다.
+_pq_path_blocked() {  # <worktree>
+  local wt="$1" ents _dg _ng
+  [[ -n "$wt" ]] || return 1
+  [[ -e "$wt" || -L "$wt" ]] || return 1
   ents=()
-  if [[ -n "$wt" && -d "$wt" ]]; then
-    local _dg _ng
+  if [[ -d "$wt" ]]; then
     _dg="$(shopt -p dotglob)"; _ng="$(shopt -p nullglob)"
     shopt -s dotglob nullglob; ents=("$wt"/*); eval "$_dg"; eval "$_ng"
+    [[ ${#ents[@]} -eq 0 ]] && return 1
   fi
-  if [[ -n "$reg" ]]; then
-    printf 'worktree 가 없고 그 경로나 fr 브랜치(%s)를 쓰는 git 등록(%s)이 남아 지금은 다시 만들 수 없음 — 버리려면 rd publish cancel %s, 발행을 마치려면 git -C %s worktree list 로 그 등록을 확인해 정리(다음 실행이 다시 만드는 명령을 안내)' \
-      "$frb" "$reg" "$slug" "$(_pq_shq "$main")"
-  elif [[ -n "$wt" ]] && [[ -e "$wt" || -L "$wt" ]] && ! [[ -d "$wt" && ${#ents[@]} -eq 0 ]]; then
-    printf 'worktree 경로(%s)에 git 이 worktree 로 알지 못하는 파일이 남아 지금은 다시 만들 수 없음 — 버리려면 rd publish cancel %s, 발행을 마치려면 그 경로의 파일을 확인해 다른 곳으로 옮겨 경로를 비움(다음 실행이 다시 만드는 명령을 안내)' \
-      "$wt" "$slug"
-  else
-    printf 'worktree 없음 — 버리려면 rd publish cancel %s, 발행을 마치려면 git -C %s worktree add %s %s 로 다시 만든 뒤 그 worktree 에서 rd publish run' \
-      "$slug" "$(_pq_shq "$main")" "$(_pq_shq "$wt")" "$(_pq_shq "$frb")"
-  fi
+  return 0
+}
+
+# JSON 문자열 리터럴 또는 null (빈 값이면 null).
+_pq_json_nstr() {  # <값>
+  if [[ -n "$1" ]]; then rd_json_str "$1"; else printf 'null'; fi
 }
 
 # 요청 파일의 사유. 다음 행동은 _pq_next_action 이 worktree 유무로 따로 안내하므로, 이전 판이 사유 끝에 붙여 저장한
@@ -426,10 +432,12 @@ _pq_status_line() {
   fi
   reason="$(_pq_reason "$slug")"
   local action wait=""
-  action="$(_pq_next_action "$slug" "$st")"
+  # 대기 사유가 있으면 그 다음 행동이 줄을 차지하므로, 기본 판정(바이너리 실행)은 대기 사유가 없을 때만 부른다.
   if [[ "$st" == requested ]] && wait="$(_pq_wait_reason "$slug")" && [[ -n "$wait" ]]; then
     reason="${reason:+$reason · }${wait%%$'\t'*}"
     action="${wait#*$'\t'}"
+  else
+    action="$(_pq_next_action "$slug" "$st")"
   fi
   bp="$(_pq_bypass_text "$slug")"
   printf '%s  %s  %s%s  → %s\n' "$slug" "$(pq_label "$st")" "${reason:--}" "${bp:+  $bp}" "$action"

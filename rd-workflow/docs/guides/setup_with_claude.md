@@ -60,7 +60,7 @@ rm -rf /tmp/ai-workflow-lite-src
 5. "좋은 결과물의 기준이 뭐라고 생각하세요?" → `quality_criteria`
 6. "분량, 마감, 브랜드 가이드 같은 제약이 있나요?" → `constraints`
 
-답변이 모호하면 따라가며 구체화합니다. 이 과정이 brainstorming입니다.
+답변이 모호하면 따라가며 구체화합니다.
 전부 파악하면 `PROJECT_CONTEXT.md`를 채웁니다.
 
 파악 가능한 항목은 먼저 채우고, 불확실한 항목만 질문합니다.

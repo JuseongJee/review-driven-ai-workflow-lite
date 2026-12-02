@@ -57,7 +57,7 @@
    |---|---|
    | `light` | light 체크리스트 1항(시작 보고) 뒤 구현 착수 |
    | `standard` | `/small-task-implement` — `promote.sh --short-title <short-title> --size small --source-fr <상세>`, 축약 REQUEST 작성 뒤 구현 착수 |
-   | `full` | `promote.sh --short-title <short-title> --size large --source-fr <상세>`, REQUEST 작성, REQUEST review 세션 진행 |
+   | `full` | `promote.sh --short-title <short-title> --size large --source-fr <상세>`, REQUEST 작성, spec/plan 작성 착수 |
 
    REQUEST 의 `Affected Area` 에 작업 대상 저장소와 `work-submodule` 경로를 적습니다. 리뷰 수렴 조건과 발행 승인 경계는 바뀌지 않습니다.
 8. 마지막 보고에 다음을 적습니다: Issue URL, FR 상세 경로, 판정 등급, 진행한 단계, 다음 행동.

@@ -1826,6 +1826,117 @@ ft_recv="$(cat "$FTO/recv.log" 2>/dev/null || echo 없음)"
   && pass "FT1: 원격이 받은 push 는 기본 브랜치 → 발행 태그 → fr 삭제 순서의 세 번이고 각각 ref 하나" \
   || fail "FT1: 수신 기록 $FTO/recv.log — [$ft_recv] (기대 [$ft_want])"
 
+# ---------------------------------------------------------------------------
+# 리뷰 턴 파일 보존 (change spec 2026-12-02-0415 review-turns-out-of-git D2·D3·D3a)
+# 턴 파일(`<세션>/turns/`)은 .gitignore 로 추적하지 않습니다. worktree 를 지울 때 기본 체크아웃으로 복사하지
+# 않으면 `git worktree remove` 가 무시 파일째 지워 기록을 잃습니다(대조 실행으로 확인). 충돌하면 지우지 않습니다.
+# 시간 비용: promote 2회·archive 2회·rd task list 2회로 약 8~10초. 손실은 archive Step 7 과 rd task list 의
+# 실제 정리 경로를 지날 때만 드러나므로 함수 단위 호출로 대체하지 않습니다(plan Task 3).
+# ---------------------------------------------------------------------------
+RT_SES="rd-workflow-workspace/handoffs/review_pipeline/s-rt"
+# rt_session <worktree> — 세션의 SESSION.md 는 커밋하고 턴 파일 두 개는 커밋하지 않는다(무시됨).
+rt_session() {
+  mkdir -p "$1/$RT_SES/turns"
+  printf '# session %s\n' "$1" > "$1/$RT_SES/SESSION.md"
+  printf 'author-%s\n' "$RANDOM" > "$1/$RT_SES/turns/001_author.md"
+  printf 'reviewer-%s\n' "$RANDOM" > "$1/$RT_SES/turns/002_reviewer.md"
+  git -C "$1" add -A && git -C "$1" commit -q -m "리뷰 세션"
+}
+# rt_occ_skip <출력> <라벨> — 점유 판정을 할 수 없는 환경(샌드박스)의 보류면 env-skip 으로 세고 0.
+rt_occ_skip() {
+  if grep -q '세션이 있는지 확인하지 못해\|점유 판정불가' <<<"$1" && ! occ_env_judgeable; then
+    printf 'env-skip: test_archive_worktree %s — 점유 판정을 할 수 없는 환경\n' "$2" >&2
+    return 0
+  fi
+  return 1
+}
+
+echo "== RT1: archive 가 worktree 를 지우기 전에 무시된 턴 파일을 기본 체크아웃으로 복사한다 =="
+RTD="$(mktemp -d)" || { echo "mktemp 실패" >&2; exit 1; }
+RTD="$(cd "$RTD" && pwd -P)"
+_ast_cleanup+=("$RTD")
+RTR="$RTD/w"
+ap_repo "$RTR" prev
+ap_promote "$RTR" rt1
+rt_session "$RTR/.worktrees/rt1"
+cp -R "$RTR/.worktrees/rt1/$RT_SES/turns" "$RTD/rt1-turns"
+ap_archive "$RTR" --task rt1 --no-remote
+if rt_occ_skip "$ap_out" RT1; then :; else
+  [[ "$ap_rc" -eq 0 && ! -d "$RTR/.worktrees/rt1" ]] && pass "RT1: rc=0, worktree 를 지웠다" || fail "RT1: rc=$ap_rc — $ap_out"
+  cmp -s "$RTD/rt1-turns/001_author.md" "$RTR/$RT_SES/turns/001_author.md" \
+    && cmp -s "$RTD/rt1-turns/002_reviewer.md" "$RTR/$RT_SES/turns/002_reviewer.md" \
+    && pass "RT1: 기본 체크아웃의 턴 파일 두 개가 원본과 같은 내용이다" || fail "RT1: 턴 파일 없음·불일치 — $(ls "$RTR/$RT_SES/turns" 2>&1)"
+  [[ "$ap_out" == *"리뷰 턴 파일 2개를 기본 체크아웃"* ]] && pass "RT1: 복사 안내 한 줄이 나온다" || fail "RT1: 복사 안내 없음 — $ap_out"
+  [[ -z "$(git -C "$RTR" ls-files -- "$RT_SES/turns")" && -n "$(git -C "$RTR" ls-files -- "$RT_SES/SESSION.md")" && -z "$(git -C "$RTR" status --porcelain)" ]] \
+    && pass "RT1: 턴 파일은 추적하지 않고 SESSION.md 는 추적하며 status 가 깨끗하다" || fail "RT1: 추적 상태 — $(git -C "$RTR" status --porcelain)"
+fi
+
+echo "== RT2: 기본 체크아웃에 다른 내용이 있으면 덮어쓰지 않고 worktree 를 남긴다 =="
+ap_promote "$RTR" rt2
+rt_session "$RTR/.worktrees/rt2"
+RT2W="$RTR/.worktrees/rt2"
+RT2REL="$RT_SES/turns/002_reviewer.md"
+# rt1 이 같은 세션 경로에 남긴 파일을 치우고, 충돌할 파일 하나만 둔다(무시 파일이라 archive 의 clean 검사를 막지 않는다).
+rm -f "$RTR/$RT_SES/turns/001_author.md" "$RTR/$RT_SES/turns/002_reviewer.md"
+printf 'mine\n' > "$RTR/$RT2REL"
+cp -R "$RT2W/$RT_SES/turns" "$RTD/rt2-turns"
+ap_archive "$RTR" --task rt2 --no-remote
+if rt_occ_skip "$ap_out" RT2; then :; else
+  [[ "$ap_rc" -eq 0 && -d "$RT2W" ]] && git -C "$RTR" rev-parse --verify --quiet refs/heads/fr/rt2 >/dev/null \
+    && pass "RT2: 발행 rc=0, worktree 와 로컬 fr/rt2 가 남았다" || fail "RT2: rc=$ap_rc worktree=$([[ -d "$RT2W" ]] && echo 있음 || echo 없음) — $ap_out"
+  [[ "$ap_out" == *"리뷰 턴 파일을 기본 체크아웃으로 옮기지 못해"*"$RT2REL"* && "$ap_out" == *"cmp $RT2W/$RT2REL $RTR/$RT2REL"* ]] \
+    && pass "RT2: 정리 잔여에 사유·경로와 cmp 확인 명령이 나온다" || fail "RT2: 정리 잔여 안내 — $ap_out"
+  [[ "$(cat "$RTR/$RT2REL")" == mine && -f "$RT2W/$RT2REL" ]] \
+    && pass "RT2: 기본 체크아웃의 파일을 덮지 않았고 worktree 의 턴 파일도 그대로다" || fail "RT2: 파일 내용 — $(cat "$RTR/$RT2REL")"
+
+  echo "== RT3: 대상 경로가 디렉터리면 복사하지 않고 실패한다 =="
+  # 세션 이름 a-rt3 은 s-rt 보다 앞에 정렬돼, RT2 의 충돌 파일보다 먼저 이 경로를 판정한다.
+  RT3REL="rd-workflow-workspace/handoffs/review_pipeline/a-rt3/turns/001_author.md"
+  mkdir -p "$(dirname "$RT2W/$RT3REL")"; printf 'third\n' > "$RT2W/$RT3REL"
+  mkdir -p "$RTR/$RT3REL"
+  rt3_rc=0; rt3_out="$(bash -c 'source "$1" && rd_worktree_carry_review_turns "$2"' _ "$SCRIPT_DIR/../_submodule_common.sh" "$RT2W" 2>/dev/null)" || rt3_rc=$?
+  [[ "$rt3_rc" -eq 1 && "$rt3_out" == "review-turns"$'\t'"$RT3REL"$'\t'* && -z "$(ls -A "$RTR/$RT3REL")" && -d "$RT2W" ]] \
+    && pass "RT3: rc=1, 그 경로의 사유 줄, 디렉터리 비어 있음, worktree 남음" || fail "RT3: rc=$rt3_rc — [$rt3_out] $(ls -A "$RTR/$RT3REL" 2>&1)"
+  rmdir "$RTR/$RT3REL"; rm -f "$RT2W/$RT3REL"
+
+  echo "== RT2b: rd task list 지연 정리 — 충돌 중에는 보류, 충돌을 치우면 복사하고 지운다 =="
+  rt_tl="$( cd "$RTR" && bash rd-workflow/scripts/rd task list 2>&1 )" || true
+  if rt_occ_skip "$rt_tl" RT2b; then :; else
+    [[ "$rt_tl" == *"리뷰 턴 파일을 기본 체크아웃으로 옮기지 못해"*"$RT2REL"* && "$rt_tl" == *"cmp $RT2W/$RT2REL $RTR/$RT2REL"* && -d "$RT2W" ]] \
+      && pass "RT2b: 충돌 중 rd task list 는 사유·경로·cmp 명령과 함께 보류한다" || fail "RT2b: 보류 안내 — $rt_tl"
+    mv "$RTR/$RT2REL" "$RTR/$RT2REL.mine"
+    rt_tl="$( cd "$RTR" && bash rd-workflow/scripts/rd task list 2>&1 )" || true
+    cp_ok=0
+    cmp -s "$RTD/rt2-turns/001_author.md" "$RTR/$RT_SES/turns/001_author.md" && cmp -s "$RTD/rt2-turns/002_reviewer.md" "$RTR/$RT2REL" \
+      && [[ "$(cat "$RTR/$RT2REL.mine")" == mine ]] && cp_ok=1
+    [[ ! -d "$RT2W" && "$cp_ok" -eq 1 && "$rt_tl" == *"리뷰 턴 파일 1개를 기본 체크아웃"* ]] \
+      && pass "RT2b: 충돌을 치우면 남은 턴 파일을 복사하고 worktree 를 지운다(옆 이름의 파일은 그대로)" || fail "RT2b: 재정리 — $rt_tl $(ls "$RTR/$RT_SES/turns")"
+  fi
+fi
+
+echo "== RT4: 턴 파일 보존 잠금이 걸린 작업 — worktree 안에서 발행하고 기본 체크아웃 rd task list 가 복사·잠금 해제·삭제한다 =="
+# 이 기능을 들여오는 작업은 migrate(M020)가 작업 worktree 를 rd-turns-carry 이유로 잠급니다. 옛 정리 함수는 잠긴 worktree 를
+#   지우지 못하고, 새 정리는 턴 파일을 복사한 뒤 그 잠금만 풀어야 합니다. 없으면 새는 실수: rd task list 가 이 잠금을 일반 잠금처럼
+#   보류해 영영 정리하지 못하거나, 복사 전에 잠금을 풀거나, 다른 이유의 잠금까지 푸는 것.
+ap_promote "$RTR" rt4
+RT4W="$RTR/.worktrees/rt4"
+RT4SES="rd-workflow-workspace/handoffs/review_pipeline/s-rt4"
+mkdir -p "$RT4W/$RT4SES/turns"; printf '# s %s\n' rt4 > "$RT4W/$RT4SES/SESSION.md"
+printf 'rt4-%s\n' "$RANDOM" > "$RT4W/$RT4SES/turns/001_author.md"
+git -C "$RT4W" add -A && git -C "$RT4W" commit -q -m "리뷰 세션"
+cp "$RT4W/$RT4SES/turns/001_author.md" "$RTD/rt4-turn"
+git -C "$RTR" worktree lock --reason "rd-turns-carry: 시험" "$RT4W"
+ap_archive "$RT4W"
+if rt_occ_skip "$ap_out" RT4; then :; else
+  [[ "$ap_rc" -eq 0 && -d "$RT4W" ]] && pass "RT4: 작업 worktree 안의 발행은 rc=0 이고 worktree 를 남긴다" || fail "RT4: 발행 rc=$ap_rc — $ap_out"
+  rt_tl="$( cd "$RTR" && bash rd-workflow/scripts/rd task list 2>&1 )" || true
+  if rt_occ_skip "$rt_tl" RT4-list; then :; else
+    [[ ! -d "$RT4W" ]] && cmp -s "$RTD/rt4-turn" "$RTR/$RT4SES/turns/001_author.md" \
+      && ! git -C "$RTR" worktree list --porcelain | grep -q 'locked rd-turns-carry' \
+      && pass "RT4: rd task list 가 턴 파일을 복사하고 잠금을 풀어 worktree 를 지웠다" || fail "RT4: 지연 정리 — $rt_tl"
+  fi
+fi
+
 echo "== 결과: PASS=$PASS FAIL=$FAIL =="
 DONE=1
 [[ $FAIL -eq 0 ]]

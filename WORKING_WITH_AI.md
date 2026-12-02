@@ -19,7 +19,6 @@
 | 단계 | 사용자 | AI |
 |------|--------|-----|
 | REQUEST 작성 | 목표와 제약을 전달 | REQUEST.md 정리 |
-| REQUEST review | 피드백 확인, 보완 판단 | 모호함·리스크 짚어줌 |
 | spec / plan | 설계안 리뷰, 승인 | spec·plan 작성 |
 | spec/plan review | 리뷰 결과 확인 | 교차 리뷰 수행 |
 | 실행 | 진행 상황 확인 | 산출물 작성 |

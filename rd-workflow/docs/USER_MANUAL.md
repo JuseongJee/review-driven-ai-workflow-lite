@@ -36,7 +36,7 @@
 |------|------|------|
 | `light` | 문구·오탈자 등 경미한 수정 | 실행 → 검증 → 재분류 → 기본 브랜치 커밋 1회 |
 | `standard` | 국소 변경, 산출물 구조 불변 | REQUEST → 실행 → 검증 → 재분류 → final output review → 아카이브 |
-| `full` | 새 기능, 산출물 구조·품질 기준의 큰 변경 | REQUEST → 리뷰 → spec/plan → 리뷰 → 실행 → 검증 → output 리뷰 → 아카이브 |
+| `full` | 새 기능, 산출물 구조·품질 기준의 큰 변경 | REQUEST → spec/plan → spec/plan 리뷰(REQUEST 포함) → 실행 → 검증 → output 리뷰 → 아카이브 |
 
 AI가 `rd-workflow/docs/flows/WORKFLOW.md` 위험 등급 절의 신호표로 `light`/`standard`/`full` 등급을 판정해 시작 보고를 냅니다. 등급 하향은 사용자만 할 수 있습니다.
 
@@ -49,16 +49,9 @@ AI가 `rd-workflow/docs/flows/WORKFLOW.md` 위험 등급 절의 신호표로 `li
 | CURRENT_TASK.md | 진행 상태 추적 | 단계 전환마다 자동 갱신 |
 | WORKING_WITH_AI.md | 사용자 치트시트 | 변경 없음 (참조용) |
 
-### Superpowers
+### 실행 방식
 
-Claude Code의 내장 워크플로 기능입니다. 설계 → 계획 → 실행 순서를 구조화합니다.
-
-- **brainstorming**: 아이디어 탐색, 요구사항 정리
-- **writing-plans**: spec과 plan 작성
-- **subagent-driven-development**: 태스크를 subagent로 dispatch (기본, 병렬·순차 모두 가능)
-- **executing-plans**: 메인 세션에서 직접 실행 (태스크 1개+파일 3개 이하, 또는 태스크 2개+동일 파일 1개일 때)
-
-Superpowers가 사용 가능한 환경에서는 반드시 사용합니다.
+실행의 기본은 세션이 직접 하는 것입니다. plan 이 파일이 겹치지 않는 태스크 여럿으로 나뉠 때만 subagent 로 나눕니다.
 
 ### Future Request 생명주기
 
@@ -76,8 +69,8 @@ idea → validated → ready-for-request → REQUEST로 승격 → done
 
 ```
 1. "이 요구사항으로 진행해줘: ..."
-2. AI가 REQUEST.md 작성 → REQUEST 리뷰
-3. spec/plan 작성 → spec/plan 리뷰
+2. AI가 REQUEST.md 작성
+3. spec/plan 작성 → spec/plan 리뷰(REQUEST 포함)
 4. 실행 (산출물 작성)
 5. 검증 (bash rd-workflow/scripts/test.sh, lint.sh, typecheck.sh)
 6. final diff review
@@ -125,7 +118,7 @@ FUTURE_REQUESTS에서 작업을 선택하고 전체 파이프라인을 자율 �
 
 `full` 등급 작업의 전체 준비 과정을 담당합니다.
 자유 텍스트 요구사항 → FR 자동 등록 → 위험 등급 판정 → 해당 skill로 진행.
-`full`일 때: REQUEST.md → REQUEST 리뷰 → spec → plan → spec/plan 리뷰.
+`full`일 때: REQUEST.md → spec → plan → spec/plan 리뷰(REQUEST 포함).
 
 ```
 "이 요구사항으로 request-to-reviewed-plan으로 진행해줘"
@@ -184,16 +177,16 @@ rd-workflow-workspace/handoffs/review-{세션명}/
 
 | 유형 | 시점 | 평가 대상 |
 |------|------|-----------|
-| REQUEST review | 요청 정리 후 | 목표 명확성, 범위 적정성, 제약 충분성 |
-| spec/plan review | spec/plan 작성 후 | 설계 적합성, 누락 여부, 실행 가능성 |
+| spec/plan review | spec/plan 작성 후 | REQUEST 의 목표·범위·제약, 설계 적합성, 누락 여부, 실행 가능성 |
 | final diff review | 구현 완료 후 | diff 품질, REQUEST 충족도, 회귀 위험 |
 
 ### 흐름
 
 1. `prepare_review_pipeline.sh`로 세션 생성
 2. `run_review_turn.sh`로 턴 실행 (Author → Reviewer → Author → ...)
-3. Reviewer가 `이의 없음`을 명시하면 종료
-4. 20턴 도달 시 `awaiting-user`로 전환
+3. Reviewer가 `이의 없음`을 명시하면 종료. 종결을 막는 이의가 남아 있는 동안 사용자를 기다리지 않고 턴을 이어 갑니다
+4. 요구사항·범위가 바뀌는 선택이 필요하거나 20턴(턴 한도 — 리뷰가 끝없이 도는 것을 막는 장치)에 도달하면 `awaiting-user`로 전환
+5. 종결을 막는 이의는 동작 결함과 실수를 잡지 못하는 검증뿐이며, 형식 지적은 참고 줄로만 남습니다
 
 ## 검증 시스템
 

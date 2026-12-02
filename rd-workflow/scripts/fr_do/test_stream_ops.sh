@@ -425,6 +425,7 @@ JSON
 
 handoff_design_qa() {
   # 설계 문답을 고른 회차만 인계 파일에 그 절이 붙어야 합니다. 빠지면 줄기가 설계 질문을 스스로 정합니다.
+  # 「사용자에게 직접 묻는 질문」 절은 회차와 상관없이 붙어야 합니다. 빠지면 줄기가 사용자 판단 질문을 표시 없이 호출 세션에 보내거나 대화 글로만 묻습니다.
   local n=handoff_design_qa; local r="$T/$n" o="$T/$n.out" st
   mkrepo "$r"; : > "$r/rd-workflow-workspace/backlog/items/2026-11-08-s1-fr.md"
   for q in on off; do
@@ -434,10 +435,14 @@ handoff_design_qa() {
   done
   st="$(bash -c "source '$r/rd-workflow/scripts/fr_do/_state.sh'; fr_do_state_dir")"
   has "$n" "$st/waves/w-on/handoff-s1.md" "## 설계 문답"
-  has "$n" "$st/waves/w-on/handoff-s1.md" "$st/reports/s1-question.md"
-  has "$n" "$st/waves/w-on/handoff-s1.md" "사용자 직접 답변 — 호출 세션은 답하지 않음"
+  has "$n" "$st/waves/w-on/handoff-s1.md" "설계 질문을 이 탭에서 사용자에게 직접 묻고 답을 기다립니다"
   has "$n" "$st/waves/w-on/handoff-s1.md" "「설계·스펙 승인 대기 생략」 보다 이 절이 우선합니다"
-  has "$n" "$st/waves/w-on/handoff-s1.md" "첫 줄을 「사용자 직접 답변 — 답변 완료」 으로 바꾸고"
+  for q in on off; do
+    has "$n" "$st/waves/w-$q/handoff-s1.md" "## 사용자에게 직접 묻는 질문"
+    has "$n" "$st/waves/w-$q/handoff-s1.md" "$st/reports/s1-question.md"
+    has "$n" "$st/waves/w-$q/handoff-s1.md" "첫 줄은 「사용자 직접 답변 — 호출 세션은 답하지 않음」"
+    has "$n" "$st/waves/w-$q/handoff-s1.md" "첫 줄을 「사용자 직접 답변 — 답변 완료」 으로 바꾸고"
+  done
   grep -qF "## 설계 문답" "$st/waves/w-off/handoff-s1.md" && F "$n" "design_qa 없는 회차에 설계 문답 절이 붙음" || P "$n 미선택 회차에는 절 없음"
 }
 

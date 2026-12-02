@@ -182,7 +182,7 @@ mk_rd_fixture() {
      "$RD_SRC/scripts/run_review_turn.sh" "$RD_SRC/scripts/review_common.sh" "$RD_SRC/scripts/model_select.sh" \
      "$RD_SRC/scripts/_state_common.sh" "$RD_SRC/scripts/_submodule_common.sh" "$RD_SRC/scripts/_task_common.sh" \
      "$RD_SRC/scripts/rd" "$RD_SRC/scripts/verify_record.sh" "$d/rd-workflow/scripts/"
-  cp "$RD_SRC/scripts/hooks/_guard_common.sh" "$RD_SRC/scripts/hooks/_open_issues.awk" "$d/rd-workflow/scripts/hooks/"
+  cp "$RD_SRC/scripts/hooks/_guard_common.sh" "$RD_SRC/scripts/hooks/_hook_input.sh" "$RD_SRC/scripts/hooks/_open_issues.awk" "$d/rd-workflow/scripts/hooks/"
   cp "$RD_SRC/scripts/lifecycle/_lifecycle_common.sh" "$RD_SRC/scripts/lifecycle/slug.sh" "$RD_SRC/scripts/lifecycle/_tasks_index.sh" "$RD_SRC/scripts/lifecycle/session_launch.sh" "$d/rd-workflow/scripts/lifecycle/"
   cat > "$d/rd-workflow/scripts/adapter_codex.sh" <<'ADAPTER'
 #!/usr/bin/env bash

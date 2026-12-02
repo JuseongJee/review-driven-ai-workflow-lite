@@ -224,7 +224,7 @@ _rd_seal_turn_plan() {
 # _rd_seal_extend_note — 턴 한도에 닿은 세션이면 <N> 의 뜻과 최솟값을 한 줄로 냅니다.
 _rd_seal_extend_note() {
   [[ -n "${RD_SEAL_EXTEND:-}" ]] || return 0
-  echo "      턴 한도에 닿은 세션입니다. <N> 은 사람이 정한 연장 턴 수이고, 다음 리뷰어 턴이 들어가려면 ${RD_SEAL_EXTEND_MIN} 이상이어야 합니다." >&2
+  echo "      턴 한도에 닿은 세션입니다. <N> 은 연장 턴 수이며 다음 리뷰어 턴이 들어가려면 ${RD_SEAL_EXTEND_MIN} 이상이어야 합니다. 이의를 이어 가는 연장은 사람이 정하고, 수렴한 세션의 --reopen 재확인은 이 최솟값을 그대로 씁니다." >&2
 }
 
 # _rd_seal_review_changed <session-dir> — 마지막 리뷰(review-head-oid) 뒤 보호 경로가 바뀌었는가.

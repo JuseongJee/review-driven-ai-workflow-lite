@@ -2,11 +2,15 @@
 set -euo pipefail
 
 # 판정이 필요 없는 입력은 라이브러리를 source 하기 전에 끝낸다 (도구 호출 대기 감소).
-# commit_target_roots 의 1단 필터의 상위집합이다 — 과탐은 그 함수가 판정한다.
+# commit_target_roots 의 1단 필터와 같은 통과 집합이다(JSON 표기 기준) — 과탐은 그 함수가 판정한다.
+# 문자를 지우는 `${s//패턴/}` 는 bash 3.2 에서 입력 길이의 제곱으로 느려 정규식 하나로 찾는다.
 _hook_input="$(cat)"; _hook_input_read=1
-_probe="${_hook_input//\\\\\\n/}"            # JSON 의 `\\\n`(원 명령의 백슬래시+개행) 제거
-_probe="${_probe//\\/}"; _probe="${_probe//\'/}"; _probe="${_probe//\"/}"
-[[ "$_probe" == *commit* || "$_hook_input" == *\$\'* || "$_hook_input" == *\\u* ]] || exit 0
+_g='([\'"'"'"]|\\\\\\n)*'                 # 글자 사이 틈: 따옴표, 또는 JSON 의 `\\\n`(원 명령의 백슬래시+개행)
+_re="c${_g}o${_g}m${_g}m${_g}i${_g}t"
+_lc_set="${LC_ALL+1}"; _lc_val="${LC_ALL-}"; LC_ALL=C   # 바이트 단위로 비교(로캘별 해석 차이 제거)
+if [[ $_hook_input =~ $_re || "$_hook_input" == *\$\'* || "$_hook_input" == *\\u* ]]; then _probe_hit=1; else _probe_hit=0; fi
+if [[ -n "$_lc_set" ]]; then LC_ALL="$_lc_val"; else unset LC_ALL; fi
+[[ "$_probe_hit" == 1 ]] || exit 0
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 project_root="$(cd "${script_dir}/../../.." && pwd)"
@@ -20,7 +24,7 @@ cmd="$(extract_json_field "command")"
 
 # 판정할 커밋 루트 계산 (인용·heredoc·명령 치환 인식 — _guard_common.sh). 0줄이면 통과.
 # 1단 필터는 commit_target_roots 가 단일 소유자로 갖는다. 커밋 위치의 worktree 마다 따로 판정한다.
-roots="$(commit_target_roots "$cmd" "archive_gate")"
+roots="$(commit_target_roots "$cmd" "archive_gate")" || commit_scan_off_exit "$?"
 [[ -z "$roots" ]] && exit 0
 
 

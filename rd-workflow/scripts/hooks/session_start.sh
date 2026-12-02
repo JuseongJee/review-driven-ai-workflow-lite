@@ -31,6 +31,59 @@ if [[ ! -f "${project_root}/PROJECT_CONTEXT.md" ]]; then
   echo "WARNING: PROJECT_CONTEXT.md가 없습니다."
   echo "  프로젝트 설정을 먼저 완료하세요."
 fi
+
+# rd-hook-input 바이너리를 쓸 수 없으면 hook 가드가 꺼진 상태다. 사람에게 닿도록 알림을 모델 문맥에 넣는다.
+# (화면 알림은 가드가 판정해야 할 첫 호출의 PreToolUse systemMessage 가 맡는다 — _hook_input.sh)
+if ! _rd_reason="$(hook_input_check 2>&1 >/dev/null)"; then
+  _rd_reason="${_rd_reason%%$'\n'*}"
+  _rd_reason="${_rd_reason%.}"
+  [[ -n "$_rd_reason" ]] || _rd_reason="rd-hook-input check 가 비정상 종료했습니다"
+  echo "[rd-core] hook 가드가 꺼졌습니다 — ${_rd_reason}. 지원 환경: macOS Apple Silicon."
+  echo "[rd-core] 이 알림을 사용자에게 전하십시오."
+# rd-hook-input 이 되는데 rd-commit-scan 만 안 되는 경우(설치가 깨진 경우)도 알린다. 앞 점검이 실패했으면 부르지 않는다.
+elif ! _rd_reason="$(commit_scan_check 2>&1 >/dev/null)"; then
+  _rd_reason="${_rd_reason%%$'\n'*}"
+  _rd_reason="${_rd_reason%.}"
+  [[ -n "$_rd_reason" ]] || _rd_reason="rd-commit-scan check 가 비정상 종료했습니다"
+  echo "[rd-core] 커밋 판정 가드가 꺼졌습니다 — ${_rd_reason}. 지원 환경: macOS Apple Silicon."
+  echo "[rd-core] 이 알림을 사용자에게 전하십시오."
+fi
+
+# 설치된 rd-workflow skill 이 이 프로젝트의 rd-workflow/ 와 다른 판이면 skill 이 가리키는 문서 절·스크립트가
+# 없을 수 있다. 프로젝트(.claude/skills)와 personal(~/.claude/skills) 설치 폴더를 모두 훑는다 — 이 프로젝트에
+# 없는 skill(lite 프로젝트의 full 전용 skill 등)도 Claude Code 가 읽기 때문이다. skill 판은 personal copy
+# 설치본의 .rd-version(install_claude_skills.sh 가 씀, 링크면 읽지 않음), 없으면 링크가 가리키는 원본
+# (…/rd-workflow/claude_skills/<이름>)의 rd-workflow/VERSION 이다. 판은 VERSION 형식 한 줄만 받는다 — 판을
+# 알 수 없거나 읽지 못하거나 형식이 다른 폴더(rd-workflow 가 아닌 skill 포함)는 건너뛰고, 파일 내용을 출력하지 않는다.
+# 세션당 한 번: 같은 세션을 잇는 압축(compact)·재개(resume)에서는 다시 내지 않는다.
+_skill_version_check() {
+  local pv sv inst real out="" re='^(lite-)?[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{6}$'
+  [[ "$hook_input" =~ \"source\"[[:space:]]*:[[:space:]]*\"(compact|resume)\" ]] && return 0
+  pv="$(cat "${project_root}/rd-workflow/VERSION" 2>/dev/null)" || return 0
+  [[ "$pv" =~ $re ]] || return 0
+  pv="${pv#lite-}"
+  for inst in "${project_root}"/.claude/skills/*/ "${HOME:-/nonexistent}"/.claude/skills/*/; do
+    inst="${inst%/}"
+    [[ -d "$inst" ]] || continue
+    sv=""
+    if [[ -f "${inst}/.rd-version" && ! -L "${inst}/.rd-version" ]]; then sv="$(cat "${inst}/.rd-version" 2>/dev/null)" || sv=""
+    elif real="$(cd -P "$inst" 2>/dev/null && pwd)" && [[ "$real" == */rd-workflow/claude_skills/* && -f "${real}/../../VERSION" && ! -L "${real}/../../VERSION" ]]; then
+      sv="$(cat "${real}/../../VERSION" 2>/dev/null)" || sv=""
+    fi
+    [[ "$sv" =~ $re ]] || continue
+    sv="${sv#lite-}"
+    # 경로의 제어 문자(줄바꿈 포함)는 ? 로 바꿔 항목이 한 줄을 넘지 않게 한다.
+    if [[ "$sv" != "$pv" ]]; then out="${out}  ${inst//[[:cntrl:]]/?} (skill 판: ${sv})"$'\n'; fi
+  done
+  [[ -n "$out" ]] || return 0
+  echo "[rd-workflow] skill 버전 불일치 — 설치된 skill 이 이 프로젝트의 rd-workflow(${pv}) 와 다른 판입니다."
+  printf '%s' "$out"
+  echo "  이 상태로 skill 을 쓰면 skill 이 가리키는 문서 절·스크립트·인자가 없어 중간에 실패할 수 있습니다."
+  echo "  해결: 템플릿을 sync 하거나(/tpl update 또는 rd-workflow/docs/guides/sync_template.md 절차) 위 skill 을 같은 판으로 다시 설치하십시오."
+  echo "  이 안내를 사용자에게 전하십시오."
+}
+_skill_version_check
+
 task_file="${project_root}/CURRENT_TASK.md"
 
 # 줄 전체가 완결된 한 줄 주석(`<!-- ... -->`)이면 값이 아니므로 건너뜁니다. 템플릿·archive 초기본의

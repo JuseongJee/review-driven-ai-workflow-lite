@@ -696,6 +696,29 @@ check "이전 VERSION 없음 → M006 NOTICE" "$(c7_has "M006${TAB}NOTICE")" "1"
 check "이전 VERSION 없음 → M017 NOTICE" "$(c7_has "M017${TAB}NOTICE")" "1"
 check "이전 VERSION 없음 → 모름 안내" "$(c7_has "NOTICE${TAB}-${TAB}이전 VERSION 을 몰라 안내를 모두 보였습니다")" "1"
 
+# 실제 MIGRATIONS.md 의 항목이 모두 레지스트리에 있다 — 절을 쓰고 등록을 빠뜨리면 「스크립트에 없는 항목」 ASK 가 나옵니다.
+C7R_CLONE="$C7_DIR/clone-real"
+tpl_make_clone "$C7R_CLONE" full
+tpl_put "$C7R_CLONE" .claude/settings.json "$c7_tpl_settings"
+cp "$SCRIPT_DIR/../MIGRATIONS.md" "$C7R_CLONE/rd-workflow/MIGRATIONS.md"
+c7_proj V3 2026-11-27-002331
+tpl_run "$C7_DIR/V3" "$C7R_CLONE" migrate post
+check "실제 MIGRATIONS.md — 미등록 항목 없음" "$(c7_has "M[0-9]*${TAB}ASK${TAB}스크립트에 없는 항목")" "0"
+check "실제 MIGRATIONS.md — 이전 VERSION 2026-11-27 → M020 NOTICE" "$(c7_has "M020${TAB}NOTICE")" "1"
+check "기본 체크아웃에서 갱신 → M020 ASK 없음" "$(c7_has "M020${TAB}ASK")" "0"
+# 작업 worktree 에서 이 버전을 들여오면 그 자리에서 발행 순서를 ASK 로 보인다 — 기본 체크아웃의 옛 archive·무인 발행이
+#   그 작업의 리뷰 턴 파일을 지우는 경로를 새 코드가 막을 수 없기 때문입니다(MIGRATIONS.md M020, final diff review 턴 004 F1).
+#   없으면 새는 실수: 들여오는 작업을 무인 발행해 그 작업의 턴 파일을 잃음.
+git -C "$C7_DIR/V3" -c user.email=t@t -c user.name=t commit -q --allow-empty -m seed
+git -C "$C7_DIR/V3" worktree add -q -b fr/wt "$C7_DIR/V3wt"
+printf '%s\n' 2026-11-27-002331 > "$(git -C "$C7_DIR/V3wt" rev-parse --absolute-git-dir)/rd-tpl-prev-version"
+tpl_run "$C7_DIR/V3wt" "$C7R_CLONE" migrate post
+check "작업 worktree 에서 갱신 → M020 ASK" "$(c7_has "M020${TAB}ASK${TAB}작업 worktree 에서")" "1"
+check "작업 worktree 에서 갱신 → 발행 순서 세부 줄" "$(printf '%s\n' "$TPL_OUT" | grep -c "이 작업 worktree 안에서 bash rd-workflow/scripts/lifecycle/archive.sh")" "1"
+# 그 worktree 를 턴 파일 보존 잠금으로 잠가, 기본 체크아웃의 옛 정리 함수가 지우지 못하게 한다(무인 발행 대비).
+check "작업 worktree 에서 갱신 → 그 worktree 를 rd-turns-carry 이유로 잠금" \
+  "$(git -C "$C7_DIR/V3" worktree list --porcelain | awk -v p="worktree $(cd "$C7_DIR/V3wt" && pwd -P)" '$0 == p { f = 1; next } /^worktree / { f = 0 } f && index($0, "locked rd-turns-carry:") == 1 { n++ } END { print n + 0 }')" "1"
+
 mkdir -p "$C7_DIR/S1/ai"; git -C "$C7_DIR/S1" init -q
 tpl_run "$C7_DIR/S1" "$C7_CLONE" migrate pre
 check "ai/ 프로젝트 migrate pre → exit 3" "$TPL_RC" "3"

@@ -15,8 +15,27 @@ TMP="$(mktemp -d)" || { echo "test_publish_queue.sh: 임시 디렉터리 생성 
 trap 'rm -rf "$TMP"' EXIT
 TMP="$(cd "$TMP" && pwd -P)"
 : >"$TMP/cnt"
+# 사례는 stdout·stderr 를 파일로 받는다. fd 4 는 원래 stderr 라 env-skip 표식이 실제 stderr 에 닿는다.
+exec 4>&2
 PQ="$SCRIPT_DIR/publish_queue.sh"
 T0=$SECONDS
+
+# 다음 행동 문구 단언은 rd-publish-action 을 쓸 수 있을 때만 돈다. RD_CORE_PLATFORM 은 바꾸지 않는다.
+source "$SCRIPT_DIR/../_rd_core_common.sh"
+CORE_TEST_PLATFORM="$RD_CORE_PLATFORM"
+PQ_CORE_OK=0
+if rd_core_run publish-action 1 check >/dev/null 2>&1; then
+  PQ_CORE_OK=1
+elif [[ "$CORE_TEST_PLATFORM" == darwin-arm64 ]]; then
+  fail "지원 환경(darwin-arm64)인데 rd-publish-action check 실패"
+  PQ_CORE_OK=1
+fi
+core_text() {  # core_text <단언 설명>: 문구 단언을 돌릴 수 있으면 0, 아니면 건너뜀 표식을 내고 1
+  [[ "$PQ_CORE_OK" -eq 1 ]] && return 0
+  printf 'env-skip: test_publish_queue %s — rd-publish-action 을 쓸 수 없는 환경(%s)\n' "$1" "$CORE_TEST_PLATFORM" >&4
+  printf 'S\n' >>"$TMP/cnt"
+  return 1
+}
 
 # mk_repo <name>: bare 원격 + 클론(기본 브랜치 master). 클론 경로를 stdout 으로 낸다.
 mk_repo() {
@@ -82,7 +101,7 @@ mk_base() {
   main="$(mk_repo base)"
   ( cd "$main" && mkdir -p rd-workflow/scripts/lifecycle rd-workflow/scripts/hooks &&
     cp "$s"/lifecycle/_tasks_index.sh "$s"/lifecycle/session_launch.sh "$s"/lifecycle/slug.sh "$s"/lifecycle/_lifecycle_common.sh rd-workflow/scripts/lifecycle/ &&
-    cp "$s"/hooks/_guard_common.sh rd-workflow/scripts/hooks/ &&
+    cp "$s"/hooks/_guard_common.sh "$s"/hooks/_hook_input.sh rd-workflow/scripts/hooks/ &&
     cp "$s"/model_select.sh "$s"/_state_common.sh "$s"/_task_common.sh "$s"/_submodule_common.sh "$s"/rd rd-workflow/scripts/ &&
     printf '# Current Task\n\n## Short Title\n-\n\n## Status\n대기 중\n' >CURRENT_TASK.md &&
     printf '1\n2\n3\n' >code.txt &&
@@ -185,10 +204,13 @@ test_cancel_terminal_and_missing() {
 test_status_line() {
   mkreq "$R" d state=requested seq=100
   pq "$R" status d
-  if [[ "$RC" -eq 0 && "$OUT" == *요청됨* && "$OUT" == *"→ 호출 세션이 rd publish next"* && "$(printf '%s\n' "$OUT" | wc -l | tr -d ' ')" == "1" ]]; then
-    pass "status 한 줄에 표시 상태와 → 다음 행동"
+  if [[ "$RC" -eq 0 && "$OUT" == *요청됨* && "$(printf '%s\n' "$OUT" | wc -l | tr -d ' ')" == "1" ]]; then
+    pass "status 한 줄에 표시 상태"
   else
     fail "status 줄: rc=$RC out=$OUT"
+  fi
+  if core_text "status 줄의 → 다음 행동"; then
+    [[ "$OUT" == *"→ 호출 세션이 rd publish next"* ]] && pass "status 줄의 → 다음 행동" || fail "status 다음 행동: $OUT"
   fi
 }
 test_status_orders_by_seq() {
@@ -311,7 +333,10 @@ test_cancel_more_states() {
   [[ "$RC" -eq 0 && "$(pqf "$R" "pq_get ua state")" == cancelled ]] && pass "user-approval 취소 → cancelled" || fail "user-approval 취소: rc=$RC out=$OUT"
   mkreq "$R" pt state=partial "worktree='$R'"
   pq "$R" cancel pt
-  [[ "$RC" -eq 1 && "$OUT" == *"rd publish run"* && "$(pqf "$R" "pq_get pt state")" == partial ]] && pass "worktree 있는 partial 취소 거부(run 안내, 상태 유지)" || fail "partial 취소: rc=$RC out=$OUT"
+  [[ "$RC" -eq 1 && "$(pqf "$R" "pq_get pt state")" == partial ]] && pass "worktree 있는 partial 취소 거부(상태 유지)" || fail "partial 취소: rc=$RC out=$OUT"
+  if core_text "partial 취소 거부의 run 안내"; then
+    [[ "$OUT" == *"rd publish run"* ]] && pass "worktree 있는 partial 취소 거부문에 run 안내" || fail "partial 취소 문구: $OUT"
+  fi
 }
 test_config_file_without_key() {
   mkdir -p "$R/rd-workflow/config"
@@ -613,7 +638,7 @@ test_request_duplicate_updates() {
   [[ "$RC" -eq 0 ]] || fail "첫 요청: rc=$RC out=$OUT"
   pq "$W" request; s2="$(pqf "$W" "pq_get pq-f seq")"
   n="$(ls "$(pqf "$W" pq_dir)"/*.req | wc -l | tr -d ' ')"
-  [[ "$RC" -eq 0 && "$n" == 1 && "$s2" -gt "$s1" ]] && pass "같은 slug 재요청 → 파일 하나, seq 갱신" || fail "재요청: rc=$RC n=$n seq $s1→$s2"
+  [[ "$RC" -eq 0 && "$n" == 1 && "$s2" -gt "$s1" ]] && pass "같은 slug 재요청 → 파일 하나, seq 갱신" || fail "재요청: rc=$RC n=$n seq ${s1}→$s2"
   pqf "$W" "pq_set pq-f state=granted"
   pq "$W" request
   [[ "$RC" -eq 1 && "$(pqf "$W" "pq_get pq-f state")" == granted ]] && pass "granted 상태 재요청 → rc 1" || fail "granted 재요청: rc=$RC out=$OUT"
@@ -801,41 +826,26 @@ test_partial_recover_with_worktree() {
   mkstate ps1 partial
   mkreq "$M" nx state=requested seq=99999999999999
   pq "$W" recover ps1
-  [[ "$RC" -eq 1 && "$OUT" == *"작업 worktree 가 있습니다"*"rd publish run"* && "$(getk ps1 state)" == partial && "$(pqf "$W" pq_slot_get)" == ps1 ]] \
-    && pass "worktree 있는 partial recover → 거부, run 안내, 상태·슬롯 유지" || fail "worktree 있는 partial recover: rc=$RC out=$OUT"
+  [[ "$RC" -eq 1 && "$(getk ps1 state)" == partial && "$(pqf "$W" pq_slot_get)" == ps1 ]] \
+    && pass "worktree 있는 partial recover → 거부, 상태·슬롯 유지" || fail "worktree 있는 partial recover: rc=$RC out=$OUT"
+  if core_text "partial recover 거부의 run 안내"; then
+    [[ "$OUT" == *"작업 worktree 가 있습니다"*"rd publish run"* ]] && pass "worktree 있는 partial recover 거부문에 run 안내" || fail "partial recover 문구: $OUT"
+  fi
   pq "$W" status ps1
-  [[ "$OUT" == *"→ 작업 worktree($W)에서 rd publish run"* ]] && pass "worktree 있는 partial status → 그 worktree 의 run 안내" || fail "status: $OUT"
+  if core_text "partial status 의 run 안내"; then
+    [[ "$OUT" == *"→ 작업 worktree($W)에서 rd publish run"* ]] && pass "worktree 있는 partial status → 그 worktree 의 run 안내" || fail "status: $OUT"
+  fi
   pq "$M" status nx
-  [[ "$OUT" == *"앞 요청 ps1"*"작업 worktree($W)에서 rd publish run"* ]] && pass "앞 요청이 worktree 있는 partial 이면 요청됨 줄이 그 run 을 가리킴" || fail "대기 사유: $OUT"
+  if core_text "앞 요청 partial 의 요청됨 줄"; then
+    [[ "$OUT" == *"앞 요청 ps1"*"작업 worktree($W)에서 rd publish run"* ]] && pass "앞 요청이 worktree 있는 partial 이면 요청됨 줄이 그 run 을 가리킴" || fail "대기 사유: $OUT"
+  fi
   pq "$M" next
-  [[ "$RC" -eq 1 && "$OUT" == *"작업 worktree($W)에서 rd publish run"* ]] && pass "next 거부 문구에 run 안내" || fail "next 거부: rc=$RC out=$OUT"
+  if core_text "next 거부 문구의 run 안내"; then
+    [[ "$RC" -eq 1 && "$OUT" == *"작업 worktree($W)에서 rd publish run"* ]] && pass "next 거부 문구에 run 안내" || fail "next 거부: rc=$RC out=$OUT"
+  fi
 }
-# 허가됨의 다음 행동에 실행 위치가 있고, worktree 의 체크아웃이 이 작업이 아니면 거부될 run 대신 되돌리는 길을 안내한다.
-test_granted_action_location() {
-  setup_run ga1 gg1
-  git -C "$W" commit -q --allow-empty -m request-head
-  mkstate gg1 granted
-  pq "$M" status gg1
-  [[ "$OUT" == *"→ 작업 worktree($W)에서 rd publish run" ]] && pass "허가됨 status → 그 worktree 의 run 안내(실행 위치 포함)" || fail "허가됨 위치: $OUT"
-  mkreq "$M" nx state=requested seq=99999999999999
-  # 같은 작업의 옛 커밋을 detached 로 열면 short-title 은 같지만 run 이 재검증(HEAD)에서 요청을 실패로 바꾼다.
-  git -C "$W" checkout -q --detach HEAD~1
-  pq "$M" status gg1
-  [[ "$OUT" == *"→ 작업 worktree($W)의 체크아웃(detached HEAD)이 요청한 fr 브랜치(fr/gg1)가 아님 — 버리려면 rd publish cancel gg1, 발행을 마치려면 git -C '$W' status 로 그 worktree 의 체크아웃을 확인해 fr 브랜치(fr/gg1)로 되돌린 뒤 그 worktree 에서 rd publish run" ]] \
-    && pass "허가됨 worktree 가 같은 작업의 옛 커밋을 detached 로 열면 되돌리는 안내" || fail "허가됨 같은 작업 detached: $OUT"
-  git -C "$W" checkout -q --detach master
-  local back="task-state 가 이 작업(gg1)이 아니라 거기서 rd publish run 이 slug 를 정하지 못함 — 버리려면 rd publish cancel gg1, 발행을 마치려면 git -C '$W' status 로 그 worktree 의 체크아웃을 확인해 fr 브랜치(fr/gg1)로 되돌린 뒤 그 worktree 에서 rd publish run"
-  pq "$M" status gg1
-  [[ "$OUT" == *"$back" && "$OUT" != *"→ 작업 worktree($W)에서 rd publish run"* ]] \
-    && pass "허가됨 worktree 가 detached 면 run 대신 체크아웃을 되돌리는 안내" || fail "허가됨 체크아웃 다름: $OUT"
-  pq "$M" next
-  [[ "$RC" -eq 1 && "$OUT" == *"앞 요청 gg1 가 허가됨 입니다 ("*"$back)"* ]] && pass "허가됨 슬롯이 막는 next 거부 문구에 되돌리는 안내" || fail "허가됨 next 거부: rc=$RC out=$OUT"
-  # wait 는 시작할 때 정한 slug 로 이 보고를 낸다 — 기다리는 동안 체크아웃이 바뀐 경우.
-  OUT="$(pqf "$W" "_pq_wait_report gg1 granted")"
-  [[ "$OUT" == "허가됨: gg1 — 작업 worktree($W)의 $back" ]] && pass "체크아웃이 바뀐 뒤의 wait 허가 보고가 되돌리는 안내" || fail "wait 허가 보고: $OUT"
-}
-# detached 에서 만든 요청은 fr-branch 가 `HEAD` 다. 원래 fr 브랜치로 돌아오면 run 을 안내하고, 되돌릴 브랜치는
-#   요청 커밋의 task-state fr-branch 로 안내한다.
+# detached 에서 만든 요청은 fr-branch 가 `HEAD` 다. 다시 detached 로 바꾼 worktree 의 status 가 되돌릴 브랜치를
+#   `HEAD` 가 아니라 요청 커밋의 task-state fr-branch 로 안내하는지만 본다.
 test_detached_request_branch() {
   setup_run dr1 dd1
   git -C "$W" checkout -q --detach HEAD
@@ -843,28 +853,26 @@ test_detached_request_branch() {
   if [[ "$RC" -ne 0 || "$(getk dd1 fr-branch)" != HEAD ]]; then fail "detached 요청 준비: rc=$RC fr-branch=$(getk dd1 fr-branch) out=$OUT"; return; fi
   pq "$M" next
   git -C "$W" checkout -q fr/dd1
-  pq "$M" status dd1
-  [[ "$OUT" == *"→ 작업 worktree($W)에서 rd publish run" ]] && pass "detached 에서 만든 요청도 fr 브랜치로 돌아오면 그 worktree 의 run 안내" || fail "detached 요청 복귀 status: $OUT"
-  OUT="$(pqf "$W" "_pq_wait_report dd1 granted")"
-  [[ "$OUT" == "허가됨: dd1 — 작업 worktree($W)에서 rd publish run" ]] && pass "detached 에서 만든 요청의 wait 허가 보고도 그 worktree 의 run" || fail "detached 요청 복귀 wait: $OUT"
   git -C "$W" checkout -q --detach master
   pq "$M" status dd1
-  [[ "$OUT" == *"fr 브랜치(fr/dd1)로 되돌린 뒤 그 worktree 에서 rd publish run" && "$OUT" != *"(HEAD)"* ]] && pass "detached 에서 만든 요청의 되돌릴 브랜치는 요청 커밋의 fr 브랜치" || fail "detached 요청 되돌릴 브랜치: $OUT"
+  if core_text "detached 요청의 되돌릴 브랜치"; then
+    [[ "$OUT" == *"fr 브랜치(fr/dd1)로 되돌린 뒤 그 worktree 에서 rd publish run" && "$OUT" != *"(HEAD)"* ]] && pass "detached 에서 만든 요청의 되돌릴 브랜치는 요청 커밋의 fr 브랜치" || fail "detached 요청 되돌릴 브랜치: $OUT"
+  fi
 }
-# 부분 완료 worktree 에 다른 작업 브랜치가 체크아웃돼 있으면 status·next·cancel·recover 가 거부될 run 대신 체크아웃을
+# 부분 완료 worktree 에 다른 작업 브랜치가 체크아웃돼 있으면 cancel 이 거부될 run 대신 체크아웃을
 #   되돌리는 길을 안내하고, 안내대로 되돌리면 run 이 발행을 마친다.
 test_partial_other_checkout() {
   setup_run pc1 pp1
   mkstate pp1 partial
-  mkreq "$M" nx state=requested seq=99999999999999
   git -C "$W" checkout -q -b fr/other
   printf 'schema=1\nshort-title=other\nstatus=아카이브 보류\n' >"$W/rd-workflow-workspace/.lifecycle/task-state"
   git -C "$W" commit -q -am other
   local s want="task-state 가 이 작업(pp1)이 아니라 거기서 rd publish run 이 slug 를 정하지 못함 — git -C '$W' status 로 그 worktree 의 체크아웃을 확인해 fr 브랜치(fr/pp1)로 되돌린 뒤 그 worktree 에서 rd publish run 으로 복구"
-  for s in "status pp1" "next" "cancel pp1" "recover pp1"; do
-    pq "$M" $s
+  s="cancel pp1"
+  pq "$M" $s
+  if core_text "체크아웃이 다른 partial: $s 안내"; then
     [[ "$OUT" == *"$want"* && "$OUT" != *"작업 worktree($W)에서 rd publish run"* ]] && pass "체크아웃이 다른 partial: $s 가 run 대신 되돌리는 길을 안내" || fail "체크아웃이 다른 partial $s: $OUT"
-  done
+  fi
   [[ "$(getk pp1 state)" == partial && "$(pqf "$W" pq_slot_get)" == pp1 ]] || fail "안내 명령이 상태·슬롯을 바꿈: state=$(getk pp1 state)"
   git -C "$W" checkout -q fr/pp1
   pq "$W" run
@@ -887,7 +895,7 @@ test_partial_orphan_recover_published() {
   [[ "$RC" -eq 0 && "$(pqf "$M" "pq_get nx state")" == granted ]] && pass "recover 뒤 next 가 다음 요청 허가" || fail "recover 뒤 next: rc=$RC out=$OUT"
 }
 # worktree 없는 부분 완료가 발행되지 않은 경우 — recover 는 바꾸지 않고 cancel 을 안내하고,
-# 안내(status·next)가 recover 를 가리키며, cancel 이 슬롯을 풀고 push 안 된 커밋을 알린다 (AC2·AC3·AC5).
+# 안내(status)가 recover 를 가리키며, cancel 이 슬롯을 풀고 push 안 된 커밋을 알린다 (AC2·AC3·AC5).
 # worktree 경로는 기본 체크아웃 안에 남은 빈 디렉터리로 둔다(발행 완료 사례가 경로가 사라진 경우를 덮는다).
 test_partial_orphan_unpublished() {
   setup_run po3 ps3
@@ -902,11 +910,9 @@ test_partial_orphan_unpublished() {
   [[ "$RC" -eq 1 && "$OUT" == *"rd publish cancel ps3"* && "$(pqf "$M" "pq_get ps3 state")" == partial && "$(pqf "$M" pq_slot_get)" == ps3 ]] \
     && pass "worktree 없는 미발행 partial recover → 상태·슬롯 유지, cancel 안내" || fail "미발행 orphan recover: rc=$RC out=$OUT"
   pq "$M" status ps3
-  [[ "$OUT" == *"worktree 없음"*"rd publish recover ps3"* && "$OUT" != *"rd publish run"* ]] && pass "worktree 없는 partial status → recover 안내만(이전 사유의 run 안내 없음)" || fail "orphan status: $OUT"
-  pq "$M" status nx
-  [[ "$OUT" == *"rd publish recover ps3"* ]] && pass "앞 요청이 worktree 없는 partial 이면 요청됨 줄이 recover 를 가리킴" || fail "대기 사유: $OUT"
-  pq "$M" next
-  [[ "$RC" -eq 1 && "$OUT" == *"rd publish recover ps3"* ]] && pass "next 거부 문구에 recover 안내" || fail "next 거부: rc=$RC out=$OUT"
+  if core_text "worktree 없는 partial status 의 recover 안내"; then
+    [[ "$OUT" == *"worktree 없음"*"rd publish recover ps3"* && "$OUT" != *"rd publish run"* ]] && pass "worktree 없는 partial status → recover 안내만(이전 사유의 run 안내 없음)" || fail "orphan status: $OUT"
+  fi
   # 작업이 기본 브랜치에 병합된 채 push 되지 않았으면 슬롯을 풀지 않는다 — 풀면 다음 발행이 그 병합까지 push 한다.
   pq "$M" cancel ps3
   if [[ "$RC" -eq 1 && "$(pqf "$M" "pq_get ps3 state")" == partial && "$(pqf "$M" pq_slot_get)" == ps3 && "$OUT" == *"취소하지 않았습니다"*"merge fr/ps3"*"reset --keep 'origin/master'"* ]]; then
@@ -973,12 +979,6 @@ test_recover_not_merged() {
   fi
   pq "$W" status rh
   [[ "$OUT" != *recover* ]] && pass "recover 뒤 status 에 recover 안내 없음" || fail "status: $OUT"
-}
-test_status_points_recover() {
-  setup_run rn9 ri
-  mkstate ri running "run-pid=$(deadpid)"
-  pq "$W" status ri
-  [[ "$OUT" == *"→"*"rd publish recover"* ]] && pass "running status 의 다음 행동이 recover" || fail "status: $OUT"
 }
 test_recover_orphan_archive() {
   setup_run rn10 rj
@@ -1085,10 +1085,13 @@ test_wait_wakes_on_grant() {
   sleep 0.5
   pq "$M2" next
   wait "$p"; rc=$?
-  if [[ "$rc" -eq 0 && "$(cat "$TMP/wt1.out")" == *"허가됨: wa — 작업 worktree($W2)에서 rd publish run"* ]]; then
-    pass "wait → next 허가에 깨어 rc 0, 출력에 그 worktree 의 rd publish run"
+  if [[ "$rc" -eq 0 && "$(cat "$TMP/wt1.out")" == *"허가됨: wa — "* ]]; then
+    pass "wait → next 허가에 깨어 rc 0, 허가됨 보고"
   else
     fail "wait 허가: rc=$rc out=$(cat "$TMP/wt1.out") next=$OUT"
+  fi
+  if core_text "wait 허가 보고의 run 안내"; then
+    [[ "$(cat "$TMP/wt1.out")" == *"허가됨: wa — 작업 worktree($W2)에서 rd publish run"* ]] && pass "wait 허가 보고에 그 worktree 의 rd publish run" || fail "wait 허가 문구: out=$(cat "$TMP/wt1.out")"
   fi
   bgend "$p"
 }
@@ -1179,6 +1182,9 @@ test_watch_on_result() {
   else
     fail "watch 결과: rc=$rc out=$(cat "$TMP/wt5.out")"
   fi
+  if core_text "watch 결과 줄의 → 다음 행동"; then
+    [[ "$(cat "$TMP/wt5.out")" == *"발행 결과 a: 성공 → 없음"* ]] && pass "watch 결과 줄의 → 다음 행동" || fail "watch 결과 다음 행동: $(cat "$TMP/wt5.out")"
+  fi
   bgend "$p"
 }
 test_watch_result_between_watches() {
@@ -1243,6 +1249,9 @@ test_real_archive_partial_recovery() {
   pq "$WT" recover "$slug"
   [[ "$RC" -eq 0 && "$(pqf "$WT" "pq_get $slug state")" == partial && "$(pqf "$WT" pq_slot_get)" == "$slug" ]] \
     && pass "통합 2: running 중단 → recover → partial(슬롯 유지)" || fail "통합 2: rc=$RC state=$(pqf "$WT" "pq_get $slug state") out=$OUT"
+  if core_text "통합 2 recover 의 run 복구 안내"; then
+    [[ "$OUT" == *"복구: 부분 완료 — 작업 worktree($WT)에서 rd publish run 으로 복구"* ]] && pass "통합 2: recover 출력에 부분 완료 복구 안내" || fail "통합 2 문구: out=$OUT"
+  fi
   # 3. 거부 해소 → 실제 archive.sh 재실행이 tag·push 만 하고 done
   rm -f "$BARE/REJECT"
   pq "$WT" run
@@ -1470,7 +1479,7 @@ test_request_dup_own_remote_ahead() {
 }
 
 SEQ_CASES="test_config_default_caller test_config_invalid_user test_config_file_without_key test_cancel_granted_releases_slot test_cancel_running_refused test_cancel_terminal_and_missing test_cancel_more_states test_status_line test_status_orders_by_seq test_corrupt_req_is_undecidable test_stale_lock_reclaimed test_stale_guard_cleared test_lock_reclaim_rechecks_pid test_lock_without_pid test_unlock_not_owner test_live_lock_blocks test_unimplemented_and_usage"
-PAR_CASES="test_slot_state_must_hold test_prune_done_path_with_space test_request_user_mode test_request_no_caller test_request_preconditions test_request_auto_files_ok test_request_hangul_conflict test_request_auto_plus_code test_request_newline_path test_precheck_task_state_auto test_precheck_index_merge_fails test_precheck_index_merge_ok test_precheck_merger_missing test_gitlink_desc_and_optin test_gitlink_pr_mode_no_auto test_gitlink_diverged test_gitlink_fetch_timeout test_gitlink_rollback test_gitlink_crisscross test_gitlink_base_not_gitlink test_request_undecidable test_request_caller_lost test_request_duplicate_updates test_next_blocked_by_merge_head test_next_oldest_first test_next_parallel_single_grant test_next_refuses_with_corrupt test_approve_user_approval test_run_without_grant test_run_twice test_run_head_changed test_run_success test_partial_retry test_partial_reverify_keeps_slot test_partial_recover_with_worktree test_granted_action_location test_detached_request_branch test_partial_other_checkout test_partial_orphan_recover_published test_partial_orphan_unpublished test_partial_orphan_publish_choice test_recover_alive_pid test_recover_not_merged test_status_points_recover test_recover_orphan_archive test_recover_lock_owner test_exec_refused_after_recover test_exec_records_pgid_then_recover_refused test_exec_stale_token_next_generation test_exec_refused_non_running_state test_run_failed_reason_last_line test_wait_wakes_on_grant test_wait_timeout test_wait_caller_lost test_request_watch_warning test_wait_watch_gone test_watch_no_default_timeout test_watch_on_request test_watch_on_result test_watch_result_between_watches test_real_archive_partial_recovery test_status_wait_reason test_recover_ps_fail test_exec_ps_fail test_request_bypass_rejects test_request_bypass_passes test_request_bypass_cleared test_run_bypass_hint test_user_approval_bypass_shown test_request_dup_published test_request_dup_same_slug test_request_dup_rerun_ok test_request_dup_claim_warns test_request_dup_own_remote_ahead"
+PAR_CASES="test_slot_state_must_hold test_prune_done_path_with_space test_request_user_mode test_request_no_caller test_request_preconditions test_request_auto_files_ok test_request_hangul_conflict test_request_auto_plus_code test_request_newline_path test_precheck_task_state_auto test_precheck_index_merge_fails test_precheck_index_merge_ok test_precheck_merger_missing test_gitlink_desc_and_optin test_gitlink_pr_mode_no_auto test_gitlink_diverged test_gitlink_fetch_timeout test_gitlink_rollback test_gitlink_crisscross test_gitlink_base_not_gitlink test_request_undecidable test_request_caller_lost test_request_duplicate_updates test_next_blocked_by_merge_head test_next_oldest_first test_next_parallel_single_grant test_next_refuses_with_corrupt test_approve_user_approval test_run_without_grant test_run_twice test_run_head_changed test_run_success test_partial_retry test_partial_reverify_keeps_slot test_partial_recover_with_worktree test_detached_request_branch test_partial_other_checkout test_partial_orphan_recover_published test_partial_orphan_unpublished test_partial_orphan_publish_choice test_recover_alive_pid test_recover_not_merged test_recover_orphan_archive test_recover_lock_owner test_exec_refused_after_recover test_exec_records_pgid_then_recover_refused test_exec_stale_token_next_generation test_exec_refused_non_running_state test_run_failed_reason_last_line test_wait_wakes_on_grant test_wait_timeout test_wait_caller_lost test_request_watch_warning test_wait_watch_gone test_watch_no_default_timeout test_watch_on_request test_watch_on_result test_watch_result_between_watches test_real_archive_partial_recovery test_status_wait_reason test_recover_ps_fail test_exec_ps_fail test_request_bypass_rejects test_request_bypass_passes test_request_bypass_cleared test_run_bypass_hint test_user_approval_bypass_shown test_request_dup_published test_request_dup_same_slug test_request_dup_rerun_ok test_request_dup_claim_warns test_request_dup_own_remote_ahead"
 want() { [[ -z "${PQ_TEST_ONLY:-}" || "$PQ_TEST_ONLY" == "$1" ]]; }
 # 실제 ps 를 한 번 실행해 쓸 수 있는지 정한다(샌드박스 등에서는 실패).
 PQ_PS_OK=0

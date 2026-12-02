@@ -156,16 +156,18 @@ _tl_note() { SWEEP_NOTES="${SWEEP_NOTES}${1}"$'\n'; }
 _tl_hold() { _tl_note "정리 보류: ${1} — ${2}. 재시도: ${3}"; }  # <slug> <사유> <재시도 안내>
 _tl_fail() { _tl_note "정리 부분 실패: ${1} — ${2}. 복구: ${3}"; }  # <slug> <사유> <복구 명령>
 
-# <fr> 브랜치를 체크아웃한 worktree 등록을 "<경로><TAB><locked 0|1>" 줄로 낸다. rc 1: 조회 실패.
+# <fr> 브랜치를 체크아웃한 worktree 등록을 "<경로><TAB><locked 0|1|2>" 줄로 낸다. rc 1: 조회 실패.
+#   2 는 턴 파일 보존 잠금(이유 머리 RD_TURNS_LOCK_REASON)입니다 — 정리가 턴 파일을 복사한 뒤 풀므로 보류하지 않습니다.
 _tl_branch_regs() {
   local out
   out="$(git worktree list --porcelain 2>/dev/null)" || return 1
-  printf '%s\n' "$out" | awk -v ref="branch refs/heads/$1" '
+  printf '%s\n' "$out" | awk -v ref="branch refs/heads/$1" -v ours="locked ${RD_TURNS_LOCK_REASON}:" -v oursq="locked \"${RD_TURNS_LOCK_REASON}:" '
     BEGIN { RS = ""; FS = "\n" }
     { p = ""; l = 0; m = 0
       for (i = 1; i <= NF; i++) {
         if ($i ~ /^worktree /) p = substr($i, 10)
         else if ($i == ref) m = 1
+        else if (index($i, ours) == 1 || index($i, oursq) == 1) l = 2
         else if ($i == "locked" || $i ~ /^locked /) l = 1
       }
       if (m) print p "\t" l }'
@@ -214,6 +216,7 @@ _tl_evidence_ok() {  # <slug> <oid>
 #   (pq_label·_pq_next_action)을 stdout 에 내고 rc 0. 다음 행동은 큐가 실행 위치까지 정한다 — 허가됨·부분 완료는
 #   작업 worktree 의 체크아웃이 이 작업이면 그 worktree 의 run, 아니면 체크아웃을 되돌리는 길, worktree 가 없으면
 #   취소·다시 만들기(허가됨)나 recover(부분 완료)다.
+#   다음 행동은 rd-publish-action 이 정하고, 쓸 수 없으면 「다음 행동 판정 불가 — <사유>」 문구가 들어간다.
 #   요청이 없거나 그 밖의 상태면 rc 1, 상태를 판정하지 못하면 rc 3.
 #   세 상태를 모두 보는 이유: 부분 완료는 발행 중에서만, 발행 중은 허가됨·부분 완료에서 worktree 안의 rd publish run
 #   으로만 들어간다(publish_queue.sh 의 state= 전이). 부분 완료만 보면 검사 뒤 발행 중 → 부분 완료 전이를 놓친다.
@@ -807,7 +810,13 @@ while IFS= read -r slug; do
     PUBLISH_ROWS="${PUBLISH_ROWS}${slug}	⚠ 발행 확인 필요	확인: ${verify_cmd}	-\n"
     continue
   elif [[ "$evidence" == "cleanup-pending" ]]; then
-    PUBLISH_ROWS="${PUBLISH_ROWS}${slug}	정리 대기	git worktree remove ${wt:-<worktree>}	-\n"
+    # 다음 행동은 리뷰 턴 파일을 기본 체크아웃으로 복사한 뒤에만 worktree 를 지우는 명령입니다(rd_worktree_remove_cmd).
+    # 맨 `git worktree remove` 는 무시된 턴 파일을 확인 없이 지웁니다.
+    if [[ -n "$wt" ]]; then
+      PUBLISH_ROWS="${PUBLISH_ROWS}${slug}	정리 대기	$(rd_worktree_remove_cmd "$project_root" "$wt")	-\n"
+    else
+      PUBLISH_ROWS="${PUBLISH_ROWS}${slug}	정리 대기	$(rd_worktree_remove_cmd "$project_root" "<worktree>")	-\n"
+    fi
     continue
   fi
 

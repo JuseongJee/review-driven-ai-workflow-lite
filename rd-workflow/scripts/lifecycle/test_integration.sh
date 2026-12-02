@@ -77,9 +77,10 @@ out_has() {  # out_has <needle> — stdin 을 읽어 needle 포함 여부 반환
 # 읽지 않는 빈 파일을 써서 어느 시나리오의 판정에도 끼어들지 않게 한다.
 #
 # **스크립트 복사는 확장자 글롭이 아니라 디렉터리 단위로 한다.** `hooks/*.sh` 로 거르면
-# hook 이 실행 시점에 읽는 `.awk` 프로그램(`_commit_scan.awk`·`_open_issues.awk`)이 빠진다.
+# hook 이 실행 시점에 읽는 `.awk` 프로그램(`_open_issues.awk` 등)과 `rd-core-bin` 이 빠진다.
 # 이 누락은 테스트를 깨뜨리지 않아 오래 숨는다 — `.sh` 의존은 `source` 가 즉시 실패시키지만,
-# awk 의존은 `_guard_common.sh` 가 `[[ -f ]]` 로 확인한 뒤 폴백 판정으로 흡수하기 때문이다.
+# `.awk` 는 `_open_issues.awk` 처럼 `_guard_common.sh` 가 `[[ -f ]]` 로 확인한 뒤 폴백 판정으로 흡수하고,
+# `rd-core-bin` 이 빠지면 커밋 판정 가드가 꺼지고 알림만 내고 통과하기 때문이다.
 # 디렉터리를 통째로 옮기면 확장자를 늘릴 때마다 이 목록을 따라 고칠 일이 없어진다.
 setup_repo() {
   local branch="${1:-main}"
@@ -108,6 +109,8 @@ setup_repo() {
     printf '.worktrees/\nrd-workflow-workspace/.lifecycle/loop-state\nrd-workflow-workspace/.lifecycle/.loop-state.*\n' > .gitignore; \
     cp -R "$PROJECT_ROOT"/_ROOT_FILES/rd-workflow/scripts/lifecycle/. rd-workflow/scripts/lifecycle/; \
     cp -R "$PROJECT_ROOT"/_ROOT_FILES/rd-workflow/scripts/hooks/. rd-workflow/scripts/hooks/; \
+    cp "$PROJECT_ROOT"/_ROOT_FILES/rd-workflow/scripts/_rd_core_common.sh rd-workflow/scripts/; \
+    cp -R "$PROJECT_ROOT"/_ROOT_FILES/rd-workflow/scripts/rd-core-bin rd-workflow/scripts/rd-core-bin; \
     cp "$PROJECT_ROOT"/_ROOT_FILES/rd-workflow/scripts/_state_common.sh rd-workflow/scripts/; \
     cp "$PROJECT_ROOT"/_ROOT_FILES/rd-workflow/scripts/model_select.sh rd-workflow/scripts/; \
     cp "$PROJECT_ROOT"/_ROOT_FILES/rd-workflow/scripts/_task_common.sh rd-workflow/scripts/; \
@@ -1587,6 +1590,8 @@ mkdir -p "$PR6/rd-workflow/scripts/lifecycle" "$PR6/rd-workflow/scripts/hooks"
 # 복사 방식은 setup_repo() 와 같다 — 확장자 글롭을 쓰지 않고 디렉터리를 통째로 옮긴다.
 cp -R "$PROJECT_ROOT"/_ROOT_FILES/rd-workflow/scripts/lifecycle/. "$PR6/rd-workflow/scripts/lifecycle/"
 cp -R "$PROJECT_ROOT"/_ROOT_FILES/rd-workflow/scripts/hooks/. "$PR6/rd-workflow/scripts/hooks/"
+cp "$PROJECT_ROOT"/_ROOT_FILES/rd-workflow/scripts/_rd_core_common.sh "$PR6/rd-workflow/scripts/"
+cp -R "$PROJECT_ROOT"/_ROOT_FILES/rd-workflow/scripts/rd-core-bin "$PR6/rd-workflow/scripts/rd-core-bin"
 cp "$PROJECT_ROOT"/_ROOT_FILES/rd-workflow/scripts/_state_common.sh "$PR6/rd-workflow/scripts/"
 PR6_FILES_BEFORE="$(find "$PR6" -type f | LC_ALL=C sort)"
 

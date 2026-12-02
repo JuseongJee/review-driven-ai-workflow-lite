@@ -757,14 +757,15 @@ dpr_closed_cleanup_guide() {
     return 0
   fi
   qw="$(dpr_shq "$wt")"
-  printf '%s  2) 커밋하지 않은 파일과 무시 파일: git -C %s status --short --ignored --untracked-files=all  (남길 파일은 작업 worktree 밖으로 옮깁니다)\n' "$p" "$qw"
+  printf '%s  2) 커밋하지 않은 파일과 무시 파일: git -C %s status --short --ignored --untracked-files=all  (리뷰 턴 파일(turns/)은 3) 이 기본 체크아웃으로 복사합니다. 그 밖에 남길 파일은 작업 worktree 밖으로 옮깁니다)\n' "$p" "$qw"
   # 기본 체크아웃은 git-dir 이 공용 git-dir 과 같습니다.
   main=""
   [[ "$(git -C "$wt" rev-parse --path-format=absolute --git-dir 2>/dev/null)" == "$(git -C "$wt" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" ]] && main="$wt"
   if [[ "$wt" == "$main" ]]; then
     printf '%s  3) 정리: git -C %s switch --no-overwrite-ignore %s && git -C %s branch -D %s  (무시 파일이 %s 의 경로에 있으면 덮지 않고 멈춥니다)\n' "$p" "$qw" "$(dpr_shq "$def")" "$qw" "$qf" "$def"
   else
-    printf '%s  3) 정리: git -C %s worktree remove %s && git -C %s branch -D %s  (worktree remove 는 무시 파일을 확인 없이 지웁니다 — 2) 를 먼저 하십시오)\n' "$p" "$qr" "$qw" "$qr" "$qf"
+    # 3) 은 리뷰 턴 파일을 기본 체크아웃으로 복사한 뒤에만 worktree 를 지웁니다(rd_worktree_remove_cmd). 복사가 실패하면 `&&` 로 멈춥니다.
+    printf '%s  3) 정리: %s && git -C %s branch -D %s  (worktree remove 는 그 밖의 무시 파일을 확인 없이 지웁니다 — 2) 를 먼저 하십시오)\n' "$p" "$(rd_worktree_remove_cmd "$root" "$wt")" "$qr" "$qf"
   fi
 }
 

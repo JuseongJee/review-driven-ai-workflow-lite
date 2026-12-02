@@ -5,7 +5,7 @@ autopilot 모드와 반자율(semi-auto) 모드가 공통으로 따르는 자율
 **적용 대상:**
 - autopilot 모드: `rd-workflow/claude_skills/autopilot/SKILL.md`가 이 문서를 참조한다. autopilot 특화 예외 게이트(§1 작업 선택·실행 모드 선택)는 SKILL.md에 있으며 이 문서보다 우선한다.
 - 반자율 모드: `.claude/rules/rd-workflow/core.md` "실행 모드" 규칙이 이 문서를 참조한다. 착수 지시 이후부터 적용된다 (Intake 규칙은 유지 — 새 요청은 등급 판정 후 `light`·`standard` 는 즉시 진행, `full` 만 FR 등록 후 착수 지시 대기).
-- 절대 규칙과 일반 모드의 20턴 review 규칙은 이 문서로 바뀌지 않는다.
+- 절대 규칙과 일반 모드의 review 턴 한도(20턴)는 이 문서로 바뀌지 않는다. 턴 한도는 리뷰가 끝없이 도는 것을 막는 장치이고, 리뷰를 빨리 끝내는 수단이 아니다.
 
 ## 절대 멈추지 않는다
 
@@ -15,12 +15,11 @@ autopilot 모드와 반자율(semi-auto) 모드가 공통으로 따르는 자율
 - "어떻게 하시겠습니까?", "어떤 방식을 선호하시나요?" 묻지 않는다 — 추천안을 자율 선택한다
 - review 완료 후 "마무리를 승인해주세요" 묻지 않는다 — Reviewer "이의 없음"이면 바로 다음 단계로 간다. 이것은 리뷰 종결 후 **다음 단계 진입**을 묻지 않는다는 뜻이지 발행을 묻지 않는다는 뜻이 아니다 (발행은 아래 "종결 마커(seal)와 발행 승인" 절이 규정한다).
 - final-diff-review(`standard`·`full`) 이후의 merge·tag·push 는 **자동 선택 대상이 아니다** — 발행 직전 1회 사용자 승인을 받는다. 아래 "종결 마커(seal)와 발행 승인" 절을 따른다.
-- brainstorming의 interactive gate를 모두 자율 통과한다:
+- 설계 중 생기는 질문을 사용자에게 묻지 않고 자율로 정한다:
   - 요구사항 탐색 질문 → 세션 컨텍스트(REQUEST.md, PROJECT_CONTEXT.md, CURRENT_TASK.md, 대화 이력)에서 답변하고 진행
   - 설계 대안 제시 + 승인 요청 → 추천안(recommended)을 선택, 없으면 REQUEST의 제약/AC와 가장 부합하는 옵션 선택, 우열이 서지 않으면 가장 단순한 옵션 선택 (단, PROJECT_CONTEXT.md의 필수 제약을 위반하는 옵션은 제외)
   - 추가 확인 질문 → 기존 컨텍스트로 판단, 판단 불가 시에만 멈춤 (판단 근거를 완료 보고서 "주요 결정" 테이블에 기록)
   - 모든 옵션이 필수 제약을 위반하거나 판단 근거가 전혀 없으면 멈추고 사용자에게 보고
-- writing-plans의 "execution choice" 질문을 따르지 않는다 — `.claude/rules/rd-workflow/core.md` 실행 모드 규칙에 따라 자동 선택한다
 
 ## 자율 판단 기준
 
@@ -99,7 +98,7 @@ autopilot 모드와 반자율(semi-auto) 모드가 공통으로 따르는 자율
 | autopilot | 50 | `1` | 자동 진행 |
 
 **종결 마커(seal)와 발행 승인**:
-- spec/plan 구간의 Status 전이(`REQUEST review 대기` → `spec/plan 작성 중` → `spec/plan review 대기` → `구현 대기` → `구현 중`)는 `request-to-reviewed-plan`·`implement-reviewed-plan` SKILL.md 의 절차대로 **묻지 않고 진행한다.** `아카이브 보류` 전이와 마찬가지로 되돌릴 수 있는 로컬 작업이다. 구현 착수 때 spec/plan review 종결 증거(`## Notes` 의 종결 기록과 현재 spec/plan 해시 비교)가 무효이면 그 skill 이 구현 없이 중단하고 재리뷰를 안내한다. 기록만 없는 기존 작업에 한해 사용자가 "리뷰 이후 spec/plan 이 바뀌지 않았다" 를 확인하면 진행할 수 있으며, 이 확인은 사람만 내릴 수 있는 판단이므로 자율 모드가 스스로 하지 않는다(중단 조건 3). 리뷰가 없거나 수렴하지 않았으면 확인으로 대신하지 않고 재리뷰로 보낸다.
+- spec/plan 구간의 Status 전이(`대기 중` → `spec/plan 작성 중` → `spec/plan review 대기` → `구현 대기` → `구현 중`)는 `request-to-reviewed-plan`·`implement-reviewed-plan` SKILL.md 의 절차대로 **묻지 않고 진행한다.** `아카이브 보류` 전이와 마찬가지로 되돌릴 수 있는 로컬 작업이다. 구현 착수 때 spec/plan review 종결 증거(`## Notes` 의 종결 기록과 현재 spec/plan 해시 비교)가 무효이면 그 skill 이 구현 없이 중단하고 재리뷰를 안내한다. 기록만 없는 기존 작업에 한해 사용자가 "리뷰 이후 spec/plan 이 바뀌지 않았다" 를 확인하면 진행할 수 있으며, 이 확인은 사람만 내릴 수 있는 판단이므로 자율 모드가 스스로 하지 않는다(중단 조건 3). 리뷰가 없거나 수렴하지 않았으면 확인으로 대신하지 않고 재리뷰로 보낸다.
 - final diff review 가 `이의 없음` 으로 종결되면 `rd review seal <세션 경로>` → `rd task set-status "아카이브 보류"` → archive 기록 커밋(seal 파일 포함) 까지는 **묻지 않고 진행한다.** 이 셋은 되돌릴 수 있는 로컬 작업이다.
 - **팀 저장소 반영(`rd pr open`)**: 기록 커밋 뒤, 반영 방식 `pr`·`push` 인 submodule 이 있으면 발행 앞에 `rd pr open` → `PR 검토 중` → `rd pr check --apply` 가 들어간다(정본: WORKFLOW.md 「`PR 검토 중` — 팀 저장소 반영」). `pr` 반영은 팀 브랜치를 push 하고 PR 을 만드는 외부 반영이지만, merge 전에는 팀 대상 브랜치가 바뀌지 않아 되돌릴 수 있는 쪽이다. 승인 주체는 발행과 같은 `publish_approval` 이다.
   - `caller` 이고 호출 세션 허가 조건(색인 `caller-id` 있음, `launch=ok`)이면 작업 세션이 묻지 않고 `rd pr open` 을 실행한다.
@@ -182,11 +181,11 @@ autopilot 모드와 반자율(semi-auto) 모드가 공통으로 따르는 자율
 
 아래 중 하나라도 발생하면 자율 진행을 멈추고 `awaiting-user`로 전환한 뒤 사유를 보고한다:
 
-1. review 턴 한도 도달 — **50턴은 autopilot 기준**이다. `semi-auto` 는 manual 과 동일하게 20턴에서 `awaiting-user` 로 전환한다.
+1. review 턴 한도 도달 — **50턴은 autopilot 기준**이다. `semi-auto` 는 manual 과 동일하게 20턴에서 `awaiting-user` 로 전환한다. 한도 전에는 종결을 막는 이의가 남아 있어도 멈추지 않고 Author·Reviewer 턴을 잇는다. 결함인지 아닌지에 대한 이견은 중단 조건이 아니다(Author 가 코드·실행으로 확인해 고치거나 반박한다). 한도에 닿아 이의를 이어 가는 연장은 사람이 정한다. 예외: 이의 없이 수렴한 세션을 바뀐 트리로 한 번 재확인하는 `--reopen` 과 종결 결정 뒤 확인 턴은 실행기·seal 안내가 알려 주는 연장 값을 그대로 쓰며 중단 조건이 아니다.
 2. 디버깅 3회 실패
 3. 사람의 우선순위 결정이 반드시 필요한 경우 (기술적 판단이 아닌 비즈니스 판단 — REQUEST/FR의 전제가 깨지는 요구사항·범위 변화 포함)
 4. 세션 한계 도달
-5. brainstorming에서 모든 옵션이 필수 제약을 위반하거나 판단 근거가 전혀 없는 경우
+5. 설계 중 모든 옵션이 필수 제약을 위반하거나 판단 근거가 전혀 없는 경우
 6. **파괴적·비가역 작업** — 데이터 삭제, 외부 배포·공개 릴리즈 발행, 권한/계정 변경 등은 자율 진행하지 않고 멈춘다. **예외 세 가지**: ① **사용자 승인 또는 호출 세션 허가 이후** 현재 FR의 정규 archive lifecycle(`archive.sh`, 큐 경유면 `rd publish run`)에서 수행되는 merge·tag·push — 「종결 마커(seal)와 발행 승인」 절의 승인·허가를 받은 뒤의 단계다. **사용자 승인 경로에서는 승인 자체를 이 조건의 일반 규칙대로 반드시 묻는다.** 무인(headless) 실행에서는 front-end(`/fr do --headless`, 엔진 `ralph_drain.sh`)를 띄울 때 사람이 고른 `RD_FINISH_POLICY` 가 그 실행의 발행 승인이며, wrapper 가 발행 요청 큐 없이 `archive.sh` 를 실행한다. ② `light` 등급 마감의 기본 브랜치 커밋 1개 직후 push — 원격 모드이고, 시작 보고 블록의 `push 예정` 필드에 `light` 마감 push 를 적었고, 커밋 전 재분류가 `light` 를 확정한 경우에 한한다(WORKFLOW.md 시작 계약·마감 상태 계약). 시작 계약 4항이 ahead 를 감지해 `push 예정` 을 보류로 적었으면 사용자의 명시 채택 없이는 이 push 도 하지 않고 "미push" 로 인계한다. 실패하면 push 를 재시도하지 않고 종료 보고에 "미push" 로 넘긴다. ③ **`publish_approval` 에 따른 `rd pr open`**(push 대상 제외) — 위 「종결 마커(seal)와 발행 승인」 절의 승인 주체가 허가한 뒤 팀 저장소에 PR 을 올리는 단계다. `push` 반영은 이 예외에 들지 않으며 항상 중단 대상이다. 그 밖의 lifecycle script 밖 push·배포·릴리즈·삭제는 착수 지시가 있어도 항상 중단 대상이다.
 
 8. **FR 경과 시간 상한** — 무인(headless) 실행에만 적용한다. 기준은 `autopilot_headless.sh` 호출 1회에서 claude 세션이 도는 경과 시간이고(세션 종료 뒤 wrapper 의 발행 단계는 포함하지 않는다), 기본 상한은 240분이다. 상한은 환경변수 `RD_FR_WALL_MINUTES` > `loop-guard.json` 의 `wall_minutes` 키(분 단위 정수) > 기본값 순으로 정하며, `0` 은 상한 없음이다. 대화형 autopilot·반자율에는 적용하지 않는다. 무인에서는 `awaiting-user` 대신 outcome `blocked:time-cap` 을 기록한다. 발행 단계는 별도 상한을 가진다. 상한은 환경변수 `RD_PUBLISH_WALL_MINUTES` > `loop-guard.json` 의 `publish_wall_minutes` 키 > 기본 30분 순으로 정하며, 분 단위이고 소수를 허용한다. `0` 은 상한 없음이다. 유예는 `RD_FR_WALL_GRACE_SECONDS` 를 공유한다. 상한을 넘기면 발행 그룹에 TERM 을 보내고 유예 뒤 KILL 한다. 결과는 병합 전이면 `blocked:publish-failed`, 병합 후이면 `blocked:publish-incomplete`(이어붙이기)이다. KILL 뒤에도 프로세스가 남으면 `blocked:publish-unsafe` 이며 재실행하지 않는다. 발행 중 wrapper 가 INT·TERM·HUP 을 받으면 같은 회수·분류를 한 뒤 128+신호 번호로 끝난다. 발행 그룹 밖으로 스스로 빠져나간 후손(`setsid` 를 직접 부른 프로세스)은 회수 대상이 아니다.

@@ -16,19 +16,9 @@ _hook_input="$(cat 2>/dev/null)" || _hook_input=""
 _hook_input_read=1
 
 # 작업 루트 — source 전에 정한다.
-_cwd=""
-if command -v jq >/dev/null 2>&1; then
-  _cwd="$(printf '%s' "$_hook_input" | jq -r '(.cwd // "") | tostring' 2>/dev/null)" || _cwd=""
-elif command -v python3 >/dev/null 2>&1; then
-  _cwd="$(printf '%s' "$_hook_input" | python3 -c '
-import json, sys
-try:
-    d = json.load(sys.stdin)
-    v = d.get("cwd") if isinstance(d, dict) else None
-    sys.stdout.write(v if isinstance(v, str) else "")
-except Exception:
-    pass' 2>/dev/null)" || _cwd=""
-fi
+source "${script_dir}/_hook_input.sh" 2>/dev/null || exit 0
+hook_input_load || { hook_input_off_notice; exit 0; }
+_cwd="$_hi_cwd"
 project_root=""
 if [[ -n "$_cwd" && -d "$_cwd" ]]; then
   project_root="$(git -C "$_cwd" rev-parse --show-toplevel 2>/dev/null)" || project_root=""
@@ -41,15 +31,8 @@ status="$(get_task_status 2>/dev/null)" || status=""
 [[ "$status" == "구현 중" ]] || exit 0
 
 # 넘긴 값 — 최상위 effort(세션 effort 객체)는 읽지 않는다.
-if command -v jq >/dev/null 2>&1 || command -v python3 >/dev/null 2>&1; then
-  given_model="$(_rd_guard_json_get '.tool_input.model' 'tool_input.model')"
-  given_effort="$(_rd_guard_json_get '.tool_input.effort' 'tool_input.effort')"
-  given_known=1
-else
-  given_model="확인 불가 (jq·python3 없음)"
-  given_effort="확인 불가 (jq·python3 없음)"
-  given_known=0
-fi
+given_model="$_hi_model"
+given_effort="$_hi_effort"
 
 name="$(get_current_short_title 2>/dev/null)" || name=""
 if [[ -z "$name" || "$name" == "-" ]]; then name_label="작업 이름 없음"; else name_label="$name"; fi
@@ -89,10 +72,8 @@ EOF_SEL
 msg="[rd-workflow] subagent 넘긴 값 (${name_label}) — 모델: ${given_model:-넘기지 않음} · effort: ${given_effort:-넘기지 않음}"
 if [[ "$sel_rc" == "0" && -n "$cfg_line" ]]; then
   msg="${msg} | 설정: ${cfg_line}"
-  if [[ "$given_known" == 1 ]]; then
-    if [[ "$given_model" != "$cfg_model" || "$given_effort" != "$cfg_effort" ]]; then
-      msg="${msg} | 설정과 다름"
-    fi
+  if [[ "$given_model" != "$cfg_model" || "$given_effort" != "$cfg_effort" ]]; then
+    msg="${msg} | 설정과 다름"
   fi
 else
   msg="${msg} | 설정 확인 실패 (model_select.sh subagent 종료 코드 ${sel_rc})"

@@ -24,8 +24,6 @@ Thumbs.db
 .idea/
 .vscode/
 *.swp
-# Superpowers 플러그인
-.superpowers/
 # batch/autopilot 런타임 상태 (휘발성 — 커밋 불필요)
 rd-workflow-workspace/.batch-manifest.json
 rd-workflow-workspace/.lifecycle/fr-do/
@@ -47,6 +45,14 @@ rd-workflow-workspace/handoffs/review_pipeline/*/.wait_timeout
 rd-workflow-workspace/handoffs/review_pipeline/*/.wait_timeout.*
 rd-workflow-workspace/handoffs/review_pipeline/*/.turn_ready
 rd-workflow-workspace/handoffs/review_pipeline/*/.last_message.*
+# 리뷰 턴 파일 (로컬 기록 — 추적 제외).
+# 턴 파일은 리뷰가 끝난 뒤 다시 읽는 일이 드물고 worktree 마다 전부 체크아웃돼 저장소를 키웁니다.
+# 커밋하는 기록은 세션의 SESSION.md·CHECKPOINT.md·reviewer_runs.tsv·측정 파일(turn_metrics.tsv·
+# finding_metrics.tsv)과 리뷰 요약 보고(reports/reviews/)입니다. 턴 파일은 리뷰를 돌린 체크아웃에만
+# 남고, archive·rd task list 가 작업 worktree 를 지울 때 기본 체크아웃의 같은 경로로 복사합니다
+# (복사하지 못하면 worktree 를 지우지 않습니다). seal 은 작업 트리의 턴 파일 해시를 대조하므로
+# 커밋하지 않아도 동작합니다.
+rd-workflow-workspace/handoffs/review_pipeline/*/turns/
 # 가드 차단 감사 로그 (은퇴 심사용 — 로컬 보존, 추적 제외).
 # **로컬 보존과 사용자 가시성은 유지하고 추적만 제외합니다** — 파일은 그대로 남습니다.
 # 추적하지 않는 이유는 위 리뷰 런타임 산출물과 같습니다: 차단 대상 요약과 세션 ID·경로가

@@ -144,6 +144,15 @@ eq "$(sec_line "$S/seen_session.md" Status)" "awaiting-reviewer" "R1 실행 시�
 eq "$(sec_line "$S/seen_session.md" "Current Owner")" "Reviewer" "R1 실행 시점 Owner"
 if sec_line "$S/SESSION.md" "Reopen History" | grep -qF '003_author.md 뒤 재개: printf \n 출력 수정'; then pass "R1 재개 사유 기록"; else fail "R1 재개 사유 기록 ($(sec_line "$S/SESSION.md" "Reopen History"))"; fi
 
+echo "=== R1b 턴 한도에서 수렴한 세션 --reopen → --extend-turns 안내 → 재확인 턴 ==="
+S="$TMP/r1b"; mk_session "$S" awaiting-user User '2 total turns in `turns/*.md`'; author_turn "$S"
+printf '# 002 Reviewer\n이의 없음\n' > "$S/turns/002_reviewer.md"; author_turn "$S" 003_author.md
+run_reopen_reject "$S" "검증 실패 수정"; reject R1b "$S"; has x "수렴한 세션의 재확인 턴입니다. 같은 명령에 --extend-turns 2 을 붙여" "R1b 연장 턴 수 안내"
+# mock 리뷰어는 한도 턴에서도 Author 로 넘겨 rc 1 이 납니다. 여기서는 연장 뒤 리뷰어가 실제로 실행됐는지만 봅니다.
+run_with_mock_adapter "$S" "$OK_BODY" --reopen "검증 실패 수정" --extend-turns 2 >/dev/null
+eq "$(sec_line "$S/seen_session.md" Status)" "awaiting-reviewer" "R1b 안내 값으로 재확인 Reviewer 턴 실행"
+eq "$(sec_line "$S/SESSION.md" "Turn Limit")" '4 total turns in `turns/*.md`' "R1b Turn Limit 4 로 갱신"
+
 echo "=== R2 미해결 이의가 남은 awaiting-user ==="
 S="$TMP/r2"; mk_converged "$S"; author_turn "$S" 003_author.md
 printf '# Review Checkpoint\n\n## Open Issues\n- F1 (턴 002) — 사람 결정 필요 | 해소 조건: 선택 | 상태: 대기\n' > "$S/CHECKPOINT.md"

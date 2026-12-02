@@ -137,6 +137,22 @@ if ((${#skill_names[@]} == 0)); then
   exit 1
 fi
 
+# personal copy 설치본에 원본 판을 한 줄로 남긴다 — session_start hook 이 프로젝트 rd-workflow/VERSION 과 대조한다.
+# link 설치본은 링크가 가리키는 원본의 VERSION 을 hook 이 직접 읽는다. project 설치본은 템플릿 sync 가 매번
+# 다시 설치해 판이 늘 같고, 프로젝트 작업 트리에 추적되지 않는 파일을 남기지 않으려고 쓰지 않는다.
+src_version=""
+[[ "$scope" == "personal" && -f "${source_root}/rd-workflow/VERSION" ]] && src_version="$(cat "${source_root}/rd-workflow/VERSION")"
+# 설치기가 쓴 판 파일(VERSION 형식 한 줄의 일반 파일)만 갱신한다. 같은 이름의 다른 항목(링크, 사용자 파일)이
+# 있으면 건드리지 않고 건너뛴다 — session_start hook 은 그 설치본을 판을 알 수 없는 것으로 보고 넘어간다.
+stamp_version() {
+  local f="$1/.rd-version" re='^(lite-)?[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{6}$'
+  [[ -n "$src_version" ]] || return 0
+  if [[ -e "$f" || -L "$f" ]]; then
+    [[ -f "$f" && ! -L "$f" && "$(cat "$f" 2>/dev/null)" =~ $re ]] || return 0
+  fi
+  printf '%s\n' "$src_version" > "$f"
+}
+
 installed_count=0
 skipped_count=0
 refreshed_count=0
@@ -178,8 +194,9 @@ for skill_name in "${skill_names[@]}"; do
       # copy 모드 설치본 — 내용이 같으면 skip, 다르면 백업 후 갱신.
       # 기존 설치본 갱신은 이번 실행의 mode 인자와 무관하다 (mode는 신규 설치에만 적용).
       diff_rc=0
-      diff -rq "$src" "$dst" >/dev/null 2>&1 || diff_rc=$?
+      diff -rq -x .rd-version "$src" "$dst" >/dev/null 2>&1 || diff_rc=$?
       if [[ "$diff_rc" -eq 0 ]]; then
+        stamp_version "$dst"
         echo "already up to date (copy): $skill_name"
         skipped_count=$((skipped_count + 1))
         continue
@@ -202,7 +219,7 @@ for skill_name in "${skill_names[@]}"; do
       # 기존 설치본이 $dst 또는 $backup 에 항상 남는다.
       tmp_new="${backup_root}/.${skill_name}-new-$$"
       rm -rf "$tmp_new"
-      if ! cp -R "$src" "$tmp_new"; then
+      if ! { cp -R "$src" "$tmp_new" && stamp_version "$tmp_new"; }; then
         rm -rf "$tmp_new"
         echo "재복사 실패로 갱신을 건너뜁니다 (기존 설치본 유지): $dst" >&2
         skipped_count=$((skipped_count + 1))
@@ -235,6 +252,7 @@ for skill_name in "${skill_names[@]}"; do
     ln -s "$(symlink_target_for "$skill_name")" "$dst"
   else
     cp -R "$src" "$dst"
+    stamp_version "$dst"
   fi
 
   echo "installed: $skill_name -> $dst"

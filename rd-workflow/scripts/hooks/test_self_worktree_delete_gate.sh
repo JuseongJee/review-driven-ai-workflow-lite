@@ -6,12 +6,17 @@ set -uo pipefail
 
 HOOK_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BASH_BIN="/bin/bash"; [[ -x "$BASH_BIN" ]] || BASH_BIN="$(command -v bash)"
-PASS=0; FAIL=0; ISO_DIR=""; T=""
+PASS=0; FAIL=0; T=""
+
+source "$HOOK_DIR/../_rd_core_common.sh"
+if [[ "$RD_CORE_PLATFORM" != darwin-arm64 ]]; then
+  echo "env-skip: test_self_worktree_delete_gate.sh — rd-core 바이너리가 없는 플랫폼(${RD_CORE_PLATFORM})" >&2
+  exit 0
+fi
 
 RD_GUARD_BLOCK_LOG="$(mktemp -t rd-guard-block-test.XXXXXX 2>/dev/null)" || RD_GUARD_BLOCK_LOG="/dev/null"
 export RD_GUARD_BLOCK_LOG
 cleanup() {
-  [[ -n "$ISO_DIR" && -d "$ISO_DIR" ]] && rm -rf "$ISO_DIR"
   [[ -n "$T" && -d "$T" ]] && rm -rf "$T"
   [[ "$RD_GUARD_BLOCK_LOG" == "/dev/null" ]] || rm -f "$RD_GUARD_BLOCK_LOG"
 }
@@ -20,24 +25,12 @@ trap cleanup EXIT INT TERM
 ok()  { PASS=$((PASS+1)); }
 bad() { FAIL=$((FAIL+1)); echo "  FAIL: $*" >&2; }
 
-HAVE_JQ=0; HAVE_PY=0
-command -v jq >/dev/null 2>&1 && HAVE_JQ=1
-command -v python3 >/dev/null 2>&1 && HAVE_PY=1
-if [[ $HAVE_JQ -eq 0 && $HAVE_PY -eq 0 ]]; then echo "skip: jq·python3 없음"; exit 0; fi
-
 # mkjson <cmd> <cwd|__NONE__>
 mkjson() {
-  if [[ $HAVE_JQ -eq 1 ]]; then
-    if [[ "$2" == "__NONE__" ]]; then
-      jq -cn --arg c "$1" '{tool_name:"Bash",session_id:"t",tool_input:{command:$c}}'
-    else
-      jq -cn --arg c "$1" --arg d "$2" '{tool_name:"Bash",session_id:"t",cwd:$d,tool_input:{command:$c}}'
-    fi
+  if [[ "$2" == "__NONE__" ]]; then
+    printf '{"tool_name":"Bash","session_id":"t","tool_input":{"command":%s}}' "$(rd_json_str "$1")"
   else
-    python3 -c 'import json,sys
-d={"tool_name":"Bash","session_id":"t","tool_input":{"command":sys.argv[1]}}
-if sys.argv[2]!="__NONE__": d["cwd"]=sys.argv[2]
-print(json.dumps(d))' "$1" "$2"
+    printf '{"tool_name":"Bash","session_id":"t","cwd":%s,"tool_input":{"command":%s}}' "$(rd_json_str "$2")" "$(rd_json_str "$1")"
   fi
 }
 
@@ -48,8 +41,9 @@ mkfix() { # <루트> [common 포함 1|0]
   mkdir -p "$1/rd-workflow/scripts/hooks"
   cp "$HOOK_DIR/self_worktree_delete_gate.sh" "$HOOK_DIR/_delete_scan.awk" "$1/rd-workflow/scripts/hooks/"
   if [[ "${2:-1}" == 1 ]]; then
-    cp "$HOOK_DIR/_guard_common.sh" "$1/rd-workflow/scripts/hooks/"
-    cp "$HOOK_DIR/../_state_common.sh" "$1/rd-workflow/scripts/"
+    cp "$HOOK_DIR/_guard_common.sh" "$HOOK_DIR/_hook_input.sh" "$1/rd-workflow/scripts/hooks/"
+    cp "$HOOK_DIR/../_state_common.sh" "$HOOK_DIR/../_rd_core_common.sh" "$1/rd-workflow/scripts/"
+    cp -R "$HOOK_DIR/../rd-core-bin" "$1/rd-workflow/scripts/rd-core-bin"
   fi
 }
 mkfix "$R"
@@ -150,8 +144,11 @@ pass "Q1" "ls -la"
 # Q2: 큰 명령에서 빠른 종료 비용이 선형인지. bash 3.2 의 ${v//패턴/} 로 정규화하면 8KB 에 약 10초가
 # 걸려 모든 큰 heredoc 명령에서 hook 이 멈췄다(구현 중 실측). 정상은 수십 ms 이므로 5초로 가른다.
 _q2="cat > f.txt <<'EOF'"$'\n'; while [[ ${#_q2} -lt 12000 ]]; do _q2+="echo \"a \\\$b 'c'\" >> log"$'\n'; done; _q2+="EOF"
-_s=$SECONDS; pass "Q2" "$_q2"
-[[ $((SECONDS - _s)) -lt 5 ]] && ok || bad "Q2: 12KB 명령에 $((SECONDS - _s))초"
+# 입력 JSON 만들기(rd_json_str 도 bash 3.2 에서 입력 길이에 느리다)는 시간에서 뺀다 — hook 실행만 잰다.
+_q2json="$(mkjson "$_q2" "$R")"
+_s=$SECONDS; printf '%s' "$_q2json" | "$BASH_BIN" "$R/$GATE" >/dev/null 2>&1; _q2rc=$?; _q2t=$((SECONDS - _s))
+[[ $_q2rc -eq 0 ]] && ok || bad "Q2 — 기대 0, 실제 $_q2rc"
+[[ $_q2t -lt 5 ]] && ok || bad "Q2: 12KB 명령에 ${_q2t}초"
 
 # AC4(빠른 종료)는 판정 결과가 아니라 비용의 차이라 이 판정표로 관찰할 수 없다. 빠른 종료가
 # 너무 좁아지는 회귀는 B13·B17 이 잡고, 비용은 mutation 보고의 실측으로 남긴다.
@@ -162,43 +159,41 @@ _m3="$(printf '%s\n' "$LAST_ERR" | sed -n 's/^ *\(cd .*\) && bash rd-workflow\/s
 _m3d="$( (eval "$_m3" && pwd -P) 2>/dev/null )"
 [[ -n "$_m3" && "$_m3d" == "$(cd "$GM" && pwd -P)" ]] && ok || bad "M3: 안내 명령 [$_m3] 이 기본 체크아웃으로 가지 않음 (도착: $_m3d)"
 
+# U: UTF-8 로캘에서 기호 바로 뒤에 한글이 오는 명령. 해석기를 C 로캘로 부르지 않으면 awk 가
+# rc=2(towc: multibyte conversion failure)로 죽어 가드가 통과시켰다. 실행 환경의 로캘과 무관하게
+# 재현되도록 UTF-8 로캘을 명시한다.
+U8=en_US.UTF-8
+LC_ALL=$U8 block "U1" "trash \"$R\" ~주성/x"
+LC_ALL=$U8 block "U2" "echo x >메모.txt; trash \"$R\""
+# 한국어가 든 세션 루트의 판정은 로캘을 바꾼 뒤에도 같다.
+K="$T/한글 저장소/.worktrees/작업"; mkfix "$K"
+LC_ALL=$U8 run_case 2 "U3" "$K" "trash \"$T/한글 저장소\"" "$K"
+LC_ALL=$U8 run_case 0 "U4" "$K" "trash \"$T/한글 저장소/.worktrees/작업-old\" ~/문서" "$K"
+
+# N: 해석기가 해석 불가(3)가 아닌 코드로 죽으면 통과하되 세션마다 한 번 화면 알림을 낸다.
+# 이번 결함처럼 해석기가 죽는 입력은 고친 뒤 남아 있지 않으므로 죽는 해석기로 바꿔 끼운다.
+NB="$T/notice"; mkfix "$NB"; mkdir -p "$T/ntmp"
+printf 'BEGIN { print "awk: \\"boom\\"" > "/dev/stderr"; exit 2 }\n' > "$NB/rd-workflow/scripts/hooks/_delete_scan.awk"
+_njson="$(mkjson "trash \"$NB\"" "$NB")"
+_n1="$(printf '%s' "$_njson" | TMPDIR="$T/ntmp" "$BASH_BIN" "$NB/$GATE" 2>/dev/null)"; _n1rc=$?
+[[ $_n1rc -eq 0 ]] && ok || bad "N1 — 기대 0, 실제 $_n1rc"
+case "$_n1" in '{"systemMessage":"[guard] '*'(종료 코드 2, awk: \"boom\")'*'다시 알리지 않습니다."}') ok ;; *) bad "N1: 알림 누락 [$_n1]" ;; esac
+if command -v python3 >/dev/null 2>&1; then
+  printf '%s' "$_n1" | python3 -I -c 'import json,sys; json.load(sys.stdin)' 2>/dev/null && ok || bad "N1: 알림이 JSON 이 아님 [$_n1]"
+fi
+_n2="$(printf '%s' "$_njson" | TMPDIR="$T/ntmp" "$BASH_BIN" "$NB/$GATE" 2>/dev/null)"; _n2rc=$?
+[[ $_n2rc -eq 0 && -z "$_n2" ]] && ok || bad "N2: 같은 세션의 두 번째 알림 — rc=$_n2rc [$_n2]"
+# N4: 임시 폴더에 표시를 만들 수 없어도(부모 없는 TMPDIR) 첫 알림은 낸다.
+_n4="$(printf '%s' "$_njson" | TMPDIR="$T/none/tmp" "$BASH_BIN" "$NB/$GATE" 2>/dev/null)"; _n4rc=$?
+case "$_n4rc:$_n4" in *'다시 알리지 않습니다'*) bad "N4: 표시를 못 만들었는데 다시 알리지 않는다고 안내 [$_n4]" ;; '0:{"systemMessage":"[guard] '*) ok ;; *) bad "N4: 표시를 못 만들 때 알림 누락 — rc=$_n4rc [$_n4]" ;; esac
+# N3: 해석 불가(3, 닫히지 않은 따옴표)는 해석기 결함이 아니므로 알림 없이 통과한다.
+mkdir -p "$T/ntmp3"
+_n3="$(mkjson "trash \"$R" "$R" | TMPDIR="$T/ntmp3" "$BASH_BIN" "$R/$GATE" 2>/dev/null)"; _n3rc=$?
+[[ $_n3rc -eq 0 && -z "$_n3" ]] && ok || bad "N3: 닫히지 않은 따옴표 — rc=$_n3rc [$_n3]"
+
 # M2: 기본 체크아웃 자체
 run_case 2 "M2" "$S" "trash \"$S\"" "$S"
 case "$LAST_ERR" in *"기본 체크아웃입니다"*) ok ;; *) bad "M2: 문구 누락 [$LAST_ERR]" ;; esac
-
-# J1·J2: 한 도구를 뺀 PATH
-ISO_BASE_DEPS="bash dirname cat sed grep env mktemp rm ln head tr awk date mkdir git"
-make_iso() { # <넣을 판독기> <뺄 판독기>
-  local b src
-  [[ -n "$ISO_DIR" && -d "$ISO_DIR" ]] && rm -rf "$ISO_DIR"
-  ISO_DIR="$(mktemp -d)" || return 1   # mktemp-scan: custom-handler
-  [[ -n "$ISO_DIR" && -d "$ISO_DIR" ]] || return 1   # mktemp-scan: custom-handler
-  for b in $ISO_BASE_DEPS $1; do
-    src="$(command -v "$b" 2>/dev/null)"
-    [[ -n "$src" && -x "$src" ]] || continue
-    ln -s "$src" "$ISO_DIR/$b" 2>/dev/null
-  done
-  if PATH="$ISO_DIR" command -v "$2" >/dev/null 2>&1; then bad "환경: 격리 PATH 에서 $2 가 보임"; return 1; fi
-  return 0
-}
-run_iso() { # <ID> <기대rc> <cmd>
-  local json rc
-  json="$(mkjson "$3" "$R")"
-  printf '%s' "$json" | env PATH="$ISO_DIR" "$BASH_BIN" "$R/$GATE" >/dev/null 2>&1; rc=$?
-  [[ $rc -eq $2 ]] && ok || bad "$1 — 기대 $2, 실제 $rc"
-}
-if [[ $HAVE_JQ -eq 1 ]]; then
-  if make_iso jq python3; then
-    run_iso "J1-B1" 2 "/usr/bin/trash \"$R\" && git -C \"$M\" worktree prune"
-    run_iso "J1-P1" 0 "trash \"$R/node_modules\""
-  fi
-else echo "skip: J1 (jq 없음)"; fi
-if [[ $HAVE_PY -eq 1 ]]; then
-  if make_iso python3 jq; then
-    run_iso "J2-B1" 2 "/usr/bin/trash \"$R\" && git -C \"$M\" worktree prune"
-    run_iso "J2-P1" 0 "trash \"$R/node_modules\""
-  fi
-else echo "skip: J2 (python3 없음)"; fi
 
 echo "test_self_worktree_delete_gate: PASS=$PASS FAIL=$FAIL"
 [[ "$FAIL" -eq 0 ]]

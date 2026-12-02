@@ -545,3 +545,34 @@ rd-workflow-workspace/.lifecycle/fr-do/
 **실행 절차**: 별도 스니펫이 없습니다. M003 이 새 hook 등록을 더합니다.
 
 **사용자가 할 일**: 없습니다.
+
+## M020: 리뷰 턴 파일 추적 제외 · worktree 삭제 전 기본 체크아웃으로 복사
+
+**처리**: 안내·판단(감지) (`migrate post`, 이전 VERSION 이 2026-12-02 이하일 때 `NOTICE`). 그 갱신을 작업 worktree(기본 체크아웃이 아닌 linked worktree)에서 하면 그 worktree 를 이유 `rd-turns-carry:` 로 잠그고(`git worktree lock`) `ASK` 와 발행 순서를 세부 줄로 냅니다(아래 「첫 발행 순서」). `.gitignore` 줄은 M003 이 더합니다.
+
+**조건**: 이 버전 이후로 동기화하는 모든 프로젝트. `ASK` 는 작업 worktree 에서 이 버전으로 넘어갈 때만입니다.
+
+**동작 변화**
+
+1. 템플릿 `.gitignore` 에 `rd-workflow-workspace/handoffs/review_pipeline/*/turns/` 가 추가되었습니다. 새 리뷰 세션의 턴 파일(`turns/NNN_author.md`·`turns/NNN_reviewer.md`)은 커밋되지 않고 리뷰를 돌린 체크아웃에만 남습니다. 세션의 `SESSION.md`·`CHECKPOINT.md`·`reviewer_runs.tsv`·측정 파일과 리뷰 요약 보고(`reports/reviews/`)는 계속 커밋합니다.
+2. archive 와 `rd task list` 가 작업 worktree 를 지울 때, 그 worktree 의 추적되지 않은 턴 파일을 기본 체크아웃의 같은 경로로 복사한 뒤 지웁니다. 출력에 「리뷰 턴 파일 N개를 기본 체크아웃(<경로>)으로 옮겼습니다」 가 나옵니다.
+3. 기본 체크아웃의 같은 경로에 다른 내용이 있거나 복사가 실패하면 worktree 를 지우지 않습니다. archive 는 정리 잔여로, `rd task list` 는 정리 보류로 사유와 `cmp` 확인 명령을 보입니다. 두 파일을 비교해 남길 쪽을 정리한 뒤 기본 체크아웃에서 `rd task list` 를 다시 실행합니다.
+4. `rd task list` 의 「정리 대기」 행, 직접 PR 마감의 수동 정리, promote 의 등록 경로 정리 안내도 턴 파일을 복사한 뒤에만 worktree 를 지우는 명령을 보입니다.
+5. 한계: 다른 컴퓨터의 clone 에서 진행 중인 리뷰를 이어 가면 그쪽에는 턴 파일이 없습니다.
+
+**첫 발행 순서**: 이 버전을 fr 브랜치 작업으로 들여오고 그 작업 안에서 리뷰를 돌렸다면, 그 작업은 **작업 worktree 안에서** `archive.sh` 로 발행합니다. 기본 체크아웃에서 `archive.sh --task` 로 발행하면 기본 체크아웃의 옛 정리 함수가 실행돼 무시된 턴 파일을 복사하지 않고 worktree 를 지웁니다. 작업 worktree 에서 발행하면 archive 가 그 worktree 를 남기고, 세션이 끝난 뒤 기본 체크아웃(새 코드)에서 `bash rd-workflow/scripts/rd task list` 를 실행하면 턴 파일을 복사하고 정리합니다. 무인 발행(autopilot·`/fr do --headless` 의 발행 단계)도 기본 체크아웃에서 `archive.sh --task` 를 부르므로 같은 경로입니다. 그래서 `migrate post` 가 작업 worktree 에서 이 버전을 들여올 때 그 worktree 를 잠급니다. git 은 잠긴 worktree 를 `git worktree remove` 와 `--force` 한 번으로 지우지 않으므로, 옛 정리 함수는 worktree 를 남기고 정리 잔여(`CLEANUP-PENDING`)로 알립니다. 그 뒤 기본 체크아웃(병합으로 새 코드)에서 `bash rd-workflow/scripts/rd task list` 를 실행하면 턴 파일을 복사하고 이 잠금을 풀어 worktree 를 지웁니다. 새 정리 함수는 이유가 `rd-turns-carry:` 로 시작하는 잠금만 풀고, 다른 이유의 잠금은 그대로 둡니다. 이 문제는 들여오는 그 작업 자신의 턴 파일에만 생깁니다. 기본 체크아웃이 새 버전을 받은 뒤의 작업은 어느 발행 경로에서든 턴 파일을 복사합니다. 템플릿 갱신을 기본 체크아웃에서 적용해 커밋했다면 이 순서는 필요 없습니다.
+
+**이미 추적 중인 턴 파일 (선택)**: `.gitignore` 는 이미 추적 중인 파일에 적용되지 않으므로 지난 세션의 턴 파일은 계속 추적됩니다. 원하면 기본 체크아웃(기본 브랜치)에서 아래 명령으로 추적에서 뺄 수 있습니다. 이 항목은 프로젝트 파일을 자동으로 바꾸지 않습니다.
+
+```bash
+git ls-files -z 'rd-workflow-workspace/handoffs/review_pipeline/*/turns/*' | xargs -0 git rm -q --cached --
+git commit -m "chore: 리뷰 턴 파일 추적 해제"
+```
+
+- `git rm --cached` 는 이 체크아웃의 로컬 파일을 지우지 않습니다. 과거 커밋의 턴 파일은 이력에 남습니다.
+- 작업 fr 브랜치에서 실행하지 않습니다. fr 브랜치의 삭제가 archive merge 로 기본 체크아웃에 들어오면 기본 체크아웃의 로컬 턴 파일이 지워집니다.
+- 이 커밋을 받는 다른 clone 은 받을 때 그 clone 의 로컬 턴 파일이 지워집니다(내용은 이력에 남습니다).
+- **완료 확인**: `git ls-files 'rd-workflow-workspace/handoffs/review_pipeline/*/turns/*' | wc -l` 이 `0` 입니다.
+- **되돌리기**: 이 커밋을 `git revert` 하면 다시 추적합니다. revert 는 로컬 턴 파일을 커밋된 내용으로 덮어쓰므로, 먼저 `turns/` 폴더들을 저장소 밖에 복사해 두고 revert 뒤 `diff -r` 로 비교해 달라진 파일을 되돌려 놓습니다.
+
+**사용자가 할 일**: 없습니다. 추적 해제는 선택입니다.

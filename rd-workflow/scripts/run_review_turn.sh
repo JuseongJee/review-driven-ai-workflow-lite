@@ -1547,7 +1547,10 @@ fi
 if [[ "$limit_reached" == "1" ]]; then
   echo "session already reached the turn limit (${turn_limit}): $relative_session_dir" >&2
   print_finding_trend "$session_dir" || true
-  if [[ "$handoff_pending" == "1" ]]; then
+  if [[ "$handoff_pending" == "1" && -n "$REOPEN_REASON" ]]; then
+    # 수렴한 세션의 재확인은 이의를 이어 가는 회전이 아니라 바뀐 트리를 한 번 확인하는 턴이므로 AI 도 2턴을 늘려 잇습니다.
+    echo "  수렴한 세션의 재확인 턴입니다. 같은 명령에 --extend-turns $((10#$NEXT_TURN_INDEX - turn_limit)) 을 붙여 다시 실행하십시오." >&2
+  elif [[ "$handoff_pending" == "1" ]]; then
     echo "  사람이 더 이어 가기로 정했으면 늘릴 턴 수를 --extend-turns <N> 으로 붙여 다시 실행하십시오." >&2
   fi
   # --override 는 미해결 이의가 확인된 awaiting-user 세션에서만 실행됩니다(--decision 이 그 확인을 통과한 경우).

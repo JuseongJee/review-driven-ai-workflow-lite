@@ -20,13 +20,12 @@ usage() {
 
 review-kind:
   project-context
-  request
-  spec-plan [spec-path] [plan-path]
+  spec-plan [spec-path] [plan-path]    # REQUEST.md 도 함께 리뷰합니다
+  request                              # 옛 작업 호환 전용 — 새 작업은 spec-plan
   diff [--base <ref>] [diff-target]   # diff-target: [git diff ]<a>...<b> | <a>..<b> | <ref>
 
 예:
   bash rd-workflow/scripts/prepare_review_pipeline.sh project-context
-  bash rd-workflow/scripts/prepare_review_pipeline.sh request
   bash rd-workflow/scripts/prepare_review_pipeline.sh spec-plan
   bash rd-workflow/scripts/prepare_review_pipeline.sh spec-plan rd-workflow-workspace/specs/changes/2026-03-12-image-compression-change-spec.md rd-workflow-workspace/plans/2026-03-12-image-compression-plan.md
   bash rd-workflow/scripts/prepare_review_pipeline.sh diff
@@ -337,10 +336,11 @@ case "$review_kind" in
 
     review_type="spec-plan-review"
     session_slug="$(derive_task_slug "$plan_path")-spec-plan-review"
-    review_target="${spec_path}
+    review_target="REQUEST.md
+${spec_path}
 ${plan_path}"
-    # 변이 명세는 spec_review.md 의 FULL_ONLY 구획과 짝을 맞춥니다 (lite 는 plan 지점 미적용 — docs/guides/mutation-check.md).
-    review_goal="\`rd-workflow/docs/prompts/review/spec_review.md\` 기준으로 과도한 설계, 빠진 엣지 케이스, 더 단순한 대안, 테스트 전략 누락, 플랫폼 리스크를 점검"
+    # REQUEST review 를 따로 열지 않으므로 REQUEST.md 도 이 리뷰의 대상이다(하네스 감사 2026-12).
+    review_goal="\`rd-workflow/docs/prompts/review/spec_review.md\` 기준으로 REQUEST 의 요구·범위·AC 타당성, 과도한 설계, 빠진 엣지 케이스, 더 단순한 대안, 테스트 전략 누락, 플랫폼 리스크를 점검"
     ;;
   diff|diff-review|final-diff)
     # --- 인자 파싱: `--base <ref>` 와 기존 위치 인자 `[diff-target]` (§5.2.1) ---
@@ -530,7 +530,7 @@ ${plan_path}"
     review_type="diff-review"
     session_slug="final-diff-review"
     review_target="${diff_target}"
-    review_goal="\`rd-workflow/docs/prompts/review/diff_review.md\` 기준으로 논리 버그, 회귀 위험, 성능 문제, 보안 문제, 유지보수성 저하, 불필요한 복잡성, 변이 증거를 점검"
+    review_goal="\`rd-workflow/docs/prompts/review/diff_review.md\` 기준으로 논리 버그, 회귀 위험, 성능 문제, 보안 문제, 테스트가 실수를 잡는지를 점검"
     ;;
   *)
     echo "알 수 없는 review-kind: ${review_kind}" >&2

@@ -1953,6 +1953,26 @@ t_sync_merged_midway() {
   # 마감 뒤 archive 를 다시 실행해도 같은 안내를 냅니다.
   run_ar --task "$SLUG"
   ok "t_sync_merged_midway (다): archive 재실행도 같은 안내" "rd task list 는 작업 worktree·로컬 브랜치를 정리하지 않습니다" "$(ar_out)"
+  # 3) 명령을 실제로 실행합니다(change spec 2026-12-02-0415 D3a·D3b). 리뷰 턴 파일은 무시 파일이라 맨 worktree remove 가 지웁니다.
+  # 없으면 새는 실수: 안내가 복사 없이 지우거나, 복사가 실패해도 지우는 것(`;` 로 잇기 등).
+  local cmd rel="rd-workflow-workspace/handoffs/review_pipeline/s-dpr/turns/001_author.md" rc=0
+  cmd="$(pr_out | sed -n 's/.*3) 정리: \(.*\)  (worktree remove 는.*/\1/p' | head -1)"
+  [[ -n "$cmd" ]] || { fail "t_sync_merged_midway (다): 3) 명령을 찾지 못함 — $(pr_out)"; return; }
+  printf 'rd-workflow-workspace/handoffs/review_pipeline/*/turns/\n' >> "$(git -C "$R" rev-parse --git-common-dir)/info/exclude"
+  mkdir -p "$WT/$(dirname "$rel")" "$R/$(dirname "$rel")"
+  printf 'turn\n' > "$WT/$rel"; printf 'other\n' > "$R/$rel"
+  # 이 기능을 들여오는 작업이면 M020 이 worktree 를 이 이유로 잠급니다 — 3) 은 복사한 뒤 이 잠금만 풀고 지워야 합니다(턴 008 F4).
+  git -C "$R" worktree lock --reason "rd-turns-carry: keep review turns" "$WT"
+  ( cd "$R" && bash -c "$cmd" ) >/dev/null 2>&1 || rc=$?
+  [[ "$rc" -ne 0 && -d "$WT" && "$(cat "$R/$rel")" == other ]] && git -C "$R" rev-parse -q --verify "refs/heads/$FRB" >/dev/null \
+    && git -C "$R" worktree list --porcelain | grep -q '^locked rd-turns-carry:' \
+    && pass "t_sync_merged_midway (다): 3) 명령 — 기본 체크아웃에 다른 턴 파일이 있으면 멈추고 worktree·브랜치·보존 잠금을 남긴다" \
+    || fail "t_sync_merged_midway (다): 3) 충돌 — rc=$rc worktree=$([[ -d "$WT" ]] && echo 있음 || echo 없음) 기본쪽=$(cat "$R/$rel")"
+  rm -f "$R/$rel"; rc=0
+  ( cd "$R" && bash -c "$cmd" ) >/dev/null 2>&1 || rc=$?
+  [[ "$rc" -eq 0 && ! -d "$WT" && "$(cat "$R/$rel" 2>/dev/null)" == turn ]] && ! git -C "$R" rev-parse -q --verify "refs/heads/$FRB" >/dev/null \
+    && pass "t_sync_merged_midway (다): 3) 명령 — 턴 파일을 기본 체크아웃으로 복사하고 보존 잠금을 푼 뒤 worktree·브랜치를 지운다" \
+    || fail "t_sync_merged_midway (다): 3) 실행 — rc=$rc worktree=$([[ -d "$WT" ]] && echo 있음 || echo 없음) 기본쪽=$(cat "$R/$rel" 2>&1)"
 }
 want t_sync_merged_midway && t_sync_merged_midway
 

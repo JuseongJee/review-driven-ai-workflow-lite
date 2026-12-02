@@ -114,7 +114,7 @@ while true; do
   if [[ -f "$LIST" ]]; then
     while IFS=$'\t' read -r s _ <&3; do
       [[ -z "$s" ]] && continue
-      # 로컬 브랜치 fr/<slug> 가 없다고 git 이 답한(rc 1) 줄은 끝난 줄기의 낡은 줄입니다(pick.py·중복 착수 확인과 같은 기준).
+      # 로컬 브랜치 fr/<slug> 가 없다고 git 이 답한(rc 1) 줄은 끝난 줄기의 낡은 줄입니다(pick.sh·중복 착수 확인과 같은 기준).
       #   세션을 읽지 않고 건너뜁니다. 같은 slug 로 다시 뜨면 처음부터 알리도록 이전 상태 기억을 지웁니다. git 실패는 건너뛰지 않습니다.
       grc=0; git show-ref --verify --quiet "refs/heads/fr/$s" 2>/dev/null || grc=$?
       if [[ "$grc" -eq 1 ]]; then put "prev.$s" ""; put "rep.$s" ""; continue; fi

@@ -199,27 +199,29 @@ sec "$PS6" 'NOT inlined' | grep -qF "$STD_REL (size)"
 chk $? "standards-large 예산을 넘는 큰 표준은 디스크 읽기 목록에 남음"
 rm -f "$STD"
 
-echo "=== 6턴 뒤 범위 축소 · 이미 정한 범위 밖 (review-loop-formal-closure) ==="
+echo "=== 첫 Reviewer 턴부터 범위 규칙 · 이미 정한 범위 밖 (review-loop-formal-closure) ==="
 gen_turn() { # gen_turn <out> <다음 턴 번호>
   build_review_prompt "$1" \
     "$SD" "$SD/SESSION.md" "$SD/CHECKPOINT.md" "$SD/USER_ACTION.md" \
     "$SD/turns/001_claude.md" "$SD/turns/$2_reviewer.md" \
     request-review "TARGET.md" "goal" "20" "$2" 2>/dev/null
 }
-gen_turn "$TMP/n6.txt" 006
-! grep -q 'SCOPE NARROWING' "$TMP/n6.txt"; chk $? "축소: 턴 006 지시에는 축소 블록 없음"
+gen_turn "$TMP/n6.txt" 002
+grep -q 'SCOPE RULES (every reviewer turn)' "$TMP/n6.txt"; chk $? "범위 규칙: 첫 Reviewer 턴(002) 지시에 범위 규칙 블록"
 ! grep -q 'ALREADY DECIDED OUT OF SCOPE' "$TMP/n6.txt"; chk $? "범위 밖: 출처가 없으면 블록 없음"
-gen_turn "$TMP/n8.txt" 008
-grep -q 'SCOPE NARROWING (this session has passed 6 turns)' "$TMP/n8.txt"; chk $? "축소: 턴 008 지시에 축소 블록"
-grep -q 'data loss or a security problem in any environment' "$TMP/n8.txt"; chk $? "축소: 데이터 손실·보안은 환경과 상관없이 보호"
-grep -qF '"범위 밖: <location> — <content> — <reason>"' "$TMP/n8.txt"; chk $? "축소: 범위 밖 줄 형식"
-grep -q 'remove it from Open Issues' "$TMP/n8.txt"; chk $? "축소: 범위 밖이 된 열린 이의를 Open Issues 에서 뺌"
+grep -q 'data loss or a security problem in any environment' "$TMP/n6.txt"; chk $? "범위 규칙: 데이터 손실·보안은 환경과 상관없이 보호"
+grep -qF '"범위 밖: <location> — <content> — <condition where it occurs>"' "$TMP/n6.txt"; chk $? "범위 규칙: 범위 밖 줄 형식"
+grep -q 'If you cannot decide whether an environment is uncommon, treat it as uncommon' "$TMP/n6.txt"; chk $? "범위 규칙: 판단이 서지 않으면 드문 환경으로 적음"
+grep -q 'remove it from Open Issues' "$TMP/n6.txt"; chk $? "범위 규칙: 범위 밖이 된 열린 이의를 Open Issues 에서 뺌"
+gen_turn "$TMP/n4.txt" 004
+grep -q 'SCOPE RULES (every reviewer turn)' "$TMP/n4.txt"; chk $? "범위 규칙: 후속 Reviewer 턴(004) 지시에도 범위 규칙 블록"
+grep -q 'remove it from Open Issues' "$TMP/n4.txt"; chk $? "범위 규칙: 후속 턴(004)에도 범위 밖이 된 열린 이의를 Open Issues 에서 뺌"
 build_review_prompt "$TMP/n8d.txt" \
   "$SD" "$SD/SESSION.md" "$SD/CHECKPOINT.md" "$SD/USER_ACTION.md" \
-  "$SD/turns/001_claude.md" "$SD/turns/008_reviewer.md" \
-  diff-review "TARGET.md" "goal" "20" 008 2>/dev/null
-grep -qF -- '- Final diff review: points on the "맞닿은 곳" list in the PR body are not uncommon environments. A "맞닿은 곳:" finding, or a defect at one of those points, blocks closure like (1)-(4): keep it open even if every other objection is out of scope.' "$TMP/n8d.txt"; chk $? "축소: diff review 턴 008 지시에 맞닿은 곳 보호 조항"
-! grep -q '맞닿은 곳' "$TMP/n8.txt"; chk $? "축소: request review 턴 008 지시에는 맞닿은 곳 보호 조항 없음"
+  "$SD/turns/001_claude.md" "$SD/turns/002_reviewer.md" \
+  diff-review "TARGET.md" "goal" "20" 002 2>/dev/null
+grep -qF -- '- Final diff review: points on the "맞닿은 곳" list in the PR body are likely on the normal usage path. Take that into account when you judge whether a problem there occurs only in an uncommon environment.' "$TMP/n8d.txt"; chk $? "범위 규칙: diff review 지시에 맞닿은 곳 판단 요소"
+! grep -q '맞닿은 곳' "$TMP/n6.txt"; chk $? "범위 규칙: request review 지시에는 맞닿은 곳 문장 없음"
 
 # 출처 두 곳: REQUEST Constraints 줄, short-title 이 같고 promote 의 base-commit 에 없던 세션의 Reviewer 턴 줄
 printf '\n## Branch Context\n- short-title: oos-task\n' >> "$TMP/$SD/SESSION.md"
@@ -267,8 +269,8 @@ grep -qF -- '- 20261120_120500_request-review 턴 008: 범위 밖: c.sh:1 — �
 # 같은 조건(앞선 세션 Reviewer 턴의 범위 밖 줄이 채워진 상태)에서 diff-review 지시에만 맞닿은 곳 우선 문장이 붙는다
 PROJECT_ROOT="$TMP/wt" build_review_prompt "$TMP/d6.txt" "$WS" "$WS/SESSION.md" "$WS/CHECKPOINT.md" "$WS/USER_ACTION.md" \
   "$WS/turns/001_author.md" "$WS/turns/002_reviewer.md" diff-review "TARGET.md" "goal" "20" "002" 2>/dev/null
-grep -qF -- '- Final diff review: a line from an earlier reviewer turn does not cover a point on the "맞닿은 곳" list in the PR body. Review that point as usual. A line marked "결정: 사람" still applies.' "$TMP/d6.txt"; chk $? "범위 밖: diff-review 지시에는 앞선 Reviewer 줄이 맞닿은 곳을 덮지 않는다는 문장"
-! grep -q 'Final diff review: a line from an earlier reviewer turn' "$TMP/d5.txt"; chk $? "범위 밖: spec-plan-review 지시에는 맞닿은 곳 우선 문장 없음"
+grep -qF -- '- Final diff review: points on the "맞닿은 곳" list in the PR body are likely on the normal usage path. If a line from an earlier reviewer turn covers such a point, check again whether the problem really occurs only in an uncommon environment. A line marked "결정: 사람" still applies.' "$TMP/d6.txt"; chk $? "범위 밖: diff-review 지시에는 앞선 Reviewer 줄이 맞닿은 곳을 덮으면 다시 판단하라는 문장"
+! grep -q 'If a line from an earlier reviewer turn covers such a point' "$TMP/d5.txt"; chk $? "범위 밖: spec-plan-review 지시에는 맞닿은 곳 재판단 문장 없음"
 git -C "$TMP" worktree remove --force "$TMP/wt" 2>/dev/null
 # base-commit 이 없으면(promote 를 거치지 않은 작업) 다른 세션의 줄을 물려받지 않는다
 printf 'short-title=oos-task\n' > "$TMP/rd-workflow-workspace/.lifecycle/task-state"

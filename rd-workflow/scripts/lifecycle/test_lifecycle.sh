@@ -2093,7 +2093,7 @@ oi_case 1 "open-issues-unresolved:- 없음。" "- 없음。" \
 # 미종결로 떨어지면, 「미종결이면 통과」인 archive gate 가 검사 없이 지나간다.
 PM_DIR="$(mktemp -d)" || { echo "test_lifecycle.sh: 임시 디렉터리 생성 실패" >&2; exit 1; }
 mkdir -p "$PM_DIR/hooks" "$PM_DIR/sess"
-cp "$REPO_ROOT/rd-workflow/scripts/hooks/_guard_common.sh" "$PM_DIR/hooks/"
+cp "$REPO_ROOT/rd-workflow/scripts/hooks/_guard_common.sh" "$REPO_ROOT/rd-workflow/scripts/hooks/_hook_input.sh" "$PM_DIR/hooks/"
 cp "$REPO_ROOT/rd-workflow/scripts/_state_common.sh" "$PM_DIR/"
 printf '## Status\nclosed\n' > "$PM_DIR/sess/SESSION.md"
 printf '## Open Issues\n- 없음\n' > "$PM_DIR/sess/CHECKPOINT.md"
@@ -2310,7 +2310,7 @@ echo "== archive_gate hook exit code =="
 AG_REPO="$(mktemp -d)" || { echo "test_lifecycle.sh: 임시 디렉터리 생성 실패 (mktemp rc≠0, TMPDIR='${TMPDIR:-}')" >&2; exit 1; }
 [[ -n "$AG_REPO" && -d "$AG_REPO" ]] || { echo "test_lifecycle.sh: 임시 디렉터리 경로 검증 실패 (TMPDIR='${TMPDIR:-}')" >&2; exit 1; }
 mkdir -p "$AG_REPO/rd-workflow/scripts/hooks" "$AG_REPO/rd-workflow/scripts" "$AG_REPO/rd-workflow-workspace/handoffs/review_pipeline" "$AG_REPO/rd-workflow-workspace/backlog/items"
-cp "$REPO_ROOT/rd-workflow/scripts/hooks/_guard_common.sh" "$AG_REPO/rd-workflow/scripts/hooks/"
+cp "$REPO_ROOT/rd-workflow/scripts/hooks/_guard_common.sh" "$REPO_ROOT/rd-workflow/scripts/hooks/_hook_input.sh" "$AG_REPO/rd-workflow/scripts/hooks/"
 # 판정 규칙이 담긴 awk 도 함께 복사한다. 누락하면 fixture 안의 판정이 항상 실패해
 # 종결 세션을 전제로 한 케이스가 게이트에 도달하지 못한 채 통과한다.
 cp "$REPO_ROOT/rd-workflow/scripts/hooks/_open_issues.awk" "$AG_REPO/rd-workflow/scripts/hooks/"
@@ -2318,6 +2318,9 @@ cp "$REPO_ROOT/rd-workflow/scripts/hooks/pre_commit_archive_gate.sh" "$AG_REPO/r
 # _guard_common.sh가 상위 디렉토리의 _state_common.sh를 source하므로 함께 복사 (v2 2b)
 cp "$REPO_ROOT/rd-workflow/scripts/_state_common.sh" "$AG_REPO/rd-workflow/scripts/"
 cp "$REPO_ROOT/rd-workflow/scripts/_fr_status.sh" "$AG_REPO/rd-workflow/scripts/"
+# 이 fixture 는 pre_commit_archive_gate.sh 를 실행하므로 hook 입력 바이너리도 함께 둔다. 없으면 가드가 꺼져 차단 케이스가 통과(0)한다.
+cp "$REPO_ROOT/rd-workflow/scripts/_rd_core_common.sh" "$AG_REPO/rd-workflow/scripts/"
+cp -R "$REPO_ROOT/rd-workflow/scripts/rd-core-bin" "$AG_REPO/rd-workflow/scripts/rd-core-bin"
 printf '# Current Task\n\n## Short Title\nagtask\n' > "$AG_REPO/CURRENT_TASK.md"
 printf '# Change Request\n\n## Source FR\n2026-05-15-agtask\n' > "$AG_REPO/REQUEST.md"
 printf '# agtask\n- status: idea\n' > "$AG_REPO/rd-workflow-workspace/backlog/items/2026-05-15-agtask.md"

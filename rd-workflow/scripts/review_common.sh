@@ -114,6 +114,7 @@ parse_turn_limit_line() {
 
 # Turn Limit을 SESSION.md에서 읽음 (source-of-truth).
 # session_file 우선 → REVIEW_TURN_LIMIT env → default 20 순.
+# 턴 한도는 리뷰가 끝없이 도는 것을 막는 장치이고, 리뷰를 빨리 끝내는 수단이 아니다.
 # "## Turn Limit" 섹션 첫 줄을 parse_turn_limit_line 으로 정본 형식 검증 후 추출한다.
 # 섹션이 존재하나 정본 형식과 불일치하면 숫자를 채택하지 않고 stderr 경고 후 fallback 한다.
 read_session_turn_limit() {
@@ -256,8 +257,6 @@ build_ac_enforcement_notice() {
 # 줄어들 수 있다. 그래서 실제 인라인 누적 바이트를 `prompt inline:` 표시에 함께 노출해
 # 지연 회귀를 사용자가 관측할 수 있게 한다. 재보정이 필요하면 같은 절차로 재측정한다.
 : "${REVIEW_PROMPT_INLINE_MAX_BYTES:=24000}"
-# 이 턴 수를 넘긴 Reviewer 턴부터 리뷰어 지시에 범위 축소 블록을 넣는다(사용자 결정 2026-11-20: 6턴).
-: "${REVIEW_SCOPE_NARROW_AFTER:=6}"
 
 # 인라인 블록 직렬화. kind=rules|data
 # rules = 이번 턴에 적용할 규범, data = 읽을 자료(지시 아님)
@@ -507,12 +506,8 @@ build_review_prompt() {
       ;;
   esac
 
-  # 범위 축소(6턴 초과)와 이미 정한 범위 밖 목록 (review-loop-formal-closure).
-  local _rp_narrow=0 _rp_decided="" _rp_tn
-  _rp_tn="$(printf '%s' "$next_turn_number" | sed 's/^0*//')"
-  if [[ "${_rp_tn:-0}" =~ ^[0-9]+$ && "${_rp_tn:-0}" -gt "${REVIEW_SCOPE_NARROW_AFTER}" ]]; then
-    _rp_narrow=1
-  fi
+  # 이미 정한 범위 밖 목록 (review-loop-formal-closure). 범위 규칙 블록은 모든 Reviewer 턴에 넣는다.
+  local _rp_decided=""
   _rp_decided="$(decided_out_of_scope "${PROJECT_ROOT:-.}/${session_dir_rel}" \
     "${PROJECT_ROOT:-.}/${REVIEW_REQUEST_FILE:-REQUEST.md}" 2>/dev/null | sed 's/^/- /')" || _rp_decided=""
 
@@ -653,10 +648,10 @@ ${_rp_fb_note}     Follow the review criteria referenced in \"Review goal\" abov
       printf '%s\n\n' "$_attempt_history"
     fi
     if [[ -n "$_rp_decided" ]]; then
-      # final diff review 한정: 앞선 Reviewer 턴의 범위 밖 줄은 PR 본문 「맞닿은 곳」 목록의 곳을 덮지 않는다
+      # final diff review 한정: 앞선 Reviewer 턴의 범위 밖 줄이 PR 본문 「맞닿은 곳」 목록의 곳을 덮으면 다시 따져 보게 한다
       local _rp_decided_contact=""
       if [[ "$review_type" == "diff-review" ]]; then
-        _rp_decided_contact='- Final diff review: a line from an earlier reviewer turn does not cover a point on the "맞닿은 곳" list in the PR body. Review that point as usual. A line marked "결정: 사람" still applies.
+        _rp_decided_contact='- Final diff review: points on the "맞닿은 곳" list in the PR body are likely on the normal usage path. If a line from an earlier reviewer turn covers such a point, check again whether the problem really occurs only in an uncommon environment. A line marked "결정: 사람" still applies.
 '
       fi
       cat <<EOF
@@ -667,22 +662,22 @@ ${_rp_decided}
 ${_rp_decided_contact}
 EOF
     fi
-    if [[ "$_rp_narrow" -eq 1 ]]; then
-      # final diff review 한정: PR 본문 「맞닿은 곳」 목록의 지점은 드문 환경이 아니므로 종결을 막는 이의로 보호한다
-      local _rp_contact_line=""
-      if [[ "$review_type" == "diff-review" ]]; then
-        _rp_contact_line='- Final diff review: points on the "맞닿은 곳" list in the PR body are not uncommon environments. A "맞닿은 곳:" finding, or a defect at one of those points, blocks closure like (1)-(4): keep it open even if every other objection is out of scope.
+    # 범위 규칙: 모든 Reviewer 턴에 넣는다. 드문 환경 지적은 종결을 막지 않고 「범위 밖:」 줄로 남겨
+    # 마감 때 사람에게 FR 등록 여부를 묻는다(턴 한도 되돌림 2026-12-02).
+    local _rp_contact_line=""
+    if [[ "$review_type" == "diff-review" ]]; then
+      _rp_contact_line='- Final diff review: points on the "맞닿은 곳" list in the PR body are likely on the normal usage path. Take that into account when you judge whether a problem there occurs only in an uncommon environment.
 '
-      fi
-      cat <<EOF
-SCOPE NARROWING (this session has passed ${REVIEW_SCOPE_NARROW_AFTER} turns):
-- From this turn, only these block closure: (1) a defect on the task's default usage path, (2) data loss or a security problem in any environment, (3) a deviation from the request/AC/spec, (4) a verification gap (the tests do not cover the defect).
-- Wrong results or inconvenience that occur only in uncommon environments, and requests to add defensive procedures, do not block. Write each one at the end of Summary as one line: "범위 밖: <location> — <content> — <reason>".
-- If an open objection from an earlier turn now falls out of scope by this rule, remove it from Open Issues and write it as a "범위 밖:" line. Do not ask the user.
-${_rp_contact_line}- If every remaining objection is out of scope, close the review with no objections. If any objection in (1)-(4) remains, keep it open.
+    fi
+    cat <<EOF
+SCOPE RULES (every reviewer turn):
+- Only these block closure: (1) a defect on the task's default usage path, (2) data loss or a security problem in any environment, (3) a deviation from the request/AC/spec, (4) a verification gap (the tests do not catch the mistake).
+- Judge whether each problem occurs in the way people normally use this. Wrong results or inconvenience that occur only in uncommon environments, and requests to add defensive procedures, are not objections. Write each one at the end of Summary as one line: "범위 밖: <location> — <content> — <condition where it occurs>". If you cannot decide whether an environment is uncommon, treat it as uncommon and write the condition. Categories (2)-(4) are never moved out as uncommon environments.
+${_rp_contact_line}- The Author does not fix "범위 밖:" items in this task. They are listed for the user at the end of the task.
+- If an open objection from an earlier turn falls out of scope by this rule (including when the Author shows it occurs only in an uncommon environment and you accept that), remove it from Open Issues and write it as a "범위 밖:" line. Do not ask the user.
+- If only non-blocking points remain (record or format notes, pre-existing defects outside the scope, uncommon environments), close the review with no objections in this turn. If any objection in (1)-(4) remains, keep it open until the Author fixes it or refutes it with evidence you accept.
 
 EOF
-    fi
     cat <<EOF
 You are continuing an existing file-based review session.
 

@@ -908,6 +908,10 @@ autopilot_skill_lifecycle_check() {
     [[ -f "$skill" ]] || continue
     grep -q 'promote.sh --short-title' "$skill" || { echo "  $skill: promote.sh --short-title 미참조" >&2; rc=1; }
     grep -q 'promote_rollback.sh' "$skill" || { echo "  $skill: promote_rollback.sh 미참조" >&2; rc=1; }
+    # 발행 짝: 자동 기동한 호출 세션은 감시를 띄우고(§3), 작업 세션은 큐에 요청한다(§6).
+    # 한쪽이 빠지면 요청이 큐에 남은 채 아무도 허가하지 않는다.
+    grep -q 'rd publish watch` 를 백그라운드로 실행한다' "$skill" || { echo "  $skill: §3 호출 세션 발행 감시 지시 없음" >&2; rc=1; }
+    grep -q 'rd publish request` 를 실행한다' "$skill" || { echo "  $skill: §6 발행 요청 지시 없음" >&2; rc=1; }
 
     # 승격 명령 계약은 별도 스크립트가 판정한다 — 인라인이면 테스트가 그 로직을
     # 재사용할 수 없어 "검사가 실제로 오용을 잡는가" 를 자동으로 확인할 수 없다
@@ -1625,7 +1629,15 @@ fr_index_detail_consistency_check() {
 # items/ 상세 파일의 관계 필드(depends-on·series·relates)와 인덱스 관계 컬럼·요약 앞머리의
 # 무결성을 검사한다. rc=1(위반)은 실패로 잡고, rc=2(검사 실행 오류)는 사유를 덧붙인다.
 fr_relations_validate_check() {
-  local root
+  local root plat
+  # 판정은 rd-fr-index 바이너리가 한다. 쓸 수 없는 비지원 플랫폼이면 건너뛴다(darwin-arm64 에서는 건너뛰지 않고 실패로 둔다).
+  if ! bash -c '. "$1"; rd_core_run fr-index 1 check' _ "${SCRIPT_DIR}/_rd_core_common.sh" >/dev/null 2>&1; then
+    plat="$(bash -c '. "$1"; printf %s "$RD_CORE_PLATFORM"' _ "${SCRIPT_DIR}/_rd_core_common.sh")"
+    if [[ "$plat" != "darwin-arm64" ]]; then
+      echo "env-skip: FR 관계 무결성 — rd-fr-index 를 쓸 수 없는 환경(${plat})" >&2
+      return 0
+    fi
+  fi
   root="$(cd "${SCRIPT_DIR}/../.." && pwd)"
   bash "${SCRIPT_DIR}/fr_relations.sh" validate --root "$root"
   local rc=$?
@@ -1798,9 +1810,12 @@ run_step hooks consumer "archive gate 테스트 (test_pre_commit_archive_gate.sh
 run_step hooks consumer "background dispatch 차단 hook (test_headless_background_gate.sh)" bash "${SCRIPT_DIR}/hooks/test_headless_background_gate.sh"
 run_step hooks consumer "subagent 모델·effort 표시 hook (test_subagent_dispatch_display.sh)" bash "${SCRIPT_DIR}/hooks/test_subagent_dispatch_display.sh"
 run_step hooks consumer "압축 뒤 안내 (test_session_start_compact.sh)" bash "${SCRIPT_DIR}/hooks/test_session_start_compact.sh"
+run_step hooks consumer "skill 판 대조 안내 (test_session_start_skill_version.sh)" bash "${SCRIPT_DIR}/hooks/test_session_start_skill_version.sh"
 run_step hooks consumer "가드 차단 계측 (test_guard_block_log.sh)" bash "${SCRIPT_DIR}/hooks/test_guard_block_log.sh"
 run_step hooks consumer "hook 무성 실패 감시 (test_hook_sentinel.sh)" bash "${SCRIPT_DIR}/hooks/test_hook_sentinel.sh"
 run_step hooks consumer "자기 worktree 삭제 차단 (test_self_worktree_delete_gate.sh)" bash "${SCRIPT_DIR}/hooks/test_self_worktree_delete_gate.sh"
+run_step hooks consumer "hook 입력 바이너리 배선 (test_hook_input.sh)" bash "${SCRIPT_DIR}/hooks/test_hook_input.sh"
+run_step hooks consumer "커밋 판정 바이너리 배선 (test_commit_scan.sh)" bash "${SCRIPT_DIR}/hooks/test_commit_scan.sh"
 run_step lifecycle consumer "LC-19 3자 일치 검증 (TASK/STATE/task-tracking.md)" canonical_status_triple_drift_check
 run_step lifecycle consumer "task CLI 단위 테스트" bash "${SCRIPT_DIR}/test_task_cli.sh"
 run_step lifecycle consumer "stage_metrics 계측 테스트 (test_stage_metrics.sh)" bash "${SCRIPT_DIR}/test_stage_metrics.sh"
@@ -1821,6 +1836,7 @@ run_step lifecycle consumer "세션 기동 단위 테스트 (test_session_launch
 run_step lifecycle consumer "promote autopilot 표식 테스트 (test_promote_autopilot.sh)" bash "${SCRIPT_DIR}/lifecycle/test_promote_autopilot.sh"
 run_step lifecycle consumer "작업 목록 단위 테스트 (test_tasks_list.sh)" bash "${SCRIPT_DIR}/lifecycle/test_tasks_list.sh"
 run_step lifecycle consumer "발행 큐 단위 테스트 (test_publish_queue.sh)" bash "${SCRIPT_DIR}/lifecycle/test_publish_queue.sh"
+run_step lifecycle consumer "발행 큐 다음 행동 배선 (test_publish_action.sh)" bash "${SCRIPT_DIR}/lifecycle/test_publish_action.sh"
 run_step lifecycle consumer "worktree archive 테스트 (test_archive_worktree.sh)" bash "${SCRIPT_DIR}/lifecycle/test_archive_worktree.sh"
 run_step lifecycle consumer "팀 저장소 PR 반영 공용 함수 테스트 (test_team_publish_common.sh)" bash "${SCRIPT_DIR}/lifecycle/test_team_publish_common.sh"
 run_step lifecycle consumer "팀 저장소 PR 반영 open·check·발행 테스트 (test_team_publish.sh)" bash "${SCRIPT_DIR}/lifecycle/test_team_publish.sh"
@@ -1833,7 +1849,6 @@ run_step lifecycle consumer "FR 등록 helper 격리 테스트 (test_fr_register
 run_step lifecycle consumer "미병합 브랜치 backlog 대조 (test_fr_backlog_scan.sh)" bash "${SCRIPT_DIR}/test_fr_backlog_scan.sh"
 run_step lifecycle consumer "인덱스 행 집합 병합 (test_merge_fr_index.sh)" bash "${SCRIPT_DIR}/lifecycle/test_merge_fr_index.sh"
 run_step lifecycle consumer "시작 계약 preflight (test_start_preflight.sh)" bash "${SCRIPT_DIR}/lifecycle/test_start_preflight.sh"
-run_step lifecycle consumer "후속 FR 등록 확인 (test_followup_check.sh)" bash "${SCRIPT_DIR}/lifecycle/test_followup_check.sh"
 run_step lifecycle consumer "lifecycle 통합 테스트 (test_integration.sh)" bash "${SCRIPT_DIR}/lifecycle/test_integration.sh"
 run_step review consumer "review 대기 계약 테스트 (test_review_wait.sh)" bash "${SCRIPT_DIR}/test_review_wait.sh"
 run_step review consumer "watchdog 계약·이식성 probe (test_watchdog_portability.sh)" bash "${SCRIPT_DIR}/test_watchdog_portability.sh"
@@ -1904,6 +1919,13 @@ test_build_template_check() {
   local t="${SCRIPT_DIR}/../../scripts/test_build_template.sh"
   if [[ -f "$t" ]]; then bash "$t"; else _selftest_skip_optional "dev repo 아님"; fi
 }
+# rd-core Rust 단위 테스트(cargo test). build_core.sh 가 dev repo 전용이라 설치본에서는 skip 한다.
+rd_core_test_check() {
+  local b="${SCRIPT_DIR}/../../scripts/build_core.sh"
+  if [[ ! -f "$b" ]]; then _selftest_skip_optional "dev repo 아님"; return 0; fi
+  if ! command -v cargo >/dev/null 2>&1; then echo "env-skip: rd-core 단위 테스트 — cargo 없음" >&2; return 0; fi
+  bash "$b" test
+}
 test_root_mirror_drift_gate_check() {
   local t="${SCRIPT_DIR}/hooks/test_root_mirror_drift_gate.sh"
   if [[ -f "$t" ]]; then bash "$t"; else _selftest_skip_optional "dev repo 아님"; fi
@@ -1918,15 +1940,6 @@ test_publish_remote_state_check() {
   local t="${SCRIPT_DIR}/../../scripts/test_publish_remote_state.sh"
   if [[ -f "$t" ]]; then bash "$t"; else _selftest_skip_optional "dev repo 아님"; fi
 }
-# skill 버전 대조 기준값 강제 지점. 정본(_ROOT_FILES/)과 git 이력이 필요해 dev repo 전용이다.
-skill_compat_baseline_check() {
-  local t="${SCRIPT_DIR}/../../scripts/check_skill_compat_baseline.sh"
-  if [[ -f "$t" ]]; then bash "$t"; else _selftest_skip_optional "dev repo 아님"; fi
-}
-test_skill_compat_baseline_check() {
-  local t="${SCRIPT_DIR}/../../scripts/test_skill_compat_baseline.sh"
-  if [[ -f "$t" ]]; then bash "$t"; else _selftest_skip_optional "dev repo 아님"; fi
-}
 
 
 run_step hooks consumer "hook 경로 도달 증명 (hook_path_reachability_check)" hook_path_reachability_check
@@ -1937,11 +1950,10 @@ run_step hooks dev-only "reason 인자 판정 회귀 (guard_deny_reason_detectio
 run_step build dev-only "프로젝트 루트 계산 양쪽 레이아웃 (root_dir_layout_check)" root_dir_layout_check
 run_step build dev-only "템플릿 build 검증 (build_template.sh verify)" build_verify_check
 run_step build dev-only "템플릿 빌더 단위 테스트 (test_build_template.sh)" test_build_template_check
+run_step build dev-only "rd-core 단위 테스트 (cargo test)" rd_core_test_check
 run_step build dev-only "루트 정본 drift 가드 테스트 (test_root_mirror_drift_gate.sh)" test_root_mirror_drift_gate_check
 run_step build dev-only "배포 미러 계약 (test_publish_mirror.sh)" test_publish_mirror_check
 run_step build dev-only "publish 원격 상태 판정 회귀 (test_publish_remote_state.sh)" test_publish_remote_state_check
-run_step build dev-only "skill 버전 기준값 (check_skill_compat_baseline.sh)" skill_compat_baseline_check
-run_step build dev-only "skill 버전 대조 단위 테스트 (test_skill_compat_baseline.sh)" test_skill_compat_baseline_check
 claudemd_size_check() {
   local checker="${SCRIPT_DIR}/check_claudemd_size.sh"
   if [[ -f "$checker" ]]; then bash "$checker"; else _selftest_skip_optional "check_claudemd_size.sh 없음 — lite 산출물"; fi

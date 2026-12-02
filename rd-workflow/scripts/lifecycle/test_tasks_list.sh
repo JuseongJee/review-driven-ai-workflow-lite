@@ -47,6 +47,8 @@ TMP="$(cd "$TMP" && pwd -P)"
   : > rd-workflow-workspace/.gitkeep && \
   cp -R "$PROJECT_ROOT"/_ROOT_FILES/rd-workflow/scripts/lifecycle/. rd-workflow/scripts/lifecycle/ && \
   cp -R "$PROJECT_ROOT"/_ROOT_FILES/rd-workflow/scripts/hooks/. rd-workflow/scripts/hooks/ && \
+  cp "$PROJECT_ROOT"/_ROOT_FILES/rd-workflow/scripts/_rd_core_common.sh rd-workflow/scripts/ && \
+  cp -R "$PROJECT_ROOT"/_ROOT_FILES/rd-workflow/scripts/rd-core-bin rd-workflow/scripts/rd-core-bin && \
   cp "$PROJECT_ROOT"/_ROOT_FILES/rd-workflow/scripts/model_select.sh rd-workflow/scripts/ && \
   cp "$PROJECT_ROOT"/_ROOT_FILES/rd-workflow/scripts/_state_common.sh rd-workflow/scripts/ && \
   cp "$PROJECT_ROOT"/_ROOT_FILES/rd-workflow/scripts/_task_common.sh rd-workflow/scripts/ && \
@@ -142,7 +144,7 @@ out="$(bash "$SCRIPT_DIR/tasks_list.sh" --rebuild)"
 git -C "$TMP" merge --no-ff -q fr/gamma -m "merge: gamma"
 out="$(bash "$SCRIPT_DIR/tasks_list.sh" --rebuild)"
 [[ "$out" == *"발행 확인 필요"* && "$out" == *"gamma"* ]] \
-  && [[ "$out" != *"git worktree remove"* ]] \
+  && [[ "$out" != *"worktree remove"* ]] \
   && pass "merge 만으로는 발행 확인 필요이며 삭제를 권하지 않는다" || fail "발행 증거 판정"
 
 # 8) 실제 규약(fr/<시각>/<slug>)의 **annotated** tag 가 현재 fr tip 을 포함하는 commit 을 가리키면 정리 대기
@@ -152,6 +154,11 @@ git -C "$TMP" tag -a "fr/20260915-2000/gamma" -m "archive: gamma" "$(git -C "$TM
 out="$(bash "$SCRIPT_DIR/tasks_list.sh" --rebuild)"
 [[ "$out" == *"정리 대기"* && "$out" == *"gamma"* ]] \
   && pass "tag 계보가 맞으면 정리 대기" || fail "정리 대기 분류"
+# 정리 대기 행의 다음 행동은 리뷰 턴 파일을 기본 체크아웃으로 복사한 뒤에만 지우는 명령이다 — 맨 `git worktree remove` 는
+#   무시된 턴 파일을 지운다(change spec 2026-12-02-0415 D3a). 명령의 실제 실행은 test_direct_pr.sh 가 같은 함수로 확인한다.
+_gamma_row="$(printf '%s\n' "$out" | grep -m1 'gamma.*정리 대기' || true)"
+[[ "$_gamma_row" == *"rd_worktree_prepare_remove"*"&& git -C "*" worktree remove "* ]] \
+  && pass "정리 대기 행은 턴 파일 복사 뒤 worktree 를 지우는 명령을 안내한다" || fail "정리 대기 행 명령 — [$_gamma_row]"
 
 # 8b) 과거 동일 slug tag 가 남아 있고 **fr 이 더 전진해** 새 tip 을 merge 한 직후 중단한 경우
 #     → 이름만 보면 tag 가 있지만 그 tag 는 이번 tip 의 발행 증거가 아니다. 삭제를 권하면 안 된다.
@@ -165,7 +172,7 @@ git -C "$TMP" merge-base --is-ancestor "$new_tip" "fr/20260915-2000/gamma" \
   && fail "fixture 전제 실패: 새 tip 이 이전 tag 의 조상이다"
 git -C "$TMP" merge --no-ff -q fr/gamma -m "merge: gamma 2차"
 out="$(bash "$SCRIPT_DIR/tasks_list.sh" --rebuild)"
-[[ "$out" == *"발행 확인 필요"* ]] && [[ "$out" != *"git worktree remove"* ]] \
+[[ "$out" == *"발행 확인 필요"* ]] && [[ "$out" != *"worktree remove"* ]] \
   && pass "과거 tag 는 새 tip 의 발행 증거가 아니다" || fail "tag 계보 검증"
 
 # 9) 기존 cleanup-pending 행은 rebuild 가 덮어쓰지 않고 보존한다 (원격 정리만 실패한 잔여)
@@ -829,13 +836,29 @@ _sw_cleanup s6
 # S10 발행 큐 요청 — 발행 증거가 있어도 그 작업의 발행 요청이 허가 슬롯을 쥔 상태(허가됨·발행 중·부분 완료)면
 #   보존하고 큐의 다음 행동을 낸다. 발행 중을 보는 이유: 부분 완료는 발행 중에서만 넘어온다(검사 뒤 전이).
 #   worktree 만 먼저 없어진 부분 완료는 브랜치·행을 남기고 recover 를 안내한다(recover 의 재개 안내가 브랜치를 쓴다).
-#   허가됨의 run 은 작업 worktree 에서만 돌므로 그 worktree 를 안내하고, worktree 가 없으면 cancel 과 worktree 를
+#   부분 완료는 작업 worktree 의 run 을 안내하고, worktree 가 없는 허가됨은 cancel 과 worktree 를
 #   다시 만드는 명령을 안내한다 — 그 명령을 실제로 실행해 worktree 가 돌아오는지 본다. 디렉터리만 지워지고 git 등록이
 #   남았으면 add 가 거부되므로 add 대신 등록 확인·정리를 안내하는지 본다(요청과 다른 경로의 fr 브랜치 등록, 링크
 #   경로로 적힌 요청의 detached 등록). 등록 없이 경로에 파일이 남은 경우도 add 대신 파일을 옮기라고 안내하는지 본다.
 #   요청이 그 밖의 상태(done)면 요청 파일이 있어도 정리한다 — 발행을 마친 작업에는 모두 요청 파일이 남는다.
 #   run 은 그 worktree 의 task-state short-title 로 slug 를 정하므로, worktree 에 short-title=s10 을 둔다(promote 가
-#   fr 브랜치에 남기는 상태). short-title 이 다르면(다른 커밋을 체크아웃) run 대신 체크아웃 확인을 안내하는지 본다.
+#   fr 브랜치에 남기는 상태).
+# 정리 보류 줄의 다음 행동 문구 단언은 rd-publish-action 을 쓸 수 있을 때만 돈다. RD_CORE_PLATFORM 은 바꾸지 않는다.
+#   이 파일은 사례를 파일로 받지 않으므로 env-skip 표식은 stderr 로 그대로 낸다.
+source "$SCRIPT_DIR/../_rd_core_common.sh"
+CORE_TEST_PLATFORM="$RD_CORE_PLATFORM"
+_TL_CORE_OK=0
+if rd_core_run publish-action 1 check >/dev/null 2>&1; then
+  _TL_CORE_OK=1
+elif [[ "$CORE_TEST_PLATFORM" == darwin-arm64 ]]; then
+  fail "지원 환경(darwin-arm64)인데 rd-publish-action check 실패"
+  _TL_CORE_OK=1
+fi
+_tl_core_text() {  # _tl_core_text <단언 설명>: 문구 단언을 돌릴 수 있으면 0, 아니면 건너뜀 표식을 내고 1
+  [[ "$_TL_CORE_OK" -eq 1 ]] && return 0
+  printf 'env-skip: test_tasks_list %s — rd-publish-action 을 쓸 수 없는 환경(%s)\n' "$1" "$CORE_TEST_PLATFORM" >&2
+  return 1
+}
 _sw_mk s10
 _sw_q="$(git -C "$TMP" rev-parse --path-format=absolute --git-common-dir)/rd-workflow/publish-queue"
 mkdir -p "$_sw_q"
@@ -844,59 +867,69 @@ _sw_ts() { mkdir -p "$TMP/.worktrees/s10/rd-workflow-workspace/.lifecycle" && pr
 _sw_ts s10
 _sw_req partial
 out="$(_sw_run)"
-if _sw_all_kept s10 && grep -E '^정리 보류: s10 — ' <<<"$out" | grep -q '「부분 완료」' \
-   && grep -E '^정리 보류: s10 ' <<<"$out" | grep -qF "작업 worktree($TMP/.worktrees/s10)에서 rd publish run"; then
-  pass "S10 발행 요청이 부분 완료면 보존되고 그 worktree 의 rd publish run 안내가 나온다"
+if _sw_all_kept s10 && grep -E '^정리 보류: s10 — ' <<<"$out" | grep -q '「부분 완료」'; then
+  pass "S10 발행 요청이 부분 완료면 보존되고 정리 보류 줄에 「부분 완료」 가 나온다"
 else
   fail "S10 부분 완료 보존 실패: $out"
 fi
+if _tl_core_text "S10 부분 완료의 rd publish run 안내"; then
+  if grep -E '^정리 보류: s10 ' <<<"$out" | grep -qF "작업 worktree($TMP/.worktrees/s10)에서 rd publish run"; then
+    pass "S10 부분 완료의 정리 보류 줄에 그 worktree 의 rd publish run 안내가 나온다"
+  else
+    fail "S10 부분 완료 run 안내 실패: $out"
+  fi
+fi
+# 다음 행동을 판정할 수 없는 환경(바이너리 없음)에서도 정리 보류 줄이 나오고 rc 가 0 이며 보존된다. 옮길 바이너리가 없으면 옮기지 않는다.
+_sw_req granted
+_sw_held=""
+_sw_hold="$(mktemp -d)" || { echo "test_tasks_list.sh: 바이너리 보관 디렉터리 생성 실패 (TMPDIR='${TMPDIR:-}')" >&2; exit 1; }
+for _sw_f in "$TMP"/rd-workflow/scripts/rd-core-bin/rd-publish-action-*; do
+  [[ -e "$_sw_f" ]] || continue
+  mv "$_sw_f" "$_sw_hold/"
+  _sw_held="$_sw_held ${_sw_f##*/}"
+done
+_sw_rc=0
+out="$(cd "$TMP" && bash "$TMP/rd-workflow/scripts/lifecycle/tasks_list.sh" 2>&1)" || _sw_rc=$?
+if [[ "$_sw_rc" -eq 0 ]] && _sw_all_kept s10 && grep -E '^정리 보류: s10 — ' <<<"$out" | grep -q '「허가됨」' \
+   && grep -E '^정리 보류: s10 ' <<<"$out" | grep -qF "재시도: 다음 행동 판정 불가 — rd-publish-action 바이너리가 없습니다"; then
+  pass "S10 바이너리가 없으면 허가됨 정리 보류 줄의 재시도가 다음 행동 판정 불가이고 rc 0 으로 보존된다"
+else
+  fail "S10 다음 행동 판정 불가 정리 보류 실패 (rc=$_sw_rc): $out"
+fi
+for _sw_f in $_sw_held; do mv "$_sw_hold/$_sw_f" "$TMP/rd-workflow/scripts/rd-core-bin/$_sw_f"; done
+rm -rf "$_sw_hold"
 _sw_req running
 out="$(_sw_run)"
-if _sw_all_kept s10 && grep -E '^정리 보류: s10 — ' <<<"$out" | grep -q '「발행 중」' \
-   && grep -E '^정리 보류: s10 ' <<<"$out" | grep -qF "rd publish recover s10"; then
-  pass "S10 발행 요청이 발행 중이면 보존되고 rd publish recover 안내가 나온다"
+if _sw_all_kept s10 && grep -E '^정리 보류: s10 — ' <<<"$out" | grep -q '「발행 중」'; then
+  pass "S10 발행 요청이 발행 중이면 보존되고 정리 보류 줄에 「발행 중」 이 나온다"
 else
   fail "S10 발행 중 보존 실패: $out"
 fi
-_sw_req granted
-out="$(_sw_run)"
-if _sw_all_kept s10 && grep -E '^정리 보류: s10 — ' <<<"$out" | grep -q '「허가됨」' \
-   && grep -E '^정리 보류: s10 ' <<<"$out" | grep -qF "재시도: 작업 worktree($TMP/.worktrees/s10)에서 rd publish run 뒤"; then
-  pass "S10 발행 요청이 허가됨이면 보존되고 그 worktree 의 rd publish run 안내가 나온다"
-else
-  fail "S10 허가됨 보존 실패: $out"
-fi
-_sw_ts -
-out="$(_sw_run)"
-if _sw_all_kept s10 && grep -E '^정리 보류: s10 — ' <<<"$out" | grep -q '「허가됨」' \
-   && grep -E '^정리 보류: s10 ' <<<"$out" | grep -qF "재시도: 작업 worktree($TMP/.worktrees/s10)의 task-state 가 이 작업(s10)이 아니라 거기서 rd publish run 이 slug 를 정하지 못함 — 버리려면 rd publish cancel s10, 발행을 마치려면 git -C '$TMP/.worktrees/s10' status 로 그 worktree 의 체크아웃을 확인해 fr 브랜치(fr/s10)로 되돌린 뒤" \
-   && ! grep -E '^정리 보류: s10 ' <<<"$out" | grep -qF "작업 worktree($TMP/.worktrees/s10)에서 rd publish run"; then
-  pass "S10 허가됨 worktree 의 체크아웃이 이 작업이 아니면 run 대신 cancel·체크아웃 확인을 안내한다"
-else
-  fail "S10 다른 체크아웃의 허가됨 안내 실패: $out"
-fi
-_sw_req partial
-out="$(_sw_run)"
-if _sw_all_kept s10 && grep -E '^정리 보류: s10 — ' <<<"$out" | grep -q '「부분 완료」' \
-   && grep -E '^정리 보류: s10 ' <<<"$out" | grep -qF "재시도: 작업 worktree($TMP/.worktrees/s10)의 task-state 가 이 작업(s10)이 아니라 거기서 rd publish run 이 slug 를 정하지 못함 — git -C '$TMP/.worktrees/s10' status 로 그 worktree 의 체크아웃을 확인해 fr 브랜치(fr/s10)로 되돌린 뒤 그 worktree 에서 rd publish run 으로 복구 뒤 rd task list 를 다시 실행" \
-   && ! grep -E '^정리 보류: s10 ' <<<"$out" | grep -qF "작업 worktree($TMP/.worktrees/s10)에서 rd publish run" \
-   && ! grep -E '^정리 보류: s10 ' <<<"$out" | grep -qE 'rd publish (recover|cancel)'; then
-  pass "S10 부분 완료 worktree 의 체크아웃이 이 작업이 아니면 run 대신 체크아웃 확인을 안내하고, 받지 않는 recover·cancel 은 내지 않는다"
-else
-  fail "S10 다른 체크아웃의 부분 완료 안내 실패: $out"
+if _tl_core_text "S10 발행 중의 rd publish recover 안내"; then
+  if grep -E '^정리 보류: s10 ' <<<"$out" | grep -qF "rd publish recover s10"; then
+    pass "S10 발행 중의 정리 보류 줄에 rd publish recover 안내가 나온다"
+  else
+    fail "S10 발행 중 recover 안내 실패: $out"
+  fi
 fi
 # 요청이 적은 경로와 다른 곳에 fr 브랜치의 등록이 남은 경우(git worktree move 로 옮긴 worktree) — add 는 그 브랜치를
 #   쓰는 등록이 있으면 경로와 상관없이 거부하므로, 경로 대조로는 못 찾는 이 등록을 브랜치 대조로 찾아야 한다.
 _sw_req granted "$TMP/.worktrees/s10-before-move"
 rm -rf "$TMP/.worktrees/s10"
 out="$(_sw_run)"
-if _sw_reg s10 && _sw_br s10 && _has_row s10 \
-   && grep -E '^정리 보류: s10 ' <<<"$out" | grep -qF "worktree 가 없고 그 경로나 fr 브랜치(fr/s10)를 쓰는 git 등록($TMP/.worktrees/s10)이 남아 지금은 다시 만들 수 없음 — 버리려면 rd publish cancel s10, 발행을 마치려면 git -C " \
-   && grep -E '^정리 보류: s10 ' <<<"$out" | grep -qF " worktree list 로 그 등록을 확인해 정리" \
-   && ! grep -E '^정리 보류: s10 ' <<<"$out" | grep -qF 'worktree add'; then
-  pass "S10 디렉터리만 없고 요청과 다른 경로에 fr 브랜치 등록이 남은 허가됨은 worktree add 대신 등록 확인·정리를 안내한다"
+if _sw_reg s10 && _sw_br s10 && _has_row s10; then
+  pass "S10 디렉터리만 없고 요청과 다른 경로에 fr 브랜치 등록이 남은 허가됨은 브랜치·행·등록이 보존된다"
 else
-  fail "S10 등록만 남은 허가됨 안내 실패: $out"
+  fail "S10 등록만 남은 허가됨 보존 실패: $out"
+fi
+if _tl_core_text "S10 등록만 남은 허가됨의 등록 확인 안내"; then
+  if grep -E '^정리 보류: s10 ' <<<"$out" | grep -qF "worktree 가 없고 그 경로나 fr 브랜치(fr/s10)를 쓰는 git 등록($TMP/.worktrees/s10)이 남아 지금은 다시 만들 수 없음 — 버리려면 rd publish cancel s10, 발행을 마치려면 git -C " \
+     && grep -E '^정리 보류: s10 ' <<<"$out" | grep -qF " worktree list 로 그 등록을 확인해 정리" \
+     && ! grep -E '^정리 보류: s10 ' <<<"$out" | grep -qF 'worktree add'; then
+    pass "S10 디렉터리만 없고 요청과 다른 경로에 fr 브랜치 등록이 남은 허가됨은 worktree add 대신 등록 확인·정리를 안내한다"
+  else
+    fail "S10 등록만 남은 허가됨 안내 실패: $out"
+  fi
 fi
 git -C "$TMP" worktree prune
 # 같은 경로의 등록이 fr 브랜치를 쓰지 않아도(detached HEAD) add 는 그 경로를 거부한다 — 브랜치 대조로는 못 찾으므로
@@ -909,22 +942,34 @@ git -C "$TMP" worktree add -q --detach "$TMP/.worktrees/"'s10\tx' >/dev/null 2>&
 rm -rf "$TMP/.worktrees/"'s10\tx'
 _sw_req granted "$_sw_al/repo/.worktrees/"'s10\tx'
 out="$(_sw_run)"
-if _sw_reg 's10\tx' && _sw_br s10 && _has_row s10 \
-   && grep -E '^정리 보류: s10 ' <<<"$out" | grep -qF "worktree 가 없고 그 경로나 fr 브랜치(fr/s10)를 쓰는 git 등록($TMP/.worktrees/"'s10\tx)이 남아 지금은 다시 만들 수 없음' \
-   && ! grep -E '^정리 보류: s10 ' <<<"$out" | grep -qF 'worktree add'; then
-  pass "S10 요청 경로(링크·백슬래시 포함)에 fr 브랜치가 아닌 등록이 남은 허가됨도 worktree add 대신 등록 확인·정리를 안내한다"
+if _sw_reg 's10\tx' && _sw_br s10 && _has_row s10; then
+  pass "S10 요청 경로(링크·백슬래시 포함)에 fr 브랜치가 아닌 등록이 남은 허가됨은 브랜치·행·등록이 보존된다"
 else
-  fail "S10 같은 경로의 다른 등록 안내 실패: $out"
+  fail "S10 같은 경로의 다른 등록 보존 실패: $out"
+fi
+if _tl_core_text "S10 같은 경로의 다른 등록 안내"; then
+  if grep -E '^정리 보류: s10 ' <<<"$out" | grep -qF "worktree 가 없고 그 경로나 fr 브랜치(fr/s10)를 쓰는 git 등록($TMP/.worktrees/"'s10\tx)이 남아 지금은 다시 만들 수 없음' \
+     && ! grep -E '^정리 보류: s10 ' <<<"$out" | grep -qF 'worktree add'; then
+    pass "S10 요청 경로(링크·백슬래시 포함)에 fr 브랜치가 아닌 등록이 남은 허가됨도 worktree add 대신 등록 확인·정리를 안내한다"
+  else
+    fail "S10 같은 경로의 다른 등록 안내 실패: $out"
+  fi
 fi
 rm -rf "$_sw_al"
 git -C "$TMP" worktree prune
 _sw_req partial
 out="$(_sw_run)"
-if ! _sw_reg s10 && _sw_br s10 && _has_row s10 \
-   && grep -E '^정리 보류: s10 ' <<<"$out" | grep -qF "worktree 없음 — rd publish recover s10"; then
-  pass "S10 worktree 없는 부분 완료는 브랜치·행이 보존되고 rd publish recover 안내가 나온다"
+if ! _sw_reg s10 && _sw_br s10 && _has_row s10; then
+  pass "S10 worktree 없는 부분 완료는 브랜치·행이 보존된다"
 else
   fail "S10 worktree 없는 부분 완료 보존 실패: $out"
+fi
+if _tl_core_text "S10 worktree 없는 부분 완료의 recover 안내"; then
+  if grep -E '^정리 보류: s10 ' <<<"$out" | grep -qF "worktree 없음 — rd publish recover s10"; then
+    pass "S10 worktree 없는 부분 완료의 정리 보류 줄에 rd publish recover 안내가 나온다"
+  else
+    fail "S10 worktree 없는 부분 완료 recover 안내 실패: $out"
+  fi
 fi
 # 등록은 없어도 그 경로에 파일이 남으면(git 연결만 끊긴 디렉터리) add 가 거부한다 — 파일을 지우지 않고 옮기라고
 #   안내하는지 본다. 파일은 두 경우다: 이름이 개행 하나인 파일(ls 출력을 명령 치환으로 받으면 사라진다)과 점으로
@@ -934,12 +979,18 @@ _sw_files_case() {  # <파일 이름> <설명>
   printf '작업 파일\n' >"$TMP/.worktrees/s10/$1"
   _sw_req granted
   out="$(_sw_run)"
-  if ! _sw_reg s10 && _sw_br s10 && _has_row s10 && [[ -f "$TMP/.worktrees/s10/$1" ]] \
-     && grep -E '^정리 보류: s10 ' <<<"$out" | grep -qF "worktree 경로($TMP/.worktrees/s10)에 git 이 worktree 로 알지 못하는 파일이 남아 지금은 다시 만들 수 없음 — 버리려면 rd publish cancel s10, 발행을 마치려면 그 경로의 파일을 확인해 다른 곳으로 옮겨 경로를 비움" \
-     && ! grep -E '^정리 보류: s10 ' <<<"$out" | grep -qF 'worktree add'; then
-    pass "S10 등록 없이 경로에 파일($2)이 남은 허가됨은 worktree add 대신 파일을 옮기라고 안내하고 파일을 남긴다"
+  if ! _sw_reg s10 && _sw_br s10 && _has_row s10 && [[ -f "$TMP/.worktrees/s10/$1" ]]; then
+    pass "S10 등록 없이 경로에 파일($2)이 남은 허가됨은 브랜치·행·파일을 남긴다"
   else
-    fail "S10 파일($2)이 남은 경로의 허가됨 안내 실패: $out"
+    fail "S10 파일($2)이 남은 경로의 허가됨 보존 실패: $out"
+  fi
+  if _tl_core_text "S10 경로에 파일($2)이 남은 허가됨의 안내"; then
+    if grep -E '^정리 보류: s10 ' <<<"$out" | grep -qF "worktree 경로($TMP/.worktrees/s10)에 git 이 worktree 로 알지 못하는 파일이 남아 지금은 다시 만들 수 없음 — 버리려면 rd publish cancel s10, 발행을 마치려면 그 경로의 파일을 확인해 다른 곳으로 옮겨 경로를 비움" \
+       && ! grep -E '^정리 보류: s10 ' <<<"$out" | grep -qF 'worktree add'; then
+      pass "S10 등록 없이 경로에 파일($2)이 남은 허가됨은 worktree add 대신 파일을 옮기라고 안내한다"
+    else
+      fail "S10 파일($2)이 남은 경로의 허가됨 안내 실패: $out"
+    fi
   fi
   rm -f "$TMP/.worktrees/s10/$1"
 }
@@ -948,15 +999,20 @@ _sw_files_case $'\n' '이름이 개행 하나'
 _sw_files_case .DS_Store '점으로 시작하는 파일만'
 _sw_req granted
 out="$(_sw_run)"
-_sw_add="$(grep -E '^정리 보류: s10 ' <<<"$out" | sed -n 's/.*발행을 마치려면 \(git .* worktree add .*\) 로 다시 만든 뒤 그 worktree 에서 rd publish run.*/\1/p')" || true
-if [[ -n "$_sw_add" ]]; then eval "$_sw_add" >/dev/null 2>&1 || true; fi
-if _sw_br s10 && _has_row s10 \
-   && grep -E '^정리 보류: s10 — ' <<<"$out" | grep -q '「허가됨」' \
-   && grep -E '^정리 보류: s10 ' <<<"$out" | grep -qF "worktree 없음 — 버리려면 rd publish cancel s10, " \
-   && _sw_reg s10 && [[ "$(git -C "$TMP/.worktrees/s10" symbolic-ref --short HEAD 2>/dev/null)" == fr/s10 ]]; then
-  pass "S10 worktree 없는 허가됨은 브랜치·행이 보존되고, 안내한 worktree add 명령이 fr 브랜치의 worktree 를 되살린다"
+if _sw_br s10 && _has_row s10 && grep -E '^정리 보류: s10 — ' <<<"$out" | grep -q '「허가됨」'; then
+  pass "S10 worktree 없는 허가됨은 브랜치·행이 보존되고 정리 보류 줄에 「허가됨」 이 나온다"
 else
-  fail "S10 worktree 없는 허가됨 보존·안내 실패 (worktree add 명령: ${_sw_add:-없음}): $out"
+  fail "S10 worktree 없는 허가됨 보존 실패: $out"
+fi
+if _tl_core_text "S10 worktree 없는 허가됨의 worktree add 안내와 실행"; then
+  _sw_add="$(grep -E '^정리 보류: s10 ' <<<"$out" | sed -n 's/.*발행을 마치려면 \(git .* worktree add .*\) 로 다시 만든 뒤 그 worktree 에서 rd publish run.*/\1/p')" || true
+  if [[ -n "$_sw_add" ]]; then eval "$_sw_add" >/dev/null 2>&1 || true; fi
+  if grep -E '^정리 보류: s10 ' <<<"$out" | grep -qF "worktree 없음 — 버리려면 rd publish cancel s10, " \
+     && _sw_reg s10 && [[ "$(git -C "$TMP/.worktrees/s10" symbolic-ref --short HEAD 2>/dev/null)" == fr/s10 ]]; then
+    pass "S10 worktree 없는 허가됨은 안내한 worktree add 명령이 fr 브랜치의 worktree 를 되살린다"
+  else
+    fail "S10 worktree 없는 허가됨 안내 실패 (worktree add 명령: ${_sw_add:-없음}): $out"
+  fi
 fi
 _sw_req done
 out="$(_sw_run)"
