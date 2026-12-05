@@ -40,24 +40,11 @@ review kind:
 - `spec-plan` — REQUEST.md 도 함께 리뷰합니다(`full` 의 설계 전 리뷰는 이것 하나입니다)
 - `diff` — `diff [--base <ref>] [diff-target]`
 
-`request` 는 REQUEST review 를 spec/plan review 에 합치기 전에 시작한 작업을 이어 가기 위한 호환 진입점입니다. 새 작업에는 쓰지 않습니다.
-
 `diff` 는 base 를 판정하지 못하면 **세션을 만들지 않고 exit 1** 합니다 (빈 diff 를 리뷰 대상으로 남기지 않기 위함). 판정 우선순위는 `--base <ref>` → task-state `fr-branch`(merge-base 계산의 입력) → task-state `base-commit` → 없음(중단) 이고, 계약 본문은 `rd-workflow/docs/flows/WORKFLOW.md` 의 "diff review base 판정" 절에 있습니다. `--base` 와 위치 인자 `diff-target` 은 **동시에 줄 수 없습니다.**
 
 판정된 base 와 현재 HEAD 는 둘 다 **저장소 native full OID 로 resolve** 되어 `Review Target` 에 `git diff <base OID>..<head OID>` 로 기록됩니다. `main` 같은 이동 ref 를 문자열로 남기면 세션 생성과 실제 리뷰 사이에 기준이 바뀝니다.
 
 또한 `diff` 세션 생성 시 그 session-id 가 task-state `review-session` 에 기록됩니다. 발행 게이트는 세션 디렉터리를 뒤지지 않고 이 포인터 하나로 종결 마커를 찾습니다 (`rd-workflow/docs/guides/task-state-guide.md`).
-
-### 낡은 Codex 리뷰 모델 알림
-
-세션 생성(`init_review_pipeline.sh`, `prepare_review_pipeline.sh` 경유 포함)은 이번 리뷰를 Codex 가 맡을 때 Codex 모델이 계열 최신인지 한 번 알립니다. 리뷰 턴마다 알리지 않습니다.
-
-- 경고에는 두 선택지가 있습니다. 선택 1 은 이번만 옛 모델로 진행하는 것이고, 선택 2 는 옛 모델을 계속 쓰기로 기록하는 것입니다.
-- AI 가 세션을 만들었고 사용자에게 물을 수 있으면, 첫 리뷰 턴 전에 두 선택지를 묻고 답대로 진행합니다. 선택 2 면 `bash rd-workflow/scripts/model_select.sh keep-codex-model <현재 모델> <새 모델>` 을 실행합니다.
-- 물을 수 없는 무인 실행(autopilot·`claude -p`)은 묻지 않고 선택 1 로 진행합니다. 그 실행의 보고에 경고를 옮깁니다.
-- 사람이 터미널에서 직접 준비했다면 그 사람이 두 선택지 중 하나를 고릅니다.
-- 기록 파일은 `<상태 폴더>/rd-workflow/codex-model-keep.tsv` 입니다. 상태 폴더는 `XDG_STATE_HOME` 이 `/` 로 시작하면 그 값이고, 아니면 `$HOME/.local/state` 입니다. 한 줄이 `<현재 모델>\t<새 모델>` 한 조합입니다.
-- 같은 조합은 다시 알리지 않습니다. 더 새 모델이 나오면 다시 알립니다. 기록한 조합도 다시 알림을 받으려면 그 줄을 지우거나 모델 설정값을 바꿉니다.
 
 ## 세션 기본 파일
 
@@ -128,7 +115,7 @@ Reviewer 턴이 턴 한도에 닿아 `awaiting-user` 로 끝나거나 한도 때
 
 `--reopen`은 이의 없음으로 수렴한 세션에 재확인 턴을 잇는 경로입니다. seal 직전 전체 검증이 실패했을 때처럼 seal 전에 바뀐 부분을 확인받을 때 씁니다. 새 세션과 달리 diff 전체를 처음부터 다시 리뷰하지 않습니다. 수렴 여부는 seal 과 같은 Open Issues 판정(`hooks/_open_issues.awk`)으로 가립니다. awaiting-user 는 「이의 없음 수렴」 과 「사람 질문 대기」 가 같은 상태값이기 때문입니다. `awaiting-user` 가 아닌 세션에 `--reopen`을 붙이면 거부합니다. `closed` 세션(사람의 `--override` 종결 포함)은 `--reopen` 으로 다시 열지 않습니다.
 
-**seal 이 닫는 세션**: `rd review seal` 은 마커를 쓴 뒤 그 세션과, 같은 작업의 수렴한 세션(`awaiting-user` + Open Issues 종결)을 `closed` 로 닫고 Closure Reason 이 비어 있으면 `reviewer-no-objection` 을 적습니다. 같은 작업의 세션은 Branch Context 로 고릅니다. `fr-branch` 가 같은 세션, 그리고 기본 체크아웃에서 만들어 promote 가 옮긴 기획 세션(`fr-branch: null`)입니다. 뒤쪽은 promote 의 귀속 기준을 그대로 씁니다 — spec/plan 리뷰는 폴더 이름 끝 `_<HHMM>-<slug>-spec-plan-review`, request-review 는 `short-title` 이 작업 slug 인 세션입니다. 미해결 이의가 남은 세션은 그대로 둡니다. 닫은 `SESSION.md` 는 seal 뒤 기록 커밋에 함께 넣습니다(`handoffs/review_pipeline/` 은 기록 경로라 보호 트리 해시가 바뀌지 않습니다). 그래서 마감한 작업의 세션이 `awaiting-user` 로 쌓이지 않고, seal 뒤(기록 커밋·main 병합 뒤)의 재확인은 아래 「종결된 세션 뒤 재확인」 순서를 따릅니다.
+**seal 이 닫는 세션**: `rd review seal` 은 마커를 쓴 뒤 그 세션과, 같은 작업의 수렴한 세션(`awaiting-user` + Open Issues 종결)을 `closed` 로 닫고 Closure Reason 이 비어 있으면 `reviewer-no-objection` 을 적습니다. 같은 작업의 세션은 Branch Context 로 고릅니다. `fr-branch` 가 같은 세션, 그리고 기본 체크아웃에서 만들어 promote 가 옮긴 기획 세션(`fr-branch: null`)입니다. 뒤쪽은 promote 의 귀속 기준을 그대로 씁니다 — 폴더 이름 끝이 `_<HHMM>-<slug>-spec-plan-review` 인 spec/plan 리뷰 세션입니다. fr 브랜치 없이 기본 브랜치에서 한 작업(no-fr)은 모든 세션의 `fr-branch` 가 `null` 입니다. 그래서 봉인한 세션이 기록한 `short-title` 과 같은 `short-title` 을 기록한 세션을 리뷰 종류와 상관없이 고릅니다. 폴더 이름은 `short-title` 이 `unknown` 인 spec/plan 리뷰에만 쓰고, 세션 이름을 만들 때와 같은 정규화(연속 `-` 압축)를 거친 작업 이름과 맞춥니다. 정규화하면 다른 작업과 이름이 같아질 수 있으므로, 폴더 이름이 맞아도 `## Review Target` 의 plan 파일 이름에 든 작업 이름이 정확히 같을 때만 고릅니다. 미해결 이의가 남은 세션은 그대로 둡니다. 닫은 `SESSION.md` 는 seal 뒤 기록 커밋에 함께 넣습니다(`handoffs/review_pipeline/` 은 기록 경로라 보호 트리 해시가 바뀌지 않습니다). 그래서 마감한 작업의 세션이 `awaiting-user` 로 쌓이지 않고, seal 뒤(기록 커밋·main 병합 뒤)의 재확인은 아래 「종결된 세션 뒤 재확인」 순서를 따릅니다.
 
 **종결된 세션 뒤 재확인**: `closed` 세션 뒤에 코드를 고쳐 재확인받으려면 새 세션을 엽니다. 커밋 게이트(`pre_commit_archive_gate.sh`)는 종결 세션이 최신이고 Status 가 `diff review 대기` 인 커밋을 막습니다. 그래서 순서가 정해져 있습니다.
 
@@ -387,7 +374,7 @@ fr 모드 seal 은 전체 보호 트리가 아니라 **fr 브랜치가 바꾼 �
 
 저장 위치: `rd-workflow-workspace/reports/reviews/YYYY-MM-DD-HHMM-작업명-<review종류>.md`
 
-review종류: `request-review`, `spec-plan-review`, `diff-review`, `project-context-review`
+review종류: `spec-plan-review`, `diff-review`, `project-context-review`
 
 형식:
 
@@ -420,7 +407,7 @@ Review pipeline session의 `SESSION.md`는 `## Branch Context` 섹션에 5필드
 - fr-branch: fr/{slug} | null | main
 - worktree-path: {absolute-path} | null
 - short-title: {slug} | unknown
-- lifecycle-stage: request-review | spec-review | plan-review | implementing | validating | archive-pending | archived
+- lifecycle-stage: spec-review | plan-review | implementing | validating | archive-pending | archived
 - remote-mode: remote | local-only
 ```
 

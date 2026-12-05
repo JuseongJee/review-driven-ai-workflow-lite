@@ -2483,6 +2483,11 @@ fi
 CLEANUP_PENDING=""
 SAFETY_VIOLATION=0
 WORKTREE_PENDING=0
+# 지연 정리 대상 — 세션이 안에 있어(호출자 worktree·점유·점유 판정 불가) 지우지 않고 rd task list 에 넘긴 worktree 수.
+# (d) 재조회에서 남은 등록이 모두 이것이면 WORKTREE_DEFERRED_ONLY=1 — 브랜치 등록 잔존 항목을 덧붙이지 않고,
+# 로컬 브랜치 항목도 같은 지연 정리로 안내한다(정리 잔여가 원인을 잘못 짚거나 수동 정리를 요구하지 않게).
+WORKTREE_DEFERRED=0
+WORKTREE_DEFERRED_ONLY=0
 CLEANUP_TAB="$(printf '\t')"
 
 cleanup_add() {  # cleanup_add <kind> <identifier> <reason> <command>
@@ -2632,6 +2637,42 @@ elif ! WT_COUNT_BEFORE="$(wt_match_count)"; then
     "worktree 등록 조회 실패 — 로컬 ref 삭제의 선행 조건을 판정할 수 없어 삭제하지 않았습니다" \
     "git worktree list --porcelain"
 elif [[ "$WT_COUNT_BEFORE" -gt 0 ]]; then
+  # 지연 정리 항목의 사유 꼬리와 복구 명령. 정리 주체(호출 세션, 없으면 사용자)를 밝히되
+  # 읽는 사람에게 실행을 요구하는 문장으로 쓰지 않는다 — 작업 탭의 세션이 이 줄을 사용자에게 옮기지 않게 한다.
+  ARCHIVE_DEFERRED_TAIL="지연 정리 대상입니다. 세션이 끝난 뒤 이 작업을 띄운 호출 세션(호출 세션이 없으면 사용자)이 기본 체크아웃에서 실행하는 rd task list 가 worktree 와 로컬 브랜치를 함께 정리합니다"
+  ARCHIVE_DEFERRED_CMD="cd $(printf '%q' "$PUBLISH_WT") && bash rd-workflow/scripts/rd task list"
+  # wt_user_locked <path> — 0: 그 등록이 사람이 건 잠금(턴 파일 보존 잠금 RD_TURNS_LOCK_REASON 이 아닌 locked)이다.
+  #   1: 잠금 없음 또는 턴 파일 보존 잠금(rd task list 가 턴 파일을 복사한 뒤 스스로 푼다). 2: 조회 실패.
+  #   판정은 tasks_list.sh 의 _tl_branch_regs 와 같다 — 그쪽이 locked 로 보류하는 등록을 여기서 지연 정리로 세지 않는다.
+  #   경로는 환경 변수로 넘긴다 — awk -v 는 값의 역슬래시를 이스케이프로 해석해(예: 이름의 \t) git 이 그대로 내는 경로와 어긋난다.
+  wt_user_locked() {
+    local out
+    out="$(git worktree list --porcelain 2>/dev/null)" || return 2
+    printf '%s\n' "$out" | ARCHIVE_LOCK_WANT="worktree $1" awk -v ours="locked ${RD_TURNS_LOCK_REASON}:" -v oursq="locked \"${RD_TURNS_LOCK_REASON}:" '
+      BEGIN { RS = ""; FS = "\n"; hit = 0; want = ENVIRON["ARCHIVE_LOCK_WANT"] }
+      $1 == want { for (i = 2; i <= NF; i++)
+        if (($i == "locked" || $i ~ /^locked /) && index($i, ours) != 1 && index($i, oursq) != 1) hit = 1 }
+      END { exit(hit ? 0 : 1) }'
+  }
+  # deferred_add <path> <사유 머리> — 세션이 안에 있어 지우지 않은 worktree 의 정리 잔여 항목.
+  #   사람이 건 잠금이 있으면 rd task list 도 잠금을 풀 때까지 보류하므로 지연 정리로 세지 않는다 —
+  #   (d) 의 수가 어긋나 등록 잔존·브랜치 수동 확인 항목이 지금처럼 나온다.
+  deferred_add() {
+    local _lk=0
+    wt_user_locked "$1" || _lk=$?
+    if [[ "$_lk" -eq 1 ]]; then
+      cleanup_add "worktree" "$1" "${2} ${ARCHIVE_DEFERRED_TAIL}" "$ARCHIVE_DEFERRED_CMD"
+      WORKTREE_DEFERRED=$((WORKTREE_DEFERRED + 1))
+    elif [[ "$_lk" -eq 0 ]]; then
+      cleanup_add "worktree" "$1" \
+        "${2} 이 worktree 는 잠겨 있어(git worktree lock) rd task list 도 잠금을 풀 때까지 정리를 보류합니다" \
+        "git worktree list --porcelain"
+    else
+      cleanup_add "worktree" "$1" \
+        "${2} 잠금 여부를 조회하지 못해 지연 정리 대상으로 세지 않았습니다" \
+        "git worktree list --porcelain"
+    fi
+  }
   # (b) 제거 시도. 경로 추출 자체는 개행에 취약하므로, 제거 대상의 정확성은 아래 wt_owns_fr_branch
   # 소유권 검증이 보증한다 — (d) 재조회는 대상 ref 의 미삭제만 보증할 뿐 이미 벌어진 오대상 제거는 되돌리지 못한다.
   # break 를 두지 않아 대상이 여럿이면 모두 시도한다.
@@ -2664,10 +2705,9 @@ elif [[ "$WT_COUNT_BEFORE" -gt 0 ]]; then
       _archive_caller_norm="$(cd "$RD_ARCHIVE_CALLER_WT" 2>/dev/null && pwd -P)" || _archive_caller_norm="$RD_ARCHIVE_CALLER_WT"
       _archive_frwt_norm="$(cd "$fr_wt" 2>/dev/null && pwd -P)" || _archive_frwt_norm="$fr_wt"
       if [[ "$_archive_frwt_norm" == "$_archive_caller_norm" ]]; then
-        printf 'archive: %s 는 이 archive 를 호출한 worktree 라 제거하지 않습니다 — 기본 체크아웃에서 `rd task list` 를 실행하면 세션이 이 worktree 를 나온 뒤 자동으로 정리됩니다\n' "$fr_wt" >&2
-        cleanup_add "worktree" "$fr_wt" \
-          "세션이 이 worktree 안에 있어 지우지 않았습니다(호출자 worktree). 세션 안에서 이 worktree 를 직접 지우지 마십시오. 세션이 끝난 뒤 기본 체크아웃에서 rd task list 를 실행하면 정리됩니다" \
-          "cd $(printf '%q' "$PUBLISH_WT") && bash rd-workflow/scripts/rd task list"
+        printf 'archive: %s 는 이 archive 를 호출한 worktree 라 제거하지 않습니다 — 정리 잔여 참고\n' "$fr_wt" >&2
+        deferred_add "$fr_wt" \
+          "세션이 이 worktree 안에 있어 지우지 않았습니다(호출자 worktree). 세션 안에서 이 worktree 를 직접 지우지 마십시오."
         continue
       fi
     fi
@@ -2676,14 +2716,13 @@ elif [[ "$WT_COUNT_BEFORE" -gt 0 ]]; then
     _oc_rc=0; tasks_path_occupied "$fr_wt" || _oc_rc=$?
     if [[ "$_oc_rc" -eq 0 || "$_oc_rc" -eq 2 ]]; then
       if [[ "$_oc_rc" -eq 0 ]]; then
-        _oc_reason="세션이 이 worktree 안에 있어 지우지 않았습니다(내 계정 프로세스의 작업 디렉터리가 이 worktree 안). 세션 안에서 이 worktree 를 직접 지우지 마십시오. 세션이 끝난 뒤 기본 체크아웃에서 rd task list 를 실행하면 정리됩니다"
+        _oc_reason="세션이 이 worktree 안에 있어 지우지 않았습니다(내 계정 프로세스의 작업 디렉터리가 이 worktree 안). 세션 안에서 이 worktree 를 직접 지우지 마십시오."
       else
         _oc_why="$(printf '%s' "${TASKS_OCCUPIED_REASON:-사유 불명}" | tr '\t\r\n' '   ')"
-        _oc_reason="세션이 있는지 확인하지 못해 지우지 않았습니다(${_oc_why}). 세션 안에서 이 worktree 를 직접 지우지 마십시오. 세션이 끝난 뒤 기본 체크아웃에서 rd task list 를 실행하면 정리됩니다"
+        _oc_reason="세션이 있는지 확인하지 못해 지우지 않았습니다(${_oc_why}). 세션 안에서 이 worktree 를 직접 지우지 마십시오."
       fi
-      printf 'archive: worktree %s 를 지우지 않았습니다 — %s\n' "$fr_wt" "$_oc_reason" >&2
-      cleanup_add "worktree" "$fr_wt" "$_oc_reason" \
-        "cd $(printf '%q' "$PUBLISH_WT") && bash rd-workflow/scripts/rd task list"
+      printf 'archive: worktree %s 를 지우지 않았습니다 — %s 정리 잔여 참고\n' "$fr_wt" "$_oc_reason" >&2
+      deferred_add "$fr_wt" "$_oc_reason"
       continue
     fi
     _rm_rc=0; _rm_out="$(rd_worktree_remove_safe "$fr_wt")" || _rm_rc=$?
@@ -2712,9 +2751,15 @@ EOF
       "git worktree list --porcelain"
   elif [[ "$WT_COUNT_AFTER" -gt 0 ]]; then
     WORKTREE_PENDING=1
-    cleanup_add "worktree" "$FR_BRANCH" \
-      "정리 후에도 이 브랜치를 체크아웃한 worktree 등록이 ${WT_COUNT_AFTER}건 남아 있습니다 (locked·경로 이상 등). 로컬 브랜치 삭제를 건너뜁니다" \
-      "git worktree list --porcelain"
+    if [[ "$WT_COUNT_AFTER" -eq "$WORKTREE_DEFERRED" ]]; then
+      # 남은 등록이 모두 위에서 지연 정리 항목으로 남긴 worktree 다. 그 항목이 사유를 이미 냈으므로
+      # 「locked·경로 이상」 항목을 덧붙이지 않는다. 수가 다르면 지연 정리 대상이 아닌 등록이 섞인 것이라 아래 항목을 낸다.
+      WORKTREE_DEFERRED_ONLY=1
+    else
+      cleanup_add "worktree" "$FR_BRANCH" \
+        "정리 후에도 이 브랜치를 체크아웃한 worktree 등록이 ${WT_COUNT_AFTER}건 남아 있습니다 (locked·경로 이상 등). 로컬 브랜치 삭제를 건너뜁니다" \
+        "git worktree list --porcelain"
+    fi
   fi
 fi
 
@@ -2734,9 +2779,17 @@ elif [[ "$WORKTREE_PENDING" -eq 1 ]]; then
   # command 는 비파괴 확인 명령이어야 한다. archive.sh 재실행은 merge/tag/push 까지 다시 진입할 수 있는
   # 변이 명령이며, "fr 잔존 + tag 존재" 상태의 멱등 continuation 경로는 이번 범위에서 설계·검증하지 않았다.
   # 따라서 후속 조치 안내는 reason 에만 둔다.
-  cleanup_add "local-branch" "$FR_BRANCH" \
-    "worktree 정리가 끝나지 않아 로컬 브랜치 삭제를 시도하지 않았습니다 (update-ref -d 에는 worktree 보호가 없습니다). 아래로 남은 등록을 확인하고 worktree 를 정리한 뒤 브랜치를 수동으로 정리하십시오" \
-    "git worktree list --porcelain"
+  # 예외: 남은 worktree 가 모두 지연 정리 대상이면 그 worktree 항목과 같은 rd task list 명령을 낸다 —
+  # rd task list 는 세션이 나간 뒤 안전 조건을 다시 확인하고 worktree 와 이 브랜치를 함께 정리한다.
+  if [[ "$WORKTREE_DEFERRED_ONLY" -eq 1 ]]; then
+    cleanup_add "local-branch" "$FR_BRANCH" \
+      "worktree 가 지연 정리 대상이라 로컬 브랜치를 지우지 않았습니다 (update-ref -d 에는 worktree 보호가 없습니다). ${ARCHIVE_DEFERRED_TAIL}" \
+      "$ARCHIVE_DEFERRED_CMD"
+  else
+    cleanup_add "local-branch" "$FR_BRANCH" \
+      "worktree 정리가 끝나지 않아 로컬 브랜치 삭제를 시도하지 않았습니다 (update-ref -d 에는 worktree 보호가 없습니다). 아래로 남은 등록을 확인하고 worktree 를 정리한 뒤 브랜치를 수동으로 정리하십시오" \
+      "git worktree list --porcelain"
+  fi
 else
   # for-each-ref 의 패턴은 정확 일치뿐 아니라 slash 경계의 하위 ref 도 매치한다 (실측).
   # 대상 refs/heads/fr/foo 가 없고 refs/heads/fr/foo/child 하나만 있으면 %(objectname) 만 읽을 때

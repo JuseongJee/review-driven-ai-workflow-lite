@@ -6,7 +6,7 @@
 
 `rd-workflow/docs/guides/sync_template.md` 의 절차를 순서대로 실행합니다. 아래는 흐름 요약이며, 단계별 출력 줄과 판단 항목 처리는 반드시 `sync_template.md` 를 읽고 따릅니다. 분류·복사·마이그레이션·재설치 규칙의 정본은 `sync_template.sh` 하위 명령입니다.
 
-> **업그레이드 시점**: 진행 중 작업이 없을 때(`CURRENT_TASK.md` Status `대기 중`, 열린 review 세션 없음) 수행을 권장합니다. 진행 중 작업이 있으면 `sync_template.md` 0단계의 대처 절차를 따릅니다.
+> **업그레이드 시점**: 진행 중 작업이 없을 때(`CURRENT_TASK.md` Status `대기 중`, 열린 review 세션 없음, `rd task list` 에 진행 중 작업 없음 — worktree 작업은 이 명령으로만 보입니다) 수행을 권장합니다. 확인 방법과 진행 중 작업이 있을 때의 대처 절차는 `sync_template.md` 0단계를 따릅니다.
 
 ### 1. 배포 repo URL 확보
 

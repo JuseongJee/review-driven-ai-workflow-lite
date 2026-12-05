@@ -1,13 +1,14 @@
-"""apply 하위 명령 — 저장한 계획대로 복사·삭제하고 마지막에 VERSION 을 갱신한다 (spec 4.5)."""
+"""apply 하위 명령 — 저장한 계획대로 복사·삭제하고, 배포 파일 목록과 VERSION 을 마지막에 갱신한다 (spec 4.5)."""
 from __future__ import annotations
 
 import os
 import shutil
 
 from _tpl_classify import (
-    PLAN_NAME, _overwrite_prefixes, classify, read_plan,
+    NOTE_REMOVED, PLAN_NAME, TEMPLATE_FILES, TEMPLATE_FILES_HEAD, _overwrite_prefixes, _read_text, classify,
+    parse_template_files, read_plan, symlink_ancestor,
 )
-from _tpl_common import TplError, git_path, out, read_version, require_clone
+from _tpl_common import TplError, atomic_write, git_path, out, read_version, require_clone
 
 VERSION_PATH = "rd-workflow/VERSION"
 STALE = "오류: 분류 뒤 프로젝트가 바뀌었습니다 — classify 부터 다시"
@@ -68,6 +69,39 @@ def _prune_empty_dirs(project: str, path: str) -> None:
         parent = os.path.dirname(parent)
 
 
+def _install_template_files(clone: str, project: str, drop: set, keep_deleted: set) -> None:
+    """프로젝트 배포 파일 목록 = clone 목록 − drop + keep_deleted. 내용이 같으면 쓰지 않는다.
+
+    drop: 이번 apply 가 템플릿 내용으로 맞추지 않은 경로(--exclude 한 update·add, ask).
+    keep_deleted: 지우지 않은 삭제 후보. 목록에 남겨야 다음 갱신에도 삭제 후보로 나온다(삭제를 미룬 것은 소유권 이전이 아님).
+      근거가 원본 이력뿐인 후보(NOTE_REMOVED)는 넣지 않는다. 넣으면 다음 갱신이 「템플릿에 없음」 으로 배포를 단정한다.
+      넣지 않아도 다음 갱신에 clone 의 예전 배포 경로 목록으로 같은 근거가 다시 나온다.
+    """
+    text = _read_text(os.path.join(clone, TEMPLATE_FILES))
+    if text is None:
+        raise OSError("clone 의 배포 파일 목록을 읽지 못했습니다: %s" % TEMPLATE_FILES)
+    paths = (set(parse_template_files(text)) - drop) | keep_deleted
+    data = ("\n".join([TEMPLATE_FILES_HEAD] + sorted(paths, key=os.fsencode)) + "\n").encode("utf-8", "surrogateescape")
+    dst = os.path.join(project, TEMPLATE_FILES)
+    # 분류기는 상위 경로가 symlink 인 update·add 를 ask 로 돌리지만 same 은 그대로 둔다. 같은 목록이라도 drop·keep_deleted 로
+    # 내용이 달라지면 여기서 쓰게 되므로, 같은 경로 경계를 지켜 링크 너머의 파일을 바꾸지 않는다.
+    anc = symlink_ancestor(project, TEMPLATE_FILES)
+    if anc is not None:
+        out("skipped", TEMPLATE_FILES, "ask")
+        return
+    existed = os.path.lexists(dst)
+    if existed:
+        try:
+            with open(dst, "rb") as f:
+                if f.read() == data:
+                    return
+        except OSError:
+            pass
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    atomic_write(dst, data)
+    out("copied" if existed else "added", TEMPLATE_FILES)
+
+
 def main(sub: str, clone: str, project: str, argv: list) -> int:
     delete, excludes = _parse(argv)
     require_clone(clone, project)
@@ -92,11 +126,21 @@ def main(sub: str, clone: str, project: str, argv: list) -> int:
 
     excluded = set(excludes)
     version_entry = None
+    list_entry = None
+    drop: set = set()          # 템플릿 내용으로 맞추지 않은 경로 — 설치 목록에서 뺀다
+    keep_deleted: set = set()  # 지우지 않은 삭제 후보 — 설치 목록에 남긴다
     prev = read_version(project)
     try:
         for e in planned:
+            if e.cls in ("update", "add") and e.path in excluded or e.cls == "ask":
+                drop.add(e.path)
+            if e.cls == "delete" and (e.path in excluded or not delete) and e.note != NOTE_REMOVED:
+                keep_deleted.add(e.path)
             if e.path == VERSION_PATH:
                 version_entry = e
+                continue
+            if e.path == TEMPLATE_FILES:
+                list_entry = e
                 continue
             if e.path in excluded:
                 out("skipped", e.path, "exclude")
@@ -112,6 +156,15 @@ def main(sub: str, clone: str, project: str, argv: list) -> int:
                     _prune_empty_dirs(project, e.path)
             elif e.cls == "ask":
                 out("skipped", e.path, "ask")
+        # 배포 파일 목록은 다른 파일을 모두 처리한 뒤, VERSION 바로 앞에서 갱신한다. 먼저 바꾸고 도중에 실패하면
+        # 다음 classify 가 새 목록을 이전 목록으로 읽어, 템플릿이 지운 파일을 프로젝트 소유로 본다.
+        if list_entry is not None:
+            if TEMPLATE_FILES in excluded:
+                out("skipped", TEMPLATE_FILES, "exclude")
+            elif list_entry.cls == "ask":
+                out("skipped", TEMPLATE_FILES, "ask")
+            elif list_entry.cls in ("same", "update", "add"):
+                _install_template_files(clone, project, drop, keep_deleted)
         if version_entry is not None:
             if VERSION_PATH in excluded:
                 out("skipped", VERSION_PATH, "exclude")

@@ -62,6 +62,7 @@ printf '# short_title\tfrom_status\tto_status\tepoch\n' > "$SEED/rd-workflow-wor
 git -C "$SEED" add -A && git -C "$SEED" commit -q -m seed
 
 close_session() {
+  [ -n "$1" ] || { echo "close_session: 세션 경로가 비었습니다" >&2; return 1; }
   local t
   t="$(mktemp "$TMP/out.XXXXXXXX")" || return 1
   awk '/^## Status$/{print; getline; print "closed"; next} {print}' "$1/SESSION.md" > "$t" && cat "$t" > "$1/SESSION.md"

@@ -358,9 +358,9 @@ echo "--- fixture 7: 마커 strict 검증 10종 ---"
   #   경로를 위한 테스트는 만들지 않습니다.
 
   # (6) review-type 오류
-  write_seal "$f" "$SEAL_SID" "review-type=request-review"; seal_commit "$f"
+  write_seal "$f" "$SEAL_SID" "review-type=spec-plan-review"; seal_commit "$f"
   assert_eq "fixture 7-6: review-type 오류" \
-    "마커가 final diff review 의 것이 아닙니다 (review-type=request-review)" \
+    "마커가 final diff review 의 것이 아닙니다 (review-type=spec-plan-review)" \
     "$(seal_verify_msg "$f" "commit" "HEAD" "null")"
 
   # (7) branch-mode 불일치 — 현재 task 는 no-fr 인데 마커는 fr

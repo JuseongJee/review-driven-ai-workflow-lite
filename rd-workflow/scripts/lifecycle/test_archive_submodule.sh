@@ -1178,6 +1178,23 @@ else
   fail "W3f: rc=$HOLD_RC worktree=$([[ -d "$CASE_WT" ]] && echo 있음 || echo 없음) — $HOLD_INFO / stderr=[$(cat "$TMP/w3f.err")]"
 fi
 
+echo "== W3g: 중첩 submodule(libs/prod/vendor) 안의 git 무시 파일 — 지우지 않고 확인 명령이 그 경로를 보인다 =="
+# 없으면 새는 실수: submodule 이 있는 worktree 는 --force 로 지우므로 submodule 안 .env.local 이 사라짐, 또는 submodule 목록에서
+#   --recursive 가 빠져 중첩 깊이를 놓침 (change spec 2026-12-03-1953 worktree-cleanup-ignored-files D1).
+light_case w3g
+sub_commit "$CASE_WT"; sub_push "$CASE_WT"; record_gitlink "$CASE_WT"
+w3g_ex="$(git -C "$CASE_WT/libs/prod/vendor" rev-parse --path-format=absolute --git-path info/exclude)"
+mkdir -p "$(dirname "$w3g_ex")"; printf '.env.local\n' >> "$w3g_ex"
+printf 's\n' > "$CASE_WT/libs/prod/vendor/.env.local"
+wt_hold
+w3g_list="$(eval "${HOLD_INFO#*$'\t'}" 2>&1)" || true
+if [[ "$HOLD_RC" == 1 && -d "$CASE_WT" && "$HOLD_INFO" == *"git 이 무시하는 파일이 1개"*"libs/prod/vendor/.env.local"* \
+      && "$w3g_list" == "libs/prod/vendor/.env.local" ]]; then
+  pass "W3g: worktree 보존, 사유와 확인 명령에 중첩 submodule 의 무시 파일 경로"
+else
+  fail "W3g: rc=$HOLD_RC worktree=$([[ -d "$CASE_WT" ]] && echo 있음 || echo 없음) — $HOLD_INFO / 목록=[$w3g_list]"
+fi
+
 
 # ---- gitlink 조상·자손 자동 해소와 반영 대상 기준점 (change spec 2026-11-18-0900 D1-4·D1-5·D3-2·D3-3) ----
 # _merge_precheck.sh source 와 arch_fns 는 G 구간 앞에 있다(G2h·G4·G4b 가 병합 전 검사를 직접 부른다).

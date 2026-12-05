@@ -24,7 +24,7 @@ frs_ok=1
 frs_file="$RC_DIR/_fr_status.sh"
 if [ -r "$frs_file" ]; then . "$frs_file" 2>/dev/null; fi
 [ -n "${FR_STATUS_AWK:-}" ] || frs_ok=0
-ACTIVE_STATUS="대기 중|REQUEST review 대기|spec/plan 작성 중|spec/plan review 대기|구현 대기|구현 중|검증 중|diff review 대기|아카이브 보류|PR 검토 중"
+ACTIVE_STATUS="대기 중|spec/plan 작성 중|spec/plan review 대기|구현 대기|구현 중|검증 중|diff review 대기|아카이브 보류|PR 검토 중"
 
 common="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || common=""
 if [ -z "$common" ]; then
@@ -86,6 +86,8 @@ while IFS= read -r line || [ -n "$line" ]; do
     uncertain=1; continue
   fi
   status="$(state_val "$ts" status)"
+  # 옛 값 — rd task 가 'spec/plan 작성 중' 으로 읽는 것과 같이 다룬다(_task_common.sh task_read_status).
+  [ "$status" = "REQUEST review 대기" ] && status="spec/plan 작성 중"
   # 3. 완료
   if [ "$status" = "완료" ]; then add_skip "$slug" "완료" "아카이브 대기 여부를 확인하십시오"; continue; fi
   # 3a. status 정상 집합

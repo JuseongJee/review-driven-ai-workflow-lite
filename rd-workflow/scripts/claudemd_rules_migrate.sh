@@ -22,6 +22,7 @@
 #
 # 판정 순서 (첫 일치):
 #   ① 제목 다음 줄이 `<!-- rd-workflow:project-override -->` → keep
+#      (`(서두)` 는 제목 줄이 없으므로 맨 앞 `#` 제목 줄을 뺀 첫 비지 않은 줄이 표식이면 keep)
 #   ② 제목이 clone 현재 CLAUDE.md 에 있음 (`(서두)` 는 본문이 그 서두와 같을 때만) → keep
 #   ③ 같은 제목이 프로젝트 파일에 두 번 이상 → ambiguous
 #   ④ 같은 제목의 기준 절 중 하나와 정규화 본문이 cmp -s 로 같음 → template
@@ -80,7 +81,7 @@ parse_sections() {
       printf "%s%d\t%s\t%d\t%d\t%d\n", pfx, cnt, head, startl, endline, mk
       active = 0
     }
-    BEGIN { marker = ENVIRON["MARKER"]; cnt = 0; active = 1; head = "(서두)"; startl = 1; nb = 0; mk = 0; inpre = 1; first = 0; ptitle = 1 }
+    BEGIN { marker = ENVIRON["MARKER"]; cnt = 0; active = 1; head = "(서두)"; startl = 1; nb = 0; mk = 0; inpre = 1; first = 0; ptitle = 1; pseen = 0 }
     {
       t = $0; sub(/[ \t\r]+$/, "", t)
       if (t ~ /^##([ \t]|$)/) {
@@ -93,6 +94,7 @@ parse_sections() {
         if (t ~ /^# / || t == "#") { startl = NR + 1; next }   # 맨 앞 제목 줄은 비교·출력 범위 밖
         if (t != "") ptitle = 0
       }
+      if (inpre && !pseen && t != "") { pseen = 1; if (t == marker) mk = 1 }   # (서두) 표식: 첫 비지 않은 줄
       if (first) { if (t == marker) mk = 1; first = 0 }
       buf[++nb] = t
     }

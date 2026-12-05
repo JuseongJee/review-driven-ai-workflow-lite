@@ -5,7 +5,7 @@
 #           TOOL_MODEL  (선택 — 해석된 모델 slug. 빈 값이면 -m 을 붙이지 않음)
 #           TOOL_EFFORT (선택 — reasoning effort. 빈 값이면 전역 설정을 따름)
 #
-# 모델은 models.json 또는 RD_REVIEW_CODEX_MODEL 로 고른 경우에만 -m 으로 넘기고,
+# 모델은 models.json 에서 고른 경우에만 -m 으로 넘기고,
 # 없으면 ~/.codex/config.toml 을 따른다. 부모(run_review_turn.sh)가 상속값을 지운 뒤
 # 해석값만 TOOL_MODEL·TOOL_EFFORT 로 넣는다.
 #
@@ -15,8 +15,8 @@
 # 없다(빈 last-message 는 agent 미시작이 아니라 최종 메시지 미완성만 뜻한다). 증명되지 않은
 # 재시도는 이미 시작된 agent 뒤에 두 번째 agent 를 붙여 세션·워크스페이스를 조용히 오염시킨다.
 # 무효값은 다음 턴에도 계속 실패하므로 사용자가 결국 고쳐야 하며, 자동 재시도는 문제를
-# 숨기고 지연시킬 뿐이다. 복구 경로는 부모가 출력하는 안내(키 제거 또는
-# RD_REVIEW_EFFORT_OVERRIDE=0)다.
+# 숨기고 지연시킬 뿐이다. 복구 경로는 부모가 출력하는 안내(models.json 칸을 고치거나
+# default 로 둠)다.
 set -euo pipefail
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

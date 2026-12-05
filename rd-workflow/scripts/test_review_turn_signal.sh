@@ -83,7 +83,7 @@ Reviewer
 - fr-branch: null
 - worktree-path: null
 - short-title: signal-test
-- lifecycle-stage: request-review
+- lifecycle-stage: spec-review
 - remote-mode: local-only
 
 ## Review Scope

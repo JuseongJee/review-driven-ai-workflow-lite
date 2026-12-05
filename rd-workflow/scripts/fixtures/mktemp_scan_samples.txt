@@ -56,3 +56,5 @@
 #  nc_a="$(mktemp -d)" || { echo "nc_a: x" >&2; exit 1; }
 #EXPECT: non-candidate declared-literal-marker
   echo "    TMP_WT=\"\$(mktemp -d)/fix\"" >&2   # mktemp-scan: literal
+#EXPECT: violation hangul-leading-line
+  메모="$(mktemp -d)" || exit 1

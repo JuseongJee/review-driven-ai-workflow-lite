@@ -97,6 +97,11 @@ hook_run "$HOOK" '{"source":"compact"}'
 if [[ "$OUT" == *"$HINT"* && "$OUT" == *'### 6. 마무리'* ]]; then ok "A2 아카이브 보류 안내"; else fail "A2" "$OUT"; fi
 A2_RC=$RC; A2_OUT="$OUT"
 
+# --- A2b 옛 값 REQUEST review 대기 는 spec/plan 작성 중 과 같은 절 ---
+set_state "REQUEST review 대기"
+hook_run "$HOOK" '{"source":"compact"}'
+if [[ "$OUT" == *"$HINT"* && "$OUT" == *'### 4. 자율 구현'* ]]; then ok "A2b 옛 상태 안내"; else fail "A2b" "$OUT"; fi
+
 # --- A3 startup + 일치 표식 ---
 set_state "구현 중"
 hook_run "$HOOK" '{"source":"startup"}'

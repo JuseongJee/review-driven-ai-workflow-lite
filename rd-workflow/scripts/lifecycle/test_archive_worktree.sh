@@ -194,6 +194,36 @@ git -C "$REPO" merge-base --is-ancestor fr/alpha main \
 # 자기 worktree 는 제거하지 않고 정리 명령을 낸다 (skipped-self).
 [[ -d "$REPO/.worktrees/alpha" ]] && pass "실행 중 worktree(alpha)를 지우지 않는다" || fail "self 제거됨"
 
+# aw_entries <출력> — archive 의 정리 잔여 블록을 항목마다 「종류<TAB>사유<TAB>복구」 한 줄로 낸다.
+aw_entries() {
+  printf '%s\n' "$1" | awk '
+    /^archive:   \[[a-z-]+\] / { k = $2; gsub(/[][]/, "", k); r = ""; next }
+    k != "" && /^archive:     사유: / { r = $0; sub(/^archive:     사유: /, "", r); next }
+    k != "" && /^archive:     복구: / { c = $0; sub(/^archive:     복구: /, "", c); print k "\t" r "\t" c; k = ""; next }'
+}
+# aw_deferred_only <출력> <라벨> — 남은 worktree 가 지연 정리 대상뿐이면 정리 잔여는 worktree·local-branch 순서로 2건이고,
+# 항목마다 사유가 정리 주체를 밝히고 수동 정리를 요구하지 않으며 복구가 기본 체크아웃의 rd task list 다. 없으면 새는 실수: 브랜치 등록 잔존 항목이
+# 「locked·경로 이상」 으로 원인을 잘못 짚거나 local-branch 항목이 수동 정리를 요구하거나 한 항목에 정리 주체가 빠져,
+# 작업 세션이 그 안내를 사용자에게 옮긴다.
+#   <기본 체크아웃> 은 그 fixture 의 기본 체크아웃 — 복구 명령 전체를 그 경로의 cd 로 비교한다(작업 worktree 로 cd 하면
+#   rd task list 가 기본 체크아웃에서 실행하라며 정리하지 않는다).
+aw_deferred_only() {  # aw_deferred_only <출력> <라벨> <기본 체크아웃>
+  local l="$2" want_c e k r c n=0 kinds="" ok=1
+  want_c="cd $(printf '%q' "$3") && bash rd-workflow/scripts/rd task list"
+  e="$(aw_entries "$1")"
+  while IFS=$'\t' read -r k r c; do
+    [[ -z "$k" ]] && continue
+    n=$((n + 1)); kinds="${kinds}${k},"
+    [[ "$r" == *"호출 세션(호출 세션이 없으면 사용자)이 기본 체크아웃에서 실행하는 rd task list 가 worktree 와 로컬 브랜치를 함께 정리합니다"* \
+      && "$r" != *"수동으로 정리하십시오"* \
+      && "$c" == "$want_c" ]] || ok=0
+  done <<<"$e"
+  [[ "$n" -eq 2 && "$kinds" == "worktree,local-branch," && "$ok" -eq 1 ]] \
+    && pass "$l: 정리 잔여는 지연 정리 worktree·브랜치 2건이고 항목마다 정리 주체와 rd task list 를 밝히며 수동 정리를 요구하지 않는다" \
+    || fail "$l: 지연 정리 잔여 — $e"
+}
+aw_deferred_only "$out" "skipped-self" "$REPO"
+
 # 다른 작업(beta)은 상태·branch 모두 보존된다.
 if [[ -n "$(git -C "$REPO" rev-parse --verify fr/beta 2>/dev/null)" ]] \
   && [[ "$(grep '^status=' "$REPO/.worktrees/beta/rd-workflow-workspace/.lifecycle/task-state")" == "status=검증 중" ]]; then
@@ -333,11 +363,12 @@ git -C "$REPO" merge-base --is-ancestor "$nw_tip_before" main \
 echo "== archive.sh — 살아 있는 세션의 worktree 보호 (O1 점유, O2 판정 불가) =="
 
 # 작업 worktree 를 준비한다: promote → 구현 커밋 하나.
-o_prepare() {  # o_prepare <slug>
-  bash "$PROMOTE_SH" --short-title "$1" --size large --source-fr -
-  printf 'work-%s\n' "$1" >> "$REPO/.worktrees/$1/src-$1.txt"
-  git -C "$REPO/.worktrees/$1" add -A
-  git -C "$REPO/.worktrees/$1" commit -q -m "구현: $1"
+o_prepare() {  # o_prepare <slug> [worktree 경로 — 없으면 promote 기본 경로]
+  local w="${2:-$REPO/.worktrees/$1}"
+  bash "$PROMOTE_SH" --short-title "$1" --size large --source-fr - ${2:+--worktree-path "$2"}
+  printf 'work-%s\n' "$1" >> "$w/src-$1.txt"
+  git -C "$w" add -A
+  git -C "$w" commit -q -m "구현: $1"
 }
 
 # O1 — worktree 안에 CWD 를 둔 프로세스(세션 대역)가 살아 있으면 archive 가 지우지 않는다.
@@ -361,6 +392,7 @@ git -C "$REPO" rev-parse --verify -q refs/heads/fr/occ >/dev/null \
   && pass "O1: 정리 잔여에 점유 사유가 있다" || fail "O1: 점유 사유 누락 — $o1_out"
 [[ "$o1_out" == *"복구: cd "*"&& bash rd-workflow/scripts/rd task list"* ]] \
   && pass "O1: 출력에 rd task list 후속 명령이 있다" || fail "O1: 후속 명령 누락 — $o1_out"
+aw_deferred_only "$o1_out" "O1" "$REPO"
 _occ_kill
 o1b_out="$( cd "$REPO" && bash rd-workflow/scripts/rd task list 2>&1 )" || true
 [[ ! -d "$REPO/.worktrees/occ" ]] \
@@ -368,7 +400,7 @@ o1b_out="$( cd "$REPO" && bash rd-workflow/scripts/rd task list 2>&1 )" || true
 git -C "$REPO" rev-parse --verify -q refs/heads/fr/occ >/dev/null \
   && fail "O1: 지연 정리 뒤에도 fr/occ 브랜치가 남았다 — $o1b_out" || pass "O1: 세션 종료 뒤 rd task list 가 로컬 브랜치를 정리한다"
 
-# O2 — 점유를 판정할 수 없으면(lsof 실패) 지우지 않는다.
+# O2 — 점유를 판정할 수 없으면(lsof 실패) 지우지 않는다. 잠금이 없으면 지연 정리 대상이다.
 o_prepare unk
 LSOF_STUB_DIR="$(mktemp -d)" || { echo "대역 lsof 디렉터리 생성 실패" >&2; exit 1; }
 _ast_cleanup+=("$LSOF_STUB_DIR")
@@ -385,8 +417,24 @@ git -C "$REPO" rev-parse --verify -q refs/heads/fr/unk >/dev/null \
   && pass "O2: fr/unk 로컬 브랜치를 지우지 않는다" || fail "O2: 로컬 브랜치가 지워졌다"
 [[ "$o2_out" == *"세션이 있는지 확인하지 못해"* && "$o2_out" == *"조회 실패"* ]] \
   && pass "O2: 출력에 판정 불가 문구와 사유가 있다" || fail "O2: 판정 불가 문구·사유 누락 — $o2_out"
-[[ "$o2_out" == *"rd task list"* ]] \
-  && pass "O2: 출력에 rd task list 후속 명령이 있다" || fail "O2: 후속 명령 누락 — $o2_out"
+aw_deferred_only "$o2_out" "O2" "$REPO"
+
+# O2L — 점유 판정 불가에 사람이 건 잠금이 겹친 작업. 잠긴 worktree 는 rd task list 도 잠금을 풀 때까지 보류하므로
+# 지연 정리로 세지 않고 등록 잔존·브랜치 수동 확인 항목을 지금처럼 낸다. 없으면 새는 실수: 잠긴 worktree 를 지연 정리로
+# 세어 「rd task list 가 정리합니다」 만 남고 수동 확인 안내가 사라진다. worktree 이름에는 문자 그대로의 역슬래시(\t)를
+# 넣는다 — 잠금 판정이 경로를 이스케이프로 해석하면(awk -v) git 이 그대로 내는 경로와 어긋나 잠금을 놓친다.
+# 발행 뒤 잠금을 풀어 뒤 시험에 남기지 않는다.
+O2L_WT="$REPO/.worktrees/unkl\\tname"
+o_prepare unkl "$O2L_WT"
+git -C "$REPO" worktree lock --reason "사용자 잠금 시험" "$O2L_WT"
+o2l_rc=0; o2l_out="$( cd "$REPO" && PATH="$LSOF_STUB_DIR:$PATH" bash "$ARCHIVE_SH" --task unkl --force-skip-review-check "테스트" --allow-status-mismatch "테스트" 2>&1 )" || o2l_rc=$?
+git -C "$REPO" worktree unlock "$O2L_WT" || true
+o2l_e="$(aw_entries "$o2l_out")"
+[[ "$o2l_rc" -eq 0 && "$(printf '%s\n' "$o2l_e" | cut -f1 | tr '\n' ,)" == "worktree,worktree,local-branch," \
+  && "$o2l_e" == *"잠겨 있어(git worktree lock) rd task list 도 잠금을 풀 때까지 정리를 보류합니다"* \
+  && "$o2l_e" != *"함께 정리합니다"* && "$o2l_e" == *"수동으로 정리하십시오"* ]] \
+  && pass "O2L: 사람이 건 잠금이 겹치면 지연 정리로 세지 않고 등록 잔존·브랜치 수동 확인 항목을 낸다" \
+  || fail "O2L: 잠금 겹침 정리 잔여 (rc=$o2l_rc) — $o2l_e"
 
 echo "== archive.sh — launching 예약은 발행하지 않는다 (spec D7·plan 1076행) =="
 
@@ -1932,6 +1980,8 @@ git -C "$RTR" worktree lock --reason "rd-turns-carry: 시험" "$RT4W"
 ap_archive "$RT4W"
 if rt_occ_skip "$ap_out" RT4; then :; else
   [[ "$ap_rc" -eq 0 && -d "$RT4W" ]] && pass "RT4: 작업 worktree 안의 발행은 rc=0 이고 worktree 를 남긴다" || fail "RT4: 발행 rc=$ap_rc — $ap_out"
+  # 턴 파일 보존 잠금은 rd task list 가 스스로 푸므로 사람이 건 잠금(O2)과 달리 지연 정리로 센다.
+  aw_deferred_only "$ap_out" "RT4" "$RTR"
   rt_tl="$( cd "$RTR" && bash rd-workflow/scripts/rd task list 2>&1 )" || true
   if rt_occ_skip "$rt_tl" RT4-list; then :; else
     [[ ! -d "$RT4W" ]] && cmp -s "$RTD/rt4-turn" "$RTR/$RT4SES/turns/001_author.md" \
@@ -1939,6 +1989,80 @@ if rt_occ_skip "$ap_out" RT4; then :; else
       && pass "RT4: rd task list 가 턴 파일을 복사하고 잠금을 풀어 worktree 를 지웠다" || fail "RT4: 지연 정리 — $rt_tl"
   fi
 fi
+
+# ---------------------------------------------------------------------------
+# 사용자 무시 파일 보존 (change spec 2026-12-03-1953 worktree-cleanup-ignored-files D1~D4)
+# `git worktree remove` 는 무시 파일만 남은 worktree 를 확인 없이 지웁니다. 지우기 전 단계(rd_worktree_prepare_remove)가
+# 사용자 무시 파일을 찾으면 지우지 않습니다. archive·rd task list 가 rc 1 을 사유 줄로 바꾸는 연결은 원인과 무관한 같은 코드라
+# RT2·RT2b 가 보므로, 여기서는 함수를 직접 부르고 사람용 제거 명령만 실제로 실행합니다. 시간: git init 1회·worktree add 2회로 약 1초.
+# ---------------------------------------------------------------------------
+IG_LIB="$SCRIPT_DIR/../_submodule_common.sh"
+IGD="$(mktemp -d)" || { echo "mktemp 실패" >&2; exit 1; }
+IGD="$(cd "$IGD" && pwd -P)"
+_ast_cleanup+=("$IGD")
+IGM="$IGD/main"
+git init -q "$IGM"
+# `!! notes` 는 IG1 에서 이름을 바꿔, porcelain 의 원래 경로 필드를 무시 레코드로 읽지 않는지 봅니다.
+printf 'n\n' > "$IGM/!! notes"; git -C "$IGM" add -- '!! notes'
+git -C "$IGM" -c user.email=t@t -c user.name=t commit -q -m init
+# 미추적 파일을 숨기는 사용자 설정에서도 무시 파일을 읽어야 합니다(`--ignored` 는 이 설정과 함께 쓰면 git 이 거부합니다).
+git -C "$IGM" config status.showUntrackedFiles no
+mkdir -p "$IGM/.git/info"
+printf '%s\n' '*.local' '/rd-workflow-workspace/private.env' 'node_modules/' '.DS_Store' '.claude/scheduled_tasks.lock' \
+  'rd-workflow-workspace/.lifecycle/handoff.md' 'rd-workflow-workspace/handoffs/review_pipeline/*/turns/' \
+  '/:/rd-workflow-workspace/.lifecycle/handoff.md' >> "$IGM/.git/info/exclude"
+# 사람용 제거 명령은 <기본 체크아웃>/rd-workflow/scripts/_submodule_common.sh 를 source 합니다 — 실제 스크립트 폴더로 잇습니다.
+mkdir -p "$IGM/rd-workflow" && ln -s "$(cd "$SCRIPT_DIR/.." && pwd -P)" "$IGM/rd-workflow/scripts"
+
+echo "== IG1: 사용자 무시 파일이 있으면 지우지 않고, 턴 파일 복사·잠금 해제도 하지 않으며, 확인 명령이 전부를 보인다 =="
+# 없으면 새는 실수: 검사 누락(무시 파일째 삭제), 같은 경로·다른 내용을 사본으로 봄, 미추적 폴더 안 파일을 접어 놓침, 기본 체크아웃
+#   폴더나 파일이 worktree 를 가리키는 링크인데 사본으로 봄, 워크플로 폴더 안 사용자 패턴 파일을 워크플로 파일로 봄, 보류하면서
+#   잠금을 풀어 둠, 미리보기·목록 형식, 사람용 명령이 옛 함수를 불러 확인 명령을 주지 않음, worktree 쪽 파일이 링크인데
+#   사본으로 봄, 이름 변경 레코드의 원래 경로를 무시 파일로 셈, `:/` 로 시작하는 경로를 원인 패턴 조회가 다른 경로로 읽음.
+IGW="$IGD/wt1"
+git -C "$IGM" worktree add -q -b fr/ig1 "$IGW"
+printf 'wt\n' > "$IGW/.env.local"; printf 'main\n' > "$IGM/.env.local"
+mkdir -p "$IGW/config/local" "$IGW/linked" "$IGW/rd-workflow-workspace"
+printf 'c\n' > "$IGW/config/local/.env.local"
+printf 'l\n' > "$IGW/linked/.env.local"; ln -s "$IGW/linked" "$IGM/linked"
+printf 'u\n' > "$IGW/rd-workflow-workspace/.env.local"; printf 'p\n' > "$IGW/rd-workflow-workspace/private.env"
+printf 'f\n' > "$IGW/fl.local"; ln -s "$IGW/fl.local" "$IGM/fl.local"
+printf 'e\n' > "$IGW/extra"$'\n'"line.local"
+printf 's\n' > "$IGM/wl.local"; ln -s "$IGM/wl.local" "$IGW/wl.local"
+git -C "$IGW" mv -- '!! notes' moved
+mkdir -p "$IGW/:/rd-workflow-workspace/.lifecycle"; printf 'q\n' > "$IGW/:/rd-workflow-workspace/.lifecycle/handoff.md"
+IG_TURN="rd-workflow-workspace/handoffs/review_pipeline/s-ig/turns/001_author.md"
+mkdir -p "$IGW/${IG_TURN%/*}"; printf 't\n' > "$IGW/$IG_TURN"
+git -C "$IGM" worktree lock --reason "rd-turns-carry: 시험" "$IGW"
+IG_PREVIEW='.env.local, :/rd-workflow-workspace/.lifecycle/handoff.md, config/local/.env.local, extra line.local, fl.local 외 4개'
+IG_LIST="$(printf '%s\n' .env.local :/rd-workflow-workspace/.lifecycle/handoff.md config/local/.env.local 'extra line.local' fl.local linked/.env.local \
+  rd-workflow-workspace/.env.local rd-workflow-workspace/private.env wl.local)"
+ig_rc=0; ig_out="$( cd "$IGM" && bash -c 'source "$1" && rd_worktree_remove_safe "$2"' _ "$IG_LIB" "$IGW" 2>/dev/null )" || ig_rc=$?
+[[ "$ig_rc" -eq 1 && "$ig_out" == "ignored"$'\t'"9"$'\t'"$IG_PREVIEW" && -d "$IGW" ]] \
+  && pass "IG1: rc=1, 사용자 무시 파일 9개와 미리보기 다섯 경로, worktree 남음" || fail "IG1: rc=$ig_rc — [$ig_out]"
+git -C "$IGM" worktree list --porcelain | grep -q 'rd-turns-carry' && [[ ! -e "$IGM/$IG_TURN" ]] \
+  && pass "IG1: 턴 파일 보존 잠금이 남고 턴 파일을 복사하지 않았다" || fail "IG1: 잠금·턴 파일 — $(git -C "$IGM" worktree list --porcelain | grep locked) $(ls "$IGM/${IG_TURN%/*}" 2>&1)"
+ig_info="$(bash -c 'source "$1" && rd_worktree_hold_info "$2" "$3" "$4"' _ "$IG_LIB" "${ig_out%%$'\t'*}" "${ig_out#*$'\t'}" "$IGW")"
+ig_list="$(eval "${ig_info#*$'\t'}" 2>&1)" || true
+[[ "${ig_info%%$'\t'*}" == *"9개"*"($IG_PREVIEW)"* && "$ig_list" == "$IG_LIST" ]] \
+  && pass "IG1: 보류 사유에 개수·미리보기가 있고 확인 명령이 아홉 경로를 한 줄씩 보인다" || fail "IG1: 사유·확인 — [$ig_info] [$ig_list]"
+ig_hc="$(bash -c 'source "$1" && rd_worktree_remove_cmd "$2" "$3"' _ "$IG_LIB" "$IGM" "$IGW")"
+ig_hrc=0; ig_herr="$( cd "$IGM" && bash -c "$ig_hc" 2>&1 >/dev/null )" || ig_hrc=$?
+ig_hlist="$(eval "$(printf '%s\n' "$ig_herr" | sed -n 's/^확인: //p')" 2>&1)" || true
+[[ "$ig_hrc" -eq 1 && -d "$IGW" && "$ig_herr" == "worktree 를 지우지 않았습니다 — "*"9개"* && "$ig_hlist" == "$IG_LIST" ]] \
+  && pass "IG1: 사람용 제거 명령은 rc=1 로 멈추고 사유와 확인 명령을 내며 그 명령이 아홉 경로를 보인다" \
+  || fail "IG1: 사람용 명령 rc=$ig_hrc — [$ig_herr] [$ig_hlist]"
+git -C "$IGM" worktree unlock "$IGW" 2>/dev/null || true
+
+echo "== IG2: 통째 무시 폴더·워크플로 패턴 파일·OS 부산물·기본 체크아웃과 같은 내용의 파일만 있으면 지운다 =="
+# 없으면 새는 실수: 제외 규칙이 빠져 모든 작업 worktree 정리가 멈춤.
+IGW2="$IGD/wt2"
+git -C "$IGM" worktree add -q -b fr/ig2 "$IGW2"
+mkdir -p "$IGW2/node_modules/a" "$IGW2/rd-workflow-workspace/.lifecycle" "$IGW2/.claude"
+printf 'x\n' > "$IGW2/node_modules/a/i.js"; printf 'h\n' > "$IGW2/rd-workflow-workspace/.lifecycle/handoff.md"
+printf 'd\n' > "$IGW2/.DS_Store"; printf 'k\n' > "$IGW2/.claude/scheduled_tasks.lock"; printf 'main\n' > "$IGW2/.env.local"
+ig2_rc=0; ig2_out="$( cd "$IGM" && bash -c 'source "$1" && rd_worktree_remove_safe "$2"' _ "$IG_LIB" "$IGW2" 2>&1 )" || ig2_rc=$?
+[[ "$ig2_rc" -eq 0 && ! -d "$IGW2" ]] && pass "IG2: rc=0, worktree 를 지웠다" || fail "IG2: rc=$ig2_rc — [$ig2_out]"
 
 echo "== archive.sh --auto-publish — 묻지 않고 발행의 자격 재검사와 push 결과 줄 (publish-auto-defect-record spec D2b) =="
 # 없으면 새는 실수: 자격 검사가 발행 락 밖에 남아 그사이 바뀐 마커·설정·대상 브랜치·사라진 원격을 놓쳐 사람 모르게

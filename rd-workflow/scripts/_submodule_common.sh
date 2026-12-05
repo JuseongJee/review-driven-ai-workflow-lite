@@ -429,17 +429,23 @@ _rd_run_limited() {
   outf="$(mktemp "${TMPDIR:-/tmp}/rd-lim-out.XXXXXX")" || { rm -f "$flag"; return 1; }
   [[ "$-" == *m* ]] && had_m=1
   set -m
-  "$@" </dev/null >"$outf" 2>"$errf" &
-  pid=$!
-  # 감시도 자기 프로세스 그룹으로 띄우고 끝낼 때 그룹째 끝냅니다. 서브셸만 끝내면 그 안의 sleep 이 시한까지 남고,
-  # 호출부 프로세스 그룹에 들어 있으면 그 그룹을 붙잡습니다(큐 발행은 archive 그룹이 빌 때까지 기다립니다).
-  ( sleep "$lim"
-    if kill -0 "$pid" 2>/dev/null; then
-      echo 1 > "$flag"; kill -TERM -- "-$pid" 2>/dev/null
-      sleep 2
-      kill -KILL -- "-$pid" 2>/dev/null
-    fi ) >/dev/null 2>&1 &
-  wd=$!
+  # 두 fork 는 stderr 를 /dev/null 로 둔 채 합니다. job control 에서는 부모와 자식이 함께 setpgid(자식, 자식)을 부르고,
+  # 두 호출이 겹치면 macOS 는 자식 쪽에 EPERM 을 돌려줍니다. 이때 bash 는 명령의 redirection 을 적용하기 전에
+  # 물려받은 stderr(호출부)로 「child setpgid (N to N): Operation not permitted」 를 찍습니다. 부모 쪽 호출은 성공해
+  # 명령은 자기 그룹을 갖습니다. 아래 `2>"$errf"`·`>/dev/null 2>&1` 은 fork 뒤에 적용되므로 그대로 둡니다.
+  {
+    "$@" </dev/null >"$outf" 2>"$errf" &
+    pid=$!
+    # 감시도 자기 프로세스 그룹으로 띄우고 끝낼 때 그룹째 끝냅니다. 서브셸만 끝내면 그 안의 sleep 이 시한까지 남고,
+    # 호출부 프로세스 그룹에 들어 있으면 그 그룹을 붙잡습니다(큐 발행은 archive 그룹이 빌 때까지 기다립니다).
+    ( sleep "$lim"
+      if kill -0 "$pid" 2>/dev/null; then
+        echo 1 > "$flag"; kill -TERM -- "-$pid" 2>/dev/null
+        sleep 2
+        kill -KILL -- "-$pid" 2>/dev/null
+      fi ) >/dev/null 2>&1 &
+    wd=$!
+  } 2>/dev/null
   [[ "$had_m" == 1 ]] || set +m
   # 신호로 끝난 작업의 셸 알림(「Terminated: 15 …」·「Killed: 9 …」)이 호출부 stderr 에 섞이지 않게 막습니다.
   wait "$pid" 2>/dev/null || rc=$?
@@ -626,6 +632,8 @@ RD_TURNS_PREFIX="rd-workflow-workspace/handoffs/review_pipeline/"
 # 기본 체크아웃의 옛 정리 함수(복사 없이 `git worktree remove [--force]`)가 지우지 못하게 합니다. git 은 잠긴 worktree 를
 # `--force` 한 번으로도 지우지 않습니다. 새 정리 함수는 턴 파일을 복사한 뒤에만 이 이유의 잠금을 풉니다.
 RD_TURNS_LOCK_REASON="rd-turns-carry"
+# 이 파일을 source 한 실제 경로. 정리를 보류할 때 사람에게 안내하는 확인 명령이 같은 파일을 다시 source 합니다.
+_RD_SUBMODULE_COMMON_SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd -P)/$(basename "${BASH_SOURCE[0]}")"
 
 # _rd_main_checkout <wt> — 기본 체크아웃(worktree 목록의 첫 항목)의 실제 경로를 stdout 으로. bare 거나 못 구하면 rc 1.
 _rd_main_checkout() {
@@ -734,23 +742,185 @@ _rd_turns_unlock() {
   git -C "$wtr" worktree unlock "$wtr" >/dev/null 2>&1
 }
 
-# rd_worktree_prepare_remove <wt> — worktree 를 지우기 전 단계: 턴 파일을 기본 체크아웃으로 복사하고, 성공하면 턴 파일 보존
-# 잠금(RD_TURNS_LOCK_REASON)만 풉니다. 0: 지워도 됨 / 1: 복사하지 못함(stdout: review-turns 한 줄) / 2: 잠금을 풀지 못함.
+# ---------------------------------------------------------------------------
+# 사용자 무시 파일 — `git worktree remove` 는 git 무시 파일을 확인 없이 지웁니다. worktree 에만 둔 `.env.local` 같은 파일은
+# 되살릴 수 없으므로, 아래 기준의 「사용자 무시 파일」 이 있으면 지우지 않습니다(change spec 2026-12-03-1953 D1·D2).
+# 막지 않는 것: 무시 패턴에 통째로 맞은 폴더(`node_modules/`), 템플릿 .gitignore 의 `rd-workflow-workspace/` 줄로 무시된
+# 워크플로 파일, `.DS_Store`·`Thumbs.db`, 최상위 `.claude/scheduled_tasks.lock`, 기본 체크아웃에 삭제 뒤에도 남는 같은 내용의 사본.
+# ---------------------------------------------------------------------------
+
+# _rd_ign_workflow_patterns — 템플릿 .gitignore 에서 `rd-workflow-workspace/` 로 시작하는 줄을 stdout 으로. 사본을 못 찾으면 출력 없음.
+# 템플릿 사본은 빌드가 내보내는 fixtures/template.gitignore 이고, 빌드 전 정본 트리에서는 _ROOT_FILES/.gitignore 입니다.
+_rd_ign_workflow_patterns() {
+  local sd tpl
+  sd="${_RD_SUBMODULE_COMMON_SRC%/*}"
+  [[ -f "$sd/_template_gitignore.sh" ]] || return 0
+  # shellcheck source=/dev/null
+  source "$sd/_template_gitignore.sh" 2>/dev/null || return 0
+  tpl="$(rd_template_gitignore "$sd" 2>/dev/null)" || return 0
+  grep -E '^rd-workflow-workspace/' "$tpl" 2>/dev/null || true
+}
+
+# _rd_ign_live_copy <wt 실제 경로> <기본 체크아웃> <상대 경로> — 0: 기본 체크아웃에 지운 뒤에도 남는 같은 내용의 사본이 있음.
+# 양쪽 모두 링크가 아닌 일반 파일이고, 기본 체크아웃 쪽 폴더의 실제 경로가 기본 체크아웃 안·지울 worktree 밖이어야 합니다.
+_rd_ign_live_copy() {
+  local wtr="$1" main="$2" rel="$3" src dst d rd
+  [[ -n "$main" ]] || return 1
+  src="$wtr/$rel"; dst="$main/$rel"
+  [[ -f "$src" && ! -L "$src" && -f "$dst" && ! -L "$dst" ]] || return 1
+  d="$main"; [[ "$rel" == */* ]] && d="$main/${rel%/*}"
+  rd="$(_rd_realdir "$d" && printf x)" || return 1
+  rd="${rd%x}"
+  [[ "$rd/" == "$main/"* && "$rd/" != "$wtr/"* ]] || return 1
+  cmp -s "$src" "$dst"
+}
+
+# _rd_ign_collect <wt> <출력 파일> — 사용자 무시 파일의 상대 경로를 NUL 구분으로 <출력 파일> 에 씁니다(최상위 먼저, 저장소마다 git 순서).
+#   0: 조회함(없으면 빈 파일) / 1: 조회 실패(stdout: 사유). <wt> 가 기본 체크아웃 자신이면 빈 파일로 0.
+#   임시 파일 쓰기가 하나라도 실패하면 목록이 빠졌을 수 있으므로 조회 실패로 봅니다(빈 목록이면 worktree 를 지우기 때문입니다).
+_rd_ign_collect() {
+  local wt="$1" out="$2" wtr main subs st top chk disp repo ent rel name pats src_ ln_ pat path rc=0 we=0 skip ntop=0 nrec=0
+  : > "$out" || { printf '임시 파일을 쓸 수 없음'; return 1; }
+  wtr="$(_rd_realdir "$wt" && printf x)" && wtr="${wtr%x}" || { printf 'worktree 경로를 열 수 없음'; return 1; }
+  main="$(_rd_main_checkout "$wtr" && printf x)" && main="${main%x}" || main=""
+  [[ -n "$main" && "$main" == "$wtr" ]] && return 0
+  subs="$(mktemp "${TMPDIR:-/tmp}/rd-ign.XXXXXX")" || { printf '임시 파일을 만들 수 없음'; return 1; }
+  st="$(mktemp "${TMPDIR:-/tmp}/rd-ign.XXXXXX")" || { rm -f "$subs"; printf '임시 파일을 만들 수 없음'; return 1; }
+  top="$(mktemp "${TMPDIR:-/tmp}/rd-ign.XXXXXX")" || { rm -f "$subs" "$st"; printf '임시 파일을 만들 수 없음'; return 1; }
+  chk="$(mktemp "${TMPDIR:-/tmp}/rd-ign.XXXXXX")" || { rm -f "$subs" "$st" "$top"; printf '임시 파일을 만들 수 없음'; return 1; }
+  printf '.\0' > "$subs" || we=1
+  if ! git -C "$wtr" submodule foreach --recursive --quiet 'printf "%s\0" "$displaypath"' >> "$subs" 2>/dev/null; then
+    rm -f "$subs" "$st" "$top" "$chk"; printf 'submodule 목록을 읽지 못함'; return 1
+  fi
+  while IFS= read -r -d '' disp; do
+    repo="$wtr"; [[ "$disp" != "." ]] && repo="$wtr/$disp"
+    # matching: 패턴에 직접 맞은 파일은 파일로, 패턴에 통째로 맞은 폴더는 `/` 로 끝나는 한 줄로 나옵니다.
+    if ! git -C "$repo" status --porcelain -z --ignored=matching --untracked-files=normal --ignore-submodules=all > "$st" 2>/dev/null; then
+      rc=1; break
+    fi
+    skip=0
+    while IFS= read -r -d '' ent; do
+      # 이름 변경·복사 레코드(XY 의 X 나 Y 가 R·C)는 다음 NUL 필드가 원래 경로입니다 — 상태 레코드로 읽지 않습니다.
+      if [[ "$skip" -eq 1 ]]; then skip=0; continue; fi
+      case "${ent:0:2}" in R?|C?|?R|?C) skip=1; continue ;; esac
+      [[ "$ent" == '!! '* ]] || continue
+      rel="${ent:3}"
+      [[ "$rel" == */ ]] && continue
+      name="${rel##*/}"
+      [[ "$name" == ".DS_Store" || "$name" == "Thumbs.db" ]] && continue
+      if [[ "$disp" == "." ]]; then
+        [[ "$rel" == ".claude/scheduled_tasks.lock" ]] && continue
+        # 원인 패턴 판정은 아래에서 한 번에. check-ignore 는 입력을 pathspec 으로 읽어 `:/…` 같은 이름을 다른 경로로 바꾸므로
+        # `./` 를 붙여 실제 경로 그대로 판정하게 합니다(출력 경로에도 붙어 나오므로 읽을 때 뗍니다).
+        printf './%s\0' "$rel" >> "$top" || we=1
+        ntop=$((ntop + 1))
+        continue
+      fi
+      rel="$disp/$rel"
+      _rd_ign_live_copy "$wtr" "$main" "$rel" && continue
+      printf '%s\0' "$rel" >> "$chk" || we=1
+    done < "$st"
+  done < "$subs"
+  if [[ "$rc" -ne 0 ]]; then
+    rm -f "$subs" "$st" "$top" "$chk"; printf '무시 파일 목록을 읽지 못함'; return 1
+  fi
+  if [[ "$we" -ne 0 ]]; then
+    rm -f "$subs" "$st" "$top" "$chk"; printf '무시 파일 목록을 임시 파일에 쓰지 못함'; return 1
+  fi
+  if [[ -s "$top" ]]; then
+    # -n: 모든 입력에 레코드(출처·줄·패턴·경로)를 내서 칸 정렬이 어긋나지 않게 합니다.
+    if ! git -C "$wtr" check-ignore -v -n -z --stdin < "$top" > "$st" 2>/dev/null; then
+      rm -f "$subs" "$st" "$top" "$chk"; printf '무시 원인 패턴을 읽지 못함'; return 1
+    fi
+    pats="$(_rd_ign_workflow_patterns)"
+    while IFS= read -r -d '' src_ && IFS= read -r -d '' ln_ && IFS= read -r -d '' pat && IFS= read -r -d '' path; do
+      nrec=$((nrec + 1))
+      path="${path#./}"
+      if [[ -n "$pat" && -n "$pats" ]]; then
+        case $'\n'"$pats"$'\n' in *$'\n'"$pat"$'\n'*) continue ;; esac
+      fi
+      _rd_ign_live_copy "$wtr" "$main" "$path" && continue
+      printf '%s\0' "$path" >> "$out" || we=1
+    done < "$st"
+  fi
+  cat "$chk" >> "$out" || we=1
+  rm -f "$subs" "$st" "$top" "$chk"
+  # check-ignore 가 입력 경로마다 레코드 하나를 내지 않았으면(-n) 일부를 판정하지 않은 것입니다.
+  [[ "$nrec" -eq "$ntop" ]] || { printf '무시 원인 패턴을 모두 읽지 못함'; return 1; }
+  [[ "$we" -eq 0 ]] || { printf '무시 파일 목록을 임시 파일에 쓰지 못함'; return 1; }
+  return 0
+}
+
+# rd_worktree_user_ignored [--list] <wt> — <wt> 에 사용자 무시 파일이 있는지 봅니다.
+#   판정: 0 없음 / 1 있음 또는 조회 실패(stdout 한 줄: `ignored<TAB><개수><TAB><앞 5개 경로, …[ 외 N개]>`, 조회 실패면 개수 `-`).
+#   --list: 사용자 무시 파일 전부를 한 줄에 하나씩(0 없음 / 1 있음 / 2 조회 실패, stderr 한 줄). 사람이 보류 사유를 확인할 때 씁니다.
+#   경로의 TAB·개행은 공백으로 바꿔 한 줄을 지킵니다.
+rd_worktree_user_ignored() {
+  local list=0 f why rc=0 n=0 rel shown preview=""
+  if [[ "${1:-}" == "--list" ]]; then list=1; shift; fi
+  f="$(mktemp "${TMPDIR:-/tmp}/rd-ign.XXXXXX")" || {
+    if [[ "$list" -eq 1 ]]; then echo "rd_worktree_user_ignored: 임시 파일을 만들 수 없음" >&2; return 2; fi
+    printf 'ignored\t-\t임시 파일을 만들 수 없음\n'; return 1; }
+  why="$(_rd_ign_collect "$1" "$f")" || rc=$?
+  if [[ "$rc" -ne 0 ]]; then
+    rm -f "$f"
+    if [[ "$list" -eq 1 ]]; then echo "rd_worktree_user_ignored: ${why}" >&2; return 2; fi
+    printf 'ignored\t-\t%s\n' "${why//[$'\t\n']/ }"; return 1
+  fi
+  while IFS= read -r -d '' rel; do
+    n=$((n + 1))
+    shown="${rel//[$'\t\n']/ }"
+    if [[ "$list" -eq 1 ]]; then
+      printf '%s\n' "$shown"
+    elif [[ "$n" -le 5 ]]; then
+      preview="${preview:+${preview}, }${shown}"
+    fi
+  done < "$f"
+  rm -f "$f"
+  [[ "$n" -eq 0 ]] && return 0
+  [[ "$list" -eq 1 ]] && return 1
+  [[ "$n" -gt 5 ]] && preview="${preview} 외 $((n - 5))개"
+  printf 'ignored\t%d\t%s\n' "$n" "$preview"
+  return 1
+}
+
+# rd_worktree_prepare_remove <wt> — worktree 를 지우기 전 단계. 사용자 무시 파일이 있으면 아무것도 하지 않고 멈춥니다(턴 파일 복사·
+# 잠금 해제도 하지 않음 — 보류할 worktree 의 잠금을 풀어 두면 옛 정리 함수가 지울 수 있습니다). 없으면 턴 파일을 기본 체크아웃으로
+# 복사하고, 복사 뒤 무시 파일을 한 번 더 본 다음 턴 파일 보존 잠금(RD_TURNS_LOCK_REASON)만 풉니다.
+# 0: 지워도 됨 / 1: 지우지 않음(stdout: `ignored…` 또는 `review-turns…` 한 줄) / 2: 잠금을 풀지 못함.
 rd_worktree_prepare_remove() {
+  rd_worktree_user_ignored "$1" || return 1
   rd_worktree_carry_review_turns "$1" || return 1
+  # 턴 파일을 복사하는 동안 worktree 밖의 프로세스가 쓴 무시 파일도 지우지 않습니다 — 잠금을 풀기 전에 다시 봅니다.
+  rd_worktree_user_ignored "$1" || return 1
   _rd_turns_unlock "$1" || { printf '턴 파일 보존 잠금을 풀지 못했습니다\n'; return 2; }
 }
 
-# rd_worktree_remove_cmd <저장소> <wt> — 사람이 붙여 실행할 「턴 파일 복사·보존 잠금 해제 && worktree 제거」 한 줄을 stdout 으로.
-# 복사가 실패하면 `&&` 로 제거가 돌지 않고, 복사 함수가 사유 한 줄을 냅니다.
+# rd_worktree_prepare_remove_report <wt> — 사람이 실행하는 rd_worktree_prepare_remove. 반환 코드는 그대로이고, 지우지 않을 때
+# 기계용 줄 대신 사유 한 줄과 `확인: <명령>` 한 줄을 stderr 로 냅니다(change spec 2026-12-03-1953 D3).
+rd_worktree_prepare_remove_report() {
+  local out rc=0 info
+  out="$(rd_worktree_prepare_remove "$1")" || rc=$?
+  [[ "$rc" -eq 0 ]] && return 0
+  if [[ "$rc" -eq 1 ]]; then
+    info="$(rd_worktree_hold_info "${out%%$'\t'*}" "${out#*$'\t'}" "$1")"
+    printf 'worktree 를 지우지 않았습니다 — %s\n확인: %s\n' "${info%%$'\t'*}" "${info#*$'\t'}" >&2
+  else
+    printf '%s\n' "$out" >&2
+  fi
+  return "$rc"
+}
+
+# rd_worktree_remove_cmd <저장소> <wt> — 사람이 붙여 실행할 「제거 전 단계(사용자 무시 파일 검사·턴 파일 복사·보존 잠금 해제)
+# && worktree 제거」 한 줄을 stdout 으로. 전 단계가 멈추면 `&&` 로 제거가 돌지 않고, 사유와 확인 명령이 stderr 에 나옵니다.
 rd_worktree_remove_cmd() {
   local root="$1" wt="$2"
-  printf "bash -c 'source \"\$1\" && rd_worktree_prepare_remove \"\$2\"' _ %q %q && git -C %q worktree remove %q" \
+  printf "bash -c 'source \"\$1\" && rd_worktree_prepare_remove_report \"\$2\"' _ %q %q && git -C %q worktree remove %q" \
     "${root}/rd-workflow/scripts/_submodule_common.sh" "$wt" "$root" "$wt"
 }
 
-# rd_worktree_remove_safe <path> — 0: 제거함 / 1: 지우지 않음(stdout: rd_submodule_tree_clean 한 줄, 또는
-# 턴 파일 복사 실패 `review-turns<TAB>경로<TAB>사유`) / 2: git 실패(stdout: git 출력 첫 줄).
+# rd_worktree_remove_safe <path> — 0: 제거함 / 1: 지우지 않음(stdout: rd_submodule_tree_clean 한 줄, 사용자 무시 파일
+# `ignored<TAB>개수<TAB>경로 목록`, 또는 턴 파일 복사 실패 `review-turns<TAB>경로<TAB>사유`) / 2: git 실패(stdout: git 출력 첫 줄).
 # submodule 이 없으면 종전과 같은 `git worktree remove <path>` 입니다.
 # submodule 이 있으면 `--require-pushed` 검사를 통과한 경우에만 `--force` 로 지웁니다.
 # 어느 쪽이든 지우기 직전에 리뷰 턴 파일을 기본 체크아웃으로 복사하고, 복사하지 못하면 지우지 않습니다.
@@ -779,6 +949,17 @@ rd_worktree_hold_info() {
   # 사유 문구에 넣는 경로의 TAB·개행은 사유<TAB>명령 형식을 깨므로 공백으로 바꿉니다. 명령 쪽 %q 는 원래 경로를 씁니다.
   lbl="${sub//[$'\t\n']/ }"
   case "$cause" in
+    ignored)
+      # sub 는 `<개수><TAB><경로 목록>` 입니다(rd_worktree_user_ignored). 확인 명령은 판정과 같은 기준의 전체 목록입니다.
+      local cnt="${sub%%$'\t'*}" lst="" icmd
+      [[ "$sub" == *$'\t'* ]] && lst="${sub#*$'\t'}"
+      icmd="$(printf "bash -c 'source \"\$1\" && rd_worktree_user_ignored --list \"\$2\"' _ %q %q" "$_RD_SUBMODULE_COMMON_SRC" "$wt")"
+      if [[ "$cnt" == "-" ]]; then
+        printf 'worktree 의 git 무시 파일을 확인하지 못해 지우지 않았습니다 (%s)\t%s\n' "${lst//[$'\t\n']/ }" "$icmd"
+      else
+        printf 'worktree 에 git 이 무시하는 파일이 %s개 있어 지우지 않았습니다 (%s). 지우면 되살릴 수 없습니다. 필요한 파일을 옮기거나 지운 뒤 다시 정리하십시오\t%s\n' \
+          "$cnt" "${lst//[$'\t\n']/ }" "$icmd"
+      fi ;;
     review-turns)
       # sub 는 `<상대 경로><TAB><사유>` 입니다(rd_worktree_carry_review_turns).
       local rel="${sub%%$'\t'*}" why="" main

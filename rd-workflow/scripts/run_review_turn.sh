@@ -46,7 +46,7 @@ usage() {
   --override(종결) 에는 쓰지 않습니다.
 
 예:
-  bash rd-workflow/scripts/run_review_turn.sh rd-workflow-workspace/handoffs/review_pipeline/20260313_120000_request-review
+  bash rd-workflow/scripts/run_review_turn.sh rd-workflow-workspace/handoffs/review_pipeline/20260313_120000_1200-image-compression-spec-plan-review
   bash rd-workflow/scripts/run_review_turn.sh rd-workflow-workspace/handoffs/review_pipeline/20260313_120000_final-diff-review --reopen "기록 커밋에서 gitlink 가 바뀜"
   bash rd-workflow/scripts/run_review_turn.sh rd-workflow-workspace/handoffs/review_pipeline/20260313_120000_final-diff-review --decision "F5 는 값 복구 후 재확인"
   bash rd-workflow/scripts/run_review_turn.sh rd-workflow-workspace/handoffs/review_pipeline/20260313_120000_final-diff-review --decision "F2 는 범위 밖으로 둠" --extend-turns 6
@@ -58,20 +58,19 @@ CONFIG_FILE="${REVIEW_TOOLS_CONFIG:-${project_root}/rd-workflow/config/review-to
 review_type=""   # load_review_config가 설정 — set -u 방어용 전역 초기화
 
 # --- 설정 로드 (통합 파싱 — spec §2 결정 3) ---
-# review-tools.json 을 프로세스당 jq 정확히 최대 1회 호출로 파싱한다 (model_select.sh 의 ms_load_legacy).
+# review-tools.json 을 프로세스당 jq 정확히 최대 1회 호출로 파싱한다.
 # 출력 형식: TSV(key<TAB>value) — 값 내 '='·공백이 있어도 경계가 보존된다 (jq @tsv).
 # null 필드는 문자열 "null" 로, missing 필드는 행 자체 부재로 구분된다 (현행 has($f) 계약 보존).
 # jq 부재 또는 JSON 손상 시 기본값으로 fallback — 별도 유효성 검사 호출 없음.
-# 같은 결과(MS_LEGACY_KV)를 선택 함수가 옛 모델·effort 칸으로 읽으므로 옛 설정을 다시 파싱하지 않는다.
+# 같은 호출이 옛 모델·effort 키(model_select.sh 의 MS_JQ_LEGACY_REVIEW)도 찾아 `legacy` 행으로 낸다.
+# 옛 키는 적용하지 않고 턴 시작 때 models.json 으로 옮기라고 알린다.
 REVIEW_CFG_KV=""
-# jq 가 없으면 1. 이 실행은 models.json·review-tools.json·RD_REVIEW_* 를 모두 쓰지 않는다 (spec D6).
+# jq 가 없으면 1. 이 실행은 models.json·review-tools.json 을 쓰지 않는다 (spec D6).
 REVIEW_JQ_MISSING=0
 
 load_review_config_once() {
   PRIORITY="codex claude"
   REVIEW_CFG_KV=""
-  MS_LEGACY_KV=""
-  MS_MODELS_LOADED=0
 
   # jq 판정은 설정 파일 존재와 상관없이 턴 시작 때 한 번 한다 (spec D6).
   if ! ms_jq_available; then
@@ -85,11 +84,23 @@ load_review_config_once() {
     return 0
   fi
 
-  # 파싱 실패 경고는 ms_load_legacy 가 지금 문구 그대로 내고 MS_LEGACY_KV 를 비운다.
-  ms_load_legacy "$CONFIG_FILE" "$review_type"
-  REVIEW_CFG_KV="$MS_LEGACY_KV"
+  # TSV(key<TAB>value). null 필드는 "null" 문자열, missing 필드는 행 부재다.
+  local kv p mp old new
+  if ! kv="$(jq -r --arg rt "$review_type" '
+    ( [ "priority", (((.overrides // {})[$rt].priority // .default_priority) | join(" ")) ] | @tsv ),
+    ( (.tools // {}) | to_entries[] | .key as $t | .value | to_entries[]
+      | [ "tool.\($t).\(.key)", (.value | tostring) ] | @tsv ),
+    '"$MS_JQ_LEGACY_REVIEW" "$CONFIG_FILE" 2>/dev/null)"; then
+    echo "⚠️  설정 파일 파싱 실패: $CONFIG_FILE" >&2
+    echo "    기본 설정으로 진행합니다: codex → claude" >&2
+    return 0
+  fi
+  mp="$(ms_models_path)"
+  while IFS=$'\t' read -r p old new; do
+    if [[ "$p" == "legacy" ]]; then echo "⚠️  ${CONFIG_FILE} 의 ${old} 는 읽지 않습니다 — ${mp} 의 ${new} 으로 옮기십시오." >&2; fi
+  done <<<"$kv"
+  REVIEW_CFG_KV="$(printf '%s\n' "$kv" | awk -F'\t' '$1 != "legacy"')"
   [[ -n "$REVIEW_CFG_KV" ]] || return 0
-  local p
   p="$(printf '%s\n' "$REVIEW_CFG_KV" | awk -F'\t' '$1=="priority"{print $2; exit}')"
   [[ -n "$p" ]] && PRIORITY="$p"
   return 0
@@ -140,8 +151,8 @@ get_tool_config() {
 }
 
 # === A: 리뷰어 모델·effort 선택 (call-site-model-effort-selection, spec D4·D5) ===
-# 모델은 models.json 또는 RD_REVIEW_<도구>_MODEL 로 고른 경우에만 넘기고, 없으면 도구 자체 설정
-# (Codex: ~/.codex/config.toml, Claude: CLI 기본값 또는 옛 tools.claude.model)을 따른다.
+# 모델은 models.json 에서 고른 경우에만 넘기고, 없으면 도구 자체 설정
+# (Codex: ~/.codex/config.toml, Claude: CLI 기본값)을 따른다.
 # 해석은 도구 루프 안에서 도구마다 ms_resolve_review 로 한다. 아래 전역은 현재 도구의 결과다.
 MODEL_VALUE=""       # 빈 값이면 미전달
 MODEL_RAW=""         # 찾은 원래 값 (계열 이름·default 등). 못 찾았으면 빈 값
@@ -151,7 +162,6 @@ EFFORT_VALUE=""      # 빈 값이면 미전달 = 도구 자체 설정을 따름
 EFFORT_RAW=""
 EFFORT_SOURCE="global"
 EFFORT_ORIGIN="cli-default"
-EFFORT_REJECTED=""
 
 # SESSION.md 의 `## Review Scope` 에서 execution-path 를 읽는다.
 # 섹션·필드 부재(init_review_pipeline.sh 직접 호출로 만든 legacy 세션)나
@@ -173,22 +183,32 @@ read_execution_path() {
 }
 
 # resolve_review_selection <tool> <execution-path> <리뷰 종류>
-# ms_resolve_review 결과를 실행기 전역(MODEL_*·EFFORT_*)으로 옮기고, 옛 키 안내 줄을 stderr 로 낸다.
-# 경고(하향·고정·해석 실패·무효 값)는 ms_resolve_review 가 stderr 로 직접 낸다 — 모두 실행 줄 앞에 온다.
+# Codex·Claude 는 ms_resolve_review 결과를 실행기 전역(MODEL_*·EFFORT_*)으로 옮긴다.
+# 경고(하향·해석 실패·무효 값)는 ms_resolve_review 가 stderr 로 직접 낸다 — 모두 실행 줄 앞에 온다.
+# 그 밖의 도구(adapter-interface.md 로 추가한 어댑터)는 어댑터 계약대로 review-tools.json 의
+# tools.<도구>.model 만 그대로 넘기고 effort 는 넘기지 않는다.
 resolve_review_selection() {
-  local tool="$1" exec_path="$2" rt="$3"
+  local tool="$1" exec_path="$2" rt="$3" other
+  case "$tool" in
+    codex|claude) ;;
+    *)
+      MODEL_VALUE=""; MODEL_RAW=""; MODEL_SOURCE="cli-default"; MODEL_ORIGIN="cli-default"
+      EFFORT_VALUE=""; EFFORT_RAW=""; EFFORT_SOURCE="global"; EFFORT_ORIGIN="cli-default"
+      other="$(get_tool_config "$tool" model "")"
+      if [[ -n "$other" ]]; then
+        MODEL_VALUE="$other"; MODEL_RAW="$other"; MODEL_SOURCE="review-tools.json"
+        MODEL_ORIGIN="file:${CONFIG_FILE}#tools.${tool}.model"
+      fi
+      return 0 ;;
+  esac
   ms_resolve_review "$tool" "$exec_path" "$rt"
   MODEL_VALUE="$MS_MODEL_VALUE"; MODEL_RAW="$MS_MODEL_RAW"; MODEL_SOURCE="$MS_MODEL_SOURCE"; MODEL_ORIGIN="$MS_MODEL_ORIGIN"
   EFFORT_VALUE="$MS_EFFORT_VALUE"; EFFORT_RAW="$MS_EFFORT_RAW"; EFFORT_SOURCE="$MS_EFFORT_SOURCE"; EFFORT_ORIGIN="$MS_EFFORT_ORIGIN"
-  EFFORT_REJECTED="$MS_EFFORT_REJECTED"
-  if [[ -n "$MS_NOTICES" ]]; then
-    printf '%s\n' "$MS_NOTICES" >&2
-  fi
   return 0
 }
 
 # _selection_source <단계> <위치> <원래 값> <넘긴 값> → 실행 줄의 source 칸 (spec D7)
-# 「단계 · 위치」. 값을 찾았지만 넘기지 않았으면(default·해석 실패·하한) ` = <원래 값>` 을 붙인다.
+# 「단계 · 위치」. 값을 찾았지만 넘기지 않았으면(default·해석 실패) ` = <원래 값>` 을 붙인다.
 _selection_source() {
   local stage="$1" origin="$2" raw="$3" val="$4" out
   if [[ -z "$origin" || "$origin" == "$stage" ]]; then out="$stage"; else out="${stage} · ${origin}"; fi
@@ -218,53 +238,40 @@ _origin_text() {
   esac
 }
 
-# _selection_recovery_field <tool> <모델|effort> → 그 칸의 복구 안내 (stderr, spec D10 표)
-# 이번 호출에 인자를 넘겼는지로 먼저 나눈다. 넘겼으면 그 값의 출처를 고치는 방법과 「이번만 =default」,
-# 넘기지 않았으면 도구 자체 설정 확인과 유효한 값으로 이번만 덮어쓰기를 안내한다(`default` 는 권하지 않는다).
+# _selection_recovery_field <tool> <모델|effort> → 그 칸의 복구 안내 (stderr, spec D10 표·model-select-to-config D11)
+# 세 경우로 나눈다. 넘긴 값이 있으면 그 출처 칸을, 출처 칸이 default 라 넘기지 않았으면 그 칸을 가리킨다
+# (small-task·리뷰 종류별 칸의 default 가 아래 칸을 가린 경우 포함 — 아래 칸을 고치라고 하지 않는다).
+# 어느 칸에도 값이 없으면 도구 자체 설정과 models.json 의 칸을 안내한다.
 _selection_recovery_field() {
-  local tool="$1" label="$2" T F val raw origin p shown
-  if [[ "$tool" == "codex" ]]; then T=CODEX; else T=CLAUDE; fi
+  local tool="$1" label="$2" val raw origin src p shown field
   if [[ "$label" == "모델" ]]; then
-    F=MODEL; val="$MODEL_VALUE"; raw="$MODEL_RAW"; origin="$MODEL_ORIGIN"
+    val="$MODEL_VALUE"; raw="$MODEL_RAW"; origin="$MODEL_ORIGIN"; src="$MODEL_SOURCE"; field=model
   else
-    F=EFFORT; val="$EFFORT_VALUE"; raw="$EFFORT_RAW"; origin="$EFFORT_ORIGIN"
+    val="$EFFORT_VALUE"; raw="$EFFORT_RAW"; origin="$EFFORT_ORIGIN"; src="$EFFORT_SOURCE"; field=effort
   fi
   p="    [${label}] "
-  local var="RD_REVIEW_${T}_${F}"
   if [[ -n "$val" ]]; then
     shown="$val"
     [[ -n "$raw" && "$raw" != "$val" ]] && shown="${raw}→${val}"
     echo "${p}이번 호출에 넘긴 값: ${shown} (출처: $(_origin_text "$origin"))" >&2
-    case "$origin" in
-      env:*)
-        echo "${p}${origin#env:} 에 유효한 값을 주거나, ${origin#env:}=default 로 이번 호출만 인자를 빼거나, 그 변수를 지우고 다시 실행하십시오." >&2 ;;
-      *)
-        echo "${p}$(_origin_text "$origin") 를 고치거나, 이번 호출만 ${var}=<유효 값> 으로 덮어쓰거나 ${var}=default 로 인자를 빼고 다시 실행하십시오." >&2 ;;
-    esac
-    if [[ "$label" == "effort" && "$tool" == "codex" ]]; then
-      echo "${p}이번 호출만 effort 를 넘기지 않으려면 RD_REVIEW_EFFORT_OVERRIDE=0 을 설정하고 다시 실행하십시오." >&2
-    fi
+    echo "${p}$(_origin_text "$origin") 를 고치거나 default 로 두면 다음 실행부터 이 인자를 넘기지 않습니다." >&2
     return 0
   fi
-  case "$origin" in
-    env:*|file:*) echo "${p}$(_origin_text "$origin") 의 값 때문에 넘기지 않았습니다." >&2 ;;
-  esac
+  if [[ "$origin" == file:* && "$raw" == "default" ]]; then
+    echo "${p}$(_origin_text "$origin") 이 default 라 넘기지 않았습니다 — 그 칸에 유효 값을 넣거나 칸을 지우면(null) 아래 칸이 적용됩니다." >&2
+    return 0
+  fi
+  if [[ "$src" == "unresolved" ]]; then
+    echo "${p}$(_origin_text "$origin") 의 계열 '${raw}' 을 모델 목록($(ms_codex_home)/models_cache.json)에서 찾지 못해 넘기지 않았습니다 — 목록을 확인하거나 그 칸에 고정 이름을 넣으십시오." >&2
+  fi
   if [[ "$tool" == "codex" && "$label" == "모델" ]]; then
-    echo "${p}프로젝트는 모델을 넘기지 않았습니다. Codex 는 $(ms_codex_home)/config.toml 의 model 을 씁니다 — 그 값을 확인하십시오." >&2
-    echo "${p}이번 호출만 덮어쓰려면 ${var}=<계열> (예: sol) 로 다시 실행하십시오." >&2
+    echo "${p}프로젝트는 모델을 넘기지 않았습니다. Codex 는 $(ms_codex_home)/config.toml 의 model 을 씁니다 — 그 값을 확인하거나 $(ms_models_path) 의 review.codex.model 에 계열 이름(예: sol)을 넣으십시오." >&2
   elif [[ "$tool" == "codex" ]]; then
-    echo "${p}프로젝트는 effort 를 넘기지 않았습니다. Codex 는 $(ms_codex_home)/config.toml 의 model_reasoning_effort 를 씁니다 — 그 값을 확인하십시오." >&2
-    if [[ "$EFFORT_SOURCE" == "kill-switch" ]]; then
-      echo "${p}이번 호출만 덮어쓰려면 RD_REVIEW_EFFORT_OVERRIDE 를 해제(unset RD_REVIEW_EFFORT_OVERRIDE)하고 ${var}=<유효 값> (low·medium·high·xhigh·max·ultra) 으로 다시 실행하십시오." >&2
-    else
-      echo "${p}이번 호출만 덮어쓰려면 ${var}=<유효 값> (low·medium·high·xhigh·max·ultra) 으로 다시 실행하십시오." >&2
-    fi
+    echo "${p}프로젝트는 effort 를 넘기지 않았습니다. Codex 는 $(ms_codex_home)/config.toml 의 model_reasoning_effort 를 씁니다 — 그 값을 확인하거나 $(ms_models_path) 의 review.codex.effort 에 유효 값(low·medium·high·xhigh·max·ultra)을 넣으십시오." >&2
   elif [[ "$label" == "모델" ]]; then
-    echo "${p}프로젝트는 모델을 넘기지 않았습니다 (CLI 기본값)." >&2
-    echo "${p}이번 호출만 덮어쓰려면 ${var}=<별칭> (opus·sonnet·haiku·fable) 으로 다시 실행하십시오." >&2
+    echo "${p}프로젝트는 모델을 넘기지 않았습니다 (CLI 기본값). $(ms_models_path) 의 review.claude.model 에 별칭(opus·sonnet·haiku·fable)을 넣을 수 있습니다." >&2
   else
-    echo "${p}프로젝트는 effort 를 넘기지 않았습니다 (CLI 기본값)." >&2
-    echo "${p}이번 호출만 덮어쓰려면 ${var}=<유효 값> (low·medium·high·xhigh·max) 으로 다시 실행하십시오." >&2
+    echo "${p}프로젝트는 effort 를 넘기지 않았습니다 (CLI 기본값). $(ms_models_path) 의 review.claude.effort 에 유효 값(low·medium·high·xhigh·max)을 넣을 수 있습니다." >&2
   fi
   return 0
 }
@@ -284,14 +291,14 @@ print_selection_recovery() {
   case "$tool" in
     codex|claude) ;;
     *)
-      # 다른 도구는 RD_REVIEW_* 덮어쓰기가 없고 effort 도 넘기지 않는다. 넘긴 모델이 있을 때만 그 출처를 알린다.
+      # 다른 도구는 effort 를 넘기지 않는다. 넘긴 모델이 있을 때만 그 출처를 알린다.
       if [[ "$want_model" -eq 1 && -n "$MODEL_VALUE" ]]; then
         echo "    모델 복구 안내 (${tool}): 이번 호출에 넘긴 값 ${MODEL_VALUE} (출처: $(_origin_text "$MODEL_ORIGIN")) — 그 칸을 고치거나 null 로 비우면 CLI 기본값으로 실행합니다." >&2
       fi
       return 0 ;;
   esac
   if [[ "$REVIEW_JQ_MISSING" -eq 1 ]]; then
-    echo "    jq 가 없어 models.json·review-tools.json·RD_REVIEW_* 를 적용하지 않았습니다 — jq 를 설치한 뒤 다시 실행하거나(brew install jq), 도구 자체 설정(Codex: $(ms_codex_home)/config.toml, Claude: CLI 기본값)을 고치십시오." >&2
+    echo "    jq 가 없어 models.json·review-tools.json 을 적용하지 않았습니다 — jq 를 설치한 뒤 다시 실행하거나(brew install jq), 도구 자체 설정(Codex: $(ms_codex_home)/config.toml, Claude: CLI 기본값)을 고치십시오." >&2
     return 0
   fi
   echo "    모델·effort 복구 안내 (${tool}):" >&2
@@ -307,11 +314,7 @@ print_selection_recovery() {
 # Claude 도 effort 를 받으므로 도구와 상관없이 같은 규칙으로 보고한다 (spec D7).
 compute_effort_status() {
   if [[ -z "$EFFORT_VALUE" ]]; then
-    case "$EFFORT_SOURCE" in
-      kill-switch) printf 'disabled-by-kill-switch' ;;
-      below-floor) printf 'rejected-below-floor:%s' "$EFFORT_REJECTED" ;;
-      *)           printf 'none/global' ;;
-    esac
+    printf 'none/global'
     return 0
   fi
 
@@ -1731,7 +1734,7 @@ for tool in $PRIORITY; do
 
   # 모델·effort 는 도구마다 해석해 해석값만 어댑터에 넘긴다 (spec D4·D5).
   # `env -u` 로 먼저 **제거**하는 것이 핵심이다. 호출자 환경에 이 변수들이 남아 있으면
-  # ① kill switch 를 켜도 어댑터가 상속값을 읽어 실제로 effort 를 전달하고
+  # ① effort 를 넘기지 않기로 해석해도 어댑터가 상속값을 읽어 실제로 effort 를 전달하고
   # ② 설정하지 않은 도구도 상속값을 받아 입력 환경에 따라 계약이 깨지며
   # ③ 부모 표시는 계산값을 보고하므로 표시와 실제가 어긋난다.
   resolve_review_selection "$tool" "$EXECUTION_PATH" "$REVIEW_TYPE"

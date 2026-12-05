@@ -27,11 +27,8 @@ Typical user requests:
 > promote 출력의 `worktree <path>` 로 이동한다.** promote 는 기본적으로 별도 worktree
 > 를 만들 뿐 현재 세션의 작업 디렉터리를 바꾸지 않으므로, 이동하지 않고 3단계를 진행하면
 > 원래 디렉터리(대개 기본 브랜치)의 파일을 건드리게 된다.
->
-> **FR 없는 요청의 인계:** `--source-fr -` 이면 기동된 세션이 사용자 원문을 알 수 없으므로,
-> 사용자 원문을 인계 파일 `## 확정 결정` 의 첫 항목으로 그대로 적고 `--handoff` 로 넘깁니다(필수).
 
-**이어받기 (`full` 에서 하향한 작업):** `/request-to-reviewed-plan` 이 하향해 넘긴 작업은 이미 promote 돼 있습니다. Status 가 리뷰 단계(`REQUEST review 대기`·`spec/plan 작성 중`·`spec/plan review 대기`)이면 `bash rd-workflow/scripts/rd task set-status "구현 중"` 으로 바로 옮깁니다(`대기 중` 을 거치지 않습니다). 1~2단계를 건너뛰고 지금의 worktree·fr 브랜치·Source FR 을 그대로 씁니다. 3단계는 기존 `REQUEST.md` 를 축약형으로 정리하고, `## Risk Tier` 의 최초 등급(`full`)·baseline HEAD 는 그대로 두고 최종 등급을 `standard` 로, 이력에 하향 주체·근거를 적습니다. 그다음 4단계부터 진행합니다.
+**이어받기 (`full` 에서 하향한 작업):** `/request-to-reviewed-plan` 이 하향해 넘긴 작업은 이미 promote 돼 있습니다. Status 가 리뷰 단계(`spec/plan 작성 중`·`spec/plan review 대기`)이면 `bash rd-workflow/scripts/rd task set-status "구현 중"` 으로 바로 옮깁니다(`대기 중` 을 거치지 않습니다). 1~2단계를 건너뛰고 지금의 worktree·fr 브랜치·Source FR 을 그대로 씁니다. 3단계는 기존 `REQUEST.md` 를 축약형으로 정리하고, `## Risk Tier` 의 최초 등급(`full`)·baseline HEAD 는 그대로 두고 최종 등급을 `standard` 로, 이력에 하향 주체·근거를 적습니다. 그다음 4단계부터 진행합니다.
 
 3. **축약 REQUEST 작성**: `Task Type`·`Execution Path`·`User Goal`·`Change Description`·`Acceptance Criteria`·`Risk Tier`·`Source FR` 만 채우고 나머지는 `-`. `## Risk Tier` 는 `- 최종 등급: standard` 를 포함해 6항목을 **작성 즉시** 채웁니다(`-` 로 두지 않음 — 파서가 malformed 로 봅니다. 재분류 때 확인·갱신). 필요하면 `Change Description` 안에 한 문단 spec + 한 목록 plan 을 적습니다.
 4. **AC 확인**: Acceptance Criteria 가 비어 있거나(`-`) 모호하면 구현을 시작하지 않고 사용자에게 확인을 요청합니다.

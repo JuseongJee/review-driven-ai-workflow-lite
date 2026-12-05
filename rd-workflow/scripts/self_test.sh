@@ -4,8 +4,9 @@
 # 제품 코드 테스트(test.sh/lint.sh/typecheck.sh)와는 책임이 다르다.
 #
 # 사용법: bash rd-workflow/scripts/self_test.sh [그룹...|<테스트 파일>...|all|consumer]
-#   인자 없음 / all — 모든 스텝 (약 12분. 통합 테스트가 가장 길다)
-#   <그룹>...       — 그 그룹의 스텝만. 그룹: hooks review lifecycle skills build
+#   인자 없음 / all — 모든 스텝 (약 30분. 발행·lifecycle 시험이 가장 길다)
+#   <그룹>...       — 그 그룹의 스텝만. 그룹: hooks review lifecycle publish skills build
+#                     (publish 는 archive.sh·팀 PR·직접 PR 발행 경로 시험이다. lifecycle 에서 나눴다)
 #                     (예: 리뷰 어댑터를 고쳤으면 `self_test.sh review`, 두 영역이면 나열)
 #   <테스트 파일>... — 그 스텝만 (선택자). 테스트 파일 이름(`test_tasks_list.sh`)이나 검사 함수
 #                     이름(`fr_relations_validate_check`). `.sh`·경로 앞부분은 있어도 없어도 된다.
@@ -76,7 +77,7 @@ _selftest_on_exit() {
 trap _selftest_on_exit EXIT
 SELFTEST_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 
-SELFTEST_GROUPS_ALL="hooks review lifecycle skills build"
+SELFTEST_GROUPS_ALL="hooks review lifecycle publish skills build"
 SELFTEST_MODE="all"          # all | consumer
 SELFTEST_GROUPS=""           # 빈 값 = 모든 그룹
 # 선택자 — 정규화한 이름(경로 앞부분·`.sh` 제거)을 공백으로 잇는다. 맞은 선택자는 SELFTEST_SEL_MATCHED 에 모은다.
@@ -117,7 +118,7 @@ for _arg in "$@"; do
   case "$_arg" in
     all|full) ;;
     consumer) SELFTEST_MODE="consumer" ;;
-    hooks|review|lifecycle|skills|build) SELFTEST_GROUPS="${SELFTEST_GROUPS} ${_arg}" ;;
+    hooks|review|lifecycle|publish|skills|build) SELFTEST_GROUPS="${SELFTEST_GROUPS} ${_arg}" ;;
     -*|'') echo "[self_test] 알 수 없는 인자입니다: $_arg" >&2; selftest_usage_exit ;;
     *)
       _sel="${_arg##*/}"; _sel="${_sel%.sh}"
@@ -173,7 +174,7 @@ GROUP_EXCLUDED=()
 
 # 사용법: run_step <그룹> <consumer|dev-only> "<설명>" <명령...>
 #
-# 그룹은 사람이 실행 범위를 고르는 단위다 (hooks review lifecycle skills build).
+# 그룹은 사람이 실행 범위를 고르는 단위다 (hooks review lifecycle publish skills build).
 # 예약 그룹 `always` 는 어느 그룹을 골라도 도는 스텝이다 (mktemp 가드 대조 — 2026-10-22
 # selftest-false-fail-cleanup: 테스트 파일을 고친 작업이 자기 그룹만 돌려 자기가 넣은
 # 위반을 못 보던 재발 경로를 막는다).
@@ -463,10 +464,14 @@ _mktemp_scan_raw() {
   (( $# > 0 )) || return 1
   # 빈 배열 `"${arr[@]}"` 는 bash 3.2(macOS 기본)의 `set -u` 하에서 "unbound variable"을
   # 냅니다 — 배열로 옵션을 만들지 않고 분기로 피합니다.
+  # 스캐너는 LC_ALL=C 로 부릅니다. macOS awk 는 substr 를 바이트 단위로 자르고 UTF-8 로캘의 정규식은 문자 단위로
+  # 비교합니다. 그래서 한글로 시작하는 후보 줄이 있으면 첫 바이트만 정규식에 들어가 awk 가 rc=2(towc: multibyte
+  # conversion failure)로 죽습니다. C 로캘에서는 둘 다 바이트 단위이고, 스캐너가 보는 구분 문자는 모두 ASCII 이며
+  # 한글 메시지 대조도 양쪽 바이트 비교라 판정이 같습니다(삭제 가드 hooks/self_worktree_delete_gate.sh 와 같은 처리).
   if [[ "$mode" == "dir" ]]; then
-    out="$(awk -f "$SCAN_AWK" "$@" 2>&1)" || return 1
+    out="$(LC_ALL=C awk -f "$SCAN_AWK" "$@" 2>&1)" || return 1
   else
-    out="$(awk -v "mode=$mode" -f "$SCAN_AWK" "$@" 2>&1)" || return 1
+    out="$(LC_ALL=C awk -v "mode=$mode" -f "$SCAN_AWK" "$@" 2>&1)" || return 1
   fi
   # SUMMARY 는 정확히 한 줄이고 필드가 3개이며 두 값이 십진 숫자여야 합니다.
   # (이전 case 검사는 `1`·`1 `·`1 2 3` 을 모두 통과시켰습니다.)
@@ -585,22 +590,53 @@ _mktemp_scan_run() {
   return 0
 }
 
-# 스텝 1 — 배포 셸 스크립트. 스캐너 자신을 제외한 전체 *.sh 를 봅니다.
-# (2026-09-10: basename 이 test_ 로 시작하는 파일을 빼던 제외 규칙을 걷어냈습니다 — 테스트
-# 스크립트도 무방비 mktemp -d 를 낼 수 있어 감시 사각지대였습니다. exf·exs 필드는 형식
-# 계약이라 남기되 항상 0 입니다 — 0 은 「제외 없음」을 적극적으로 보여 줍니다.)
-mktemp_guard_scan_shell() {
-  local f exf=0 exs=0
-  local -a keep=()
-  _mktemp_scan_listing "${SCRIPT_DIR}" shell || return 1
+# 소비 프로젝트의 검사 범위 — 템플릿이 배포한 스크립트만 템플릿 규칙으로 검사합니다.
+# 배포 파일 목록(`<SCRIPT_DIR>/../TEMPLATE_FILES`, 발행 빌드가 만듦)이 있으면 목록에 없는 파일과 `TEMPLATE_STUB` 가 없는
+# `{build,test,lint,typecheck}.sh`(프로젝트가 자기 명령으로 바꾼 미전파 파일)를 뺍니다. 목록이 없으면(개발 저장소 루트 미러,
+# 목록 도입 전 설치본) 지금처럼 전부 검사합니다 — 개발 저장소에는 배포하지 않는 루트 전용 스크립트도 있어 범위를 줄이지 않습니다.
+# 뺀 파일은 스캐너에 넘기지 않습니다(읽을 수 없는 프로젝트 파일이 검사 결과를 바꾸지 않게). 그래서 뺀 파일 안의 후보는 세지 않고
+# `_TPL_EXS` 는 0 입니다. 입력은 `_LIST_RAW`, 결과는 `_TPL_KEEP`(배열)·`_TPL_EXF`·`_TPL_EXS` 입니다. 명령 치환으로 부르지 않습니다.
+_mktemp_scan_template_owned() {
+  local list="${SCRIPT_DIR}/../TEMPLATE_FILES" f rel base listed=""
+  _TPL_KEEP=(); _TPL_EXF=0; _TPL_EXS=0
+  if [[ -f "$list" && ! -L "$list" ]]; then
+    listed="$(grep -v '^#' "$list")" || listed=""
+    listed=$'\n'"${listed}"$'\n'
+  fi
   while IFS= read -r f; do
     [[ -n "$f" ]] || continue
     [[ "$f" == "$SCAN_AWK" ]] && continue
-    keep+=("$f")
+    if [[ -n "$listed" ]]; then
+      rel="rd-workflow/scripts/${f#"${SCRIPT_DIR}/"}"
+      if [[ "$listed" != *$'\n'"${rel}"$'\n'* ]]; then
+        _TPL_EXF=$((_TPL_EXF + 1)); continue
+      fi
+      base="${f#"${SCRIPT_DIR}/"}"
+      case "$base" in
+        build.sh|test.sh|lint.sh|typecheck.sh)
+          if ! grep -q 'TEMPLATE_STUB' "$f" 2>/dev/null; then
+            _TPL_EXF=$((_TPL_EXF + 1)); continue
+          fi ;;
+      esac
+    fi
+    _TPL_KEEP+=("$f")
   done <<< "$_LIST_RAW"
+  if (( _TPL_EXF > 0 )); then
+    printf '  배포 목록 기준 프로젝트 소유로 제외: %s개\n' "$_TPL_EXF" >&2
+  fi
+  return 0
+}
 
-  _SCAN_FILES_EXPECTED="$_LIST_EXPECTED"
-  _mktemp_scan_run shell dir nonzero "$exf" "$exs" "${keep[@]}"
+# 스텝 1 — 배포 셸 스크립트. 스캐너 자신을 제외한 *.sh 를 봅니다(소비 프로젝트는 위 범위 규칙).
+# (2026-09-10: basename 이 test_ 로 시작하는 파일을 빼던 제외 규칙을 걷어냈습니다 — 테스트
+# 스크립트도 무방비 mktemp -d 를 낼 수 있어 감시 사각지대였습니다. 표식의 excluded_test_files 는 형식
+# 계약이라 이름을 남기고, 지금은 배포 목록 기준으로 뺀 프로젝트 소유 파일 수를 담습니다. excluded_test_sites 는 0 입니다.)
+mktemp_guard_scan_shell() {
+  _mktemp_scan_listing "${SCRIPT_DIR}" shell || return 1
+  _mktemp_scan_template_owned
+  # 독립 열거 개수에서 뺀 파일 수만 덜어 냅니다 — 다른 경로로 파일이 빠지면 지금처럼 coverage-mismatch 입니다.
+  _SCAN_FILES_EXPECTED=$((_LIST_EXPECTED - _TPL_EXF))
+  _mktemp_scan_run shell dir nonzero "$_TPL_EXF" "$_TPL_EXS" ${_TPL_KEEP[@]+"${_TPL_KEEP[@]}"}
 }
 
 # 스텝 — 개발 트리 저장소 루트의 `scripts/`. 배포 스캐너(`shell`)는 `${SCRIPT_DIR}` 하위만
@@ -639,17 +675,10 @@ mktemp_guard_scan_dev_shell() {
 # 무관한 다른 명령에 붙은 경우, 주석·문자열 안의 `||`, 그리고 실행으로 인정하지 않는 위치
 # (`if ... then mktemp ...` 한 줄 실행, 서브셸 `( mktemp ... )`) 는 잡지 못합니다.
 mktemp_guard_scan_file() {
-  local f exf=0 exs=0
-  local -a keep=()
   _mktemp_scan_listing "${SCRIPT_DIR}" file || return 1
-  while IFS= read -r f; do
-    [[ -n "$f" ]] || continue
-    [[ "$f" == "$SCAN_AWK" ]] && continue
-    keep+=("$f")
-  done <<< "$_LIST_RAW"
-
-  _SCAN_FILES_EXPECTED="$_LIST_EXPECTED"
-  _mktemp_scan_run file file nonzero "$exf" "$exs" "${keep[@]}"
+  _mktemp_scan_template_owned
+  _SCAN_FILES_EXPECTED=$((_LIST_EXPECTED - _TPL_EXF))
+  _mktemp_scan_run file file nonzero "$_TPL_EXF" "$_TPL_EXS" ${_TPL_KEEP[@]+"${_TPL_KEEP[@]}"}
 }
 
 # 스텝 — 파일 `mktemp` 약한 검사(개발 트리). 배포 스캐너(`file`)는 `${SCRIPT_DIR}` 하위만
@@ -745,8 +774,8 @@ mktemp_scan_sample_check() {
   if [[ "${l%%$'\t'*}" != SUMMARY ]]; then
     echo "  SUMMARY 가 마지막 줄이 아닙니다" >&2; rc=1
   fi
-  if [[ "$_SCAN_SITES" != "21" || "$_SCAN_VIOLATIONS" != "15" ]]; then
-    echo "  표본 총계 불일치 — 기대 sites=21 violations=15, 실제 sites=${_SCAN_SITES} violations=${_SCAN_VIOLATIONS}" >&2
+  if [[ "$_SCAN_SITES" != "22" || "$_SCAN_VIOLATIONS" != "16" ]]; then
+    echo "  표본 총계 불일치 — 기대 sites=22 violations=16, 실제 sites=${_SCAN_SITES} violations=${_SCAN_VIOLATIONS}" >&2
     rc=1
   fi
 
@@ -1147,6 +1176,47 @@ root_dir_layout_check() {
 # dev-only mktemp 가드 스텝 셋이 배포본 레이아웃(<proj>/rd-workflow/scripts, 빌더 없음)에서 실패하지 않고
 # 건너뛰는지 본다(Issue 64). 개발 저장소에서는 이 스텝들이 실제 스캔으로 돌아 소비 프로젝트 경로를 지나지 않으므로,
 # 이 검사가 없으면 소비 프로젝트에서만 나는 고정 FAIL 이 다시 들어와도 개발 저장소의 self_test 는 모른다.
+# 소비 프로젝트 배치에서 배포 mktemp 스텝 둘(shell·file)의 검사 범위를 본다(Issue 69). 배포 파일 목록이 있으면 목록 밖
+# 파일과 TEMPLATE_STUB 없는 build.sh 는 검사하지 않고, 목록 안 파일·stub 의 위반은 template-violation 으로 잡아야 한다.
+# 목록이 없으면 지금처럼 전부 검사한다. 개발 저장소에는 목록이 없어 이 경로를 지나지 않으므로 여기서 본다.
+# 실패 사례는 사유와 위반 경로까지 확인해 다른 사유(scanner-error 등)의 실패를 검출로 오인하지 않는다.
+_mktemp_consumer_scope_check() {  # $1=임시 루트
+  local root="$1" rc=0 c f out
+  local good='t="$(mktemp -d)" || { echo fail >&2; exit 1; }'$'\n''u="$(mktemp)" || exit 1'   # mktemp-scan: literal
+  local bad='v="$(mktemp -d)"'$'\n''w="$(mktemp)"'                                         # mktemp-scan: literal
+  for c in list tplbad stub nolist; do
+    mkdir -p "${root}/cons_${c}/rd-workflow/scripts"
+    f="${root}/cons_${c}/rd-workflow/scripts"
+    printf '#!/usr/bin/env bash\n%s\n' "$good" > "${f}/tpl.sh"
+    printf '#!/usr/bin/env bash\n%s\n' "$bad" > "${f}/e2e.sh"
+    printf '#!/usr/bin/env bash\n%s\n' "$bad" > "${f}/build.sh"
+    [[ "$c" == "tplbad" ]] && printf '%s\n' "$bad" >> "${f}/tpl.sh"
+    [[ "$c" == "stub" ]] && printf '#!/usr/bin/env bash\n# TEMPLATE_STUB\n%s\n' "$bad" > "${f}/build.sh"
+    [[ "$c" == "nolist" ]] || printf '%s\n' '# rd-workflow template files v1' rd-workflow/scripts/build.sh rd-workflow/scripts/tpl.sh \
+      > "${root}/cons_${c}/rd-workflow/TEMPLATE_FILES"
+  done
+  for f in mktemp_guard_scan_shell mktemp_guard_scan_file; do
+    for c in list tplbad stub nolist; do
+      out="$( SCRIPT_DIR="${root}/cons_${c}/rd-workflow/scripts"; "$f" 2>&1 )"
+      case "$c" in
+        list)
+          [[ "$out" == *"result=pass"*"excluded_test_files=2 "* ]] \
+            || { echo "  [${c}] ${f}: 목록 밖·stub 아닌 파일을 빼고 통과해야 합니다: ${out}" >&2; rc=1; } ;;
+        tplbad|stub|nolist)
+          local want="tpl.sh"
+          [[ "$c" == "stub" ]] && want="build.sh"
+          [[ "$c" == "nolist" ]] && want="e2e.sh"
+          if [[ "$out" != *"reason=template-violation"* || "$out" != *"/${want}:"* ]]; then
+            echo "  [${c}] ${f}: template-violation 과 ${want} 위반이어야 합니다: ${out}" >&2; rc=1
+          elif [[ "$c" != "nolist" && ( "$out" == *"/e2e.sh:"* || ( "$c" == "tplbad" && "$out" == *"/build.sh:"* ) ) ]]; then
+            echo "  [${c}] ${f}: 목록 밖·stub 아닌 파일의 위반을 보고했습니다: ${out}" >&2; rc=1
+          fi ;;
+      esac
+    done
+  done
+  return "$rc"
+}
+
 mktemp_dev_steps_installed_layout_check() {
   local rc=0 tmp f out
   tmp="$(mktemp -d)" || { echo "mktemp_dev_steps_installed_layout_check: 임시 디렉터리 생성 실패 (mktemp rc≠0, TMPDIR='${TMPDIR:-}')" >&2; return 1; }
@@ -1170,6 +1240,7 @@ mktemp_dev_steps_installed_layout_check() {
       rc=1
     fi
   done
+  _mktemp_consumer_scope_check "$tmp" || rc=1
   rm -rf "$tmp"
   return "$rc"
 }
@@ -1209,17 +1280,25 @@ template_gitignore_layout_check() {
 # 이미 그 배치이므로 제자리에서 돌린다. archive fixture 가 호스트 .gitignore 를 복사하면 개발 저장소에서도 FAIL 한다.
 # 실행 횟수는 그대로이고 복사(rd-workflow/ 전체)만 더한다. 사용: _selftest_run_in_consumer_layout <scripts 아래 상대 경로>
 _selftest_run_in_consumer_layout() {
-  local root tmp rc=0
+  local root tmp tg rc=0
   root="$(_hook_repo_root)" || { echo "  저장소 루트를 찾지 못했습니다" >&2; return 1; }
   if ! _selftest_is_dev_repo "$root"; then
     bash "${SCRIPT_DIR}/$1"; return $?
   fi
+  # 템플릿 .gitignore 는 헬퍼로 고른다. 빌드한 루트에서는 빌드 사본이고, 정본 트리(_ROOT_FILES/rd-workflow/scripts)에서
+  # 직접 부르면 사본이 없으므로 정본 .gitignore 다.
+  # shellcheck source=/dev/null
+  source "${SCRIPT_DIR}/_template_gitignore.sh" || return 1
+  tg="$(rd_template_gitignore "$SCRIPT_DIR")" || return 1
   tmp="$(mktemp -d)" || { echo "_selftest_run_in_consumer_layout: 임시 디렉터리 생성 실패 (mktemp rc≠0, TMPDIR='${TMPDIR:-}')" >&2; return 1; }
   [[ -n "$tmp" && -d "$tmp" ]] || { echo "_selftest_run_in_consumer_layout: 임시 디렉터리 경로 검증 실패 (TMPDIR='${TMPDIR:-}')" >&2; return 1; }
   mkdir -p "${tmp}/proj" || { rm -rf "$tmp"; return 1; }
   cp -R "${SCRIPT_DIR}/.." "${tmp}/proj/rd-workflow" || { echo "  rd-workflow/ 를 임시 호스트로 복사하지 못했습니다" >&2; rm -rf "$tmp"; return 1; }
-  { cat "${SCRIPT_DIR}/fixtures/template.gitignore" && printf 'rd-workflow-workspace/handoffs/\n'; } > "${tmp}/proj/.gitignore" \
-    || { echo "  임시 호스트 .gitignore 를 만들지 못했습니다(템플릿 사본: ${SCRIPT_DIR}/fixtures/template.gitignore)" >&2; rm -rf "$tmp"; return 1; }
+  # 임시 호스트 안의 테스트도 rd_template_gitignore 로 사본을 찾는다. 정본에서 복사하면 사본이 없으므로 빌드와 같은 자리에 넣는다.
+  mkdir -p "${tmp}/proj/rd-workflow/scripts/fixtures" && cp "$tg" "${tmp}/proj/rd-workflow/scripts/fixtures/template.gitignore" \
+    || { echo "  임시 호스트에 템플릿 .gitignore 사본을 넣지 못했습니다(원본: ${tg})" >&2; rm -rf "$tmp"; return 1; }
+  { cat "$tg" && printf 'rd-workflow-workspace/handoffs/\n'; } > "${tmp}/proj/.gitignore" \
+    || { echo "  임시 호스트 .gitignore 를 만들지 못했습니다(템플릿: ${tg})" >&2; rm -rf "$tmp"; return 1; }
   git init -q "${tmp}/proj" 2>/dev/null || { rm -rf "$tmp"; return 1; }
   bash "${tmp}/proj/rd-workflow/scripts/$1" || rc=$?
   rm -rf "$tmp"
@@ -1878,6 +1957,15 @@ elif [[ -n "$SELFTEST_GROUPS" ]]; then
 elif [[ -n "$SELFTEST_SELECTORS" ]]; then
   echo "  선택자:${SELFTEST_SELECTORS} (그 스텝과 mktemp 가드 대조만 돕니다)"
 fi
+# 2026-12-03 에 발행 경로 시험을 lifecycle 에서 publish 로 나눴다. 예전 그룹 목록을 아는 사람이
+# lifecycle 만 골라 발행 시험을 말없이 빠뜨리지 않게, lifecycle 만 고른 실행에 한 줄 알린다.
+case " ${SELFTEST_GROUPS} " in
+  *" lifecycle "*)
+    case " ${SELFTEST_GROUPS} " in
+      *" publish "*) ;;
+      *) echo "  안내: 발행 경로 시험(archive.sh 의 worktree·submodule, 팀 PR·직접 PR)은 publish 그룹입니다 — archive.sh·promote.sh·_submodule_common.sh·팀 PR·직접 PR 스크립트를 고쳤으면 lifecycle publish 를 함께 고르십시오" ;;
+    esac ;;
+esac
 if (( SELFTEST_AUD_UNDECLARED > 0 )); then
   echo "  경고: 청중을 선언하지 않은 스텝이 ${SELFTEST_AUD_UNDECLARED}건 있습니다 — 해당 스텝은 FAIL 로 보고됩니다" >&2
 fi
@@ -1929,14 +2017,14 @@ run_step lifecycle consumer "promote autopilot 표식 테스트 (test_promote_au
 run_step lifecycle consumer "작업 목록 단위 테스트 (test_tasks_list.sh)" bash "${SCRIPT_DIR}/lifecycle/test_tasks_list.sh"
 run_step lifecycle consumer "발행 큐 단위 테스트 (test_publish_queue.sh)" bash "${SCRIPT_DIR}/lifecycle/test_publish_queue.sh"
 run_step lifecycle consumer "발행 큐 다음 행동 배선 (test_publish_action.sh)" bash "${SCRIPT_DIR}/lifecycle/test_publish_action.sh"
-run_step lifecycle consumer "worktree archive 테스트 (test_archive_worktree.sh)" _selftest_run_in_consumer_layout lifecycle/test_archive_worktree.sh
-run_step lifecycle consumer "팀 저장소 PR 반영 공용 함수 테스트 (test_team_publish_common.sh)" bash "${SCRIPT_DIR}/lifecycle/test_team_publish_common.sh"
-run_step lifecycle consumer "팀 저장소 PR 반영 open·check·발행 테스트 (test_team_publish.sh)" bash "${SCRIPT_DIR}/lifecycle/test_team_publish.sh"
-run_step lifecycle consumer "직접 설치 PR 발행 테스트 (test_direct_pr.sh)" bash "${SCRIPT_DIR}/lifecycle/test_direct_pr.sh"
-run_step lifecycle consumer "seal 해시의 PR merge 치환 테스트 (test_seal_team_pr_subst.sh)" bash "${SCRIPT_DIR}/test_seal_team_pr_subst.sh"
-run_step lifecycle consumer "seal 뒤 main 병합 위치 archive 테스트 (test_archive_merge_position.sh)" bash "${SCRIPT_DIR}/lifecycle/test_archive_merge_position.sh"
+run_step publish consumer "worktree archive 테스트 (test_archive_worktree.sh)" _selftest_run_in_consumer_layout lifecycle/test_archive_worktree.sh
+run_step publish consumer "팀 저장소 PR 반영 공용 함수 테스트 (test_team_publish_common.sh)" bash "${SCRIPT_DIR}/lifecycle/test_team_publish_common.sh"
+run_step publish consumer "팀 저장소 PR 반영 open·check·발행 테스트 (test_team_publish.sh)" bash "${SCRIPT_DIR}/lifecycle/test_team_publish.sh"
+run_step publish consumer "직접 설치 PR 발행 테스트 (test_direct_pr.sh)" bash "${SCRIPT_DIR}/lifecycle/test_direct_pr.sh"
+run_step publish consumer "seal 해시의 PR merge 치환 테스트 (test_seal_team_pr_subst.sh)" bash "${SCRIPT_DIR}/test_seal_team_pr_subst.sh"
+run_step publish consumer "seal 뒤 main 병합 위치 archive 테스트 (test_archive_merge_position.sh)" bash "${SCRIPT_DIR}/lifecycle/test_archive_merge_position.sh"
 run_step lifecycle consumer "fr 한정 해시 단위 테스트 (test_fr_changes_hash.sh)" bash "${SCRIPT_DIR}/test_fr_changes_hash.sh"
-run_step lifecycle consumer "submodule 발행·정리 (test_archive_submodule.sh)" _selftest_run_in_consumer_layout lifecycle/test_archive_submodule.sh
+run_step publish consumer "submodule 발행·정리 (test_archive_submodule.sh)" _selftest_run_in_consumer_layout lifecycle/test_archive_submodule.sh
 run_step lifecycle consumer "FR 등록 helper 격리 테스트 (test_fr_register.sh)" bash "${SCRIPT_DIR}/test_fr_register.sh"
 run_step lifecycle consumer "미병합 브랜치 backlog 대조 (test_fr_backlog_scan.sh)" bash "${SCRIPT_DIR}/test_fr_backlog_scan.sh"
 run_step lifecycle consumer "인덱스 행 집합 병합 (test_merge_fr_index.sh)" bash "${SCRIPT_DIR}/lifecycle/test_merge_fr_index.sh"
@@ -2045,7 +2133,7 @@ run_step hooks consumer "hook 대상 실재 (hook_target_existence_check)" hook_
 run_step hooks consumer "차단 계측 규약 (guard_deny_convention_check)" guard_deny_convention_check
 run_step hooks dev-only "reason 인자 판정 회귀 (guard_deny_reason_detection_regression_check)" guard_deny_reason_detection_regression_check
 run_step build dev-only "프로젝트 루트 계산 양쪽 레이아웃 (root_dir_layout_check)" root_dir_layout_check
-run_step build dev-only "dev 전용 mktemp 스텝의 배포본 레이아웃 건너뜀 (mktemp_dev_steps_installed_layout_check)" mktemp_dev_steps_installed_layout_check
+run_step build dev-only "dev 전용 mktemp 스텝의 배포본 레이아웃 건너뜀·배포 mktemp 스텝의 소비 프로젝트 배포 목록 범위 (mktemp_dev_steps_installed_layout_check)" mktemp_dev_steps_installed_layout_check
 run_step build dev-only "템플릿 build 검증 (build_template.sh verify)" build_verify_check
 run_step build dev-only "템플릿 빌더 단위 테스트 (test_build_template.sh)" test_build_template_check
 run_step build dev-only "rd-core 단위 테스트 (cargo test)" rd_core_test_check

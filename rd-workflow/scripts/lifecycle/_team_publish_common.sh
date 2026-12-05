@@ -549,15 +549,16 @@ EOF_LC
 #   터미널의 Ctrl-C 는 부른 쪽 그룹에만 닿습니다. 실행 중에만 INT trap 을 걸어 감시와 원격 명령 그룹을 끝내고 130 으로 끝냅니다.
 #   정상 반환이면 부른 쪽의 INT trap 을 되돌립니다.
 #   _rd_run_limited 는 감시도 새 그룹으로 띄워 (2)·Ctrl-C 가 닿지 않으므로 여기서 쓰지 않습니다.
-_TP_RB_PID=""; _TP_RB_WD=""; _TP_RB_GRACE=""
+_TP_RB_PID=""; _TP_RB_WD=""
 # _tp_rb_end_group <KILL 전 대기 초> — 원격 명령 그룹에 TERM, 대기 뒤 KILL. 그룹이 비었으면 아무것도 하지 않습니다.
-#   유예 타이머 pid 는 _TP_RB_GRACE 에 둡니다 — 유예 중 감시가 TERM 을 받으면 trap 이 그 타이머도 끝내, 부른 쪽 그룹에
-#   sleep 이 남아 발행 큐의 그룹 대기를 붙잡지 않게 합니다.
+#   유예 타이머는 감시가 마지막으로 띄운 작업이라, 유예 중 감시가 TERM 을 받으면 trap 이 `$!` 로 그 타이머를 끝냅니다.
+#   그래야 부른 쪽 그룹에 sleep 이 남아 발행 큐의 그룹 대기를 붙잡지 않습니다.
 _tp_rb_end_group() {
+  local w
   [[ -n "$_TP_RB_PID" ]] || return 0
   kill -0 -- "-$_TP_RB_PID" 2>/dev/null || return 0
   kill -TERM -- "-$_TP_RB_PID" 2>/dev/null
-  if [[ "$1" != 0 ]]; then sleep "$1" & _TP_RB_GRACE=$!; wait "$_TP_RB_GRACE"; _TP_RB_GRACE=""; fi
+  if [[ "$1" != 0 ]]; then sleep "$1" & w=$!; wait "$w"; fi
   kill -KILL -- "-$_TP_RB_PID" 2>/dev/null
   return 0
 }
@@ -577,11 +578,16 @@ _tp_run_bounded() {
   [[ "$-" == *m* ]] && had_m=1
   old_int="$(trap -p INT)"
   set -m
-  "$@" </dev/null >"$outf" 2>"$errf" &
+  # fork 는 stderr 를 /dev/null 로 둔 채 합니다. 부모·자식의 setpgid 가 겹치면 bash 가 redirection 적용 전에 호출부
+  #   stderr 로 「child setpgid … Operation not permitted」 를 찍습니다(부모 쪽 호출은 성공 — _rd_run_limited 의 설명).
+  { "$@" </dev/null >"$outf" 2>"$errf" & } 2>/dev/null
   _TP_RB_PID=$!
   set +m
   ( s=""
-    trap 'kill "$s" ${_TP_RB_GRACE:+"$_TP_RB_GRACE"} 2>/dev/null; _tp_rb_end_group 0; exit 0' TERM
+    # 끝낼 타이머는 `$!`(마지막으로 띄운 sleep — 시한 sleep 또는 유예 타이머)로 고르고 KILL 로 끝냅니다. 띄운 직후 TERM 이
+    #   오면 trap 이 pid 를 변수에 담기 전에 돌 수 있고, exec 전의 자식은 물려받은 trap 처리기로 TERM 을 삼킵니다.
+    #   아직 아무것도 띄우지 않았으면 `$!` 는 물려받은 원격 명령 pid 라 건드리지 않습니다(그룹은 아래 _tp_rb_end_group 이 끝냅니다).
+    trap '[[ "$!" == "$_TP_RB_PID" ]] || kill -KILL "$!" 2>/dev/null; _tp_rb_end_group 0; exit 0' TERM
     sleep "$lim" & s=$!
     wait "$s"
     if kill -0 "$_TP_RB_PID" 2>/dev/null; then

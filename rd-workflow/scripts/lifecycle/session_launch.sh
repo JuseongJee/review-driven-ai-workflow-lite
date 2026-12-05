@@ -3,7 +3,7 @@
 #   공통 계약은 "worktree 생성 + 기동 명령 제시" 이고, herdr 에서만 실제 기동까지 한다.
 #   자식 세션이 또 세션을 띄우지 않도록 RD_CHILD_SESSION 으로 깊이를 1 로 제한한다.
 
-# 모델·effort 선택은 model_select.sh 의 ms_resolve_session 이 칸을 읽는다(spec 2026-11-22-1010 D3·D4).
+# 모델·effort 선택은 model_select.sh 의 ms_resolve_session 이 칸을 읽는다(spec 2026-12-03-2042 model-select-to-config D7).
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/model_select.sh"
 
 # 기동 인자 배열 _SL_ARGS 를 채운다: 모델이 있으면 --model, effort 가 있으면 --effort (순서 고정).
@@ -325,15 +325,99 @@ session_agent_name() {  # <slug> → stdout: herdr 에이전트 이름
 # 같은 문구를 쓰도록** 별도 함수로 둡니다. 여기서만 문구를 만들고, 두 경로가 이 함수를
 # 부릅니다 (문구가 갈리면 "같은 작업을 이어받는다" 는 계약이 경로마다 달라집니다).
 #   4번째 인자(인계 파일 경로)가 있으면 끝 줄 앞에 확정 결정 줄을 더합니다. 없으면 현행 출력입니다.
+#   첫머리에는 탭을 처음 보는 사람이 무슨 작업인지 알도록 작업 개요를 둡니다(`_session_handoff_overview`).
+#   개요는 worktree 의 파일에서 읽으므로 호출부는 인자를 더 넘기지 않고, 기동과 재전달이 같은 개요를 얻습니다.
+#   `작업(FR): <slug>` 는 한 줄로 남깁니다 — 화면 기록의 제출 흔적·입력창 잔존 판정이 이 줄을 찾습니다.
 session_handoff_text() {  # <slug> <req> <worktree-path> [<handoff-file>] [<autopilot>]
-  local _decision="" _autopilot=""
+  local _decision="" _autopilot="" _overview=""
+  _overview="$(_session_handoff_overview "$3" "${4:-}")"
+  [[ -z "$_overview" ]] || _overview+=$'\n'
   if [[ -n "${4:-}" ]]; then
     printf -v _decision '확정 결정: %s — 먼저 읽고 시작하십시오. 그 파일의 %s 밖의 행동은 하지 않습니다.\n' "$4" "'해도 되는 행동'"
   fi
   if [[ "${5:-}" == "autopilot" ]]; then
     _autopilot="autopilot: 이 작업은 autopilot 으로 진행합니다. 작업 선택(§1)은 호출 세션이 마쳤습니다. rd-workflow/claude_skills/autopilot/SKILL.md 의 '## Autonomy Override' 와 '## Execution Rules' §2 이후를 읽고 따르십시오. 멈출 때(blocked·awaiting-user·사용자 인계)와 archive.sh 호출 직전에 bash rd-workflow/scripts/autopilot_driver.sh end 를 실행하십시오."$'\n'
   fi
-  printf '작업(FR): %s\nREQUEST: %s\nWorktree: %s\n%s%s이 작업을 이어서 진행해 주십시오.' "$1" "$2" "$3" "$_decision" "$_autopilot"
+  printf '%s작업(FR): %s\nREQUEST: %s\nWorktree: %s\n%s%s이 작업을 이어서 진행해 주십시오.' "$_overview" "$1" "$2" "$3" "$_decision" "$_autopilot"
+}
+
+# 개요가 읽을 수 있는 파일인지 — 일반 파일이고, 링크가 아니며, 실제 경로(`pwd -P`)가 worktree 안이어야 합니다.
+_session_handoff_in_wt() {  # <worktree-path> <file>
+  local f="$2" pwt="" pdir=""
+  [[ -f "$f" && ! -L "$f" ]] || return 1
+  pwt="$(cd "$1" 2>/dev/null && pwd -P)" || return 1
+  pdir="$(cd "$(dirname "$f")" 2>/dev/null && pwd -P)" || return 1
+  [[ -n "$pwt" && ( "$pdir" == "$pwt" || "$pdir" == "$pwt"/* ) ]]
+}
+
+# 인계 파일 첫 줄의 작업 제목. `/fr do` 의 handoff.py 가 `# 인계 — 줄기 `<slug>` (<제목>)` 로 씁니다.
+#   그 모양이 아니면(사람이 쓴 인계 파일 등) 아무것도 내지 않습니다.
+_session_handoff_title() {  # <handoff-file>
+  local f="${1:-}" line="" pre='# 인계 — 줄기 `'
+  [[ -n "$f" && -f "$f" ]] || return 0
+  IFS= read -r line < "$f" || [[ -n "$line" ]] || return 0
+  [[ "$line" == "$pre"*'` ('*')' ]] || return 0
+  line="${line#"$pre"*'` ('}"
+  printf '%s\n' "${line%)}"
+}
+
+# 작업 개요 줄 — 사용자 결정(2026-12-04 설계 문답):
+#   1) 인계 파일 제목이 있으면 `작업: <제목>` 한 줄.
+#   2) task-state 의 Source FR 마다 상세 파일의 `- summary:` 전문. Source FR 이 한 건이면 `개요: <요약>`,
+#      여러 건이면 `개요:` 아래 FR 마다 `- <요약>` 한 줄. 형식은 지정된 FR 수로 정하고, 읽지 못한 상세는 건너뜁니다.
+#      상세는 Source FR 경로 계약(`rd-workflow-workspace/backlog/items/<파일>.md`)에 맞을 때만 읽습니다.
+#   3) Source FR 이 없을 때(`-`)만 worktree REQUEST.md 의 `## User Goal` 이 채워져 있으면 `개요: <목표>`.
+#      비어 있으면(`-`) 개요 줄을 내지 않습니다.
+#   읽는 파일(인계 파일·task-state·FR 상세·REQUEST)은 모두 `_session_handoff_in_wt` 를 통과해야 합니다 —
+#   링크나 상위 폴더 링크로 다른 작업·worktree 밖의 내용이 새 세션의 첫 입력에 실리지 않게 합니다.
+#   개요를 만들지 못해도 실패하지 않습니다 — 문구는 개요 없이 현행 모양으로 나갑니다.
+_session_handoff_overview() {  # <worktree-path> [<handoff-file>]
+  local wt="${1:-}" title="" sfr="" part line goal="" items='rd-workflow-workspace/backlog/items/'
+  local -a sums=() parts=()
+  [[ -n "$wt" && -d "$wt" ]] || return 0
+  if [[ -n "${2:-}" ]] && _session_handoff_in_wt "$wt" "$2"; then title="$(_session_handoff_title "$2")"; fi
+  [[ -z "$title" ]] || printf '작업: %s\n' "$title"
+  local ts="$wt/rd-workflow-workspace/.lifecycle/task-state"
+  if _session_handoff_in_wt "$wt" "$ts"; then
+    sfr="$(awk -F'=' '$1=="source-fr"{sub(/^[^=]+=/,""); print; exit}' "$ts" 2>/dev/null || true)"
+  fi
+  if [[ -n "$sfr" && "$sfr" != "-" ]]; then
+    # 저장 형식은 _state_common.sh 의 source_fr_join 입니다(여러 건은 `|` 로 잇습니다).
+    if [[ -f "$wt/$sfr" ]]; then parts=("$sfr"); else IFS='|' read -r -a parts <<< "$sfr"; fi
+    for part in ${parts[@]+"${parts[@]}"}; do
+      # _state_common.sh 의 _sfr_validate_one 과 같은 계약입니다(items 바로 아래의 .md — 상위 경로로 나갈 수 없습니다).
+      [[ "$part" == "$items"*.md && "${part#"$items"}" != */* ]] || continue
+      _session_handoff_in_wt "$wt" "$wt/$part" || continue
+      line="$(grep -m1 '^- summary:' "$wt/$part" 2>/dev/null || true)"
+      line="${line#- summary:}"; line="${line#"${line%%[![:space:]]*}"}"
+      [[ -n "$line" && "$line" != "-" ]] && sums+=("$line")
+    done
+    if [[ ${#parts[@]} -eq 1 && ${#sums[@]} -eq 1 ]]; then
+      printf '개요: %s\n' "${sums[0]}"
+    elif [[ ${#sums[@]} -gt 0 ]]; then
+      printf '개요:\n'
+      for line in "${sums[@]}"; do printf -- '- %s\n' "$line"; done
+    fi
+  elif _session_handoff_in_wt "$wt" "$wt/REQUEST.md"; then
+    # HTML 주석을 먼저 걷어 낸 뒤 절 제목을 판정합니다 — 주석 안의 `## …` 는 절이 아니고,
+    # `<!-- 초안 --> 목표` 의 목표는 남고, 주석만 있는 항목은 빈 목표입니다.
+    goal="$(awk '
+      {
+        s = $0; keep = ""
+        while (1) {
+          if (in_c) { p = index(s, "-->"); if (p == 0) break; s = substr(s, p + 3); in_c = 0 }
+          p = index(s, "<!--"); if (p == 0) { keep = keep s; break }
+          keep = keep substr(s, 1, p - 1); s = substr(s, p + 4); in_c = 1
+        }
+        if (keep ~ /^## /) { if (in_g) exit; in_g = (keep ~ /^## User Goal[[:space:]]*$/); next }
+        if (!in_g) next
+        sub(/^[[:space:]]+/, "", keep); sub(/^-[[:space:]]*/, "", keep); sub(/[[:space:]]+$/, "", keep)
+        if (keep != "") out = out (out == "" ? "" : " ") keep
+      }
+      END { print out }' "$wt/REQUEST.md" 2>/dev/null || true)"
+    [[ -n "$goal" ]] && printf '개요: %s\n' "$goal"
+  fi
+  return 0
 }
 
 # autopilot 표식 확인 — autopilot_driver.sh check 가 0 이면 `autopilot`, 아니면 빈 값.
@@ -351,10 +435,119 @@ session_handoff_file_path() {  # <worktree-path>
   printf '%s/rd-workflow-workspace/.lifecycle/handoff.md\n' "$1"
 }
 
+# 내부 헬퍼: 화면 파일에서 claude 입력창(마지막 두 가로줄 사이)에 인계 문구가 남아 있는지 판정합니다.
+#   return 0 남아 있음 / 1 입력창은 찾았고 인계 문구가 없음 / 3 입력창을 찾지 못함(판정 불가).
+#   표식은 둘입니다. claude 는 여러 줄 붙여넣기를 `[Pasted text #1 +3 lines]` 로 접어 보이고
+#   (2026-12-03 실측, Claude Code 2.1.335 — 인계 문구는 붙여넣기로 들어갑니다), 접지 않으면 첫 줄
+#   `작업(FR): <slug>` 가 보입니다. 빈 입력창도 회색 추천 문구(`❯ Try "..."`)가 글자로 읽히므로
+#   「비어 있지 않음」 만으로는 판정하지 않습니다.
+_session_handoff_input_pending() {  # <screen-file> <slug>
+  local f="$1" slug="$2" line i=0
+  local sep_re='^[[:space:]]*(─)+[[:space:]]*$' prompt_re='^[[:space:]]*❯'
+  local -a lines=() seps=()
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    lines+=("$line")
+    [[ "$line" =~ $sep_re ]] && seps+=("$i")
+    i=$((i + 1))
+  done < "$f"
+  (( ${#seps[@]} >= 2 )) || return 3
+  local a="${seps[${#seps[@]}-2]}" b="${seps[${#seps[@]}-1]}"
+  (( b - a >= 2 )) || return 3
+  [[ "${lines[a+1]}" =~ $prompt_re ]] || return 3
+  local j region=""
+  for (( j = a + 1; j < b; j++ )); do region+="${lines[j]}"$'\n'; done
+  [[ "$region" == *"[Pasted text #"* || "$region" == *"작업(FR): ${slug}"* ]] && return 0
+  return 1
+}
+
+# 내부 헬퍼: 입력창에 인계 문구가 남은 채 세션이 idle 이면 **Enter 만 한 번** 보내고 처리 시작을 기다립니다.
+#   문구는 다시 보내지 않으므로 지시가 두 번 들어가지 않습니다. 이 키는 세션을 띄운 lifecycle 자신이
+#   보내는 것이고, 승인 창(blocked)에는 보내지 않습니다 — idle 이 아니면 아무것도 보내지 않습니다.
+#   결과는 SL_HANDOFF_RECOVER_NOTE(사유 기록용 한 구절)와 SL_HANDOFF_LAST_STATUS(마지막으로 읽은 agent_status)에 남깁니다.
+#   return 0 Enter 를 보냈고 처리 시작을 확인함(working·blocked 관측, 또는 입력창이 비워짐)
+#          1 입력창에 인계 문구가 없음 — 아무것도 보내지 않음
+#          2 Enter 를 보냈지만 처리 시작을 확인하지 못함(또는 Enter 전송 결과를 모름)
+#          3 판정 불가(idle 아님·상태나 화면 읽기 실패·입력창을 찾지 못함) — 아무것도 보내지 않음
+_session_handoff_enter_recover() {  # <agent-name> <slug> <wait-secs>
+  local name="$1" slug="$2" wsecs="$3" f rc st prc
+  local short="${RD_LAUNCH_TIMEOUT:-5}"
+  SL_HANDOFF_RECOVER_NOTE=""; SL_HANDOFF_LAST_STATUS=""
+  f="$(mktemp)" || { SL_HANDOFF_RECOVER_NOTE="임시 파일 생성 실패"; return 3; }
+  _session_launch_run_with_timeout "$short" "$f" herdr agent get "$name"
+  rc=$?
+  st=""; [[ "$rc" -eq 0 ]] && st="$(_session_launch_agent_status "$f")"
+  SL_HANDOFF_LAST_STATUS="$st"
+  if [[ "$st" != idle ]]; then
+    rm -f "$f"
+    if [[ -n "$st" ]]; then SL_HANDOFF_RECOVER_NOTE="세션이 idle 이 아님(${st})"
+    else SL_HANDOFF_RECOVER_NOTE="상태 읽기 실패(agent get rc=${rc})"; fi
+    return 3
+  fi
+  _session_launch_run_with_timeout "$short" "$f" herdr agent read "$name" --source visible
+  rc=$?
+  if [[ "$rc" -ne 0 ]]; then
+    rm -f "$f"; SL_HANDOFF_RECOVER_NOTE="화면 읽기 실패(agent read rc=${rc})"; return 3
+  fi
+  prc=0; _session_handoff_input_pending "$f" "$slug" || prc=$?
+  if [[ "$prc" -ne 0 ]]; then
+    rm -f "$f"
+    if [[ "$prc" -eq 1 ]]; then SL_HANDOFF_RECOVER_NOTE="입력창에 인계 문구 없음"; return 1; fi
+    SL_HANDOFF_RECOVER_NOTE="화면에서 입력창을 찾지 못함"; return 3
+  fi
+  _session_launch_run_with_timeout "$short" "$f" herdr agent send-keys "$name" Enter
+  rc=$?
+  if [[ "$rc" -ne 0 ]]; then
+    rm -f "$f"; SL_HANDOFF_RECOVER_NOTE="Enter 전송 결과를 모름(send-keys rc=${rc})"; return 2
+  fi
+  printf '입력창에 인계 문구가 남아 있어 Enter 를 한 번 보냈습니다(문구는 다시 보내지 않습니다) — 처리 시작을 최대 %s초 기다립니다.\n' "$((wsecs + 5))" >&2
+  _session_launch_run_with_timeout "$((wsecs + 5))" "$f" \
+    herdr agent wait "$name" --until working --until blocked --timeout "$((wsecs * 1000))"
+  rc=$?
+  if [[ "$rc" -eq 0 ]]; then
+    st="$(_session_launch_agent_status "$f")"
+    rm -f "$f"
+    SL_HANDOFF_LAST_STATUS="${st:-$SL_HANDOFF_LAST_STATUS}"
+    SL_HANDOFF_RECOVER_NOTE="Enter 로 제출함(처리 시작 관측${st:+: ${st}})"
+    return 0
+  fi
+  # 짧은 턴은 wait 를 걸기 전에 working 을 지나 idle 로 돌아올 수 있다 — 입력창이 비워졌으면 제출된 것이다.
+  _session_launch_run_with_timeout "$short" "$f" herdr agent read "$name" --source visible
+  rc=$?
+  prc=3; [[ "$rc" -eq 0 ]] && { prc=0; _session_handoff_input_pending "$f" "$slug" || prc=$?; }
+  rm -f "$f"
+  if [[ "$prc" -eq 1 ]]; then
+    SL_HANDOFF_RECOVER_NOTE="Enter 로 제출함(입력창이 비워짐)"
+    return 0
+  fi
+  SL_HANDOFF_RECOVER_NOTE="Enter 를 보냈지만 처리 시작을 확인하지 못함"
+  return 2
+}
+
+# 내부 헬퍼: 기동 결과의 한 키(launch-reason·launch-handoff)를 기동 메타 파일에 한 줄로 덧붙입니다.
+#   호출부 promote 가 마지막 줄을 읽어 색인 행의 같은 키로 옮깁니다. 색인 값에는 탭·개행을 넣을 수 없으므로 공백으로 바꿉니다.
+_session_launch_meta_put() {  # <key> <value>
+  [[ -n "${RD_LAUNCH_META_FILE:-}" ]] || return 0
+  local t="${2//$'\t'/ }"; t="${t//$'\n'/ }"
+  printf '%s=%s\n' "$1" "$t" >> "$RD_LAUNCH_META_FILE" 2>/dev/null || true
+}
+
+# 내부 헬퍼: 화면 기록에 인계 문구가 이미 제출된 흔적(`작업(FR): <slug>`)이 있는지 봅니다. 0 있음 / 1 없거나 읽지 못함.
+#   제출된 메시지는 기록에 `❯ 작업(FR): <slug>` 와 다음 줄들로 펼쳐져 남습니다(2026-12-03 실측). herdr 의 기록은
+#   약 1,000줄이라 긴 세션에서는 흔적이 밀려나 있을 수 있습니다 — 그때는 1(확인 못 함)이고 호출부가 사람에게 넘깁니다.
+#   이 함수는 입력창에 문구가 없다고(D1 rc 1) 판정한 뒤에만 부르므로, 찾은 흔적은 입력창이 아니라 기록에 있습니다.
+_session_handoff_submitted_in_history() {  # <agent-name> <slug>
+  local f rc
+  f="$(mktemp)" || return 1
+  _session_launch_run_with_timeout "${RD_LAUNCH_TIMEOUT:-5}" "$f" herdr agent read "$1" --source recent --lines 1000
+  rc=$?
+  if [[ "$rc" -eq 0 ]] && grep -qF -- "작업(FR): $2" "$f"; then rm -f "$f"; return 0; fi
+  rm -f "$f"; return 1
+}
+
 # 인계 전달 (F4) — `herdr agent prompt` 로 위 문구를 세션에 밀어 넣고 **처리 시작을 판정**합니다.
 #   `--wait --until working --until blocked` 로 입력 뒤 작업 시작(또는 확인 대기)을 herdr 가
 #   관측하게 합니다. `--until` 을 빼면 턴이 끝날 때까지 기다리므로 두 상태를 적습니다.
-#   return 0 전달 성공(작업 시작 또는 확인 대기 관측)
+#   return 0 전달 성공(작업 시작 또는 확인 대기 관측, 또는 이미 제출·처리 중임을 확인)
 #          1 보내지 않았음이 확실함(herdr 사용 불가·임시 파일 실패·`agent_blocked`)
 #          2 제출 여부를 모름(stalled·timeout·그 밖의 오류) — 문구가 이미 입력됐을 수 있다.
 #   호출부는 1 과 2 를 구분해 안내한다. 2 에서 「직접 지시하라」고 하면 같은 지시가 두 번 들어간다.
@@ -362,8 +555,21 @@ session_handoff_file_path() {  # <worktree-path>
 #   이 함수는 launch 상태를 만들지 않고 전달 여부만 돌려줍니다. 결과별 안내(stderr)는
 #   이 함수가 냅니다(기동 경로와 resolve-launch 경로가 같은 안내를 얻도록).
 #   탭을 닫지 않고, `agent prompt` 는 한 번만 부릅니다(재제출은 문구를 두 번 넣을 수 있다).
-session_handoff_deliver() {  # <slug> <worktree-path> <request-path> [<backend>]
-  local slug="$1" wt="$2" req="$3" backend="${4:-herdr}"
+#
+#   **입력창에 남은 인계 문구의 복구** (herdr 0.9.5 결함 보고) — `agent prompt` 는 제출 뒤 5초 안에
+#   working·blocked 를 못 보면 stalled 로 끝나는데, 그때 문구가 Enter 없이 입력창에 남아 있을 수 있다.
+#   화면을 읽어 문구가 남은 채 idle 이면 Enter 만 보낸다(`_session_handoff_enter_recover`).
+#   <mode> (herdr 갈래만):
+#     first   — 기동 직후 첫 전달. 보내기 전 확인을 하지 않는다 — 새 입력창은 비어 있고, claude 시작 처리 중
+#               잠깐 보이는 working 으로 인계를 건너뛰면 안 된다. 확인 실패 뒤에만 복구한다.
+#     send    — (기본값) resolve-launch 가, 이번 기동이 인계를 보내지 않았음이 기록된 행(`launch-handoff=unsent`)에
+#               쓴다(신뢰 확인 승인 뒤 정상 전달). 보내기 전에 확인하고, 허락될 때만 보낸다.
+#     recheck — resolve-launch 가 그 밖의 행(제출 여부 모름·이미 보냄·기록 없음·기록 미완료)에 쓴다.
+#               확인만 하고 `agent prompt` 는 부르지 않는다.
+#   결과: SL_DELIVER_REASON(사유 한 줄 — 성공이면 복구·건너뜀 때만 값), SL_DELIVER_HANDOFF(sent·unsent·uncertain).
+session_handoff_deliver() {  # <slug> <worktree-path> <request-path> [<backend>] [<mode: first|send|recheck>]
+  local slug="$1" wt="$2" req="$3" backend="${4:-herdr}" mode="${5:-send}"
+  SL_DELIVER_REASON=""; SL_DELIVER_HANDOFF="unsent"
   if ! session_backend_usable "$backend"; then
     return 1
   fi
@@ -377,13 +583,52 @@ session_handoff_deliver() {  # <slug> <worktree-path> <request-path> [<backend>]
   fi
   local agent_name handoff outfile errfile rc psecs
   agent_name="$(_session_launch_agent_name "$slug")"
+  psecs="$(_session_launch_timeout_secs RD_LAUNCH_PROMPT_TIMEOUT 15)"
+  SL_HANDOFF_LAST_STATUS=""
+  if [[ "$mode" != first ]]; then
+    local pre=0
+    _session_handoff_enter_recover "$agent_name" "$slug" "$psecs" || pre=$?
+    if [[ "$pre" -eq 0 ]]; then
+      _session_handoff_deliver_ok "입력창에 남아 있던 인계 문구를 ${SL_HANDOFF_RECOVER_NOTE}"
+      printf '입력창에 남아 있던 인계 문구를 Enter 로 제출했습니다 — 인계를 다시 보내지 않았습니다.\n' >&2
+      _session_handoff_blocked_notice
+      return 0
+    fi
+    if [[ "$pre" -eq 2 ]]; then
+      _session_handoff_deliver_unknown "입력창에 남아 있던 인계 문구에 Enter 를 보냈지만 처리 시작을 확인하지 못함(마지막 상태 ${SL_HANDOFF_LAST_STATUS:-모름})"
+      printf '입력창에 남아 있던 인계 문구에 Enter 를 보냈지만 처리 시작을 확인하지 못했습니다(인계는 다시 보내지 않았습니다).\n' >&2
+      _session_handoff_manual_notice "$slug"
+      return 2
+    fi
+    # 이미 작업 중인 세션에 보내면 처리 중인 인계 뒤에 같은 지시가 한 번 더 쌓인다 — 보내지 않는다.
+    if [[ "$SL_HANDOFF_LAST_STATUS" == working ]]; then
+      _session_handoff_deliver_ok "세션이 이미 작업 중(working)이라 인계를 다시 보내지 않음"
+      printf '세션이 이미 작업 중이라 인계를 다시 보내지 않았습니다 — 인계가 처리되고 있는지 herdr 화면에서 확인하십시오.\n' >&2
+      return 0
+    fi
+    if [[ "$mode" == recheck ]]; then
+      if [[ "$SL_HANDOFF_LAST_STATUS" == blocked ]]; then
+        _session_handoff_deliver_unknown "세션이 확인을 기다림(blocked) — 인계를 다시 보내지 않음"
+        printf '세션이 확인을 기다립니다 — %s 탭에서 승인한 뒤 화면을 확인하십시오(인계는 다시 보내지 않았습니다).\n' "$slug" >&2
+        return 2
+      fi
+      if [[ "$pre" -eq 1 ]] && _session_handoff_submitted_in_history "$agent_name" "$slug"; then
+        _session_handoff_deliver_ok "인계는 이미 제출됨(화면 기록에 인계 문구) — 다시 보내지 않음"
+        printf '인계는 이미 제출됐습니다(화면 기록에 인계 문구가 있음) — 다시 보내지 않았습니다.\n' >&2
+        return 0
+      fi
+      _session_handoff_deliver_unknown "제출 여부를 확인하지 못함(${SL_HANDOFF_RECOVER_NOTE:-이유 모름}) — 인계를 다시 보내지 않음"
+      printf '인계가 제출됐는지 확인하지 못했습니다(%s) — 기동 때 제출 여부를 몰랐으므로 인계를 다시 보내지 않았습니다.\n' "${SL_HANDOFF_RECOVER_NOTE:-이유 모름}" >&2
+      _session_handoff_manual_notice "$slug"
+      return 2
+    fi
+  fi
   local hfile=""
   hfile="$(session_handoff_file_path "$wt")" || hfile=""
   [[ -n "$hfile" && -f "$hfile" ]] || hfile=""
   handoff="$(session_handoff_text "$slug" "$req" "$wt" "$hfile" "$(session_handoff_autopilot "$wt")")"
   outfile="$(mktemp)" || return 1
   errfile="$(mktemp)" || { rm -f "$outfile"; return 1; }
-  psecs="$(_session_launch_timeout_secs RD_LAUNCH_PROMPT_TIMEOUT 15)"
   printf '시작 프롬프트 처리 확인: %s — 작업 시작을 최대 %s초 기다립니다.\n' "$slug" "$((psecs + 5))" >&2
   RD_SL_ERRFILE="$errfile" _session_launch_run_with_timeout "$((psecs + 5))" "$outfile" \
     herdr agent prompt "$agent_name" "$handoff" \
@@ -393,6 +638,7 @@ session_handoff_deliver() {  # <slug> <worktree-path> <request-path> [<backend>]
     local status
     status="$(_session_launch_agent_status "$outfile")"
     rm -f "$outfile" "$errfile"
+    SL_DELIVER_HANDOFF="sent"
     case "$status" in
       working) ;;
       blocked)
@@ -407,16 +653,59 @@ session_handoff_deliver() {  # <slug> <worktree-path> <request-path> [<backend>]
   rm -f "$outfile" "$errfile"
   [[ "$cls" == error$'\t'* ]] && code="${cls#error$'\t'}"
   if [[ "$code" == "agent_blocked" ]]; then
-    printf '세션이 확인을 기다리고 있어 시작 프롬프트를 보내지 않았습니다 — 승인한 뒤 전달: bash rd-workflow/scripts/rd task resolve-launch %s\n' "$slug" >&2
+    SL_DELIVER_REASON="agent prompt 거부(agent_blocked) — 세션이 확인을 기다려 인계를 보내지 않음"
+    SL_DELIVER_HANDOFF="unsent"
+    if [[ "$mode" == first ]]; then
+      printf '세션이 확인을 기다리고 있어 시작 프롬프트를 보내지 않았습니다 — 승인한 뒤 전달: bash rd-workflow/scripts/rd task resolve-launch %s\n' "$slug" >&2
+    else
+      # resolve-launch 는 이미 ok 로 확정했으므로 재실행을 권하지 않는다 — 인계 문구는 resolve-launch 가 이어서 출력한다.
+      printf '세션이 확인을 기다리고 있어 인계를 보내지 않았습니다 — %s 탭에서 승인한 뒤 아래 인계 문구를 붙여 넣으십시오.\n' "$slug" >&2
+    fi
     return 1
   fi
   if [[ "$rc" -eq 124 ]]; then reason="응답 시간 초과"
   elif [[ -n "$code" ]]; then reason="$code"
   else reason="응답 형식 이상"
   fi
-  printf '시작 프롬프트가 처리됐는지 확인하지 못했습니다(%s) — herdr 화면을 먼저 확인하십시오.\n' "$reason" >&2
-  printf '입력창에 문구가 남아 있으면 Enter 를 누르고, 비어 있고 작업도 없으면 전달: bash rd-workflow/scripts/rd task resolve-launch %s\n' "$slug" >&2
+  printf '시작 프롬프트가 처리됐는지 확인하지 못했습니다(%s) — 입력창을 확인합니다.\n' "$reason" >&2
+  # 확인 실패 뒤 복구 — 문구가 Enter 없이 입력창에 남았으면 Enter 만 보낸다.
+  local rec=0
+  _session_handoff_enter_recover "$agent_name" "$slug" "$psecs" || rec=$?
+  local why="agent prompt 확인 실패(${reason}, rc=${rc}) / 마지막 상태 ${SL_HANDOFF_LAST_STATUS:-모름} / 복구: ${SL_HANDOFF_RECOVER_NOTE:-시도 안 함}"
+  if [[ "$rec" -eq 0 ]]; then
+    _session_handoff_deliver_ok "$why"
+    printf '입력창에 남아 있던 인계 문구를 Enter 로 제출해 복구했습니다.\n' >&2
+    _session_handoff_blocked_notice
+    return 0
+  fi
+  _session_handoff_deliver_unknown "$why"
+  case "$rec" in
+    1) printf '세션이 idle 이고 입력창에 인계 문구가 없습니다 — 인계가 입력되지 않았을 수 있습니다.\n' >&2 ;;
+    2) printf 'Enter 를 보냈지만 처리 시작을 확인하지 못했습니다.\n' >&2 ;;
+    *) printf '화면으로 판정하지 못했습니다(%s).\n' "${SL_HANDOFF_RECOVER_NOTE:-이유 모름}" >&2 ;;
+  esac
+  if [[ "$mode" == first ]]; then
+    # 이 시점의 launch 는 unknown 이라 resolve-launch 를 실행할 수 있다(호출 세션 AI 도 실행 가능).
+    printf '다시 확인: bash rd-workflow/scripts/rd task resolve-launch %s — 입력창에 인계 문구가 남아 있으면 Enter 만 보내고, 이미 제출됐으면 그대로 둡니다(문구를 다시 보내지 않습니다).\n' "$slug" >&2
+  else
+    _session_handoff_manual_notice "$slug"
+  fi
   return 2
+}
+
+# session_handoff_deliver 의 결과 기록 헬퍼 — 성공(sent)·제출 여부 모름(uncertain).
+_session_handoff_deliver_ok() { SL_DELIVER_REASON="$1"; SL_DELIVER_HANDOFF="sent"; }
+_session_handoff_deliver_unknown() { SL_DELIVER_REASON="$1"; SL_DELIVER_HANDOFF="uncertain"; }
+
+# Enter 복구가 처리 시작을 blocked 로 확인했으면 정상 전달과 같은 승인 안내를 냅니다.
+_session_handoff_blocked_notice() {
+  [[ "$SL_HANDOFF_LAST_STATUS" == blocked ]] || return 0
+  printf '시작 프롬프트는 제출됐고 세션이 확인을 기다립니다 — herdr 화면에서 승인해 주십시오.\n' >&2
+}
+
+# resolve-launch 안(이미 ok 로 확정)에서 자동 복구가 끝났을 때의 사람 안내. resolve-launch 재실행은 권하지 않습니다.
+_session_handoff_manual_notice() {  # <slug>
+  printf '자동 복구로 확인하지 못했습니다 — %s 탭 화면에서 입력창에 문구가 남아 있으면 Enter 를 눌러 주십시오.\n' "$1" >&2
 }
 
 # hc 갈래의 인계 판정 — 인계문은 기동 인자로 이미 들어갔으므로(M2) **보내지 않고** 처리 여부만
@@ -639,6 +928,8 @@ session_launch() {  # <worktree-path> <slug> <request-path> [<model>] [<backend>
     if [[ "$_cls_out" == $'error\tagent_not_ready' || "$_cls_err" == $'error\tagent_not_ready' ]]; then
       printf '세션이 떴지만 시작 단계에서 확인을 기다리고 있습니다(blocked) — herdr 화면에서 승인해 주십시오.\n' >&2
       printf '승인 뒤 인계 전달: bash rd-workflow/scripts/rd task resolve-launch %s\n' "$slug" >&2
+      _session_launch_meta_put launch-reason "agent start 거부(agent_not_ready) — 시작 단계에서 확인 대기, 인계 보내지 않음"
+      _session_launch_meta_put launch-handoff unsent
       printf 'unknown\n'; return 0
     fi
     # **타임아웃(rc=124)은 실패의 증거가 아니다** (F3). 시작 요청은 이미 보냈고, 서버가
@@ -647,6 +938,8 @@ session_launch() {  # <worktree-path> <slug> <request-path> [<model>] [<backend>
     if [[ $rc -eq 124 ]]; then
       printf '시작 요청 뒤 응답이 시간 안에 오지 않았습니다(agent start 타임아웃) — 세션이 살아 있을 수 있어 tab 을 닫지 않습니다.\n' >&2
       printf '확인·인계: bash rd-workflow/scripts/rd task resolve-launch %s\n' "$slug" >&2
+      _session_launch_meta_put launch-reason "agent start 응답 시간 초과(rc=124) — 인계 보내지 않음"
+      _session_launch_meta_put launch-handoff unsent
       printf 'unknown\n'; return 0
     fi
     # agent 가 붙지 못한 tab 은 빈 셸만 남으므로 최선을 다해 닫는다(worktree 는 건드리지 않는다).
@@ -658,11 +951,17 @@ session_launch() {  # <worktree-path> <slug> <request-path> [<model>] [<backend>
 
   # 인계 전달 — 문구·호출 모두 재사용 헬퍼가 담당합니다(F4). 승인 뒤 재개 경로
   # (`task_resolve_launch`)가 같은 헬퍼를 씁니다.
-  if ! session_handoff_deliver "$slug" "$wt" "$req"; then
+  # 사유(SL_DELIVER_REASON)와 인계 전달 상태(launch-handoff)를 기동 메타 파일에 남긴다 — promote 가 색인으로 옮기고,
+  # resolve-launch 가 그 상태로 재전달 모드를 고른다(unsent 만 다시 보낼 수 있다).
+  if ! session_handoff_deliver "$slug" "$wt" "$req" herdr first; then
     # agent start 는 이미 성공했다 — 세션이 살아 있을 수 있으므로 tab 을 닫지 않는다.
-    printf '세션은 시작됐지만 인계 전달에 실패했습니다(agent prompt) — 세션이 살아 있을 수 있습니다.\n' >&2
+    printf '세션은 시작됐지만 인계 전달을 확인하지 못했습니다(agent prompt) — 세션이 살아 있을 수 있습니다.\n' >&2
+    _session_launch_meta_put launch-reason "${SL_DELIVER_REASON:-agent prompt 실패}"
+    _session_launch_meta_put launch-handoff "${SL_DELIVER_HANDOFF:-uncertain}"
     printf 'unknown\n'; return 0
   fi
+  [[ -n "${SL_DELIVER_REASON:-}" ]] && _session_launch_meta_put launch-reason "$SL_DELIVER_REASON"
+  _session_launch_meta_put launch-handoff sent
 
   printf 'ok\n'; return 0
 }
@@ -1389,35 +1688,6 @@ session_ended_judge() {  # <slug> <wt> <agents-status> <agents-file> <procs-stat
   printf 'ended\n'
 }
 
-_session_launch_json_get() {  # <file> <key>
-  local file="$1" key="$2"
-  if command -v jq >/dev/null 2>&1; then
-    jq -e -s 'length == 1 and (.[0] | type) == "object"' "$file" >/dev/null 2>&1 || return 1
-    local val
-    val="$(jq -r -s --arg k "$key" \
-      'if (.[0][$k] | type) == "string" then .[0][$k] else "" end' "$file" 2>/dev/null)" \
-      || return 1
-    printf '%s\n' "$val"
-    return 0
-  fi
-  if command -v python3 >/dev/null 2>&1; then
-    python3 - "$file" "$key" <<'PYEOF'
-import json, sys
-try:
-    with open(sys.argv[1]) as f:
-        data = json.load(f)
-except Exception:
-    sys.exit(1)
-if not isinstance(data, dict):
-    sys.exit(1)
-val = data.get(sys.argv[2])
-print(val if isinstance(val, str) else "")
-PYEOF
-    return $?
-  fi
-  return 1
-}
-
 # transcript 에서 현재 세션이 **실제로 응답한** 모델을 읽는다 (stdout: 모델 문자열).
 #
 # 왜 이 경로가 필요한가: `model-strategy.json` 은 사람이 만들어야 하는 파일인데 그
@@ -1430,7 +1700,7 @@ PYEOF
 # 같은 **기본값이 아니라 실제 응답 모델의 기록**이고, subagent 응답은 부모 transcript 에
 # 기록되지 않아(조사한 세션 60건 모두 단일 모델, `isSidechain` 0건) 모델 오염이 없다.
 #
-# 파싱 백엔드 순서가 `_session_launch_json_get` 과 반대(python3 우선)인 것은 의도적이다.
+# 파싱 백엔드는 python3 를 먼저 쓴다(의도적이다).
 # 대상이 JSONL 이라 마지막 줄이 쓰이는 중이면 잘려 있을 수 있는데, python3 은 줄 단위로
 # 건너뛰고 jq 는 스트림 전체를 중단한다.
 _session_launch_transcript_values() {  # <transcript> <model|effort> → stdout: 파일 순서의 값들
@@ -1528,120 +1798,40 @@ _session_launch_inherited() {  # <model|effort>
   return 1
 }
 
-# 작업 세션의 모델·effort 선택 (spec D4·D7·D8). 호출 셸에서 직접 부른다(명령 치환 안에서 부르면 전역이 사라진다).
+# 작업 세션의 모델·effort 선택 (spec D4·D8, model-select-to-config D7). 호출 셸에서 직접 부른다(명령 치환 안에서 부르면 전역이 사라진다).
 #   채우는 전역: SL_MODEL·SL_EFFORT(넘길 값, 없으면 빈 값), SL_MODEL_LABEL·SL_EFFORT_LABEL(출처 표기),
 #   SL_LINE(`다음 기동에 사용할 모델 — … · effort — … (출처: …)`, `promote: ` 접두 없음). 경고는 stderr, 항상 rc 0.
-#   칸마다 순서: 환경 변수 > models.json > model-strategy.json 옛 키(모델만) > 부모 세션 상속 > 미지정.
-#   `default`·무효 값은 상속하지 않는다. 설정 루트는 호출 체크아웃(`project_root`) 이고 대상 worktree 가 아니다(D6).
+#   칸마다 순서: RD_SESSION_* > models.json session.claude > 부모 세션 상속 > 미지정.
+#   `default`·무효 값·읽지 못한 파일 칸은 상속하지 않는다. 설정 루트는 호출 체크아웃(`project_root`) 이고 대상 worktree 가 아니다(D6).
 session_launch_selection() {
-  local root="${project_root:-$_MS_PROJECT_ROOT}"
-  local mlabel="" elabel="" ival="" mval="" raw cfg cls
+  local root="${project_root:-$_MS_PROJECT_ROOT}" kind up st arg src val label
   SL_MODEL=""; SL_EFFORT=""; SL_MODEL_LABEL=""; SL_EFFORT_LABEL=""; SL_LINE=""
   ms_resolve_session "$root"
-
-  # ---- 모델
-  local mstate="$MS_SS_MODEL_STATE"
-  if [[ "$mstate" == "unset" ]]; then
-    # 옛 키 — 늘 호출 체크아웃의 model-strategy.json (RD_MODELS_CONFIG 와 무관).
-    cfg="${root}/rd-workflow/config/model-strategy.json"
-    local legacy="" legacy_bad=0
-    if [[ -f "$cfg" ]]; then
-      if ! raw="$(_session_launch_json_get "$cfg" session_model)"; then
-        printf '세션 모델 설정 파일을 읽지 못했습니다(%s) — 미지정으로 둡니다.\n' "$cfg" >&2
-        legacy_bad=1
-      else
-        legacy="$raw"
-      fi
-    fi
-    if [[ "$legacy_bad" -eq 1 ]]; then
-      mstate="invalid"
-    elif [[ -n "$legacy" ]]; then
-      cls="$(ms_classify claude model "$legacy")"
-      case "$cls" in
-        alias|pinned)
-          mval="$legacy"; mlabel="model-strategy.json(옛 키)"; mstate="value"
-          [[ "$cls" == pinned ]] && echo "⚠️  model-strategy.json(옛 키) 의 모델 '${legacy}' 은 고정 이름입니다 — 고정됨, 낡을 수 있음." >&2
-          echo "ℹ️  세션 모델을 model-strategy.json(옛 키)에서 읽었습니다 — models.json 의 session.claude.model 로 옮기십시오." >&2 ;;
-        default)
-          mstate="default"
-          echo "ℹ️  세션 모델을 model-strategy.json(옛 키)에서 읽었습니다 — models.json 의 session.claude.model 로 옮기십시오." >&2 ;;
-        *)
-          printf '세션 모델 설정(%s=%s)이 허용 범위를 벗어나 미지정으로 둡니다.\n' "$cfg" "$legacy" >&2
-          mstate="invalid" ;;
-      esac
-    else
-      # 상속 — 고정 ID 에도 고정 경고를 내지 않는다.
-      if mval="$(_session_launch_inherited model)" && [[ -n "$mval" ]]; then
-        mlabel="현재 세션 상속"; mstate="value"
-      else
-        mval=""; mstate="invalid"
-      fi
-    fi
-  else
-    if [[ "$mstate" == "value" ]]; then
-      mval="$MS_SS_MODEL_ARG"
-      case "$MS_SS_MODEL_SRC" in env) mlabel="RD_SESSION_MODEL" ;; *) mlabel="models.json" ;; esac
-    fi
-  fi
-  case "$mstate" in
-    value)   SL_MODEL="$mval"; SL_MODEL_LABEL="$mlabel" ;;
-    default) SL_MODEL_LABEL="default 지정 — CLI 기본값" ;;
-    *)       SL_MODEL_LABEL="미지정 — CLI 기본값" ;;
-  esac
-
-  # ---- effort
-  local estate="$MS_SS_EFFORT_STATE"
-  case "$estate" in
-    value)
-      SL_EFFORT="$MS_SS_EFFORT_ARG"
-      case "$MS_SS_EFFORT_SRC" in env) elabel="RD_SESSION_EFFORT" ;; *) elabel="models.json" ;; esac ;;
-    unset)
-      if ival="$(_session_launch_inherited effort)" && [[ -n "$ival" ]]; then
-        SL_EFFORT="$ival"; elabel="현재 세션 상속"
-      fi ;;
-  esac
-  if [[ -n "$SL_EFFORT" ]]; then
-    SL_EFFORT_LABEL="$elabel"
-    _session_launch_effort_supported || SL_EFFORT_LABEL="CLI 미지원으로 뺌, ${elabel}"
-  elif [[ "$estate" == "default" ]]; then
-    SL_EFFORT_LABEL="default 지정 — CLI 기본값"
-  else
-    SL_EFFORT_LABEL="미지정 — CLI 기본값"
-  fi
+  for kind in model effort; do
+    if [[ "$kind" == "model" ]]; then up=MODEL; else up=EFFORT; fi
+    eval "st=\$MS_SS_${up}_STATE; arg=\$MS_SS_${up}_ARG; src=\$MS_SS_${up}_SRC"
+    val=""; label=""
+    case "$st" in
+      value)
+        val="$arg"
+        if [[ "$src" == env ]]; then label="RD_SESSION_${up}"; else label="models.json"; fi ;;
+      default) label="default 지정 — CLI 기본값" ;;
+      unset)
+        # 상속 — 고정 ID 에도 경고를 내지 않는다.
+        if val="$(_session_launch_inherited "$kind")" && [[ -n "$val" ]]; then label="현재 세션 상속"
+        else val=""; label="미지정 — CLI 기본값"; fi ;;
+      *) label="미지정 — CLI 기본값" ;;
+    esac
+    if [[ "$kind" == "model" ]]; then SL_MODEL="$val"; SL_MODEL_LABEL="$label"
+    else SL_EFFORT="$val"; SL_EFFORT_LABEL="$label"; fi
+  done
 
   # ---- 표시 한 줄 (D8)
   local mpart epart
   mpart="${SL_MODEL:-미지정} (출처: ${SL_MODEL_LABEL})"
-  if [[ -n "$SL_EFFORT" ]]; then
-    epart="${SL_EFFORT} (출처: ${SL_EFFORT_LABEL})"
-  elif [[ "$SL_EFFORT_LABEL" == "CLI 미지원으로 뺌, "* ]]; then
-    epart="CLI 기본값 (${SL_EFFORT_LABEL})"
-  else
-    epart="미지정 (출처: ${SL_EFFORT_LABEL})"
-  fi
+  epart="${SL_EFFORT:-미지정} (출처: ${SL_EFFORT_LABEL})"
   SL_LINE="다음 기동에 사용할 모델 — ${mpart} · effort — ${epart}"
   return 0
-}
-
-# D7 — `claude --help` 에 --effort 가 있는지 확인한다. SL_EFFORT 가 비어 있지 않을 때만 부른다.
-#   없으면 경고 후 SL_EFFORT 를 비우고 rc 1. 시간 초과·rc≠0·claude 없음은 확인하지 못한 것이라 effort 를 유지한다(rc 0).
-_session_launch_effort_supported() {
-  command -v claude >/dev/null 2>&1 || return 0
-  local hf rc=0 out=""
-  hf="$(mktemp)" || return 0
-  _session_launch_run_with_timeout "${RD_LAUNCH_TIMEOUT:-5}" "$hf" claude --help || rc=$?
-  out="$(cat "$hf" 2>/dev/null || true)"
-  rm -f "$hf"
-  if [[ "$rc" -ne 0 ]]; then
-    echo "⚠️  Claude CLI 의 --effort 지원을 확인하지 못했습니다 — effort 를 그대로 넘깁니다." >&2
-    return 0
-  fi
-  case "$out" in
-    *--effort*) return 0 ;;
-  esac
-  echo "⚠️  Claude CLI 가 --effort 를 받지 않습니다 — claude update 로 올리거나 models.json 의 session.claude.effort(또는 RD_SESSION_EFFORT)를 default 로 두십시오. effort 없이 기동합니다." >&2
-  SL_EFFORT=""
-  return 1
 }
 
 # ---- 탭 닫기 판정·호출 세션 생존 (읽기 + 조건부 tab close) -----------------------
@@ -1689,11 +1879,222 @@ _session_launch_agents_query() {  # <field> <outfile>
   [[ "$head" == ok ]]
 }
 
-# 작업 탭을 닫아도 되는지 판정하고, 되면 닫는다 (change spec D7).
+# 내부 헬퍼: `agent list` 응답에서 <tab-id> 탭 에이전트의 상태와 pane id 를 읽는다 (stdout).
+#   첫 줄 `ok` 또는 `bad`. `ok` 다음 줄부터 그 탭 항목마다 `<agent_status><TAB><pane_id>` 한 줄.
+#   칸 값이 문자열이 아니거나 비었거나 줄바꿈·탭을 품으면 그 칸은 빈 값이다(상태가 비면 판정 불가로 닫지 않는다).
+#   result.agents 가 배열이 아니거나, 항목 하나라도 객체가 아니거나 tab_id 가 비어 있지 않은 문자열이 아니면 `bad` 다 —
+#   판정할 수 없는 항목을 빼고 읽으면 그 탭의 세션을 놓쳐 닫을 수 있다. python3 가 없어도 `bad` 다.
+_session_launch_tab_agent_states() {  # <json-file> <tab-id>
+  command -v python3 >/dev/null 2>&1 || { printf 'bad\n'; return 0; }
+  python3 -I - "$1" "$2" <<'PYEOF6'
+import json, sys
+def cell(v):
+    if isinstance(v, str) and v and not any(c in v for c in "\t\r\n"):
+        return v
+    return ""
+try:
+    with open(sys.argv[1], encoding="utf-8") as f:
+        d = json.load(f)
+    agents = d["result"]["agents"]
+    if not isinstance(agents, list):
+        raise ValueError
+    rows = []
+    for x in agents:
+        t = x.get("tab_id") if isinstance(x, dict) else None
+        if not isinstance(t, str) or not t or "\n" in t:
+            raise ValueError
+        if t == sys.argv[2]:
+            rows.append(cell(x.get("agent_status")) + "\t" + cell(x.get("pane_id")))
+except Exception:
+    print("bad")
+    sys.exit(0)
+print("ok")
+for r in rows:
+    print(r)
+PYEOF6
+}
+
+# 내부 헬퍼: `herdr agent list` 를 불러 <tab-id> 탭 에이전트의 상태·pane id 를 outfile 에 둔다.
+#   return 0 정상(첫 줄 ok) / 1 조회 실패·응답 형식 이상(판정 불가)
+_session_launch_tab_states_query() {  # <tab-id> <outfile>
+  local raw rc
+  raw="$(mktemp)" || return 1
+  _session_launch_run_with_timeout "${RD_LAUNCH_TIMEOUT:-5}" "$raw" herdr agent list
+  rc=$?
+  if [[ $rc -ne 0 ]]; then rm -f "$raw"; return 1; fi
+  _session_launch_tab_agent_states "$raw" "$1" > "$2"
+  rm -f "$raw"
+  [[ "$(head -1 "$2")" == ok ]]
+}
+
+# 내부 헬퍼: 탭 에이전트 상태(`_session_launch_tab_agent_states` 의 ok 다음 줄들)로 닫아도 되는지 판정한다.
+#   return 0 닫아도 됨(그 탭 에이전트 없음 포함) / 1 닫지 않음(사유 stdout 한 줄). 위에서부터 처음 맞는 사유를 낸다.
+#   herdr 문서: idle·done 은 입력 대기, blocked 는 승인·질문 창, unknown 은 완료의 증거가 아니다.
+_session_tab_states_verdict() {  # <states-file>
+  local line st first=1 blocked=0 working=0 other=""
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    if [[ $first -eq 1 ]]; then first=0; continue; fi
+    st="${line%%$'\t'*}"
+    case "$st" in
+      idle|done) ;;
+      blocked) blocked=1 ;;
+      working) working=1 ;;
+      *) [[ -n "$other" ]] || other="${st:-상태값 없음}" ;;
+    esac
+  done < "$1"
+  if [[ $blocked -eq 1 ]]; then printf '세션이 승인·질문 창을 띄움 — 탭을 닫지 않음\n'; return 1; fi
+  if [[ $working -eq 1 ]]; then printf '세션이 작업 중 — 탭을 닫지 않음\n'; return 1; fi
+  if [[ -n "$other" ]]; then printf '세션 상태를 판정하지 못함(%s) — 탭을 닫지 않음\n' "$other"; return 1; fi
+  return 0
+}
+
+# 내부 헬퍼: `herdr pane read … --format ansi` 결과에서 Claude Code 입력 상자를 읽는다 (stdout: empty | typing | unknown).
+#   경계: 맨 앞부터 `─` 만 있는 줄 가운데 가장 아래 줄(아래 경계)과 앞 표지(첫 `─` 앞 이스케이프)·길이가 같은 줄.
+#     아래 경계의 앞 표지에 색 지정(ESC[38;)이 없으면 unknown. 경계가 정확히 둘이 아니면 unknown
+#     (하나면 위 경계가 판독 범위 밖, 셋 이상이면 경계가 모호함).
+#   입력줄: 첫 경계 바로 아랫줄이고 보이는 글이 `❯` + U+00A0 로 시작해야 한다. 아니면 unknown.
+#   입력 영역(입력줄~둘째 경계 위)에서 흐린 글씨(ESC[2m … ESC[0m·ESC[22m, Claude Code 추천 입력어)·이스케이프·
+#   앞뒤 공백(U+00A0 포함)을 뺀 글이 하나라도 남으면 typing, 없으면 empty.
+#   근거: 2026-12-05 대기 세션 화면 실측 — 경계는 `ESC[0mESC[38;2;136;136;136m` + `─`×pane 너비 + `ESC[0m`,
+#   입력줄은 `❯` 바로 뒤가 U+00A0, 추천 입력어는 `ESC[2m` 구간이다. 그 밖의 화면은 판정하지 않고 보류한다.
+_session_launch_input_state() {  # <ansi-file>
+  command -v python3 >/dev/null 2>&1 || { printf 'unknown\n'; return 0; }
+  python3 -I - "$1" <<'PYEOF7'
+import re, sys
+CSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+DIM = re.compile(r"\x1b\[2m.*?(?:\x1b\[(?:0|22)m|$)")
+def out(s):
+    print(s)
+    sys.exit(0)
+try:
+    with open(sys.argv[1], encoding="utf-8", errors="replace") as f:
+        rows = [r.rstrip("\r") for r in f.read().split("\n")]
+except Exception:
+    out("unknown")
+vis = [CSI.sub("", r) for r in rows]
+cands = []
+for i, v in enumerate(vis):
+    t = v.rstrip()
+    if t and t[0] == "\u2500" and set(t) == {"\u2500"}:
+        raw = rows[i]
+        cands.append((i, raw[:raw.find("\u2500")], len(t)))
+if not cands:
+    out("unknown")
+_, mark, width = cands[-1]
+if "\x1b[38;" not in mark:
+    out("unknown")
+borders = [i for i, m, w in cands if m == mark and w == width]
+if len(borders) != 2:
+    out("unknown")
+top, bottom = borders
+if top + 1 >= bottom or not vis[top + 1].startswith("\u276f\u00a0"):
+    out("unknown")
+for j in range(top + 1, bottom):
+    raw = rows[j]
+    if j == top + 1:
+        raw = raw.split("\u276f", 1)[1]
+    text = CSI.sub("", DIM.sub("", raw)).strip()
+    if text:
+        out("typing")
+out("empty")
+PYEOF7
+}
+
+# 내부 헬퍼: pane 의 입력 상자에 보내지 않은 글이 없는지 본다. return 0 빈 입력 / 1 닫지 않음(사유 stdout 한 줄).
+_session_tab_input_check() {  # <pane-id>
+  local pane="$1" f st
+  if [[ -z "$pane" ]]; then printf '입력줄을 확인하지 못함 — 탭을 닫지 않음\n'; return 1; fi
+  f="$(mktemp)" || { printf '입력줄을 확인하지 못함 — 탭을 닫지 않음\n'; return 1; }
+  if ! _session_launch_run_with_timeout "${RD_LAUNCH_TIMEOUT:-5}" "$f" herdr pane read "$pane" --source visible --lines 20 --format ansi; then
+    rm -f "$f"; printf '입력줄을 확인하지 못함 — 탭을 닫지 않음\n'; return 1
+  fi
+  st="$(_session_launch_input_state "$f")"
+  rm -f "$f"
+  case "$st" in
+    empty)  return 0 ;;
+    typing) printf '입력창에 보내지 않은 글이 있음 — 탭을 닫지 않음\n'; return 1 ;;
+    *)      printf '입력줄을 확인하지 못함 — 탭을 닫지 않음\n'; return 1 ;;
+  esac
+}
+
+# 내부 헬퍼: tab get 으로 탭 이름이 작업과 같고 pane 이 하나인지 본다.
+#   return 0 맞음 / 1 닫지 않음(사유 stdout 한 줄) / 2 탭이 이미 없음
+_session_tab_shape_check() {  # <slug> <tab-id>
+  local slug="$1" tab="$2" tg errf rc cls fields label pc
+  tg="$(mktemp)" || { printf '임시 파일 생성 실패 — 탭을 닫지 않음\n'; return 1; }
+  errf="$(mktemp)" || { rm -f "$tg"; printf '임시 파일 생성 실패 — 탭을 닫지 않음\n'; return 1; }
+  RD_SL_ERRFILE="$errf" _session_launch_run_with_timeout "${RD_LAUNCH_TIMEOUT:-5}" "$tg" herdr tab get "$tab"
+  rc=$?
+  if [[ $rc -ne 0 ]]; then
+    cls="$(_session_launch_json_classify "$errf")"
+    rm -f "$tg" "$errf"
+    [[ "$cls" == $'error\ttab_not_found' ]] && return 2
+    printf '탭 조회 실패 — 탭을 닫지 않음\n'; return 1
+  fi
+  # 첫 줄 label, 둘째 줄 pane_count(불리언이 아닌 정수일 때만, 아니면 빈 값). 못 읽으면 둘 다 빈 값.
+  fields="$(python3 -I - "$tg" 2>/dev/null <<'PYEOF5'
+import json, sys
+try:
+    with open(sys.argv[1], encoding="utf-8") as f:
+        t = json.load(f)["result"]["tab"]
+except Exception:
+    t = {}
+l = t.get("label") if isinstance(t, dict) else None
+p = t.get("pane_count") if isinstance(t, dict) else None
+print(l if isinstance(l, str) and "\n" not in l else "")
+print(p if isinstance(p, int) and not isinstance(p, bool) else "")
+PYEOF5
+)"
+  rm -f "$tg" "$errf"
+  label="${fields%%$'\n'*}"
+  pc=""; [[ "$fields" == *$'\n'* ]] && pc="${fields#*$'\n'}"
+  # 번호 접두(`[12] `)는 herdr 가 붙인다. 떼고 slug 와 정확히 같아야 한다 (접두 일치 금지).
+  if [[ "$label" =~ ^\[[0-9]+\]\  ]]; then label="${label#*\] }"; fi
+  if [[ "$label" != "$slug" ]]; then
+    printf '탭 이름이 작업과 다름 — 탭을 닫지 않음\n'; return 1
+  fi
+  # pane 이 여럿이면 닫지 않는다 — 에이전트 목록에 나오지 않는 pane(사용자가 연 편집기·셸)의 작업을 끝내지 않기 위해서다.
+  if [[ -z "$pc" ]]; then printf '탭의 pane 수를 확인하지 못함 — 탭을 닫지 않음\n'; return 1; fi
+  if [[ "$pc" != 1 ]]; then printf '탭에 pane 이 %s개 있음 — 탭을 닫지 않음\n' "$pc"; return 1; fi
+  return 0
+}
+
+# 내부 헬퍼: 작업 탭을 지금 닫아도 되는지 한 번 판정한다.
+#   return 0 닫아도 됨 / 1 닫지 않음(사유 stdout 한 줄) / 2 탭이 이미 없음
+#   순서: tab get(탭 이름·pane 수) → 에이전트 상태 → 그 탭 에이전트 pane 의 입력 상자.
+#   셋째 인자를 주면 통과했을 때 입력 상자를 본 pane 목록을 그 파일에 한 줄씩 쓴다(닫기 바로 앞의 마지막 확인용).
+_session_tab_close_check() {  # <slug> <tab-id> [pane 목록 파일]
+  local slug="$1" tab="$2" rc vals line
+  rc=0; _session_tab_shape_check "$slug" "$tab" || rc=$?
+  [[ $rc -eq 0 ]] || return $rc
+
+  vals="$(mktemp)" || { printf '임시 파일 생성 실패 — 탭을 닫지 않음\n'; return 1; }
+  if ! _session_launch_tab_states_query "$tab" "$vals"; then
+    rm -f "$vals"; printf '에이전트 목록을 확인하지 못함 — 탭을 닫지 않음\n'; return 1
+  fi
+  if ! _session_tab_states_verdict "$vals"; then rm -f "$vals"; return 1; fi
+  # 입력 대기 세션이라도 입력창에 보내지 않은 글이 있으면 닫지 않는다(사용자가 쓰다 다른 탭으로 옮긴 초안).
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    if ! _session_tab_input_check "${line#*$'\t'}"; then rm -f "$vals"; return 1; fi
+  done < <(tail -n +2 "$vals")
+  if [[ -n "${3:-}" ]]; then
+    tail -n +2 "$vals" | while IFS= read -r line || [[ -n "$line" ]]; do printf '%s\n' "${line#*$'\t'}"; done > "$3"
+  fi
+  rm -f "$vals"
+  return 0
+}
+
+# 작업 탭을 닫아도 되는지 판정하고, 되면 닫는다 (change spec D7, task-list-close-idle-published-tab).
+#   정리 규칙: 발행을 마친 작업의 탭은 pane 이 하나이고, 탭 안의 세션이 모두 입력 대기(herdr idle·done)이며,
+#   입력창에 보내지 않은 글이 없을 때 닫는다. 그 밖(pane 여럿, 작업 중 working, 승인·질문 창 blocked,
+#   보내지 않은 글, 판정 불가)에는 닫지 않는다. 판정은 닫기 직전에 한 번 더 하고, 닫기 바로 앞에서 탭 이름·pane 수와
+#   입력 상자를 다시 본다.
+#   전제: 「발행을 마친」 은 호출부가 확인한다 — tasks_list.sh 지연 정리가 색인 state=cleanup-pending 과
+#   발행 증거(_tl_evidence_ok)를 확인한 뒤에만 부른다. 입력 대기 세션도 닫으므로 발행 전 작업에는 부르지 않는다.
 #   return 0 닫음 / 1 닫지 않음(사유 stdout 한 줄) / 2 이미 없음
 #   색인의 `launch-backend`·`launch-tab` 을 읽는다. 호출부는 `tasks_index_get` 을 source 해 둔다.
 session_tab_close_if_ended() {  # <slug>
-  local slug="$1" backend tab tg errf rc cls label vals
+  local slug="$1" backend tab tg rc why panes pane
   if ! declare -F tasks_index_get >/dev/null 2>&1; then
     printf '색인 함수(tasks_index_get)를 불러오지 않음 — 탭을 닫지 않음\n'; return 1
   fi
@@ -1711,49 +2112,24 @@ session_tab_close_if_ended() {  # <slug>
   fi
   command -v herdr >/dev/null 2>&1 || { printf 'herdr 명령 없음 — 탭을 닫지 않음\n'; return 1; }
 
-  tg="$(mktemp)" || { printf '임시 파일 생성 실패 — 탭을 닫지 않음\n'; return 1; }
-  errf="$(mktemp)" || { rm -f "$tg"; printf '임시 파일 생성 실패 — 탭을 닫지 않음\n'; return 1; }
-  RD_SL_ERRFILE="$errf" _session_launch_run_with_timeout "${RD_LAUNCH_TIMEOUT:-5}" "$tg" herdr tab get "$tab"
-  rc=$?
-  if [[ $rc -ne 0 ]]; then
-    cls="$(_session_launch_json_classify "$errf")"
-    rm -f "$tg" "$errf"
-    [[ "$cls" == $'error\ttab_not_found' ]] && return 2
-    printf '탭 조회 실패 — 탭을 닫지 않음\n'; return 1
-  fi
-  label="$(python3 -I - "$tg" <<'PYEOF5'
-import json, sys
-try:
-    with open(sys.argv[1], encoding="utf-8") as f:
-        l = json.load(f)["result"]["tab"]["label"]
-    if isinstance(l, str):
-        print(l)
-except Exception:
-    pass
-PYEOF5
-)"
-  rm -f "$tg" "$errf"
-  # 번호 접두(`[12] `)는 herdr 가 붙인다. 떼고 slug 와 정확히 같아야 한다 (접두 일치 금지).
-  if [[ "$label" =~ ^\[[0-9]+\]\  ]]; then label="${label#*\] }"; fi
-  if [[ "$label" != "$slug" ]]; then
-    printf '탭 이름이 작업과 다름 — 탭을 닫지 않음\n'; return 1
-  fi
-
-  vals="$(mktemp)" || { printf '임시 파일 생성 실패 — 탭을 닫지 않음\n'; return 1; }
-  if ! _session_launch_agents_query tab_id "$vals"; then
-    rm -f "$vals"; printf '에이전트 목록을 확인하지 못함 — 탭을 닫지 않음\n'; return 1
-  fi
-  if grep -qxF -- "$tab" "$vals"; then
-    rm -f "$vals"; printf '세션이 살아 있음 — 탭을 닫지 않음\n'; return 1
-  fi
-  # 닫기 직전 재조회: 그 사이 에이전트가 생겼을 수 있다.
-  if ! _session_launch_agents_query tab_id "$vals"; then
-    rm -f "$vals"; printf '에이전트 목록을 확인하지 못함 — 탭을 닫지 않음\n'; return 1
-  fi
-  if grep -qxF -- "$tab" "$vals"; then
-    rm -f "$vals"; printf '세션이 살아 있음 — 탭을 닫지 않음\n'; return 1
-  fi
-  rm -f "$vals"
+  # 첫 판정과 닫기 직전 재판정: 그 사이 에이전트가 일하기 시작했거나, pane 이 생겼거나, 글을 쓰기 시작했을 수 있다.
+  rc=0; why="$(_session_tab_close_check "$slug" "$tab")" || rc=$?
+  [[ $rc -eq 2 ]] && return 2
+  if [[ $rc -ne 0 ]]; then printf '%s\n' "$why"; return 1; fi
+  panes="$(mktemp)" || { printf '임시 파일 생성 실패 — 탭을 닫지 않음\n'; return 1; }
+  rc=0; why="$(_session_tab_close_check "$slug" "$tab" "$panes")" || rc=$?
+  [[ $rc -eq 2 ]] && { rm -f "$panes"; return 2; }
+  if [[ $rc -ne 0 ]]; then rm -f "$panes"; printf '%s\n' "$why"; return 1; fi
+  # 재판정의 tab get 뒤에도 에이전트 목록·화면 조회가 이어진다. 그 사이 사용자가 탭을 나눴거나 글을 붙여넣었을 수
+  #   있으므로 닫기 바로 앞에서 탭 이름·pane 수를 다시 보고, 이어서 재판정이 본 pane 의 입력 상자를 다시 읽는다.
+  #   herdr 에 조건부 닫기가 없어 마지막 화면 읽기와 tab close 사이의 틈(herdr 호출 한 번)은 남는다.
+  rc=0; why="$(_session_tab_shape_check "$slug" "$tab")" || rc=$?
+  [[ $rc -eq 2 ]] && { rm -f "$panes"; return 2; }
+  if [[ $rc -ne 0 ]]; then rm -f "$panes"; printf '%s\n' "$why"; return 1; fi
+  while IFS= read -r pane || [[ -n "$pane" ]]; do
+    if ! why="$(_session_tab_input_check "$pane")"; then rm -f "$panes"; printf '%s\n' "$why"; return 1; fi
+  done < "$panes"
+  rm -f "$panes"
 
   tg="$(mktemp)" || { printf '임시 파일 생성 실패 — 탭을 닫지 않음\n'; return 1; }
   _session_launch_run_with_timeout "${RD_LAUNCH_TIMEOUT:-5}" "$tg" herdr tab close "$tab"

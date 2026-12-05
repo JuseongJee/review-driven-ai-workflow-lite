@@ -32,6 +32,75 @@ _ht="$(session_handoff_text a /r /w /w/h.md)"
 [[ "$_ht" == *"확정 결정: /w/h.md — 먼저 읽고 시작하십시오."* && "${_ht##*$'\n'}" == "이 작업을 이어서 진행해 주십시오." ]] \
   && pass "4인자는 경로 줄을 더한다" || fail "4인자는 경로 줄을 더한다: $_ht"
 
+# 3-2) 작업 개요 — 인계 파일 제목·Source FR 요약(여러 건은 FR 마다 한 줄)·FR 이 없을 때 REQUEST 목표가
+#      `작업(FR):` 줄 앞에 실리고, 그 줄은 그대로 남아 입력창 잔존·제출 흔적 판정이 문구를 찾는다
+_ow="$TMP/ov"; mkdir -p "$_ow/rd-workflow-workspace/.lifecycle" "$_ow/rd-workflow-workspace/backlog/items"
+_oi="rd-workflow-workspace/backlog/items"
+printf '# x\n- status: validated\n- summary: 요약 하나입니다\n' > "$_ow/$_oi/a.md"
+printf '# y\n- summary:  요약 둘 (괄호)\n' > "$_ow/$_oi/b.md"
+printf '# 인계 — 줄기 `s1` (제목 (부제) 입니다)\n\n본문\n' > "$_ow/h.md"
+printf 'schema=1\nsource-fr=%s/a.md\n' "$_oi" > "$_ow/rd-workflow-workspace/.lifecycle/task-state"
+_ot="$(session_handoff_text s1 /r "$_ow" "$_ow/h.md")"
+[[ "$_ot" == "작업: 제목 (부제) 입니다"$'\n'"개요: 요약 하나입니다"$'\n'"작업(FR): s1"$'\n'* ]] \
+  && pass "개요 — 인계 파일 제목과 FR 요약이 작업(FR) 줄 앞에 온다" || fail "개요 — 제목·요약: $_ot"
+printf 'schema=1\nsource-fr=%s/a.md|%s/b.md\n' "$_oi" "$_oi" > "$_ow/rd-workflow-workspace/.lifecycle/task-state"
+_ot="$(session_handoff_text s1 /r "$_ow")"
+[[ "$_ot" == "개요:"$'\n'"- 요약 하나입니다"$'\n'"- 요약 둘 (괄호)"$'\n'"작업(FR): s1"$'\n'* ]] \
+  && pass "개요 — FR 여러 건은 FR 마다 한 줄" || fail "개요 — 여러 FR: $_ot"
+printf '# Change Request\n\n## User Goal\n<!-- 설명 -->\n- 목표 첫 줄\n  둘째 줄\n\n## Change Description\n- 다른 절\n' > "$_ow/REQUEST.md"
+# 상세를 일부 못 읽어도 형식은 지정된 FR 수로 정하고, FR 이 지정됐으면 REQUEST 목표로 바꿔 싣지 않는다
+printf 'schema=1\nsource-fr=%s/a.md|%s/gone.md\n' "$_oi" "$_oi" > "$_ow/rd-workflow-workspace/.lifecycle/task-state"
+_ot="$(session_handoff_text s1 /r "$_ow")"
+[[ "$_ot" == "개요:"$'\n'"- 요약 하나입니다"$'\n'"작업(FR): s1"$'\n'* ]] \
+  && pass "개요 — 여러 FR 중 일부만 읽어도 목록 형식" || fail "개요 — 일부 FR: $_ot"
+printf 'schema=1\nsource-fr=%s/gone.md\n' "$_oi" > "$_ow/rd-workflow-workspace/.lifecycle/task-state"
+[[ "$(session_handoff_text s1 /r "$_ow")" == "작업(FR): s1"$'\n'* ]] \
+  && pass "개요 — FR 상세를 못 읽으면 REQUEST 목표를 싣지 않는다" || fail "개요 — 못 읽은 FR: $(session_handoff_text s1 /r "$_ow")"
+# Source FR 경로 계약 밖(상위 경로·링크)의 파일은 읽지 않는다
+printf '# s\n- summary: 비밀\n' > "$TMP/ov-secret.md"; ln -s "$TMP/ov-secret.md" "$_ow/$_oi/link.md"
+printf 'schema=1\nsource-fr=%s/../../../../ov-secret.md|%s/link.md\n' "$_oi" "$_oi" > "$_ow/rd-workflow-workspace/.lifecycle/task-state"
+[[ "$(session_handoff_text s1 /r "$_ow")" == "작업(FR): s1"$'\n'* ]] \
+  && pass "개요 — items 밖 경로와 링크는 읽지 않는다" || fail "개요 — 경로 계약: $(session_handoff_text s1 /r "$_ow")"
+# items 폴더가 상위 링크로 worktree 밖을 가리켜도 읽지 않는다
+_ox="$TMP/ov-ext"; mkdir -p "$_ox/rd-workflow-workspace/.lifecycle" "$_ox/rd-workflow-workspace/backlog" "$TMP/ov-outside"
+printf '# o\n- summary: 바깥\n' > "$TMP/ov-outside/a.md"; ln -s "$TMP/ov-outside" "$_ox/$_oi"
+printf 'schema=1\nsource-fr=%s/a.md\n' "$_oi" > "$_ox/rd-workflow-workspace/.lifecycle/task-state"
+[[ "$(session_handoff_text s1 /r "$_ox")" == "작업(FR): s1"$'\n'* ]] \
+  && pass "개요 — 상위 링크로 worktree 밖을 가리키는 items 는 읽지 않는다" || fail "개요 — 상위 링크: $(session_handoff_text s1 /r "$_ox")"
+# 인계 파일이 다른 작업의 인계 파일로 가는 링크이면 그 제목을 싣지 않는다
+_oy="$TMP/ov-link"; mkdir -p "$_oy"; ln -s "$_ow/h.md" "$_oy/h.md"
+[[ "$(session_handoff_text s1 /r "$_oy" "$_oy/h.md")" == "작업(FR): s1"$'\n'* ]] \
+  && pass "개요 — 링크된 인계 파일의 제목은 싣지 않는다" || fail "개요 — 링크된 인계 파일: $(session_handoff_text s1 /r "$_oy" "$_oy/h.md")"
+printf 'schema=1\nsource-fr=-\n' > "$_ow/rd-workflow-workspace/.lifecycle/task-state"
+_ot="$(session_handoff_text s1 /r "$_ow")"
+[[ "$_ot" == "개요: 목표 첫 줄 둘째 줄"$'\n'"작업(FR): s1"$'\n'* ]] \
+  && pass "개요 — FR 이 없으면 REQUEST User Goal" || fail "개요 — REQUEST 목표: $_ot"
+printf '# Change Request\n\n## User Goal\n-\n\n## Change Description\n- 다른 절\n' > "$_ow/REQUEST.md"
+[[ "$(session_handoff_text s1 /r "$_ow")" == "작업(FR): s1"$'\n'* ]] \
+  && pass "개요 — FR·목표가 모두 없으면 현행 문구" || fail "개요 — 빈 목표: $(session_handoff_text s1 /r "$_ow")"
+printf '## User Goal\n<!-- 초안 --> 결제 화면을 보여 줍니다.\n\n## X\n' > "$_ow/REQUEST.md"
+[[ "$(session_handoff_text s1 /r "$_ow")" == "개요: 결제 화면을 보여 줍니다."$'\n'* ]] \
+  && pass "개요 — 주석 뒤 같은 줄의 목표는 남긴다" || fail "개요 — 주석 뒤 목표: $(session_handoff_text s1 /r "$_ow")"
+printf '## User Goal\n- <!-- 작성용 메모 -->\n\n## X\n' > "$_ow/REQUEST.md"
+[[ "$(session_handoff_text s1 /r "$_ow")" == "작업(FR): s1"$'\n'* ]] \
+  && pass "개요 — 주석만 있는 항목은 빈 목표" || fail "개요 — 주석만: $(session_handoff_text s1 /r "$_ow")"
+printf '## User Goal\n<!-- 이전 초안\n## 이전 목표\n-->\n- 실제 목표\n## Change Description\n- 다른 절\n' > "$_ow/REQUEST.md"
+[[ "$(session_handoff_text s1 /r "$_ow")" == "개요: 실제 목표"$'\n'* ]] \
+  && pass "개요 — 여러 줄 주석 안의 제목은 절로 보지 않는다" || fail "개요 — 주석 안 제목: $(session_handoff_text s1 /r "$_ow")"
+printf '## User Goal\n- 바깥 목표\n' > "$TMP/ov-ext-req.md"; rm -f "$_ow/REQUEST.md"; ln -s "$TMP/ov-ext-req.md" "$_ow/REQUEST.md"
+[[ "$(session_handoff_text s1 /r "$_ow")" == "작업(FR): s1"$'\n'* ]] \
+  && pass "개요 — 링크된 REQUEST 는 읽지 않는다" || fail "개요 — 링크된 REQUEST: $(session_handoff_text s1 /r "$_ow")"
+printf 'schema=1\nsource-fr=%s/a.md\n' "$_oi" > "$_ow/rd-workflow-workspace/.lifecycle/task-state"
+{ printf '이전 출력\n────────\n❯ '; session_handoff_text s1 /r "$_ow" "$_ow/h.md"; printf '\n────────\n'; } > "$TMP/ov-screen"
+_orc=0; _session_handoff_input_pending "$TMP/ov-screen" s1 || _orc=$?
+[[ "$_orc" -eq 0 ]] && pass "개요가 붙은 문구도 입력창 잔존 판정이 찾는다" || fail "개요 문구 입력창 판정 rc=$_orc"
+# 제출 뒤 화면 기록 — claude 는 첫 줄에 ❯ 를 붙이고 다음 줄을 들여 쓴다. 첫 줄이 개요여도 제출 흔적을 찾아야 한다
+mkdir -p "$TMP/ov-stub"
+session_handoff_text s1 /r "$_ow" "$_ow/h.md" | sed '1s/^/❯ /; 2,$s/^/  /' > "$TMP/ov-hist"
+printf '#!/usr/bin/env bash\n[[ "$1 $2" == "agent read" ]] && cat %q\n' "$TMP/ov-hist" > "$TMP/ov-stub/herdr"; chmod +x "$TMP/ov-stub/herdr"
+head -1 "$TMP/ov-hist" | grep -q '^❯ 작업: ' && PATH="$TMP/ov-stub:$PATH" _session_handoff_submitted_in_history s1 s1 \
+  && pass "개요가 붙은 문구도 화면 기록의 제출 흔적 판정이 찾는다" || fail "개요 문구 제출 흔적: $(cat "$TMP/ov-hist")"
+
 # 4) 상태별 문구가 호출 세션의 거취를 담는다 (AC1). unknown 은 failed/none 과 다른
 #    분기임을 명시적으로 검증한다(F1 재발 방지).
 [[ "$(session_launch_status_hint ok tab7)" == *"멈춥니다"* && "$(session_launch_status_hint ok tab7)" == *"tab7"* ]] \
@@ -91,9 +160,13 @@ grep -q '^tab close' "$STUB/calls.log" \
 #      agent start 가 이 코드로 rc≠0 을 낸다 — **에이전트는 떠 있다**(2026-09-16 실측).
 #      failed 로 보고 tab 을 닫으면 사람이 승인하기 전에 방금 뜬 세션을 죽인다.
 make_stub 0 1 0 '{"error":{"code":"agent_not_ready","message":"blocked during startup"}}'
-out="$(PATH="$STUB:$PATH" HERDR_ENV=1 RD_CHILD_SESSION= session_launch /tmp/wt alpha REQUEST.md 2>/dev/null)"
+: > "$TMP/meta51"
+out="$(RD_LAUNCH_META_FILE="$TMP/meta51" PATH="$STUB:$PATH" HERDR_ENV=1 RD_CHILD_SESSION= session_launch /tmp/wt alpha REQUEST.md 2>/dev/null)"
 [[ "$out" == "unknown" ]] \
   && pass "agent_not_ready(blocked)는 unknown 이다" || fail "agent_not_ready 판정: $out"
+# 신뢰 승인 뒤 resolve-launch 가 인계를 보낼 수 있게(send) 「보내지 않음」 을 남긴다.
+grep -qx 'launch-handoff=unsent' "$TMP/meta51" \
+  && pass "agent_not_ready 는 메타에 launch-handoff=unsent 를 남긴다" || fail "agent_not_ready 메타: $(cat "$TMP/meta51")"
 grep -q '^tab close' "$STUB/calls.log" \
   && fail "blocked 세션의 tab 을 닫았다(승인 전 세션 소실)" \
   || pass "blocked 세션의 tab 은 닫지 않는다"
@@ -101,9 +174,12 @@ grep -q '^tab close' "$STUB/calls.log" \
 # 5-2) **타임아웃(rc=124)도 failed 가 아니다** (F3). 시작 요청은 이미 보냈으므로 "만들어지지
 #      않았다" 는 증거가 없다. tab 을 닫으면 응답만 늦은 살아 있는 세션을 죽인다.
 make_stub 0 124 0
-out="$(PATH="$STUB:$PATH" HERDR_ENV=1 RD_CHILD_SESSION= session_launch /tmp/wt alpha REQUEST.md 2>/dev/null)"
+: > "$TMP/meta52"
+out="$(RD_LAUNCH_META_FILE="$TMP/meta52" PATH="$STUB:$PATH" HERDR_ENV=1 RD_CHILD_SESSION= session_launch /tmp/wt alpha REQUEST.md 2>/dev/null)"
 [[ "$out" == "unknown" ]] \
   && pass "agent start 타임아웃(124)은 unknown 이다" || fail "start 타임아웃 판정: $out"
+grep -qx 'launch-handoff=unsent' "$TMP/meta52" \
+  && pass "agent start 타임아웃은 메타에 launch-handoff=unsent 를 남긴다" || fail "start 타임아웃 메타: $(cat "$TMP/meta52")"
 grep -q '^tab close' "$STUB/calls.log" \
   && fail "타임아웃 뒤 tab 을 닫았다(살아 있을 수 있는 세션 소실)" \
   || pass "start 타임아웃에서는 tab 을 닫지 않는다"
@@ -161,14 +237,167 @@ _deliver_row "agent_blocked" unknown 1 "" '{"error":{"code":"agent_blocked","mes
   && pass "A4 agent_blocked → 승인 뒤 전달 안내" || fail "A4 agent_blocked 안내: $(cat "$TMP/dc.err")"
 
 _deliver_row "stalled" unknown 1 "" '{"error":{"code":"agent_prompt_stalled","message":"x"}}'
-{ _err_has '확인하지 못했습니다(agent_prompt_stalled)' && _err_has '입력창에 문구가 남아 있으면 Enter'; } \
-  && pass "A4 stalled → 화면 먼저 확인 안내" || fail "A4 stalled 안내: $(cat "$TMP/dc.err")"
+{ _err_has '확인하지 못했습니다(agent_prompt_stalled)' && _err_has '다시 확인: bash rd-workflow/scripts/rd task resolve-launch alpha' && ! _err_has 'Enter 를 누르'; } \
+  && pass "A4 stalled → resolve-launch 로 다시 확인 안내(사람에게 Enter 를 넘기지 않음)" || fail "A4 stalled 안내: $(cat "$TMP/dc.err")"
 ! _err_has '재시도: ' \
   && pass "A4 stalled → 무조건 재시도 줄 없음" || fail "A4 stalled 에 재시도 줄이 있음: $(cat "$TMP/dc.err")"
 
 _deliver_row "timeout 코드" unknown 1 "" '{"error":{"code":"timeout","message":"x"}}'
 _err_has '확인하지 못했습니다(timeout)' \
   && pass "A4 timeout 코드 → 사유에 timeout" || fail "A4 timeout 안내: $(cat "$TMP/dc.err")"
+
+# A8) 인계 확인 실패 뒤 입력창 복구와 재전달 모드 (change spec launch-handoff-enter-recovery D1~D4).
+#     가짜 herdr 는 응답을 파일로 받는다. 화면은 실측(2026-12-03, Claude Code 2.1.335) 모양이다 — 입력창은
+#     가로줄 두 개 사이, 붙여넣은 인계 문구는 `[Pasted text #1 +3 lines]`, 빈 입력창도 회색 추천 문구가 글자로 읽힌다.
+RS="$TMP/rbin"; mkdir -p "$RS"
+_SEP='──────────────────────────────'
+_scr() {  # _scr <입력창 줄...> → stdout: 실측 모양의 화면
+  printf '⏺ 이전 출력\n%s\n' "$_SEP"
+  printf '%s\n' "$@"
+  printf '%s\n  Haiku 5.5  ~/x  fr/x\n  ⏵⏵ auto mode on\n' "$_SEP"
+}
+_scr '❯ [Pasted text #1 +3 lines]' > "$TMP/scr-paste.txt"
+_scr '❯ 작업(FR): alpha' '  REQUEST: /r' > "$TMP/scr-full.txt"
+_scr '❯ Try "refactor verify-evidence"' > "$TMP/scr-empty.txt"
+printf '⏺ 화면에 입력창이 없음\n' > "$TMP/scr-none.txt"
+{ printf '❯ 작업(FR): alpha\n  REQUEST: /r\n⏺ 확인\n'; cat "$TMP/scr-empty.txt"; } > "$TMP/hist-sent.txt"
+
+# T1) 입력창 판정 4종
+_ip() { local r=0; _session_handoff_input_pending "$1" alpha || r=$?; printf '%s' "$r"; }
+[[ "$(_ip "$TMP/scr-paste.txt")" == 0 ]] && pass "T1 붙여넣기 접힘 표시 → 남아 있음(0)" || fail "T1 paste: $(_ip "$TMP/scr-paste.txt")"
+[[ "$(_ip "$TMP/scr-full.txt")" == 0 ]] && pass "T1 첫 줄 전문 → 남아 있음(0)" || fail "T1 full: $(_ip "$TMP/scr-full.txt")"
+[[ "$(_ip "$TMP/scr-empty.txt")" == 1 ]] && pass "T1 회색 추천 문구만 → 없음(1)" || fail "T1 empty: $(_ip "$TMP/scr-empty.txt")"
+[[ "$(_ip "$TMP/scr-none.txt")" == 3 ]] && pass "T1 입력창 없음 → 판정 불가(3)" || fail "T1 none: $(_ip "$TMP/scr-none.txt")"
+
+make_rstub() {  # make_rstub <prompt-rc> <prompt-err> <status> <visible1> [visible2] [keys-rc] [wait-rc] [wait-status] [visible-rc] [recent]
+  rm -rf "$RS"; mkdir -p "$RS"
+  : > "$RS/calls.log"
+  printf '%s' "$1" > "$RS/prompt.rc"; printf '%s' "$2" > "$RS/prompt.err"
+  if [[ "$1" == 0 ]]; then _pj working > "$RS/prompt.out"; else : > "$RS/prompt.out"; fi
+  printf '%s' "$3" > "$RS/get.status"
+  cp "$4" "$RS/vis1.txt"; cp "${5:-$4}" "$RS/vis2.txt"
+  printf '%s' "${6:-0}" > "$RS/keys.rc"; printf '%s' "${7:-0}" > "$RS/wait.rc"; printf '%s' "${8:-working}" > "$RS/wait.status"
+  printf '%s' "${9:-0}" > "$RS/vis.rc"
+  cp "${10:-$4}" "$RS/recent.txt"
+  cat > "$RS/herdr" <<'STUBEOF'
+#!/usr/bin/env bash
+D="$(cd "$(dirname "$0")" && pwd)"
+printf '%s\n' "$*" >> "$D/calls.log"
+case "$1 $2" in
+  "tab create") echo '{"result":{"root_pane":{"pane_id":"wX:p9","tab_id":"wX:t9"},"tab":{"tab_id":"wX:t9"}}}' ;;
+  "agent start") exit 0 ;;
+  "agent prompt") [[ -n "${RS_PROMPT_HOOK:-}" ]] && "$RS_PROMPT_HOOK"
+    cat "$D/prompt.out"; cat "$D/prompt.err" >&2; exit "$(cat "$D/prompt.rc")" ;;
+  "agent get") st="$(cat "$D/get.status")"; [[ -n "$st" ]] || exit 1
+    printf '{"result":{"agent":{"agent_status":"%s","cwd":"%s"}}}' "$st" "${RS_CWD:-/tmp/wt}" ;;
+  "agent read")
+    if [[ "$*" == *"--source recent"* ]]; then cat "$D/recent.txt"; exit 0; fi
+    n=$(( $(cat "$D/read.n" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$D/read.n"
+    if [[ "$n" -ge 2 ]]; then cat "$D/vis2.txt"; else cat "$D/vis1.txt"; fi
+    exit "$(cat "$D/vis.rc")" ;;
+  "agent send-keys") exit "$(cat "$D/keys.rc")" ;;
+  "agent wait") rc="$(cat "$D/wait.rc")"
+    [[ "$rc" == 0 ]] && printf '{"result":{"agent":{"agent_status":"%s"}}}' "$(cat "$D/wait.status")"; exit "$rc" ;;
+  "tab close") exit 0 ;;
+esac
+STUBEOF
+  chmod +x "$RS/herdr"
+}
+_rl() {  # 기동 직후 경로 — stdout 결과, stderr 는 $RS/err, 메타는 $RS/meta
+  : > "$RS/meta"
+  RD_LAUNCH_META_FILE="$RS/meta" PATH="$RS:$PATH" HERDR_ENV=1 RD_CHILD_SESSION= session_launch /tmp/wt alpha REQUEST.md "" 2>"$RS/err"
+}
+_rd() {  # 재전달 경로 — <mode>, stdout: rc
+  local r=0
+  PATH="$RS:$PATH" HERDR_ENV=1 session_handoff_deliver alpha /tmp/wt REQUEST.md herdr "$1" 2>"$RS/err" || r=$?
+  printf '%s' "$r"
+}
+_rn() { grep -c "^$1" "$RS/calls.log" || true; }
+# Enter 한 번 계약 — send-keys 호출이 모두 합쳐 1회이고, 그 줄이 정확히 `agent send-keys <이름> Enter` 다(final diff review 턴 004 F2).
+_renter1() { [[ "$(_rn 'agent send-keys')" == 1 ]] && grep -qx "agent send-keys $1 Enter" "$RS/calls.log"; }
+_rerr() { grep -qF -- "$1" "$RS/err"; }
+_meta() { grep -qF -- "$1" "$RS/meta"; }
+_STALL='{"error":{"code":"agent_prompt_stalled","message":"x"}}'
+
+# T2) stalled → idle·붙여넣기 남음 → Enter → working
+make_rstub 1 "$_STALL" idle "$TMP/scr-paste.txt"
+out="$(_rl)"
+[[ "$out" == ok ]] && pass "T2 Enter 복구 → ok" || fail "T2 결과: $out / $(cat "$RS/err")"
+[[ "$(_rn 'agent prompt')" == 1 ]] && _renter1 alpha \
+  && pass "T2 agent prompt 1회, Enter 1회" || fail "T2 호출: $(cat "$RS/calls.log")"
+{ grep -q '^launch-reason=.*agent_prompt_stalled.*Enter 로 제출함' "$RS/meta" && _meta 'launch-handoff=sent'; } \
+  && pass "T2 메타에 사유와 launch-handoff=sent" || fail "T2 메타: $(cat "$RS/meta")"
+
+# T2b) Enter 뒤 승인 대기(blocked) → ok + 승인 안내
+make_rstub 1 "$_STALL" idle "$TMP/scr-paste.txt" "" 0 0 blocked
+out="$(_rl)"
+[[ "$out" == ok ]] && _rerr '세션이 확인을 기다립니다 — herdr 화면에서 승인' \
+  && pass "T2b Enter 뒤 blocked → 승인 안내" || fail "T2b: $out / $(cat "$RS/err")"
+
+# T3) stalled → idle·빈 입력창(추천 문구) → 키를 보내지 않음
+make_rstub 1 "$_STALL" idle "$TMP/scr-empty.txt"
+out="$(_rl)"
+[[ "$out" == unknown && "$(_rn 'agent send-keys')" == 0 ]] \
+  && pass "T3 빈 입력창 → unknown, Enter 없음" || fail "T3: $out / $(cat "$RS/calls.log")"
+{ _rerr 'resolve-launch alpha' && ! _rerr 'Enter 를 누르'; } \
+  && pass "T3 안내는 resolve-launch 이고 사람에게 Enter 를 넘기지 않는다" || fail "T3 안내: $(cat "$RS/err")"
+{ grep -q '^launch-reason=.*agent_prompt_stalled.*입력창에 인계 문구 없음' "$RS/meta" && _meta 'launch-handoff=uncertain'; } \
+  && pass "T3 메타에 오류 코드·판정과 launch-handoff=uncertain" || fail "T3 메타: $(cat "$RS/meta")"
+
+# T3b) visible 화면 조회가 실패하면(출력에 표식이 있어도) 키를 보내지 않음
+make_rstub 1 "$_STALL" idle "$TMP/scr-paste.txt" "" 0 0 working 1
+out="$(_rl)"
+[[ "$out" == unknown && "$(_rn 'agent send-keys')" == 0 ]] && _rerr 'resolve-launch alpha' \
+  && pass "T3b 화면 조회 실패 → unknown, Enter 없음" || fail "T3b: $out / $(cat "$RS/calls.log")"
+
+# T4) stalled → 승인 창(blocked) → 키를 보내지 않음
+make_rstub 1 "$_STALL" blocked "$TMP/scr-paste.txt"
+out="$(_rl)"
+[[ "$out" == unknown && "$(_rn 'agent send-keys')" == 0 ]] \
+  && pass "T4 승인 창에는 Enter 를 보내지 않음" || fail "T4: $out / $(cat "$RS/calls.log")"
+
+# T5) Enter 뒤 wait 실패 → 다시 읽어도 남음 → unknown, Enter 1회
+make_rstub 1 "$_STALL" idle "$TMP/scr-paste.txt" "$TMP/scr-paste.txt" 0 1
+out="$(_rl)"
+[[ "$out" == unknown ]] && _renter1 alpha \
+  && pass "T5 처리 시작 미확인 → unknown, Enter 1회" || fail "T5: $out / $(cat "$RS/calls.log")"
+
+# T6) timeout → Enter 뒤 wait 실패 → 다시 읽으니 비워짐 → ok
+make_rstub 1 '{"error":{"code":"timeout","message":"x"}}' idle "$TMP/scr-paste.txt" "$TMP/scr-empty.txt" 0 1
+out="$(_rl)"
+[[ "$out" == ok && "$(_rn 'agent prompt')" == 1 ]] && _renter1 alpha \
+  && pass "T6 timeout 뒤 복구·짧은 턴(입력창 비워짐) → ok" || fail "T6: $out / $(cat "$RS/calls.log") / $(cat "$RS/err")"
+
+# T7) 첫 전달 성공 경로는 agent prompt 전에 상태·화면을 조회하지 않는다
+make_rstub 0 "" idle "$TMP/scr-empty.txt"
+out="$(_rl)"
+[[ "$out" == ok && "$(_rn 'agent get')" == 0 && "$(_rn 'agent read')" == 0 ]] && _meta 'launch-handoff=sent' \
+  && pass "T7 첫 전달은 사전 확인 없이 보내고 sent 를 남긴다" || fail "T7: $out / $(cat "$RS/calls.log") / $(cat "$RS/meta")"
+
+# T8) send — 입력창에 남아 있으면 문구를 보내지 않고 Enter 만
+make_rstub 0 "" idle "$TMP/scr-paste.txt"
+[[ "$(_rd send)" == 0 && "$(_rn 'agent prompt')" == 0 ]] && _renter1 alpha \
+  && pass "T8 send: 남은 문구에 Enter 만" || fail "T8: $(cat "$RS/calls.log") / $(cat "$RS/err")"
+
+# T9) send — 세션이 working 이면 아무것도 보내지 않음
+make_rstub 0 "" working "$TMP/scr-empty.txt"
+[[ "$(_rd send)" == 0 && "$(_rn 'agent prompt')" == 0 && "$(_rn 'agent send-keys')" == 0 ]] \
+  && pass "T9 send: working 이면 보내지 않음" || fail "T9: $(cat "$RS/calls.log") / $(cat "$RS/err")"
+
+# T9b) send — idle·빈 입력창이면 지금처럼 보냄(신뢰 승인 뒤 정상 전달)
+make_rstub 0 "" idle "$TMP/scr-empty.txt"
+[[ "$(_rd send)" == 0 && "$(_rn 'agent prompt')" == 1 ]] \
+  && pass "T9b send: idle·빈 입력창이면 인계를 보냄" || fail "T9b: $(cat "$RS/calls.log") / $(cat "$RS/err")"
+
+# T9c) recheck — idle·빈 입력창, 기록에 제출 흔적 → 이미 제출
+make_rstub 0 "" idle "$TMP/scr-empty.txt" "" 0 0 working 0 "$TMP/hist-sent.txt"
+[[ "$(_rd recheck)" == 0 && "$(_rn 'agent prompt')" == 0 ]] && _rerr '이미 제출됐습니다' \
+  && pass "T9c recheck: 기록에 제출 흔적 → 다시 보내지 않고 완료" || fail "T9c: $(cat "$RS/calls.log") / $(cat "$RS/err")"
+
+# T9d) recheck — idle·빈 입력창, 기록에도 없음 → 2, 사람 안내, 재실행 안내 없음
+make_rstub 0 "" idle "$TMP/scr-empty.txt"
+[[ "$(_rd recheck)" == 2 && "$(_rn 'agent prompt')" == 0 ]] && _rerr 'alpha 탭 화면에서' && ! _rerr 'resolve-launch alpha' \
+  && pass "T9d recheck: 확인 못 하면 보내지 않고 탭 확인을 사람에게 넘김" || fail "T9d: $(cat "$RS/calls.log") / $(cat "$RS/err")"
 
 # A6) 대기 안내 줄에 slug 와 상한이 나온다
 make_stub 0 0 0 '' "$(_pj working)"
@@ -371,7 +600,7 @@ STUBEOF
 chmod +x "$STUB/herdr"
 : > "$TMP_RL/rd-workflow-workspace/.lifecycle/handoff.md"
 # 앞 확정으로 launch=ok 가 됐으므로 다시 unknown 으로 되돌린다
-(cd "$TMP_RL" && project_root="$TMP_RL" bash -c 'source "'"$SCRIPT_DIR"'/../_task_common.sh" && tasks_index_upsert rl-alpha launch=unknown') \
+(cd "$TMP_RL" && project_root="$TMP_RL" bash -c 'source "'"$SCRIPT_DIR"'/../_task_common.sh" && tasks_index_upsert rl-alpha launch=unknown launch-handoff=unsent') \
   || fail "13-1 fixture 되돌리기 실패"
 rl_out="$(cd "$TMP_RL" && PATH="$STUB:$PATH" HERDR_ENV=1 project_root="$TMP_RL" bash -c '
   source "'"$SCRIPT_DIR"'/../_task_common.sh" || exit 1
@@ -388,15 +617,20 @@ case "$1 $2" in
 esac
 STUBEOF
 chmod +x "$STUB/herdr"
-(cd "$TMP_RL" && project_root="$TMP_RL" bash -c 'source "'"$SCRIPT_DIR"'/../_task_common.sh" && tasks_index_upsert rl-alpha launch=unknown') \
+(cd "$TMP_RL" && project_root="$TMP_RL" bash -c 'source "'"$SCRIPT_DIR"'/../_task_common.sh" && tasks_index_upsert rl-alpha launch=unknown launch-handoff=unsent "launch-reason=테스트 사유 rc=1"') \
   || fail "13-2 fixture 되돌리기 실패"
 rl_out="$(cd "$TMP_RL" && PATH="$STUB:$PATH" HERDR_ENV=1 project_root="$TMP_RL" bash -c '
   source "'"$SCRIPT_DIR"'/../_task_common.sh" || exit 1
   task_resolve_launch rl-alpha
   tasks_index_get rl-alpha launch
 ' 2>&1)" || true
-[[ "$rl_out" == *"입력창에 문구가 남아 있으면 Enter"* && "${rl_out##*$'\n'}" == "ok" ]] \
-  && pass "resolve-launch: stalled → launch=ok 유지 + 화면 먼저 확인 안내" || fail "13-2 stalled 공유: $rl_out"
+# T10 — 기동 사유를 먼저 보이고, ok 로 확정한 뒤의 실패는 재실행이 아니라 탭에서 할 일을 안내한다(리뷰 턴 002 F2).
+[[ "$rl_out" == *"자동 복구로 확인하지 못했습니다 — rl-alpha 탭 화면에서"* && "${rl_out##*$'\n'}" == "ok" ]] \
+  && pass "resolve-launch: stalled → launch=ok 유지 + 탭 화면 확인 안내" || fail "13-2 stalled 공유: $rl_out"
+[[ "$rl_out" == *"기동 때 기록한 사유 — 테스트 사유 rc=1"* ]] \
+  && pass "resolve-launch: 색인의 기동 사유를 보인다" || fail "13-2 사유 표시 없음: $rl_out"
+[[ "$rl_out" != *"rd task resolve-launch rl-alpha"* ]] \
+  && pass "resolve-launch: 확정 뒤 실패에 실행할 수 없는 재실행 명령을 안내하지 않는다" || fail "13-2 재실행 안내: $rl_out"
 [[ "$rl_out" == *"입력창이 비어 있고 작업도 없을 때만 아래 문구를 붙여 넣으십시오"* && "$rl_out" != *"직접 지시해 주십시오"* ]] \
   && pass "resolve-launch: 제출 여부를 모르면 직접 지시를 권하지 않고 조건부 붙여 넣기만 안내한다" || fail "13-2 무조건 직접 지시 안내: $rl_out"
 # 13-3) 보내지 않았음이 확실하면(agent_blocked) 직접 지시 안내 + 수동 문구에 autopilot 줄(표식 check 0)
@@ -410,7 +644,7 @@ STUBEOF
 chmod +x "$STUB/herdr"
 mkdir -p "$TMP_RL/rd-workflow/scripts"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$TMP_RL/rd-workflow/scripts/autopilot_driver.sh"
-(cd "$TMP_RL" && project_root="$TMP_RL" bash -c 'source "'"$SCRIPT_DIR"'/../_task_common.sh" && tasks_index_upsert rl-alpha launch=unknown') \
+(cd "$TMP_RL" && project_root="$TMP_RL" bash -c 'source "'"$SCRIPT_DIR"'/../_task_common.sh" && tasks_index_upsert rl-alpha launch=unknown launch-handoff=unsent') \
   || fail "13-3 fixture 되돌리기 실패"
 rl_out="$(cd "$TMP_RL" && PATH="$STUB:$PATH" HERDR_ENV=1 project_root="$TMP_RL" bash -c '
   source "'"$SCRIPT_DIR"'/../_task_common.sh" || exit 1
@@ -418,10 +652,13 @@ rl_out="$(cd "$TMP_RL" && PATH="$STUB:$PATH" HERDR_ENV=1 project_root="$TMP_RL" 
 ' 2>&1)" || true
 [[ "$rl_out" == *"직접 지시해 주십시오"* && "$rl_out" != *"이미 입력됐을 수 있습니다"* ]] \
   && pass "resolve-launch: 보내지 않았음이 확실하면 직접 지시를 안내한다" || fail "13-3 agent_blocked 안내: $rl_out"
+# T10d — resolve-launch 안의 agent_blocked 는 재실행이 아니라 탭에서 승인한 뒤 붙여 넣기를 안내한다(리뷰 턴 004 F2).
+[[ "$rl_out" == *"rl-alpha 탭에서 승인한 뒤 아래 인계 문구를 붙여 넣으십시오"* && "$rl_out" != *"rd task resolve-launch rl-alpha"* ]] \
+  && pass "resolve-launch: agent_blocked 는 재실행 명령 없이 탭 승인 뒤 붙여 넣기를 안내한다" || fail "13-3 agent_blocked 재실행 안내: $rl_out"
 [[ "$rl_out" == *"autopilot: 이 작업은 autopilot 으로 진행합니다."* ]] \
   && pass "resolve-launch 수동 문구에 autopilot 줄(표식 check 0)" || fail "13-3 수동 문구 autopilot 줄 없음: $rl_out"
 printf '#!/usr/bin/env bash\nexit 1\n' > "$TMP_RL/rd-workflow/scripts/autopilot_driver.sh"
-(cd "$TMP_RL" && project_root="$TMP_RL" bash -c 'source "'"$SCRIPT_DIR"'/../_task_common.sh" && tasks_index_upsert rl-alpha launch=unknown') \
+(cd "$TMP_RL" && project_root="$TMP_RL" bash -c 'source "'"$SCRIPT_DIR"'/../_task_common.sh" && tasks_index_upsert rl-alpha launch=unknown launch-handoff=unsent') \
   || fail "13-3 fixture 되돌리기 실패(2)"
 rl_out="$(cd "$TMP_RL" && PATH="$STUB:$PATH" HERDR_ENV=1 project_root="$TMP_RL" bash -c '
   source "'"$SCRIPT_DIR"'/../_task_common.sh" || exit 1
@@ -429,6 +666,50 @@ rl_out="$(cd "$TMP_RL" && PATH="$STUB:$PATH" HERDR_ENV=1 project_root="$TMP_RL" 
 ' 2>&1)" || true
 [[ "$rl_out" != *"autopilot: 이 작업은"* ]] \
   && pass "resolve-launch 수동 문구에 autopilot 줄 없음(표식 check 1)" || fail "13-3 check 1 인데 autopilot 줄: $rl_out"
+
+# T10b·T10c·T10e) resolve-launch 의 재전달 모드 선택 — A8 의 가짜 herdr(make_rstub)를 쓴다.
+_rl_fix() { (cd "$TMP_RL" && project_root="$TMP_RL" bash -c 'source "'"$SCRIPT_DIR"'/../_task_common.sh" && tasks_index_upsert rl-alpha "$@"' _ "$@") || fail "T10 fixture 실패: $*"; }
+_rl_run() {
+  (cd "$TMP_RL" && RS_CWD="$TMP_RL" PATH="$RS:$PATH" HERDR_ENV=1 project_root="$TMP_RL" bash -c '
+    source "'"$SCRIPT_DIR"'/../_task_common.sh" || exit 1
+    task_resolve_launch rl-alpha
+    printf "INDEX %s %s\n" "$(tasks_index_get rl-alpha launch)" "$(tasks_index_get rl-alpha launch-handoff)"
+  ' 2>&1) || true
+}
+# T10b — 제출 여부를 몰랐던 행(uncertain): idle·빈 입력창·기록 없음이면 보내지 않는다.
+make_rstub 0 "" idle "$TMP/scr-empty.txt"
+_rl_fix launch=unknown launch-handoff=uncertain
+rl_out="$(_rl_run)"
+[[ "$(_rn 'agent prompt')" == 0 && "$rl_out" == *"INDEX ok uncertain"* ]] \
+  && pass "T10b resolve-launch: uncertain 행은 인계를 다시 보내지 않는다" || fail "T10b: $rl_out / $(cat "$RS/calls.log")"
+# T10f — 결함 보고의 경로: 기동 때 제출을 확인하지 못한 행(uncertain)의 입력창에 문구가 남아 있으면
+#   resolve-launch 가 문구를 다시 보내지 않고 Enter 만 한 번 보낸다(final diff review 턴 002 F1).
+make_rstub 0 "" idle "$TMP/scr-paste.txt" "$TMP/scr-empty.txt"
+_rl_fix launch=unknown launch-handoff=uncertain
+rl_out="$(_rl_run)"
+_renter1 rl-alpha && [[ "$(_rn 'agent prompt')" == 0 && "$rl_out" == *"Enter 로 제출했습니다"* \
+  && "$rl_out" == *"인계를 전달했습니다"* && "$rl_out" == *"INDEX ok uncertain"* ]] \
+  && pass "T10f resolve-launch: uncertain 행의 남은 문구에 Enter 만 보내 제출한다" || fail "T10f: $rl_out / $(cat "$RS/calls.log")"
+# T10c — 결과 기록 전에 멈춘 행(launching, 예약 pid 없음)에 남은 unsent 는 믿지 않는다.
+{ printf '❯ 작업(FR): rl-alpha\n  REQUEST: /r\n'; cat "$TMP/scr-empty.txt"; } > "$TMP/hist-sent-rl.txt"
+make_rstub 0 "" idle "$TMP/scr-empty.txt" "" 0 0 working 0 "$TMP/hist-sent-rl.txt"
+_rl_fix launch=launching launch-handoff=unsent launch-token=t-999999999
+rl_out="$(_rl_run)"
+[[ "$(_rn 'agent prompt')" == 0 && "$rl_out" == *"이미 제출됐습니다"* ]] \
+  && pass "T10c resolve-launch: launching 행은 확인만 하고 기록의 제출 흔적을 받아들인다" || fail "T10c: $rl_out / $(cat "$RS/calls.log")"
+# T10e — 신뢰 승인 뒤(unsent): 인계를 보내고, 보내는 순간의 색인은 ok·uncertain 이다(리뷰 턴 006 F6·008 F8).
+make_rstub 0 "" idle "$TMP/scr-empty.txt"
+cat > "$RS/hook.sh" <<HOOKEOF
+#!/usr/bin/env bash
+cd "$TMP_RL" && project_root="$TMP_RL" bash -c 'source "$SCRIPT_DIR/../_task_common.sh" && printf "%s %s" "\$(tasks_index_get rl-alpha launch)" "\$(tasks_index_get rl-alpha launch-handoff)"' > "$RS/at-prompt"
+HOOKEOF
+chmod +x "$RS/hook.sh"
+_rl_fix launch=unknown launch-handoff=unsent
+rl_out="$(RS_PROMPT_HOOK="$RS/hook.sh" _rl_run)"
+[[ "$(_rn 'agent prompt')" == 1 && "$rl_out" == *"인계를 전달했습니다"* ]] \
+  && pass "T10e resolve-launch: unsent 행은 인계를 보낸다" || fail "T10e: $rl_out / $(cat "$RS/calls.log")"
+[[ "$(cat "$RS/at-prompt" 2>/dev/null)" == "ok uncertain" ]] \
+  && pass "T10e 인계를 보내는 순간 색인은 ok·uncertain 이다" || fail "T10e 보낼 때 색인: $(cat "$RS/at-prompt" 2>/dev/null)"
 rm -rf "$TMP_RL" "$TMP_RL2"
 
 # 13-4) resolve-launch 의 failed 갈래 — 손으로 띄운 세션(이름이 slug 가 아님)을 cwd 관측으로 확정한다.
@@ -550,37 +831,30 @@ sl_err_has() { [[ "$(cat "$TMP/sl.err")" == *"$2"* ]] && pass "$1" || fail "$1: 
 sl_err_lacks() { [[ "$(cat "$TMP/sl.err")" != *"$2"* ]] && pass "$1" || fail "$1: stderr=[$(cat "$TMP/sl.err")]"; }
 LEG="model-strategy.json(옛 키)"; UNSET_L="미지정 — CLI 기본값"; INH="현재 세션 상속"
 
-# 15) 모델 우선순위 — env > models.json > model-strategy.json(옛 키) > 세션 상속 > 미지정, 무효·default 는 상속하지 않는다
+# 15) 모델 우선순위 — env > models.json > 세션 상속 > 미지정, 무효·default 는 상속하지 않는다. 옛 키는 읽지 않는다(AC3)
 _cfg_clear
 _legacy '{"version": 1, "subagent": "sonnet", "session_model": "haiku"}'
 out="$(_sel)"; _split "$out"
-[[ "$S_M|$S_ML" == "haiku|$LEG" ]] && pass "옛 키 값 채택(env 없음), 표기 옛 키" || fail "옛 키 채택: $out"
-sl_err_has "옛 키를 쓰면 옮김 안내를 낸다" "session.claude.model 로 옮기십시오"
+[[ -z "$S_M" && "$S_ML" == "$UNSET_L" ]] && pass "옛 키 session_model 은 적용하지 않는다(미지정)" || fail "옛 키 미적용: $out"
+sl_err_has "옛 키가 있으면 옮기라는 경고를 낸다" "session_model 는 읽지 않습니다"
+sl_err_has "옮길 칸 안내" "session.claude.model 으로 옮기십시오"
 out="$(_sel RD_SESSION_MODEL=opus)"; _split "$out"
-[[ "$S_M|$S_ML" == "opus|RD_SESSION_MODEL" ]] && pass "env 가 옛 키보다 우선" || fail "env 우선: $out"
+[[ "$S_M|$S_ML" == "opus|RD_SESSION_MODEL" ]] && pass "env 값 채택" || fail "env: $out"
 out="$(_sel RD_SESSION_MODEL=bogus)"; _split "$out"
-[[ -z "$S_M" && "$S_ML" == "$UNSET_L" ]] && pass "env 값이 허용 범위 밖이면 미지정(옛 키는 보지 않음)" || fail "env 무효 처리: $out"
+[[ -z "$S_M" && "$S_ML" == "$UNSET_L" ]] && pass "env 값이 허용 범위 밖이면 미지정" || fail "env 무효 처리: $out"
+_mj '{"session":{"claude":{"model":"opus"}}}'
+out="$(_sel)"; _split "$out"
+[[ "$S_M|$S_ML" == "opus|models.json" ]] && pass "새 칸(models.json)이 있으면 그 값" || fail "새 칸: $out"
+sl_err_has "새 칸 값을 적용해도 값이 남은 옛 키는 옮기라고 경고" "session.claude.model 으로 옮기십시오"
 
 _cfg_clear
 out="$(_sel)"; _split "$out"
 [[ -z "$S_M" && ! -s "$TMP/sl.err" ]] && pass "설정 파일 없으면 미지정(경고 없음)" || fail "파일 없음 처리: $out err=$(cat "$TMP/sl.err")"
 
-printf '{not valid json' > "$RCFG/model-strategy.json"
+printf '{not valid json' > "$RCFG/models.json"
 out="$(_sel)"; _split "$out"
-[[ -z "$S_M" && -s "$TMP/sl.err" ]] && pass "손상된 옛 키 설정은 경고 후 미지정" || fail "손상 처리: out=$out err=$(cat "$TMP/sl.err")"
-
-_legacy '{"nested":{"session_model":"haiku"}}'
-out="$(_sel)"; _split "$out"
-[[ -z "$S_M" ]] && pass "중첩된 키는 최상위 키로 오인하지 않는다(F4 재발 방지)" || fail "중첩 키 오인: $out"
-_legacy '{"session_model": 5}'
-out="$(_sel)"; _split "$out"
-[[ -z "$S_M" ]] && pass "문자열이 아닌 값은 키 없음과 동일 처리(F4)" || fail "타입 오류 처리: $out"
-_legacy '[1,2,3]'
-out="$(_sel)"; _split "$out"
-[[ -z "$S_M" && -s "$TMP/sl.err" ]] && pass "최상위가 object 가 아니면 손상과 동일하게 경고한다(F4)" || fail "비-object 최상위 처리: out=$out err=$(cat "$TMP/sl.err")"
-_legacy '{"session_model":"opus"} {}'
-out="$(_sel)"; _split "$out"
-[[ -z "$S_M" && -s "$TMP/sl.err" ]] && pass "파일 하나에 JSON 문서가 두 개면 손상으로 취급한다(F4 turn 004)" || fail "복수 JSON 문서를 정상 채택함: out=$out"
+[[ -z "$S_M" && -s "$TMP/sl.err" ]] && pass "손상된 models.json 은 경고 후 미지정" || fail "손상 처리: out=$out err=$(cat "$TMP/sl.err")"
+_cfg_clear
 
 # 15b) 세션 상속 — 설정이 없을 때만, transcript 의 마지막 유효 값을 칸마다 따로 집는다
 _mk_transcript() {  # <session-id> <줄...> — $TMP/home 아래 가짜 transcript 를 만든다
@@ -604,7 +878,8 @@ out="$(_isel sid-a RD_SESSION_MODEL=haiku)"; _split "$out"
 [[ "$S_M|$S_ML" == "haiku|RD_SESSION_MODEL" ]] && pass "env 가 상속보다 우선" || fail "env 우선(상속): $out"
 _legacy '{"session_model":"fable"}'
 out="$(_isel sid-a)"; _split "$out"
-[[ "$S_M|$S_ML" == "fable|$LEG" ]] && pass "옛 키가 상속보다 우선" || fail "옛 키 우선(상속): $out"
+[[ "$S_M|$S_ML" == "claude-opus-5|$INH" ]] && pass "옛 키가 있어도 상속한다(옛 키 미적용, AC3)" || fail "옛 키 상속: $out"
+sl_err_has "상속할 때도 옛 키 경고" "session.claude.model 으로 옮기십시오"
 _cfg_clear
 
 # `<synthetic>` 은 모든 세션에 1건씩 섞여 있다 — 탈락해야 한다 (T2-2b)
@@ -669,36 +944,16 @@ out="$(_isel sid-t2 RD_SESSION_MODEL=bogus)"; _split "$out"
 [[ -z "$S_M" && "$S_ML" == "$UNSET_L" ]] \
   && pass "T2-3 env 무효 모델은 상속하지 않는다(미지정)" || fail "T2-3 무효 모델: $out"
 
-# T2-5) 옛 키 — models.json 이 없을 때만, 손상되면 상속 없이 미지정
-_legacy '{"session_model":"haiku"}'
+# T2-5) session·session.claude 를 읽지 못하면 상속하지 않고 미지정 (F6)
+_mj '{"session":{"claude":"x"}}'
 out="$(_isel sid-t2)"; _split "$out"
-[[ "$S_M|$S_ML" == "haiku|$LEG" ]] && pass "T2-5 옛 키 값이 상속보다 먼저다" || fail "T2-5 옛 키: $out"
-sl_err_has "T2-5 stderr 에 옮김 안내" "session.claude.model 로 옮기십시오"
-sl_err_lacks "T2-5 별칭 옛 키에는 고정 경고가 없다" "고정됨"
-_legacy '{"session_model":"claude-opus-5-5"}'
-out="$(_isel sid-t2)"; _split "$out"
-[[ "$S_M|$S_ML" == "claude-opus-5-5|$LEG" ]] && pass "T2-5 옛 키 고정 ID 를 그대로 쓴다" || fail "T2-5 옛 키 고정 ID: $out"
-sl_err_has "T2-5 옛 키 고정 ID 에 고정 경고" "고정됨, 낡을 수 있음"
-sl_err_has "T2-5 옛 키 고정 ID 에도 옮김 안내" "session.claude.model 로 옮기십시오"
-_legacy '{"session_model":"default"}'
-out="$(_isel sid-t2)"; _split "$out"
-[[ -z "$S_M" && "$S_ML" == "default 지정 — CLI 기본값" ]] \
-  && pass "T2-5 옛 키 default 는 넘기지 않고 상속하지 않는다" || fail "T2-5 옛 키 default: $out"
-sl_err_has "T2-5 옛 키 default 도 옮김 안내" "session.claude.model 로 옮기십시오"
-printf '{not json' > "$RCFG/model-strategy.json"
-out="$(_isel sid-t2)"; _split "$out"
-[[ -z "$S_M" && "$S_ML" == "$UNSET_L" && -s "$TMP/sl.err" ]] \
-  && pass "T2-5 옛 키 손상 → 경고 후 미지정(transcript 가 있어도 상속하지 않음)" || fail "T2-5 손상: $out err=$(cat "$TMP/sl.err")"
-# T2-5b) models.json 이 옛 키보다 먼저다
-_mj '{"session":{"claude":{"model":"opus"}}}'
-_legacy '{"session_model":"haiku"}'
-out="$(_sel)"; _split "$out"
-[[ "$S_M|$S_ML" == "opus|models.json" ]] && pass "T2-5b models.json 이 옛 키보다 우선" || fail "T2-5b: $out"
-sl_err_lacks "T2-5b 옮김 안내 없음" "옮기십시오"
+[[ -z "$S_M" && "$S_ML" == "$UNSET_L" && -z "$S_E" && "$S_EL" == "$UNSET_L" ]] \
+  && pass "T2-5 session.claude 비객체 → transcript 가 있어도 두 칸 모두 상속하지 않음" || fail "T2-5 비객체: $out"
+sl_err_has "T2-5 비객체 경고" "session.claude 이 객체가 아닙니다"
 _cfg_clear
 
 # 16) 수동 기동 명령에 모델이 반영된다(인자 없이 호출 — 자체 계산 경로)
-_legacy '{"version": 1, "session_model": "opus"}'
+_mj '{"session":{"claude":{"model":"opus"}}}'
 cmd="$(_run -- session_launch_command "$TMP/wt" alpha 2>/dev/null)"
 [[ "$cmd" == *"--model opus"* ]] && pass "수동 명령에 --model 반영(자체 계산)" || fail "수동 명령 모델: $cmd"
 _cfg_clear
@@ -710,7 +965,7 @@ cmd="$(_run -- session_launch_command "$TMP/wt" alpha haiku)"
 [[ "$cmd" == *"--model haiku"* ]] && pass "3번째 인자로 넘긴 모델을 그대로 쓴다" || fail "인자 전달: $cmd"
 
 # 18) 자동 기동(herdr)도 같은 모델을 agent start 인자에 싣는다
-_legacy '{"version": 1, "session_model": "haiku"}'
+_mj '{"session":{"claude":{"model":"haiku"}}}'
 make_stub 0 0 0
 : "$(_run PATH="$STUB:$PATH" HERDR_ENV=1 RD_CHILD_SESSION= -- session_launch "$TMP/wt" alpha REQUEST.md 2>/dev/null)"
 start_call="$(grep '^agent start' "$STUB/calls.log" || true)"
@@ -726,7 +981,7 @@ start_call="$(grep '^agent start' "$STUB/calls.log" || true)"
   && pass "session_launch 4번째 인자로 넘긴 모델을 그대로 쓴다(설정 파일 없어도)" || fail "인자 전달: $start_call"
 
 # 20) 경고가 stderr 로 그대로 나온다(2>/dev/null 로 버리지 않는다 — F3)
-_legacy '{"session_model": "bad value"}'
+_mj '{"session":{"claude":{"model":"bad value"}}}'
 err="$(_run -- session_launch_command "$TMP/wt" alpha 2>&1 >/dev/null)" || true
 [[ -n "$err" ]] && pass "session_launch_command 가 잘못된 설정 경고를 stderr 로 낸다" || fail "경고가 사라짐"
 _cfg_clear
@@ -743,33 +998,6 @@ start_call="$(grep '^agent start' "$STUB/calls.log" || true)"
 [[ "$start_call" == *"-- --model opus --effort high" ]] \
   && pass "T2-1 herdr agent start 에 -- --model opus --effort high" || fail "T2-1 herdr 인자: $start_call"
 
-# T2-6) CLI 가 --effort 를 모르면 인자에서 빼고 표기에 남긴다
-out="$(_sel PATH="$CB_NOEFF:$PATH" RD_SESSION_EFFORT=high)"; _split "$out"
-[[ -z "$S_E" && "$S_EL" == "CLI 미지원으로 뺌, RD_SESSION_EFFORT" ]] \
-  && pass "T2-6 미지원이면 SL_EFFORT 가 비고 표기가 미지원이다" || fail "T2-6 표기: $out"
-sl_err_has "T2-6 stderr 경고" "--effort 를 받지 않습니다"
-make_stub 0 0 0
-: "$(_run PATH="$STUB:$CB_NOEFF:$PATH" HERDR_ENV=1 RD_CHILD_SESSION= RD_SESSION_EFFORT=high -- session_launch "$TMP/wt" alpha REQUEST.md 2>/dev/null)"
-start_call="$(grep '^agent start' "$STUB/calls.log" || true)"
-[[ -n "$start_call" && "$start_call" != *"--effort"* ]] \
-  && pass "T2-6 미지원이면 herdr agent start 에 --effort 가 없다(agent start 는 불렸다)" || fail "T2-6 herdr 인자: [$start_call]"
-_cfg_clear
-out="$(_isel sid-t2 PATH="$CB_NOEFF:$PATH")"; _split "$out"
-[[ -z "$S_E" && "$S_EL" == "CLI 미지원으로 뺌, $INH" ]] \
-  && pass "T2-6 상속한 effort 도 미지원이면 뺀다" || fail "T2-6 상속 미지원: $out"
-
-# T2-6b) 지원 확인이 시간 초과면 effort 를 그대로 넘긴다(미지원으로 오판하지 않는다)
-make_stub 0 0 0
-_t0=$SECONDS
-: "$(_run PATH="$STUB:$CB_SLOW:$PATH" HERDR_ENV=1 RD_CHILD_SESSION= RD_LAUNCH_TIMEOUT=1 RD_SESSION_EFFORT=high -- session_launch "$TMP/wt" alpha REQUEST.md 2>"$TMP/sl.err")"
-start_call="$(grep '^agent start' "$STUB/calls.log" || true)"
-[[ "$start_call" == *"--effort high"* ]] && pass "T2-6b 시간 초과여도 herdr agent start 에 --effort high 가 남는다" || fail "T2-6b herdr 인자: [$start_call]"
-sl_err_has "T2-6b stderr 에 확인 실패 경고" "--effort 지원을 확인하지 못했습니다"
-out="$(_sel PATH="$CB_SLOW:$PATH" RD_LAUNCH_TIMEOUT=1 RD_SESSION_EFFORT=high)"; _split "$out"
-[[ "$S_E|$S_EL" == "high|RD_SESSION_EFFORT" ]] && pass "T2-6b 표기는 요청 출처(미지원 표기 아님)" || fail "T2-6b 표기: $out"
-(( SECONDS - _t0 <= 8 )) && pass "T2-6b 실행 시간이 상한 안($((SECONDS - _t0))초)" || fail "T2-6b 너무 오래 걸림: $((SECONDS - _t0))초"
-_cfg_clear
-
 # T2-7) 설정 루트는 호출 체크아웃이다 — 대상 worktree 의 파일을 읽지 않는다
 mkdir -p "$TMP/wt/rd-workflow/config"
 printf '%s' '{"session":{"claude":{"model":"haiku"}}}' > "$TMP/wt/rd-workflow/config/models.json"
@@ -780,10 +1008,6 @@ make_stub 0 0 0
 : "$(_run PATH="$STUB:$PATH" HERDR_ENV=1 RD_CHILD_SESSION= -- session_launch "$TMP/wt" alpha REQUEST.md 2>/dev/null)"
 start_call="$(grep '^agent start' "$STUB/calls.log" || true)"
 [[ "$start_call" == *"-- --model opus"* ]] && pass "T2-7 herdr 인자도 호출 체크아웃 설정" || fail "T2-7 herdr 인자: $start_call"
-printf '{}' > "$TMP/alt.json"
-_cfg_clear; _legacy '{"session_model":"sonnet"}'
-out="$(_sel RD_MODELS_CONFIG="$TMP/alt.json")"; _split "$out"
-[[ "$S_M|$S_ML" == "sonnet|$LEG" ]] && pass "T2-7 RD_MODELS_CONFIG 에 세션 칸이 없어도 옛 키는 호출 체크아웃 것을 읽는다" || fail "T2-7 옛 키: $out"
 rm -rf "$TMP/wt/rd-workflow"; _cfg_clear
 
 # T2-8) 상대 RD_MODELS_CONFIG 는 현재 디렉터리가 아니라 호출 체크아웃 기준이다
@@ -793,19 +1017,18 @@ printf '%s' '{"session":{"claude":{"model":"haiku"}}}' > "$TMP/elsewhere/sub/m.j
 cmd="$(_run RD_MODELS_CONFIG=sub/m.json -- _cd_and "$TMP/elsewhere" session_launch_command "$TMP/wt" alpha 2>/dev/null)"
 [[ "$cmd" == *"--model opus"* ]] && pass "T2-8 다른 디렉터리에서도 상대 경로는 호출 체크아웃 기준" || fail "T2-8: $cmd"
 
-# T2-9) jq 없는 PATH — python3 로 같은 결과
+# T2-9) jq 없는 PATH — 경고 후 파일 칸을 쓰지 않고 상속도 하지 않는다 (AC8)
 NJ="$TMP/nojq-bin"; mkdir -p "$NJ"
 for _c in python3 bash cat grep sed awk printf dirname basename mktemp rm sleep date head tr; do
   _p="$(command -v "$_c" 2>/dev/null || true)"; [[ -n "$_p" && -x "$_p" ]] && ln -sf "$_p" "$NJ/$_c"
 done
 cp "$CB_OK/claude" "$NJ/claude"
 _mj '{"session":{"claude":{"model":"sonnet","effort":"medium"}}}'
-cmd="$(_run PATH="$NJ" -- session_launch_command "$TMP/wt" alpha 2>/dev/null)"
-[[ "$cmd" == *"--model sonnet --effort medium" ]] && pass "T2-9 jq 없어도 수동 명령에 --model sonnet --effort medium" || fail "T2-9 수동 명령: $cmd"
+_mk_transcript sid-nj '{"type":"assistant","message":{"model":"claude-opus-5"},"effort":"high"}'
+cmd="$(_run PATH="$NJ" CLAUDE_CODE_SESSION_ID=sid-nj -- session_launch_command "$TMP/wt" alpha 2>"$TMP/sl.err")"
+[[ "$cmd" == "cd $(printf '%q' "$TMP/wt") && claude" ]] && pass "T2-9 jq 없으면 수동 명령에 --model·--effort 가 없다(상속도 하지 않음)" || fail "T2-9 수동 명령: $cmd"
+sl_err_has "T2-9 jq 경고" "jq 가 없어"
 _sl_line_core() { session_launch_selection 2>/dev/null; printf '%s' "$SL_LINE"; }
-line="$(_run PATH="$NJ" -- _sl_line_core)"
-[[ "$line" == *"sonnet (출처: models.json)"* && "$line" == *"effort — medium (출처: models.json)"* ]] \
-  && pass "T2-9 SL_LINE 에 models.json 출처" || fail "T2-9 SL_LINE: $line"
 _cfg_clear
 
 # D8) 표시 한 줄 — 값·출처 모양
@@ -813,9 +1036,6 @@ _mj '{"session":{"claude":{"model":"sonnet","effort":"xhigh"}}}'
 line="$(_run -- _sl_line_core)"
 [[ "$line" == "다음 기동에 사용할 모델 — sonnet (출처: models.json) · effort — xhigh (출처: models.json)" ]] \
   && pass "D8 SL_LINE 은 모델·effort 와 각 출처를 담는다" || fail "D8 SL_LINE: $line"
-line="$(_run PATH="$CB_NOEFF:$PATH" -- _sl_line_core)"
-[[ "$line" == *"effort — CLI 기본값 (CLI 미지원으로 뺌, models.json)" ]] \
-  && pass "D8 미지원이면 effort — CLI 기본값 (CLI 미지원으로 뺌, 출처)" || fail "D8 미지원 SL_LINE: $line"
 _cfg_clear
 
 # T2-10) 기동 실패 경로의 수동 안내에 받은 모델·effort 를 그대로 싣는다
@@ -1495,50 +1715,143 @@ QREPO="$TMP/qrepo"; mkdir -p "$QREPO"; git -C "$QREPO" init -q; QREPO="$(cd "$QR
 project_root="$QREPO"
 [[ "$(tasks_index_path)" == "$QREPO"/.git/rd-workflow/tasks.local ]] || { fail "색인이 임시 저장소를 가리키지 않음: $(tasks_index_path)"; exit 1; }
 TQ="$TMP/tq"; mkdir -p "$TQ/bin"
-make_tq_stub() {  # 응답 파일을 비우고 가짜 herdr 를 만든다
+make_tq_stub() {  # 응답 파일을 비우고 가짜 herdr 를 만든다. pane read 기본 응답은 빈 입력 상자 화면이다.
   rm -f "${TQ:?}"/*.out "${TQ:?}"/*.err "${TQ:?}"/*.rc "$TQ"/*.cnt "$TQ"/calls.log; : > "$TQ/calls.log"
   cat > "$TQ/bin/herdr" <<TQEOF
 #!/usr/bin/env bash
 printf '%s\n' "\$*" >> "$TQ/calls.log"
 case "\$1 \$2" in
   "tab get")
+    n=\$(( \$(cat "$TQ/tabget.cnt" 2>/dev/null || echo 0) + 1 )); echo \$n > "$TQ/tabget.cnt"
     if [[ -f "$TQ/tabget.err" ]]; then cat "$TQ/tabget.err" >&2; exit 1; fi
-    cat "$TQ/tabget.out" ;;
+    f="$TQ/tabget.\$n.out"; [[ -f "\$f" ]] || f="$TQ/tabget.out"
+    cat "\$f" ;;
   "agent list")
     n=\$(( \$(cat "$TQ/list.cnt" 2>/dev/null || echo 0) + 1 )); echo \$n > "$TQ/list.cnt"
     f="$TQ/list.\$n.out"; [[ -f "\$f" ]] || f="$TQ/list.out"
     cat "\$f"; exit \$(cat "$TQ/list.rc" 2>/dev/null || echo 0) ;;
+  "pane read")
+    n=\$(( \$(cat "$TQ/screen.cnt" 2>/dev/null || echo 0) + 1 )); echo \$n > "$TQ/screen.cnt"
+    if [[ -f "$TQ/screen.rc" ]]; then exit \$(cat "$TQ/screen.rc"); fi
+    f="$TQ/screen.\$n.out"; [[ -f "\$f" ]] || f="$TQ/screen.out"
+    cat "\$f" ;;
   "tab close") exit \$(cat "$TQ/close.rc" 2>/dev/null || echo 0) ;;
 esac
 TQEOF
   chmod +x "$TQ/bin/herdr"
+  tq_screen "응답 끝" "" "$TQ_B" "$TQ_P" "$TQ_B" "  상태 1" "  상태 2" "  상태 3"
 }
-tq_label() { printf '{"id":"cli:tab:get","result":{"tab":{"label":"%s","tab_id":"wX:t9"},"type":"tab_info"}}' "$1" > "$TQ/tabget.out"; }
+# 화면 조각 — 2026-12-05 대기 세션 실측 모양: 경계는 회색 색 코드 + `─`, 입력줄은 `❯` + U+00A0, 추천 입력어는 흐린 글씨.
+TQ_RULE="$(printf '─%.0s' $(seq 1 40))"
+TQ_B=$'\e[0m\e[38;2;136;136;136m'"$TQ_RULE"$'\e[0m'   # 경계(색 코드 있음)
+TQ_PB="$TQ_RULE"                                       # 색 코드 없는 같은 길이의 `─` 줄
+TQ_P="❯"$'\xc2\xa0'                                    # 입력 기호(❯ + U+00A0)
+tq_screen() { printf '%s\n' "$@" > "${TQ_SCREEN_FILE:-$TQ/screen.out}"; }  # 줄마다 인자 하나
+tq_label() {  # <label> [pane_count, - 면 키 없음] [파일]
+  local pc="${2-1}" extra=""
+  [[ "$pc" == - ]] || extra=",\"pane_count\":$pc"
+  printf '{"id":"cli:tab:get","result":{"tab":{"label":"%s","tab_id":"wX:t9"%s},"type":"tab_info"}}' "$1" "$extra" > "${3:-$TQ/tabget.out}"
+}
 tq_agents() { printf '{"id":"cli:agent:list","result":{"agents":[%s]}}' "$1" > "${2:-$TQ/list.out}"; }
-tq_agent() { printf '{"pane_id":"%s","tab_id":"%s","name":"n","agent_status":"working"}' "$1" "$2"; }
+tq_agent() {  # <pane> <tab> [status, 생략하면 working, - 면 키 없음]
+  local st="${3-working}"
+  if [[ "$st" == - ]]; then printf '{"pane_id":"%s","tab_id":"%s","name":"n"}' "$1" "$2"
+  else printf '{"pane_id":"%s","tab_id":"%s","name":"n","agent_status":"%s"}' "$1" "$2" "$st"; fi
+}
 tq_index() { tasks_index_upsert publish-x launch-backend="${1:-herdr}" launch-tab="${2-wX:t9}"; }
 tq_close() {  # → TQ_RC, TQ_OUT, 호출 기록은 calls.log
   TQ_RC=0; TQ_OUT="$(PATH="$TQ/bin:$PATH" session_tab_close_if_ended "${1:-publish-x}")" || TQ_RC=$?
 }
 tq_closed() { grep -q '^tab close' "$TQ/calls.log"; }
 
-# test_meta_file_written: tab create 의 tab_id 가 메타 파일에 한 줄로 남고 stdout 계약은 그대로다
+# test_meta_file_written: tab create 의 tab_id 가 메타 파일 첫 줄에 남고 stdout 계약은 그대로다.
+#   인계 전달에 성공하면 launch-handoff=sent 줄이 뒤에 붙는다(launch-handoff-enter-recovery D4).
 make_stub 0 0 0
 MF="$TMP/meta"; rm -f "$MF"
 out="$(PATH="$STUB:$PATH" HERDR_ENV=1 RD_CHILD_SESSION= RD_LAUNCH_META_FILE="$MF" session_launch /tmp/wt alpha REQUEST.md 2>/dev/null)"
-[[ "$out" == ok && "$(cat "$MF" 2>/dev/null)" == "launch-tab=wX:t9" ]] \
-  && pass "메타 파일에 launch-tab 한 줄을 쓴다(stdout 은 ok)" || fail "메타 파일: out=$out meta=$(cat "$MF" 2>/dev/null)"
+[[ "$out" == ok && "$(cat "$MF" 2>/dev/null)" == $'launch-tab=wX:t9\nlaunch-handoff=sent' ]] \
+  && pass "메타 파일에 launch-tab 과 launch-handoff=sent 를 쓴다(stdout 은 ok)" || fail "메타 파일: out=$out meta=$(cat "$MF" 2>/dev/null)"
 rm -f "$MF"
 
-# test_tab_close_agent_alive: 그 탭에 에이전트가 있으면 닫지 않는다
-make_tq_stub; tq_index; tq_label publish-x; tq_agents "$(tq_agent wX:p1 wX:t9)"
+# test_tab_close_states: 탭 안 에이전트 상태별 판정 — idle·done 은 닫고, working·blocked·판정 불가는 닫지 않는다
+for st in idle done; do
+  make_tq_stub; tq_index; tq_label publish-x; tq_agents "$(tq_agent wX:p1 wX:t9 "$st")"
+  tq_close
+  [[ "$TQ_RC" == 0 ]] && tq_closed && pass "상태 $st(입력 대기)이면 닫는다" || fail "state $st: rc=$TQ_RC out=$TQ_OUT"
+done
+while IFS='|' read -r st want; do
+  make_tq_stub; tq_index; tq_label publish-x; tq_agents "$(tq_agent wX:p1 wX:t9 "$st")"
+  tq_close
+  [[ "$TQ_RC" == 1 && "$TQ_OUT" == *"$want"* ]] && ! tq_closed \
+    && pass "상태 $st 이면 닫지 않는다($want)" || fail "state $st: rc=$TQ_RC out=$TQ_OUT"
+done <<'TQSTATES'
+working|세션이 작업 중
+blocked|세션이 승인·질문 창을 띄움
+unknown|세션 상태를 판정하지 못함(unknown)
+-|세션 상태를 판정하지 못함(상태값 없음)
+TQSTATES
+# 같은 탭에 idle 과 working 이 함께 있으면 닫지 않는다(첫 항목만 보지 않음)
+make_tq_stub; tq_index; tq_label publish-x; tq_agents "$(tq_agent wX:p1 wX:t9 idle),$(tq_agent wX:p2 wX:t9 working)"
 tq_close
-[[ "$TQ_RC" == 1 && "$TQ_OUT" == *"살아 있음"* ]] && ! tq_closed \
-  && pass "에이전트가 있으면 rc 1, tab close 미호출" || fail "agent_alive: rc=$TQ_RC out=$TQ_OUT"
+[[ "$TQ_RC" == 1 && "$TQ_OUT" == *"작업 중"* ]] && ! tq_closed \
+  && pass "같은 탭에 idle 과 working 이 있으면 닫지 않는다" || fail "mixed: rc=$TQ_RC out=$TQ_OUT"
 # 다른 탭의 에이전트는 영향이 없다
-tq_agents "$(tq_agent wX:p2 wX:t7)"; rm -f "$TQ/list.cnt"; : > "$TQ/calls.log"
+make_tq_stub; tq_index; tq_label publish-x; tq_agents "$(tq_agent wX:p2 wX:t7 working)"
 tq_close
 [[ "$TQ_RC" == 0 ]] && tq_closed && pass "다른 탭의 에이전트만 있으면 닫는다" || fail "other_tab: rc=$TQ_RC out=$TQ_OUT"
+
+# test_tab_close_input: 입력 대기 세션의 입력 상자 판독 — 보내지 않은 글이 있거나 판독할 수 없으면 닫지 않는다.
+#   각 사례는 한 가지 검사만 결과를 가르도록 나머지는 정상 화면과 같게 둔다.
+tq_input_case() {  # <기대 rc 0|1> <기대 사유(rc 0 이면 -)> <설명> <화면 줄>...
+  local want="$1" why="$2" desc="$3"; shift 3
+  make_tq_stub; tq_index; tq_label publish-x; tq_agents "$(tq_agent wX:p1 wX:t9 idle)"; tq_screen "$@"
+  tq_close
+  if [[ "$want" == 0 ]]; then
+    [[ "$TQ_RC" == 0 ]] && tq_closed && pass "$desc" || fail "$desc: rc=$TQ_RC out=$TQ_OUT"
+  else
+    [[ "$TQ_RC" == 1 && "$TQ_OUT" == *"$why"* ]] && ! tq_closed && pass "$desc" || fail "$desc: rc=$TQ_RC out=$TQ_OUT"
+  fi
+}
+TQ_S=("  상태 1" "  상태 2" "  상태 3")
+TQ_DRAFT=(); for _i in $(seq 1 13); do TQ_DRAFT+=("  초안 줄"); done
+TQ_TYPED="입력창에 보내지 않은 글이 있음"; TQ_UNK="입력줄을 확인하지 못함"
+tq_input_case 0 - "빈 입력 상자면 닫는다" "$TQ_B" "$TQ_P" "$TQ_B" "${TQ_S[@]}"
+grep -qxF 'pane read wX:p1 --source visible --lines 20 --format ansi' "$TQ/calls.log" \
+  && pass "입력 상자는 그 에이전트 pane 의 보이는 화면 20줄을 ANSI 로 읽는다" || fail "pane read 인자: $(grep '^pane read' "$TQ/calls.log")"
+tq_input_case 0 - "추천 입력어(흐린 글씨)만 있으면 닫는다" \
+  "$TQ_B" "$TQ_P"$'\e[0m\e[2m추천 문장\e[0m' "$TQ_B" "${TQ_S[@]}"
+tq_input_case 1 "$TQ_TYPED" "친 글이 있으면 닫지 않는다" "$TQ_B" "${TQ_P}보내지 않은 글" "$TQ_B" "${TQ_S[@]}"
+tq_input_case 1 "$TQ_TYPED" "여러 줄 초안의 첫 줄이 비어도 닫지 않는다" \
+  "$TQ_B" "$TQ_P" "  보내지 않은 글" "$TQ_B" "${TQ_S[@]}"
+tq_input_case 1 "$TQ_TYPED" "초안 줄의 맨 앞 ❯ 는 글로 센다" "$TQ_B" "$TQ_P" "❯" "$TQ_B" "${TQ_S[@]}"
+tq_input_case 1 "$TQ_TYPED" "입력 상자 안의 들여쓴 ─── 는 글이다" "$TQ_B" "$TQ_P" "  ───" "$TQ_B" "${TQ_S[@]}"
+tq_input_case 1 "$TQ_TYPED" "입력 상자 안의 맨 앞 짧은 ─── 는 글이다" "$TQ_B" "$TQ_P" "───" "$TQ_B" "${TQ_S[@]}"
+tq_input_case 1 "$TQ_UNK" "위 경계가 잘린 초안의 색 없는 같은 길이 ─ 줄은 경계가 아니다(색 비교만 가름)" \
+  "${TQ_DRAFT[@]}" "$TQ_PB" "$TQ_P" "$TQ_B" "${TQ_S[@]}"
+tq_input_case 1 "$TQ_UNK" "입력줄이 ❯ 뒤 U+00A0 없이 시작하면 판정하지 않는다(U+00A0 만 가름)" \
+  "$TQ_B" "❯" "$TQ_B" "${TQ_S[@]}"
+tq_input_case 1 "$TQ_UNK" "위 경계가 잘린 초안(들여쓴 ───·단독 ❯)은 판정하지 않는다" \
+  "${TQ_DRAFT[@]}" "  ───" "❯" "$TQ_B" "${TQ_S[@]}"
+tq_input_case 1 "$TQ_UNK" "아래 경계에 색 코드가 없으면 판정하지 않는다" "$TQ_PB" "$TQ_P" "$TQ_PB" "${TQ_S[@]}"
+tq_input_case 1 "$TQ_UNK" "첫 경계 아래가 입력 기호가 아니면 판정하지 않는다" "$TQ_B" "대화 글" "$TQ_B" "${TQ_S[@]}"
+tq_input_case 1 "$TQ_UNK" "같은 경계가 셋이면 판정하지 않는다" \
+  "대화 글" "$TQ_B" "대화 글" "$TQ_B" "$TQ_P" "$TQ_B" "${TQ_S[@]}"
+tq_input_case 1 "$TQ_UNK" "경계가 하나뿐이면 판정하지 않는다" "대화 글" "$TQ_B" "${TQ_S[@]}"
+tq_input_case 1 "$TQ_UNK" "경계·입력 기호가 없으면 판정하지 않는다" "대화 글" "${TQ_S[@]}"
+make_tq_stub; tq_index; tq_label publish-x; tq_agents "$(tq_agent wX:p1 wX:t9 idle)"; echo 1 > "$TQ/screen.rc"
+tq_close
+[[ "$TQ_RC" == 1 && "$TQ_OUT" == *"$TQ_UNK"* ]] && ! tq_closed \
+  && pass "pane read 가 실패하면 닫지 않는다" || fail "pane read fail: rc=$TQ_RC out=$TQ_OUT"
+
+# test_tab_close_panes: pane 이 여럿이거나 pane 수를 모르면 닫지 않는다
+make_tq_stub; tq_index; tq_label publish-x 2; tq_agents "$(tq_agent wX:p1 wX:t9 idle)"
+tq_close
+[[ "$TQ_RC" == 1 && "$TQ_OUT" == *"pane 이 2개"* ]] && ! tq_closed \
+  && pass "pane 이 2개면 닫지 않는다" || fail "pane 2: rc=$TQ_RC out=$TQ_OUT"
+make_tq_stub; tq_index; tq_label publish-x -; tq_agents "$(tq_agent wX:p1 wX:t9 idle)"
+tq_close
+[[ "$TQ_RC" == 1 && "$TQ_OUT" == *"pane 수를 확인하지 못함"* ]] && ! tq_closed \
+  && pass "pane_count 가 없으면 닫지 않는다" || fail "pane none: rc=$TQ_RC out=$TQ_OUT"
 
 # test_tab_close_label_variants: 번호 접두는 있어도 없어도 일치, 다른 slug 의 접두 일치는 불일치
 for lb in "publish-x" "[12] publish-x"; do
@@ -1566,10 +1879,37 @@ for item in '{"pane_id":"wX:p1","agent_status":"working"}' '{"pane_id":"wX:p1","
   [[ "$TQ_RC" == 1 ]] && ! tq_closed && pass "판정할 수 없는 항목($item)이면 rc 1, 닫지 않음" || fail "bad_item $item: rc=$TQ_RC out=$TQ_OUT"
 done
 
-# test_tab_close_recheck_new_agent: 첫 조회는 빈 목록, 닫기 직전 재조회에서 에이전트가 보이면 닫지 않는다
-make_tq_stub; tq_index; tq_label publish-x; tq_agents "" "$TQ/list.1.out"; tq_agents "$(tq_agent wX:p1 wX:t9)" "$TQ/list.2.out"
+# test_tab_close_recheck: 닫기 직전 재판정 — 에이전트 상태·pane 수·입력 상자를 모두 다시 본다
+make_tq_stub; tq_index; tq_label publish-x
+tq_agents "$(tq_agent wX:p1 wX:t9 idle)" "$TQ/list.1.out"; tq_agents "$(tq_agent wX:p1 wX:t9 working)" "$TQ/list.2.out"
 tq_close
-[[ "$TQ_RC" == 1 ]] && ! tq_closed && pass "재조회에서 에이전트가 생기면 rc 1" || fail "recheck: rc=$TQ_RC out=$TQ_OUT"
+[[ "$TQ_RC" == 1 && "$TQ_OUT" == *"작업 중"* ]] && ! tq_closed \
+  && pass "재판정에서 working 이 되면 닫지 않는다" || fail "recheck agent: rc=$TQ_RC out=$TQ_OUT"
+make_tq_stub; tq_index; tq_label publish-x 1 "$TQ/tabget.1.out"; tq_label publish-x 2 "$TQ/tabget.2.out"
+tq_agents "$(tq_agent wX:p1 wX:t9 idle)"
+tq_close
+[[ "$TQ_RC" == 1 && "$TQ_OUT" == *"pane 이 2개"* ]] && ! tq_closed \
+  && pass "재판정에서 pane 이 늘면 닫지 않는다" || fail "recheck pane: rc=$TQ_RC out=$TQ_OUT"
+# 재판정의 tab get 뒤(에이전트 목록·화면 조회 중)에 탭을 나눠도 닫지 않는다 — 닫기 바로 앞의 셋째 tab get 이 본다
+make_tq_stub; tq_index; tq_label publish-x 1 "$TQ/tabget.1.out"; tq_label publish-x 1 "$TQ/tabget.2.out"; tq_label publish-x 2 "$TQ/tabget.3.out"
+tq_agents "$(tq_agent wX:p1 wX:t9 idle)"
+tq_close
+[[ "$TQ_RC" == 1 && "$TQ_OUT" == *"pane 이 2개"* ]] && ! tq_closed \
+  && pass "재판정 뒤 닫기 바로 앞에서 pane 이 늘면 닫지 않는다" || fail "pre-close pane: rc=$TQ_RC out=$TQ_OUT"
+# 재판정 뒤(닫기 바로 앞의 tab get 중)에 붙여넣은 초안도 닫지 않는다 — 닫기 바로 앞에서 입력 상자를 다시 읽는다
+make_tq_stub; tq_index; tq_label publish-x; tq_agents "$(tq_agent wX:p1 wX:t9 idle)"
+TQ_SCREEN_FILE="$TQ/screen.1.out" tq_screen "$TQ_B" "$TQ_P" "$TQ_B" "${TQ_S[@]}"
+TQ_SCREEN_FILE="$TQ/screen.2.out" tq_screen "$TQ_B" "$TQ_P" "$TQ_B" "${TQ_S[@]}"
+TQ_SCREEN_FILE="$TQ/screen.3.out" tq_screen "$TQ_B" "${TQ_P}붙여넣은 글" "  둘째 줄" "$TQ_B" "${TQ_S[@]}"
+tq_close
+[[ "$TQ_RC" == 1 && "$TQ_OUT" == *"$TQ_TYPED"* ]] && ! tq_closed \
+  && pass "재판정 뒤 닫기 바로 앞에서 붙여넣은 초안이 있으면 닫지 않는다" || fail "pre-close input: rc=$TQ_RC out=$TQ_OUT"
+make_tq_stub; tq_index; tq_label publish-x; tq_agents "$(tq_agent wX:p1 wX:t9 idle)"
+TQ_SCREEN_FILE="$TQ/screen.1.out" tq_screen "$TQ_B" "$TQ_P" "$TQ_B" "${TQ_S[@]}"
+TQ_SCREEN_FILE="$TQ/screen.2.out" tq_screen "$TQ_B" "${TQ_P}보내지 않은 글" "$TQ_B" "${TQ_S[@]}"
+tq_close
+[[ "$TQ_RC" == 1 && "$TQ_OUT" == *"$TQ_TYPED"* ]] && ! tq_closed \
+  && pass "재판정에서 글을 쓰기 시작했으면 닫지 않는다" || fail "recheck input: rc=$TQ_RC out=$TQ_OUT"
 
 # test_tab_close_not_found: tab get 이 tab_not_found 면 2, 그 밖의 오류는 1
 make_tq_stub; tq_index; echo '{"error":{"code":"tab_not_found","message":"x"},"id":"cli:tab:get"}' > "$TQ/tabget.err"
@@ -1721,7 +2061,7 @@ ss_expect "T1-3 ultra → max" "unset||value|max" "$(ss_run RD_MODELS_CONFIG= RD
 # T1-4
 printf '{"session":{"claude":{"model":"claude-opus-5-5"}}}' >"$SSF"
 ss_expect "T1-4 고정 ID value" "value|claude-opus-5-5|unset|" "$(ss_run RD_MODELS_CONFIG= RD_SESSION_MODEL= RD_SESSION_EFFORT=)"
-ss_err_has "T1-4 고정 경고" "고정됨, 낡을 수 있음"
+ss_err_empty "T1-4 고정 ID 는 경고하지 않음"
 printf '{"session":{"claude":{"model":"default"}}}' >"$SSF"
 ss_expect "T1-4 default" "default||unset|" "$(ss_run RD_MODELS_CONFIG= RD_SESSION_MODEL= RD_SESSION_EFFORT=)"
 printf '{"session":{"claude":{"model":"bad value"}}}' >"$SSF"
@@ -1734,8 +2074,8 @@ ss_observe() { # ss_observe <env 대입...> → "<출력>#<읽기 횟수>"
   local o
   o="$( env READ_CALLS="$TMP/read.calls" "$@" bash -c '
       source "$1/model_select.sh"
-      eval "$(declare -f _ms_claude_section_read | sed "1s/_ms_claude_section_read/_orig_section_read/")"
-      _ms_claude_section_read() { echo x >>"$READ_CALLS"; _orig_section_read "$@"; }
+      eval "$(declare -f ms_load | sed "1s/ms_load/_orig_ms_load/")"
+      ms_load() { echo x >>"$READ_CALLS"; _orig_ms_load "$@"; }
       ms_resolve_session "$2"
       printf "%s|%s|%s|%s" "$MS_SS_MODEL_STATE" "$MS_SS_MODEL_ARG" "$MS_SS_EFFORT_STATE" "$MS_SS_EFFORT_ARG"' _ "$SCRIPT_DIR/.." "$SS" 2>"$TMP/ss.err" )"
   local n=0; [[ -f "$TMP/read.calls" ]] && n="$(wc -l <"$TMP/read.calls" | tr -d ' ')"
@@ -1753,23 +2093,18 @@ ss_err_empty "T1-7 stderr 비어 있음"
 printf '{"session":{"claude":{"model":"sonnet"}}}' >"$SS/sub/m.json"
 printf '{"session":{"claude":{"model":"opus"}}}' >"$TMP/ss-cwd/sub/m.json"
 ss_expect "T1-8 상대 경로는 config-root 기준" "value|sonnet|unset|" "$(cd "$TMP/ss-cwd" && ss_run RD_MODELS_CONFIG=sub/m.json RD_SESSION_MODEL= RD_SESSION_EFFORT=)"
-# T1-9 jq 없는 PATH
+# T1-9 jq 없는 PATH — 경고 후 파일 칸은 invalid(상속하지 않음) (AC8)
 SSBIN="$TMP/ss-nojq-bin"; mkdir -p "$SSBIN"
-for _c in python3 bash cat grep sed awk printf dirname basename; do
+for _c in bash cat grep sed awk printf dirname basename; do
   _p="$(command -v "$_c" 2>/dev/null || true)"; [[ -n "$_p" && -x "$_p" ]] && ln -sf "$_p" "$SSBIN/$_c"
 done
 printf '{"session":{"claude":{"model":"sonnet","effort":"high"}}}' >"$SSF"
-ss_expect "T1-9 jq 없으면 python3 로 같은 결과" "value|sonnet|value|high" "$(ss_run PATH="$SSBIN" RD_MODELS_CONFIG= RD_SESSION_MODEL= RD_SESSION_EFFORT=)"
-# T1-9b 제어 문자가 섞인 값은 jq 유무와 관계없이 무효(TSV 에서 잘려 유효 값으로 바뀌지 않는다)
+ss_expect "T1-9 jq 없으면 파일 칸은 invalid" "invalid||invalid|" "$(ss_run PATH="$SSBIN" RD_MODELS_CONFIG= RD_SESSION_MODEL= RD_SESSION_EFFORT=)"
+ss_err_has "T1-9 jq 경고" "jq 가 없어"
+# T1-9b 제어 문자가 섞인 값은 무효(TSV 에서 잘려 유효 값으로 바뀌지 않는다)
 printf '{"session":{"claude":{"model":"opus\\n","effort":"high\\t"}}}' >"$SSF"
-ss_expect "T1-9b 제어 문자 값은 jq 경로에서 무효" "invalid||invalid|" "$(ss_run RD_MODELS_CONFIG= RD_SESSION_MODEL= RD_SESSION_EFFORT=)"
-ss_expect "T1-9b 제어 문자 값은 python3 경로에서도 무효" "invalid||invalid|" "$(ss_run PATH="$SSBIN" RD_MODELS_CONFIG= RD_SESSION_MODEL= RD_SESSION_EFFORT=)"
-grep -q "값이 올바르지 않습니다" "$TMP/ss.err" && pass "T1-9b python3 경로도 무효 경고" || fail "T1-9b 경고 없음: $(cat "$TMP/ss.err")"
+ss_expect "T1-9b 제어 문자 값은 무효" "invalid||invalid|" "$(ss_run RD_MODELS_CONFIG= RD_SESSION_MODEL= RD_SESSION_EFFORT=)"
 printf '{"session":{"claude":{"model":"sonnet","effort":"high"}}}' >"$SSF"
-# T1-10 _ms_headless_read 는 jq 없으면 rc 3
-printf '{"headless":{"claude":{"model":"sonnet"}}}' >"$TMP/hl.json"
-_rc=0; ( PATH="$SSBIN"; _ms_headless_read "$TMP/hl.json" >/dev/null ) || _rc=$?
-[[ "$_rc" == 3 ]] && pass "T1-10 _ms_headless_read jq 없음 rc 3 유지" || fail "T1-10 rc=$_rc"
 # T1-11 기본 경로는 config-root 의 파일(스크립트 체크아웃 파일이 아님)
 ss_expect "T1-11 기본 경로는 config-root 기준" "value|sonnet|value|high" "$(ss_run RD_MODELS_CONFIG= RD_SESSION_MODEL= RD_SESSION_EFFORT=)"
 

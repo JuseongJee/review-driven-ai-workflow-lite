@@ -211,6 +211,7 @@ set_session_state() { # set_session_state <session-dir> <status> <owner>
 }
 
 close_session() { # close_session <session-dir> — 종결(Status=closed + Open Issues 없음 + 리뷰어 턴 실행 기록)
+  [ -n "$1" ] || { echo "close_session: 세션 경로가 비었습니다" >&2; return 1; }
   local repo="${1%/${SESS_REL}/*}"
   printf '# Review Checkpoint\n\n## Open Issues\n- 없음\n\n## Suggested Next Owner\nAuthor\n' \
     > "${1}/CHECKPOINT.md"
@@ -282,6 +283,16 @@ eq "$rc" "0" "우선순위 1(--base): 성공"
 eq "$(session_count "$R1")" "1" "우선순위 1: 세션 1개 생성"
 S1="$(session_dir "$R1")"
 eq "$(session_section "$S1" "Turn Limit")" '20 total turns in `turns/*.md`' "턴 한도: 환경값 없이 만든 세션은 기본 20"
+# 기본값은 review_common.sh 한 곳에서만 정합니다 — 그 값만 바꾼 저장소에서 SESSION 과 PROMPTS 가 함께 바뀌어야 합니다.
+RDEF="$(mk_repo)" || { echo "  FAIL  기본값 fixture 생성 실패"; exit 1; }
+sed -i.bak 's/^REVIEW_TURN_LIMIT_DEFAULT=20$/REVIEW_TURN_LIMIT_DEFAULT=21/' "${RDEF}/rd-workflow/scripts/review_common.sh" \
+  && rm -f "${RDEF}/rd-workflow/scripts/review_common.sh.bak"
+git -C "$RDEF" commit -q -am "default 21"
+( unset REVIEW_TURN_LIMIT; prep "$RDEF" --base HEAD~1 ); rc=$?
+eq "$rc" "0" "턴 한도 기본값 21 fixture: 성공"
+SDEF="$(session_dir "$RDEF")"
+eq "$(session_section "$SDEF" "Turn Limit")" '21 total turns in `turns/*.md`' "턴 한도: review_common.sh 기본값을 SESSION 에 기록"
+if grep -q '총 턴 수는 최대 21개' "$SDEF/PROMPTS.md"; then pass "턴 한도: PROMPTS 도 review_common.sh 기본값(21)"; else fail "턴 한도: PROMPTS 가 review_common.sh 기본값을 따르지 않음 ($(grep -o '총 턴 수는 최대 [0-9]*개' "$SDEF/PROMPTS.md"))"; fi
 eq "$(bc_field "$S1" review-base-oid)" "$C0" "우선순위 1: ref 입력이 full OID 로 resolve 되어 기록됨"
 eq "$(bc_field "$S1" review-head-oid)" "$C1" "우선순위 1: head 가 현재 HEAD OID"
 eq "$(session_section "$S1" "Review Target")" "git diff ${C0}..${C1}" \
@@ -309,10 +320,16 @@ MAINTIP="$(git -C "$R2" rev-parse HEAD)"
 git -C "$R2" checkout -q fr/demo
 # autopilot 처럼 환경값으로 턴 한도를 주면 그 값이 SESSION 에 기록되어야 합니다.
 state_set "$R2" fr-branch "fr/demo"
+# 숫자가 아닌 한도는 세션을 만들지 않고 거부합니다 — 기록하면 SESSION 과 PROMPTS 의 한도가 갈라집니다.
+n_before="$(session_count "$R2")"
+REVIEW_TURN_LIMIT=fifty prep "$R2" >/dev/null 2>&1; rc=$?
+ne "$rc" "0" "턴 한도: 숫자가 아닌 REVIEW_TURN_LIMIT 거부"
+eq "$(session_count "$R2")" "$n_before" "턴 한도: 거부할 때 세션 폴더를 남기지 않음"
 REVIEW_TURN_LIMIT=50 prep "$R2"; rc=$?
 eq "$rc" "0" "우선순위 2(fr-branch): 성공"
 S2="$(session_dir "$R2")"
 eq "$(session_section "$S2" "Turn Limit")" '50 total turns in `turns/*.md`' "턴 한도: REVIEW_TURN_LIMIT=50 환경값을 SESSION 에 기록"
+if grep -q '총 턴 수는 최대 50개' "$S2/PROMPTS.md"; then pass "턴 한도: PROMPTS 의 한도가 SESSION 과 같음(50)"; else fail "턴 한도: PROMPTS 의 한도가 SESSION 과 다름 ($(grep -o '총 턴 수는 최대 [0-9]*개' "$S2/PROMPTS.md"))"; fi
 eq "$(bc_field "$S2" review-base-oid)" "$FORK" "우선순위 2: base 는 merge-base(기본 브랜치, fr tip)"
 ne "$(bc_field "$S2" review-base-oid)" "$MAINTIP" "우선순위 2: base 가 기본 브랜치 tip 이 아님"
 eq "$(bc_field "$S2" review-head-oid)" "$FRTIP" "우선순위 2: head 는 현재 HEAD"
@@ -1095,12 +1112,9 @@ SC_CONV="$(mk_sib 20260101_000000_demo-spec-plan-review fr/demo '- 없음')"
 SC_OPEN="$(mk_sib 20260101_000001_demo_final-diff-review fr/demo '- F1 남은 이의')"
 SC_OTHER="$(mk_sib 20260101_000002_other_final-diff-review fr/other '- 없음')"
 # 기본 체크아웃에서 만들어 promote 가 옮긴 기획 세션 — promote 는 SESSION.md 를 그대로 복사하므로 fr-branch 가 null 입니다.
-# promote 의 귀속 기준 그대로: spec/plan 리뷰는 폴더 이름의 slug(작업 이름을 정하기 전에 열면 short-title 이 unknown),
-# request-review 는 short-title 이 slug 인 세션입니다.
+# promote 의 귀속 기준 그대로: spec/plan 리뷰는 폴더 이름의 slug(작업 이름을 정하기 전에 열면 short-title 이 unknown)로 고릅니다.
 SC_CARRIED="$(mk_sib 20260101_000003_0900-demo-spec-plan-review null '- 없음' unknown)"
-SC_REQREV="$(mk_sib 20260101_000005_request-review null '- 없음' demo)"
 SC_MAINOTHER="$(mk_sib 20260101_000004_0900-other-spec-plan-review null '- 없음' unknown)"
-SC_REQOTHER="$(mk_sib 20260101_000006_request-review null '- 없음' other)"
 seal "$RC" "${SC#${RC}/}"; rc=$?
 eq "$rc" "0" "11c: seal 성공"
 eq "$(session_section "$SC" "Status")" "closed" "11c: 봉인한 세션 closed"
@@ -1110,18 +1124,15 @@ eq "$(session_section "$SC_CONV" "Status")" "closed" "11c: 같은 fr 브랜치�
 eq "$(session_section "$SC_OPEN" "Status")" "awaiting-user" "11c: 미해결 이의가 남은 세션은 그대로"
 eq "$(session_section "$SC_OTHER" "Status")" "awaiting-user" "11c: 다른 작업의 세션은 그대로"
 eq "$(session_section "$SC_CARRIED" "Status")" "closed" "11c: promote 가 옮긴 같은 작업의 spec/plan 리뷰(fr-branch null, short-title unknown) closed"
-eq "$(session_section "$SC_REQREV" "Status")" "closed" "11c: promote 가 옮긴 같은 작업의 request-review(short-title=slug) closed"
 eq "$(session_section "$SC_MAINOTHER" "Status")" "awaiting-user" "11c: 기본 체크아웃의 다른 작업 spec/plan 리뷰는 그대로"
-eq "$(session_section "$SC_REQOTHER" "Status")" "awaiting-user" "11c: 기본 체크아웃의 다른 작업 request-review 는 그대로"
 has "기록 커밋에 함께 넣으십시오" "$(cat "${OUT}/seal.out")" "11c: 닫은 파일을 기록 커밋에 넣으라고 안내"
 # 닫힌 세션을 다시 seal 해도(재실행 no-op) 성공해야 합니다 — 기록 커밋 뒤 재seal 경로.
 seal "$RC" "${SC#${RC}/}"; rc=$?
 eq "$rc" "0" "11c: 닫힌 세션 재seal 성공"
 
 echo "=== 11d. 작업 이름이 unknown 이어도 이름으로 옮겨 온 spec/plan 리뷰를 닫는다 ==="
-# promote 는 slug `unknown` 작업의 spec/plan 리뷰도 폴더 이름으로 옮기고, request-review 만 short-title `unknown` 을
-# 귀속 불가로 봅니다. 막는 실수: seal 이 slug `unknown` 을 통째로 버려 옮겨 온 세션이 열린 채 남는 것, 또는 이름 없는
-# request-review(short-title unknown)를 그 작업의 것으로 닫는 것.
+# promote 는 slug `unknown` 작업의 spec/plan 리뷰도 폴더 이름으로 옮깁니다. 막는 실수: seal 이 slug `unknown` 을
+# 통째로 버려 옮겨 온 세션이 열린 채 남는 것.
 RC="$(mk_repo)" || { echo "  FAIL  11d: fixture 생성 실패"; exit 1; }
 CBASE="$(git -C "$RC" rev-parse HEAD)"
 git -C "$RC" checkout -q -b fr/unknown
@@ -1134,11 +1145,80 @@ SC="$(session_dir "$RC")"
 close_session "$SC"
 set_session_state "$SC" "awaiting-user" "User"
 SD_SPEC="$(mk_sib 20260101_000003_0900-unknown-spec-plan-review null '- 없음' unknown)"
-SD_REQ="$(mk_sib 20260101_000005_request-review null '- 없음' unknown)"
 seal "$RC" "${SC#${RC}/}"; rc=$?
 eq "$rc" "0" "11d: seal 성공"
 eq "$(session_section "$SD_SPEC" "Status")" "closed" "11d: slug unknown 작업의 옮겨 온 spec/plan 리뷰 closed"
-eq "$(session_section "$SD_REQ" "Status")" "awaiting-user" "11d: short-title unknown 인 request-review 는 그대로"
+
+echo "=== 11e. no-fr 작업도 seal 이 같은 작업의 세션을 닫는다 (Issue 65) ==="
+# fr 브랜치 없이 기본 브랜치에서 마감한 작업은 모든 세션의 fr-branch 가 null 이라, 같은 작업은 봉인한 세션이 기록한 short-title 로 고릅니다.
+# 막는 실수: fr 값이 null 이라 같은 작업의 세션을 찾지 않아 열린 채 남는 것(원 결함), fr-branch null 이 모든 세션에 같다는 이유로
+# 다른 작업의 세션까지 닫는 것, spec/plan 리뷰 폴더 이름의 정규화(연속 '-' 압축) 때문에 자기 세션을 놓치거나 이름이 같아지는
+# 다른 작업의 세션을 닫는 것, 다른 작업을 시작한 뒤 옛 세션을 다시 seal 할 때 새 작업의 세션을 닫는 것.
+# 작업 이름에 연속 '-' 를 넣어 정규화 경로를 함께 지납니다(`rd task guard` 는 이름을 정규화하지 않고 기록합니다).
+RC="$(mk_repo)" || { echo "  FAIL  11e: fixture 생성 실패"; exit 1; }
+CBASE="$(git -C "$RC" rev-parse HEAD)"
+commit_code "$RC" c1
+state_set "$RC" base-commit "$CBASE"
+state_set "$RC" short-title "demo--task"
+printf '# Current Task\n\n## Short Title\ndemo--task\n\n## Status\n구현 중\n' > "${RC}/CURRENT_TASK.md"
+eq "$(awk -F= '$1=="fr-branch"{print $2}' "${RC}/rd-workflow-workspace/.lifecycle/task-state")" "null" "11e: no-fr 작업(fr-branch=null)"
+prep "$RC"; rc=$?
+eq "$rc" "0" "11e: 세션 생성"
+SC="$(session_dir "$RC")"
+eq "$(bc_field "$SC" "fr-branch")/$(bc_field "$SC" "short-title")" "null/demo--task" "11e: 봉인할 세션의 fr-branch·short-title"
+close_session "$SC"
+set_session_state "$SC" "awaiting-user" "User"
+# 이름을 정하기 전(Short Title `-`)에 연 spec/plan 리뷰를 실제 생성기로 만듭니다 — short-title `unknown`, 폴더 이름은
+# derive_task_slug 가 정규화한 `demo-task` 라 이 작업(`demo--task`)과 다른 작업(`demo-task`)의 세션 이름이 같아집니다.
+mk_planning() { # mk_planning <HHMM> <작업 이름> — 수렴(awaiting-user + Open Issues 없음) 상태의 세션 경로를 출력
+  local rel
+  rel="$( cd "$RC" && bash rd-workflow/scripts/prepare_review_pipeline.sh spec-plan \
+          "rd-workflow-workspace/specs/changes/2026-01-01-$1-$2-change-spec.md" \
+          "rd-workflow-workspace/plans/2026-01-01-$1-$2-plan.md" 2>/dev/null \
+          | awk 'f && NF { print; exit } /^session path:/ { f = 1 }' )"
+  [[ -n "$rel" && -f "${RC}/${rel}/SESSION.md" ]] || return 1
+  set_session_state "${RC}/${rel}" "awaiting-user" "User"
+  printf '# Review Checkpoint\n\n## Open Issues\n- 없음\n' > "${RC}/${rel}/CHECKPOINT.md"
+  printf '%s\n' "${RC}/${rel}"
+}
+printf '# Current Task\n\n## Short Title\n-\n\n## Status\n구현 중\n' > "${RC}/CURRENT_TASK.md"
+SE_SPECUNK="$(mk_planning 0930 demo--task)" || fail "11e: 이 작업의 spec/plan 리뷰 생성"
+SE_UNKCOLLIDE="$(mk_planning 1030 demo-task)" || fail "11e: 다른 작업의 spec/plan 리뷰 생성"
+printf '# Current Task\n\n## Short Title\ndemo--task\n\n## Status\n구현 중\n' > "${RC}/CURRENT_TASK.md"
+eq "$(basename "$SE_SPECUNK" | sed 's/^.*_0930-/0930-/')|$(bc_field "$SE_SPECUNK" "fr-branch")|$(bc_field "$SE_SPECUNK" "short-title")|$(basename "$SE_UNKCOLLIDE" | sed 's/^.*_1030-/1030-/')" \
+  "0930-demo-task-spec-plan-review|null|unknown|1030-demo-task-spec-plan-review" "11e: 두 작업의 spec/plan 리뷰가 같은 정규화 이름·short-title unknown 으로 생성됨"
+# 같은 작업: short-title 을 기록한 spec/plan 리뷰의 폴더 이름도 정규화된 `demo-task` 입니다.
+SE_SPEC="$(mk_sib 20260101_000003_0900-demo-task-spec-plan-review null '- 없음' demo--task)"
+SE_REQ="$(mk_sib 20260101_000005_project-context-review null '- 없음' demo--task)"
+SE_DIFFPREV="$(mk_sib 20260101_000008_final-diff-review null '- 없음' demo--task)"
+SE_OPEN="$(mk_sib 20260101_000001_0800-demo-task-spec-plan-review null '- F1 남은 이의' demo--task)"
+# 다른 작업: 이름을 정규화하면 폴더 이름이 같아지는 `demo-task`, 이름이 다른 `other`.
+SE_COLLIDE="$(mk_sib 20260101_000009_1000-demo-task-spec-plan-review null '- 없음' demo-task)"
+SE_OTHER="$(mk_sib 20260101_000004_0900-other-spec-plan-review null '- 없음' unknown)"
+SE_REQOTHER="$(mk_sib 20260101_000006_project-context-review null '- 없음' other)"
+SE_DIFFOTHER="$(mk_sib 20260101_000002_final-diff-review null '- 없음' other)"
+seal "$RC" "${SC#${RC}/}"; rc=$?
+eq "$rc" "0" "11e: seal 성공"
+eq "$(session_section "$SC" "Status")" "closed" "11e: 봉인한 세션 closed"
+eq "$(session_section "$SE_SPEC" "Status")" "closed" "11e: 같은 작업의 spec/plan 리뷰(short-title 일치, 폴더 이름은 정규화됨) closed"
+eq "$(session_section "$SE_SPECUNK" "Status")" "closed" "11e: 이름을 정하기 전에 연 같은 작업의 spec/plan 리뷰(short-title unknown, 정규화한 이름 일치) closed"
+eq "$(session_section "$SE_REQ" "Status")" "closed" "11e: 같은 작업의 project-context 리뷰 closed"
+eq "$(session_section "$SE_DIFFPREV" "Status")" "closed" "11e: 같은 작업의 다른 final diff 리뷰 closed"
+eq "$(session_section "$SE_OPEN" "Status")" "awaiting-user" "11e: 미해결 이의가 남은 같은 작업의 세션은 그대로"
+eq "$(session_section "$SE_COLLIDE" "Status")" "awaiting-user" "11e: 정규화하면 이름이 같아지는 다른 작업의 spec/plan 리뷰(short-title 기록)는 그대로"
+eq "$(session_section "$SE_UNKCOLLIDE" "Status")" "awaiting-user" "11e: 정규화하면 이름이 같아지는 다른 작업의 spec/plan 리뷰(short-title unknown)는 그대로"
+eq "$(session_section "$SE_OTHER" "Status")" "awaiting-user" "11e: 다른 작업의 spec/plan 리뷰(short-title unknown)는 그대로"
+eq "$(session_section "$SE_REQOTHER" "Status")" "awaiting-user" "11e: 다른 작업의 project-context 리뷰는 그대로"
+eq "$(session_section "$SE_DIFFOTHER" "Status")" "awaiting-user" "11e: 다른 작업의 final diff 리뷰(fr-branch null)는 그대로"
+has "${SE_SPEC#${RC}/}/SESSION.md" "$(cat "${OUT}/seal.out")" "11e: 닫은 spec/plan 리뷰 파일을 안내"
+# 다른 작업을 시작한 뒤 옛 세션을 다시 seal 합니다(기록 경로만 바뀌어 같은 보호 트리). 새 작업의 수렴 세션은 그대로여야 합니다.
+state_set "$RC" short-title "next-task"
+printf '# Current Task\n\n## Short Title\nnext-task\n\n## Status\n구현 중\n' > "${RC}/CURRENT_TASK.md"
+SE_NEXTREQ="$(mk_sib 20260102_000000_project-context-review null '- 없음' next-task)"
+set_session_state "$SE_NEXTREQ" "awaiting-user" "User"
+seal "$RC" "${SC#${RC}/}"; rc=$?
+eq "$rc" "0" "11e: 작업이 바뀐 뒤 옛 세션 재seal 성공"
+eq "$(session_section "$SE_NEXTREQ" "Status")" "awaiting-user" "11e: 옛 세션 재seal 이 새 작업의 project-context 리뷰는 닫지 않음"
 
 echo "=== 12. seal 새 검증 증거 요구 ==="
 RV="$(mk_repo)" || { echo "  FAIL  seal evidence: fixture 생성 실패"; exit 1; }
@@ -1646,6 +1726,24 @@ awk '/^## Turn Limit$/{skip=1; next} skip && /^## /{skip=0} !skip' "${SRR14}/SES
 rr_seal
 has "--decision \"<사용자 결정>\"" "$RR_ERR" "R15b: 한도 절 없는 세션도 --decision 을 안내"
 case "$RR_ERR" in *"--extend-turns"*) fail "R15b: 한도 절 없는 세션(턴 006)에 불필요한 --extend-turns 를 안내함" ;; *) pass "R15b: 한도 절 없는 세션(턴 006)은 기본 20 으로 보고 --extend-turns 를 안내하지 않음" ;; esac
+
+# R15c: 한도 절 없는 세션의 seal 안내는 review_common.sh 의 기본값을 따른다 — 그 값만 22 로 바꾼 저장소에서
+# 턴 020 에 남은 이의가 있으면 다음 리뷰어 턴 022 가 한도(22) 안이므로 --extend-turns 없이 021 Author 턴을 안내한다.
+# seal 이 기본값 20 을 따로 두면 --extend-turns 를 붙이고, 실행기는 한도에 닿지 않은 세션에서 그 옵션을 거부한다.
+rr_reset
+for i in $(seq 2 19); do
+  if [ $((i % 2)) -eq 0 ]; then r=reviewer; else r=author; fi
+  printf '# Turn %03d\n내용\n' "$i" > "${SRR14}/turns/$(printf '%03d' "$i")_${r}.md"
+done
+fixture_reviewer_turn "$SRR14" "$RRR_SCRIPTS" "- F1 (턴 020) — 남은 이의"
+set_session_state "$SRR14" "awaiting-user" "User"
+awk '/^## Turn Limit$/{skip=1; next} skip && /^## /{skip=0} !skip' "${SRR14}/SESSION.md" > "${OUT}/session.tmp" && mv "${OUT}/session.tmp" "${SRR14}/SESSION.md"
+cp "${RRR_SCRIPTS}/review_common.sh" "${OUT}/review_common.orig"
+sed 's/^REVIEW_TURN_LIMIT_DEFAULT=20$/REVIEW_TURN_LIMIT_DEFAULT=22/' "${OUT}/review_common.orig" > "${RRR_SCRIPTS}/review_common.sh"
+rr_seal
+cat "${OUT}/review_common.orig" > "${RRR_SCRIPTS}/review_common.sh"
+has "turns/021_author.md 를 쓴 뒤" "$RR_ERR" "R15c: 기본값 22 세션에 Author 턴 021 안내"
+case "$RR_ERR" in *"--extend-turns"*) fail "R15c: seal 이 review_common.sh 기본값(22) 대신 따로 둔 한도로 --extend-turns 를 안내함" ;; *) pass "R15c: seal 안내가 review_common.sh 기본값(22)을 따름" ;; esac
 
 # R17: rd-workflow/ 하위 디렉터리에서 seal 을 부르면, 같은 위치에서 안내한 명령을 그대로 실행할 수 있다
 rr_reset

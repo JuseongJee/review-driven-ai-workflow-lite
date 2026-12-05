@@ -125,28 +125,21 @@ autopilot은 두 실행 모드를 제공한다. 모드는 작업 선택 직후 `
 | 백그라운드 시작 주체 | 결과 |
 |---|---|
 | 세션이 스스로 `run_in_background: true` 로 던짐 | **자멸** — 응답을 내는 순간 프로세스가 종료되어 결과를 수령할 주체가 사라진다. outcome 이 빈 채 남아 wrapper 가 `harness-error`(exit 40) 로 매핑한다 |
-| foreground 명령이 시간 초과로 harness 가 자동 이관 | **이관 뒤 재진입은 동작하나, 이관된 명령은 백그라운드 시간 제한(`-p` 텍스트 프롬프트 기준 약 10분)에 걸려 결과 없이 중단된다** — 실측(2026-10-29, Claude Code 2.1.312): 150초 명령은 120초에 이관된 뒤 완료 알림으로 정상 완주, 750초 명령은 이관 뒤 `[killed]` 로 끝나 `outcome` 이 빈 채 남는다. 12분짜리 `self_test` 가 이 경로로 죽은 것이 FR `headless-verification-exceeds-bash-timeout` 의 원인이다. 이관 자체를 피해야 하며 wrapper 가 timeout 을 올려 준다 |
+| foreground 명령이 시간 초과로 harness 가 자동 이관 | **이관 뒤 재진입은 동작하나, 이관된 명령은 백그라운드 시간 제한(`-p` 텍스트 프롬프트 기준 약 10분)에 걸려 결과 없이 중단된다** — 실측(2026-10-29, Claude Code 2.1.312): 150초 명령은 120초에 이관된 뒤 완료 알림으로 정상 완주, 750초 명령은 이관 뒤 `[killed]` 로 끝나 `outcome` 이 빈 채 남는다. 이관 자체를 피해야 하며 wrapper 가 timeout 을 올려 준다 |
 
 1. **결과가 필요한 명령을 `run_in_background: true` 로 시작하지 않는다.** 리뷰 턴 실행, 빌드, 검증 스크립트, subagent dispatch 가 모두 해당한다. 결과를 쓰지 않고 던져두기만 하는 명령에만 백그라운드를 쓴다.
 
    이 금지는 산문 규율이 아니라 **`headless_background_gate.sh` PreToolUse hook 으로 강제됩니다.** `RD_AUTOPILOT_FR` 이 설정된 세션에서 `run_in_background: true` Bash 호출은 exit 2 로 차단되며, 차단 메시지가 foreground 대안(`timeout` 인자 생략 또는 유효 값 이하)과 리뷰 턴의 `WAIT_TIMEOUT` 조정법을 함께 제시합니다. hook 은 positive 감지에만 차단하므로(파싱 불가·필드 부재는 통과) 정상 호출을 막지 않습니다.
 2. **긴 명령도 foreground 로 건다.** wrapper 가 자식 세션에 `BASH_DEFAULT_TIMEOUT_MS`(기본 7500000)를 올려 주므로 **Bash 호출의 `timeout` 인자는 생략하는 것이 기본이다.** 지정하지 않는다 — 세션은 유효 상한(호출자가 정한 `BASH_DEFAULT_TIMEOUT_MS`)을 볼 수 없어서, 지정한 값이 상한을 넘으면 잘리고 기본값보다 낮으면 오히려 이관을 앞당긴다(wrapper 의 값 출력 줄은 호출자 터미널로 나가며 세션 컨텍스트에 들어오지 않는다). 소요가 유효 값을 넘을 것 같아도 세션은 자기 env 를 바꿀 수 없다. 아래 4항대로 outcome 에 `resume` 을 기록하고 중단 이유에 필요한 timeout 을 적어 정상 종료하면, 사람 또는 호출자가 `BASH_DEFAULT_TIMEOUT_MS` 를 올려 재개한다. 스스로 백그라운드를 선택하지 않는다.
 
-   **명령 자체에 watchdog 이 있으면 바깥(Bash 대기)을 안쪽 watchdog 보다 크게 잡는다.** 바깥이 먼저 끝나면 안쪽 watchdog 이 동작하기 전에 명령이 이관된다. 기본값 7500000ms(7500초)는 `WAIT_TIMEOUT` 기본 7200초보다 크므로 기본 설정에서는 안쪽이 먼저 동작한다. `WAIT_TIMEOUT` 을 올리려면 바깥(`BASH_DEFAULT_TIMEOUT_MS`)도 호출자가 함께 올려야 한다 — 세션 안에서는 바꿀 수 없으므로 올려야 할 때는 위 `resume` 경로를 쓴다. `run_review_turn.sh` 의 어댑터는 두 축으로 대기한다 — 유휴 임계 `RD_REVIEW_IDLE_TIMEOUT`(기본 600초)과 절대 상한 `WAIT_TIMEOUT`(기본 7200초). **codex 가 출력을 내는 동안에는 유휴 타이머가 계속 갱신되므로, 정상 진행 중인 턴이 상한 전에 잘리지 않는다.** 따라서 종전처럼 `WAIT_TIMEOUT` 을 매번 올려 걸 필요가 없다.
+   **명령 자체에 watchdog 이 있으면 바깥(Bash 대기)을 안쪽 watchdog 보다 크게 잡는다.** 바깥이 먼저 끝나면 안쪽 watchdog 이 동작하기 전에 명령이 이관된다. 기본값 7500000ms(7500초)는 `WAIT_TIMEOUT` 기본 7200초보다 크므로 기본 설정에서는 안쪽이 먼저 동작한다. `WAIT_TIMEOUT` 을 올리려면 바깥(`BASH_DEFAULT_TIMEOUT_MS`)도 호출자가 함께 올려야 한다 — 세션 안에서는 바꿀 수 없으므로 올려야 할 때는 위 `resume` 경로를 쓴다. `run_review_turn.sh` 의 어댑터는 두 축으로 대기한다 — 유휴 임계 `RD_REVIEW_IDLE_TIMEOUT`(기본 600초)과 절대 상한 `WAIT_TIMEOUT`(기본 7200초). **codex 가 출력을 내는 동안에는 유휴 타이머가 계속 갱신되므로, 정상 진행 중인 턴이 상한 전에 잘리지 않는다.**
 
    ```bash
    bash rd-workflow/scripts/run_review_turn.sh <session-path>
    ```
 
    기본값으로 충분하다. 대상이 유난히 크거나 이전 회차가 상한에서 끊겼다면 그때만 `WAIT_TIMEOUT` 을 올리되, 바깥 Bash 대기가 그보다 크게 유지되는지 먼저 확인한다(유지되지 않으면 올리지 말고 `resume` 경로를 쓴다).
-3. **소요 시간으로 자기 판단하지 않는다.** 리뷰 종류별 실측 소요는 편차가 크다.
-
-   | 리뷰 종류 | 실측 소요 |
-   |---|---|
-   | spec/plan review | 약 26분 |
-   | final diff review | 600초 초과 |
-
-   한 종류의 값을 다른 종류에 적용하면 안 된다. 위 값은 특정 회차의 **관측값이지 보장치가 아니며**, 대상 규모·모델·부하에 따라 달라진다. 이 표의 목적은 값을 신뢰하라는 것이 아니라 종류마다 다르므로 한 값을 일반화하지 말라는 것이다. **이 표의 값은 더 이상 타임아웃 설정의 근거가 아니다** — 유휴 기반 대기로 바뀌어 소요 시간 자체가 판정 기준이 아니기 때문이다. 표는 "리뷰 종류마다 소요가 다르다"는 사실만 말한다.
+3. **소요 시간으로 자기 판단하지 않는다.** 리뷰 소요는 종류·대상 규모·부하에 따라 수 분에서 수십 분까지 달라지고, 대기는 유휴 기반이라 소요 시간이 판정 기준이 아니다.
 4. **세션 수명이 다하면 백그라운드로 도망가지 않는다.** `CURRENT_TASK.md` 에 진행 상태를 저장한 뒤 outcome 에 `resume` 을 기록하고 정상 종료한다. 재개에 필요한 세 정보 — **중단 이유 / 도달 단계 / 다음 재개 지점** — 를 두 곳에 남긴다.
    - `CURRENT_TASK.md` — §5 의 기존 항목(완료된 단계, 현재 단계와 남은 작업, 열린 리뷰 세션 경로, 다음 세션에서 이어갈 명령)으로 충족한다.
    - outcome 파일의 **2줄 이후** 요약. **첫 줄은 토큰 전용이다** — wrapper 가 `head -n1` 로 첫 줄만 읽으므로, 첫 줄에 요약을 섞으면 토큰 판독이 깨져 `harness-error` 로 오분류된다.
@@ -290,7 +283,7 @@ bash rd-workflow/scripts/run_review_turn.sh <session-path>
 
 ### 3. fr 브랜치 승격 (promote)
 
-- **FR 등록 커밋 직후** — 모드 A·B 공통이며 REQUEST.md 작성보다 **앞**이다. 실제 실행이 이 순서이고(`lifecycle/README.md` 규약과 일치), 종전 서술("모드 A는 spec/plan review 통과 후")은 실행과 어긋나 2026-08-21 에 정정했다. **기본 브랜치 worktree에서** 호출한다:
+- **FR 등록 커밋 직후** — 모드 A·B 공통이며 REQUEST.md 작성보다 **앞**이다(`lifecycle/README.md` 규약). **기본 브랜치 worktree에서** 호출한다:
 - **확정 결정 인계**: promote 호출 전에 사용자와 확정한 결정이 있으면 `rd-workflow/docs/guides/promote-handoff.md` 형식으로 파일을 쓰고 아래 명령에 `--handoff <file>` 을 덧붙여 넘긴다. 결정이 없으면 생략한다.
   모드 A (큰 작업):
   ```bash
@@ -323,7 +316,7 @@ bash rd-workflow/scripts/run_review_turn.sh <session-path>
 - 구현은 이 세션이 직접 한다. plan 이 파일이 겹치지 않는 task 여럿으로 나뉠 때만 subagent 로 나눈다(`.claude/rules/rd-workflow/core.md` 「Workflow 우선순위」).
 - 테스트 실패, 빌드 에러 발생 시 원인을 재현·확인하며 자율 디버깅한다
 - 디버깅 3회 실패 시 현재 상태를 보고하고 사용자에게 넘긴다
-- **subagent 모델·effort**: 첫 subagent dispatch 전에 `bash rd-workflow/scripts/model_select.sh subagent` 를 한 번 실행하고, 이 skill 이 하는 모든 subagent dispatch(구현자·task reviewer)에 아래대로 Agent 도구 인자를 넘긴다.
+- **subagent 모델·effort**: 첫 subagent dispatch 전에 `bash rd-workflow/scripts/model_select.sh show subagent` 를 한 번 실행하고, 이 skill 이 하는 모든 subagent dispatch(구현자·task reviewer)에 아래대로 Agent 도구 인자를 넘긴다.
   - `model=` 줄에 값이 있으면 `model` 인자로 넘긴다. 비어 있으면 `model` 인자를 넘기지 않는다.
   - `effort=` 줄에 값이 있으면 `effort` 인자로 넘긴다. 이 값은 사용자가 `rd-workflow/config/models.json` 의 `subagent.claude.effort` 에 명시한 effort 다. 비어 있으면 `effort` 인자를 넘기지 않는다.
   - 명령이 없거나 실패하면 `model` 은 `sonnet` 으로 넘기고 `effort` 는 넘기지 않는다.

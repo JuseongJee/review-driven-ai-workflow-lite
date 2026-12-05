@@ -12,9 +12,10 @@ compact_hint_emit() {
 
   # Status → 절 대응표 (이 함수 안 한 곳에만 둔다)
   case "$status" in
-    "대기 중"|"REQUEST review 대기"|"spec/plan review 대기"|"diff review 대기")
+    "대기 중"|"spec/plan review 대기"|"diff review 대기")
       section='`### 2. 리뷰`' ;;
-    "spec/plan 작성 중"|"구현 대기"|"구현 중"|"검증 중")
+    # 옛 값 'REQUEST review 대기' 는 rd task 가 'spec/plan 작성 중' 으로 읽는다(_task_common.sh task_read_status).
+    "spec/plan 작성 중"|"REQUEST review 대기"|"구현 대기"|"구현 중"|"검증 중")
       section='`### 4. 자율 구현` 과 `### 5. 세션 한계 대응`' ;;
     "아카이브 보류"|"PR 검토 중"|"완료")
       section='`### 6. 마무리` 와 `### 7. 최종 보고`' ;;

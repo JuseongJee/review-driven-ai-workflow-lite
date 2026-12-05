@@ -99,7 +99,7 @@ CLASSIFY_SH = 'source "$1" || exit 3; shift; while [ $# -gt 0 ]; do ms_classify 
 
 
 def classify(pairs):
-    """[(kind, 값)] → 같은 순서의 분류 목록(alias·pinned·default·step·relative·invalid). 판정 불가면 rc 2."""
+    """[(kind, 값)] → 같은 순서의 분류 목록(alias·pinned·default·step·invalid). 판정 불가면 rc 2."""
     if not pairs:
         return []
     args = [a for kv in pairs for a in kv]
@@ -177,6 +177,7 @@ def build(spec, root, state):
         ctx = f"\n{spec['context']}\n" if spec.get("context") else ""
         uq = user_question_section(s["slug"], reports)
         qa = design_qa_section() if spec.get("design_qa") else ""
+        # 첫 줄 모양은 session_launch.sh 의 _session_handoff_title 이 읽어 인계 문구의 `작업: <제목>` 줄로 씁니다.
         body = f"""# 인계 — 줄기 `{s['slug']}` ({s['title']})
 
 호출 세션이 띄웠습니다. {spec['why']} 지금 {len(streams)}줄기가 함께 돕니다: {names}.

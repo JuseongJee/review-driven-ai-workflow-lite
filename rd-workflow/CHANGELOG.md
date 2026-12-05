@@ -10,6 +10,30 @@
 
 <!-- 관리 규칙(템플릿 개발 저장소): 발행 전에 마지막 VERSION 이후 완료 보고의 「사용자에게 달라진 것」 절에서 골라 `## 다음 발행` 절에 적습니다. 발행 스크립트가 이 제목을 새 VERSION 으로 바꿉니다. -->
 
+## 2026-12-05-150417
+
+- **자동 로드 규칙이 3개로 줄어듦 — 갱신 때 사람이 지울 파일 있음**: `.claude/rules/rd-workflow/` 의 자동 로드 규칙이 `core.md`·`task-tracking.md`·`efficiency.md` 셋이 됩니다(6개 10,604자 → 3개 9,647자). 빠진 `judgment.md`·`writing-style.md`·`commit.md` 는 갱신 확인 화면에 삭제 후보로 나옵니다. 템플릿 사본 그대로면 지우고, 프로젝트가 고친 파일이면 `.claude/rules/rd-workflow/` 밖으로 옮겨 원문을 보존합니다. 프로젝트 `CLAUDE.md` 의 「rd-workflow 규칙」 목차는 프로젝트 소유라 갱신이 바꾸지 않으므로, 남은 세 줄은 사람이 지웁니다.
+- **템플릿이 지운 파일을 이력으로 알아봄**: 배포본에 `rd-workflow/TEMPLATE_FILES_REMOVED`(예전 판이 배포했다가 뺀 경로 목록)가 생깁니다. `/tpl update` 의 분류는 이 목록에 있는 경로를 근거 「템플릿 원본 이력에 있던 경로 — 프로젝트 파일일 수 있음」 의 삭제 후보로 냅니다. 배포 목록이 없는 옛 설치본의 첫 갱신과, 이미 `keep` 으로 굳은 파일 모두 해당합니다. 3단계가 이 후보를 따로 보이고 경로마다 묻습니다. 답이 없으면 지우지 않고 다음 갱신에 다시 나옵니다.
+- **`model-strategy.json.example` 을 지움**: 새 설치의 `rd-workflow/config/` 에 이 예시 파일이 없습니다. 기존 설치는 갱신 확인 화면의 삭제 후보로 나옵니다.
+- **인계 문구에 작업 제목·개요가 붙음**: promote·`/fr do`·`rd task resolve-launch` 가 새 세션에 보내는 인계 문구가 `작업:`(`/fr do` 인계 제목)·`개요:`(FR summary, FR 이 없으면 REQUEST 의 User Goal) 줄로 시작합니다. 재료가 없으면 문구는 전과 같습니다.
+- **자동 기동이 없을 때도 인계 문구를 출력함**: 자동 기동 백엔드를 쓸 수 없는 환경이나 자식 세션에서 `--handoff` 없이 promote 하면, 수동 기동 명령 뒤에 `promote: 새 세션에 붙여 넣을 인계 문구:` 와 붙여 넣을 문구가 나옵니다.
+- **작업 탭이 정리 안내를 사용자에게 넘기지 않음**: promote·`/fr do` 가 띄운 작업 탭의 세션은 마지막 응답에 worktree·브랜치·탭 정리와 `rd task list` 를 적지 않습니다. 정리 잔여는 호출 세션에 넘기는 마감 보고에만 적습니다. 작업 worktree 안에서 발행한 뒤의 정리 잔여는 3건에서 2건(`[worktree] <경로>`, `[local-branch] fr/<slug>`)으로 줄고, 사유가 정리 주체(호출 세션, 없으면 사용자)를 밝힙니다. 사람이 `git worktree lock` 으로 잠근 worktree 는 지연 정리로 세지 않고 전처럼 수동 확인 항목을 냅니다.
+- **발행을 마친 대기 탭을 `rd task list` 가 닫음**: 발행을 마친 작업의 탭이 pane 하나이고 세션이 입력 대기(herdr `idle`·`done`)이며 입력창에 보내지 않은 글이 없으면, `rd task list` 가 `탭 닫음: <slug>` 를 내고 탭을 닫은 뒤 같은 실행에서 worktree·로컬 브랜치를 정리합니다. 닫지 않으면 보류 줄에 `(탭: 세션이 작업 중)` 같은 사유가 붙습니다. `/fr do` 마감의 `close.sh` 는 탭을 직접 닫지 않고 `rd task list --close-tab-only <slug>` 로 그 줄기 탭만 닫습니다. 줄기가 작업 중이면 최대 60초 기다립니다(`RD_FR_DO_CLOSE_WAIT`, 0 이면 기다리지 않음). 닫기 직전 확인과 탭 닫기 사이 수십 ms 안에 붙여 넣은 글은 탭과 함께 사라질 수 있습니다.
+
+## 2026-12-04-043145
+
+- **모델·effort 는 `models.json` 한 파일에서만 정함**: 리뷰어·무인 세션·작업 세션·구현 subagent 의 모델과 effort 를 `rd-workflow/config/models.json` 에서만 읽습니다. `RD_REVIEW_CODEX_MODEL`·`RD_REVIEW_CODEX_EFFORT`·`RD_REVIEW_CLAUDE_MODEL`·`RD_REVIEW_CLAUDE_EFFORT`·`RD_REVIEW_EFFORT_OVERRIDE`·`RD_HEADLESS_CLAUDE_MODEL`·`RD_HEADLESS_CLAUDE_EFFORT` 환경 변수는 이제 아무 효과가 없습니다. CI·셸 설정에 이 값을 두었으면 `models.json` 으로 옮기십시오. `review-tools.json`·`model-strategy.json` 에 옛 모델·effort 키가 남아 있으면 적용하지 않고 옮길 칸을 알리는 경고를 냅니다. 작업 세션의 `RD_SESSION_MODEL`·`RD_SESSION_EFFORT` 와 `ralph_drain.sh --model`·`--effort` 는 그대로입니다. effort 값 `lowest`·`highest` 와 「낡은 Codex 모델」 알림, 작은 작업의 effort 하한, `claude --help` 확인이 없어졌습니다. `model_select.sh` 는 `show [review|session|subagent|headless]` 만 남았고, 설정은 파일을 직접 고치거나 `/review-config`·`/model-strategy` 로 고칩니다.
+- **REQUEST review 를 지움**: `prepare_review_pipeline.sh request`(별칭 `request-review`)는 「알 수 없는 review-kind」 로 거부합니다. Status 허용값에서 `REQUEST review 대기` 가 빠졌습니다. task-state 에 이 옛 값이 남은 작업은 경고와 `rd task set-status "spec/plan 작성 중"` 안내를 내고 `spec/plan 작성 중` 으로 읽습니다. `REVIEW_TURN_LIMIT` 이 1 이상의 정수가 아니면 리뷰 세션을 만들지 않고 거부합니다.
+- **worktree 정리가 git 무시 파일을 지우지 않음**: 정리 대기 worktree 에 git 이 무시하는 사용자 파일(예: `.env.local`)이 있으면 `rd task list` 와 발행 뒤 정리가 그 worktree 를 지우지 않고 보류합니다. 보류 줄에 파일 수와 경로, 모든 파일을 보이는 확인 명령이 나옵니다. 파일을 옮기거나 지운 뒤 다시 정리하면 됩니다. 통째로 무시되는 폴더(`node_modules/` 등), 기본 체크아웃에 같은 사본이 있는 파일, 워크플로 기록 파일, `.DS_Store` 같은 OS 파일은 정리를 막지 않습니다.
+- **`/tpl update` 가 프로젝트가 만든 파일을 지우자고 하지 않음**: `classify` 가 템플릿이 배포하지 않은 파일을 `keep … 템플릿이 배포하지 않은 파일(프로젝트 소유)` 로 냅니다. 템플릿이 배포했다가 지운 파일만 `delete` 입니다. 배포 목록을 처음 받는 갱신 한 번은 그런 파일을 `ask` 로 내고 `apply --delete` 로도 지우지 않습니다. 같은 목록으로 self_test 의 mktemp 가드 대조도 템플릿 스크립트만 검사합니다.
+- **`/tpl update` 가 worktree 작업을 알아봄**: worktree 에서 작업이 진행 중이면 갱신 전에 그 작업의 이름·단계·위치를 알리고 「먼저 마감 / 지금 갱신」 을 묻습니다.
+- **M013 서두 `keep` 이 끝까지 적용됨**: 서두에 프로젝트 고유 문단이 있는 `CLAUDE.md` 에서 서두 질문에 `keep` 을 고르면 표식을 넣고 `APPLIED` 로 끝납니다. 다음 갱신은 서두를 묻지 않습니다.
+- **수렴한 리뷰 세션 닫기가 fr 브랜치 없는 작업에도 적용됨**: 기본 브랜치에서 한 작업도 `rd review seal` 이 같은 작업의 수렴한 세션을 `closed` 로 닫고 그 `SESSION.md` 를 알립니다.
+- **자동 기동이 남은 인계 문구를 Enter 로 복구**: promote 의 세션 자동 기동이 「작업 시작을 확인하지 못함」 이어도 입력창에 인계 문구가 남아 있으면 Enter 를 한 번 보내 시작합니다. 그래도 확인하지 못하면 `bash rd-workflow/scripts/rd task resolve-launch <slug>` 로 다시 확인합니다. promote 출력에 `promote: 기동 사유 — …` 줄이 생깁니다. 승인 창이 떠 있거나 상태를 판정할 수 없는 세션에는 키를 보내지 않습니다.
+- **`self_test.sh publish` 그룹**: 발행 경로 시험이 `publish` 그룹으로 나뉘어 `self_test.sh lifecycle` 이 약 24분에서 약 8분으로 줄었습니다. `archive.sh`·`promote.sh`·`_submodule_common.sh`·팀 PR·직접 PR 스크립트를 고쳤으면 `lifecycle publish` 를 함께 고릅니다(`core.md` 「워크플로 인프라 검증」 에도 적었습니다).
+- **FR 인덱스를 읽는 명령의 오판 정리**: 행 끝 `|` 를 생략한 행이 있어도 `/fr do`·autopilot·`fr_relations.sh` 의 고르기가 멈추지 않습니다. 우선순위는 `P0` < `P1` < … < `P10` < `-` 처럼 숫자 순입니다. 같은 선행을 두 번 적어도 한 번만 보입니다. `/fr do` 의 줄기 묶기는 related files 의 함수 이름을 경로로 보지 않습니다. `rd task fr-done` 은 칸 정렬을 확인할 수 없는 행을 바꾸지 않고 실패로 알립니다.
+- **고부하에서 섞이던 `setpgid` 오류 줄이 사라짐**: archive·발행 큐·promote·`rd pr` 출력에 가끔 섞이던 `child setpgid … Operation not permitted` 줄이 나오지 않습니다. 시간 상한에 걸린 프로세스 그룹도 바로 정리됩니다.
+
 ## 2026-12-03-045046
 
 - **`publish_approval: auto` — 묻지 않고 발행**: `rd-workflow/config/workflow.json` 의 `publish_approval` 에 셋째 값 `auto` 가 생겼습니다. 프로젝트가 발행을 미리 승인해 두는 값입니다. 호출 세션이 없는 작업(직접 연 세션, 기본 체크아웃에서 한 작업, 호출 세션 소실)도 `rd publish request`(대기 중 소실이면 `rd publish wait`)가 종료 코드 12 와 발행 전 예고(발행 방식·merge·미push 커밋 수)를 내고, 세션이 묻지 않고 `archive.sh --auto-publish` 를 실행한 뒤 실제 결과를 보고합니다. 호출 세션이 있는 작업은 지금처럼 큐를 거칩니다. `rd pr open` 의 `pr` 반영도 묻지 않습니다(`push` 반영은 그대로 사용자 승인). `auto` 는 기본 브랜치에 커밋해 push 해야 인정되고(작업 브랜치에서만 켜면 경고 뒤 기본 브랜치 값), 이의를 덮은 종결·검증 안 된 마커·리뷰가 보지 않은 미push 커밋·다른 발행 진행 중·우회 옵션이 있으면 「자동 발행하지 않습니다 — <사유>」 와 함께 지금처럼 묻습니다. `archive.sh --auto-publish` 는 발행 락 안에서 같은 자격을 다시 보고, 기본 브랜치 push 는 확인한 원격 끝을 lease 로 겁니다. 기본값(`caller`)과 `user` 의 동작은 그대로입니다. 켜는 줄: `"publish_approval": "auto"`.

@@ -15,8 +15,8 @@
 #   RD_RALPH_RELATIONS_CMD    관계 판정 명령 오버라이드 (테스트 훅, 단어 분리되는 문자열; 기본은 <스크립트 디렉터리>/fr_relations.sh 를 공백 안전하게 호출)
 #   RD_RALPH_WRAPPER_CMD      wrapper 호출 명령 오버라이드 (테스트 훅; 기본 "bash rd-workflow/scripts/autopilot_headless.sh")
 #
-# 인자: [--model <값>] [--effort <값>]  무인 세션 모델·effort (플래그 > RD_HEADLESS_CLAUDE_MODEL/_EFFORT > models.json headless.claude).
-#   시작 때 strict 로 한 번 해석해 그 회차 내내 고정하고, 적용할 수 없으면 wrapper 를 부르지 않고 exit 1.
+# 인자: [--model <값>] [--effort <값>]  무인 세션 모델·effort (플래그 > models.json headless.claude).
+#   시작 때 한 번 해석해 그 회차 내내 고정한다. 플래그 값이 잘못되면 wrapper 를 부르지 않고 exit 1, 파일 값이 잘못되면 경고 후 그 칸은 CLI 기본값.
 #   wrapper 로는 내부 변수 RD_HEADLESS_FIXED_MODEL·RD_HEADLESS_FIXED_EFFORT(최종 인자, 없으면 빈 값)·RD_HEADLESS_FIXED_LINE(표시 줄)을 넘긴다.
 #
 # exit code: 0 정상 종료(queue-empty·queue-blocked) / 1 중단(backstop·harness-error 재발·관계/재개 판정 불가·미지 코드)
@@ -52,11 +52,11 @@ while [ $# -gt 0 ]; do
 done
 
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# 모델·effort 는 회차 시작에 한 번 strict 로 해석해 고정한다. 실패하면 wrapper 를 부르지 않는다.
+# 모델·effort 는 회차 시작에 한 번 해석해 고정한다. 플래그 값이 잘못되면 wrapper 를 부르지 않는다.
 # shellcheck source=/dev/null
 source "$SELF_DIR/model_select.sh" || _die "model_select.sh 를 읽지 못했습니다: ${SELF_DIR}/model_select.sh"
-ms_resolve_headless 1 "$flag_model" "$flag_effort" \
-  || _die "무인 세션 모델·effort 설정을 적용할 수 없습니다 — 위 이유를 고친 뒤 다시 실행하십시오"
+ms_resolve_headless "$flag_model" "$flag_effort" \
+  || _die "무인 세션 모델·effort 플래그를 적용할 수 없습니다 — 위 이유를 고친 뒤 다시 실행하십시오"
 HL_FIXED_MODEL="$MS_HL_MODEL_ARG"; HL_FIXED_EFFORT="$MS_HL_EFFORT_ARG"; HL_FIXED_LINE="$MS_HL_LINE"
 echo "ralph_drain: ${HL_FIXED_LINE}" >&2
 

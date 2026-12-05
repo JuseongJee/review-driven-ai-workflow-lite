@@ -340,6 +340,8 @@ fi
 # F1·F4 (final diff review): 저장된 unknown 도 해소할 수 있어야 하고, 살아 있다고
 # 확인되면 **그 자리에서 인계를 전달**해야 한다. 이전에는 launching 이 아니면 probe 도
 # 하지 않고 거절해, 신뢰 승인을 마친 사용자가 archive·rollback 차단을 풀 길이 없었다.
+# 인계를 보내는 것은 기동 때 보내지 않았음이 기록된 행(launch-handoff=unsent — 신뢰 승인 대기)뿐이다.
+# 그 밖의 행은 확인만 한다(test_session_launch.sh T10b).
 # ---------------------------------------------------------------------------
 STUB_ALIVE="$TMP/.stub-alive"; mkdir -p "$STUB_ALIVE"
 cat > "$STUB_ALIVE/herdr" <<EOS
@@ -353,7 +355,7 @@ EOS
 chmod +x "$STUB_ALIVE/herdr"
 : > "$STUB_ALIVE/calls.log"
 
-tasks_index_upsert alpha launch=unknown worktree-path="$REPO/.worktrees/alpha" checkout=yes
+tasks_index_upsert alpha launch=unknown launch-handoff=unsent worktree-path="$REPO/.worktrees/alpha" checkout=yes
 if out="$( cd "$REPO" && PATH="$STUB_ALIVE:$PATH" bash rd-workflow/scripts/rd task resolve-launch alpha 2>&1 )"; then
   [[ "$(tasks_index_get alpha launch)" == "ok" ]] \
     && pass "저장된 unknown 도 생존 확인으로 ok 확정된다 (마감 차단 해소, F1)" || fail "F1 unknown 해소: $(tasks_index_get alpha launch)"
@@ -1188,21 +1190,56 @@ rc=0; out="$(hc_resolve hc2 HC_TERMINAL_ID=t6)" || rc=$?
 #   가짜 herdr 는 TB 의 파일로 응답을 정하고 호출을 남긴다. 점유 대역 프로세스는 사례 끝에 반드시 정리한다.
 # ---------------------------------------------------------------------------
 TB="$TMP/tb"; mkdir -p "$TB/bin"
-tb_stub() {  # <agents-json-array 내용>
-  : > "$TB/calls.log"; rm -f "$TB/holder.pid"
-  printf '{"id":"cli:tab:get","result":{"tab":{"label":"%s","tab_id":"wX:t9"},"type":"tab_info"}}' "$2" > "$TB/tabget.out"
+TB_REAL_LSOF="$(command -v lsof)"
+TB_RULE="$(printf '─%.0s' $(seq 1 40))"
+TB_B=$'\e[0m\e[38;2;136;136;136m'"$TB_RULE"$'\e[0m'   # 입력 상자 경계(2026-12-05 실측 모양)
+tb_stub() {  # <agents-json-array 내용> <탭 이름> [탭 닫기 때 점유 대역 처리: 0 바로 죽임(기본) | <초> 그만큼 뒤 죽임 | keep 안 죽임]
+  : > "$TB/calls.log"; : > "$TB/lsof.log"; rm -f "$TB/holder.pid" "$TB/bin/sleep" "$TB/sleep.log"
+  printf '{"id":"cli:tab:get","result":{"tab":{"label":"%s","pane_count":1,"tab_id":"wX:t9"},"type":"tab_info"}}' "$2" > "$TB/tabget.out"
   printf '{"id":"cli:agent:list","result":{"agents":[%s]}}' "$1" > "$TB/list.out"
+  printf '%s\n' "응답 끝" "" "$TB_B" "❯"$'\xc2\xa0' "$TB_B" "  상태 1" > "$TB/screen.out"
+  printf '%s\n' "${3:-0}" > "$TB/kill.mode"
   cat > "$TB/bin/herdr" <<TBEOF
 #!/usr/bin/env bash
 printf '%s\n' "\$*" >> "$TB/calls.log"
 case "\$1 \$2" in
   "tab get") cat "$TB/tabget.out" ;;
   "agent list") cat "$TB/list.out" ;;
-  "tab close") [[ -f "$TB/holder.pid" ]] && kill "\$(cat "$TB/holder.pid")" 2>/dev/null; exit 0 ;;
+  "pane read") cat "$TB/screen.out" ;;
+  "tab close")
+    echo CLOSE >> "$TB/lsof.log"
+    m="\$(cat "$TB/kill.mode")"
+    if [[ -f "$TB/holder.pid" ]]; then
+      case "\$m" in
+        keep) ;;
+        0) kill "\$(cat "$TB/holder.pid")" 2>/dev/null ;;
+        *) hp="\$(cat "$TB/holder.pid")"; ( /bin/sleep "\$m"; kill "\$hp" 2>/dev/null ) </dev/null >/dev/null 2>&1 & ;;  # pid 를 지금 잡아 뒤 사례의 대역을 죽이지 않음
+      esac
+    fi
+    exit 0 ;;
 esac
 TBEOF
   chmod +x "$TB/bin/herdr"
+  # lsof 대역: 점유 확인(tasks_path_occupied)의 `-Fpn` 질의마다 한 줄 남기고 실제 lsof 를 부른다.
+  #   가짜 tab close 가 남긴 CLOSE 뒤 줄 수가 탭을 닫은 뒤의 재확인 횟수다. 실제 ps 를 못 쓰는 환경의 대역 ps 가
+  #   부르는 `-Fp` 질의는 세지 않는다(점유 확인 한 번에 두 번 불리므로).
+  cat > "$TB/bin/lsof" <<TBEOF
+#!/usr/bin/env bash
+[[ " \$* " == *" -Fpn "* ]] && echo call >> "$TB/lsof.log"
+exec "$TB_REAL_LSOF" "\$@"
+TBEOF
+  chmod +x "$TB/bin/lsof"
 }
+tb_sleep_stub() {  # sleep 대역: 인자를 모두 남기고 0.5 만 바로 끝낸다(재확인 간격). 그 밖(herdr 호출 시간 상한의 0.05·0.2)은 실제로 쉰다.
+  cat > "$TB/bin/sleep" <<TBEOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$TB/sleep.log"
+[[ "\$*" == 0.5 ]] && exit 0
+exec /bin/sleep "\$@"
+TBEOF
+  chmod +x "$TB/bin/sleep"
+}
+tb_rechecks() { awk '/^CLOSE$/ { f = 1; next } f && /^call$/ { n++ } END { print n + 0 }' "$TB/lsof.log"; }
 tb_holder() {  # <slug> — worktree 를 cwd 로 잡는 대역 프로세스(탭 셸 흉내)
   ( cd "$TMP/.worktrees/$1" && exec sleep 30 ) & TB_PID=$!; disown "$TB_PID" 2>/dev/null || true
   echo "$TB_PID" > "$TB/holder.pid"
@@ -1210,31 +1247,33 @@ tb_holder() {  # <slug> — worktree 를 cwd 로 잡는 대역 프로세스(탭 
 }
 tb_holder_stop() { kill "${TB_PID:-0}" 2>/dev/null || true; wait "${TB_PID:-0}" 2>/dev/null || true; TB_PID=""; }
 tb_run() { PATH="$TB/bin:$PATH" bash "$SCRIPT_DIR/tasks_list.sh" 2>&1 || true; }
+tb_idle_agent='{"pane_id":"p1","tab_id":"wX:t9","name":"n","agent_status":"idle"}'
 
-# test_sweep_closes_ended_tab: 에이전트가 없고 탭 셸이 worktree 를 점유 → 탭을 닫고 정리한다
+# test_sweep_closes_ended_tab: 발행을 마친 작업 탭의 세션이 입력 대기(idle)이고 입력창이 비면 탭을 닫고 정리한다.
+#   탭을 닫자 점유가 풀리므로 재확인은 1번에서 멈춘다.
 _sw_mk tb1
 tasks_index_upsert tb1 launch-backend=herdr launch-tab=wX:t9
-tb_stub "" tb1; tb_holder tb1
+tb_stub "$tb_idle_agent" tb1; tb_holder tb1
 out="$(tb_run)"
 tb_holder_stop
-if _sw_all_gone tb1 && grep -qxF '탭 닫음: tb1' <<<"$out" && grep -q '^tab close' "$TB/calls.log"; then
-  pass "끝난 세션의 탭을 닫고 점유가 풀리면 정리한다"
+if _sw_all_gone tb1 && grep -qxF '탭 닫음: tb1' <<<"$out" && grep -q '^tab close' "$TB/calls.log" && [[ "$(tb_rechecks)" == 1 ]]; then
+  pass "입력 대기 세션의 탭을 닫고 점유가 풀리면 재확인 1번에서 멈춰 정리한다"
 else
-  fail "탭 닫기 후 정리 실패: $out"
+  fail "대기 세션 탭 닫기 후 정리 실패 (재확인 $(tb_rechecks)번): $out"
 fi
 _sw_cleanup tb1
 
-# test_sweep_keeps_live_tab: 에이전트가 살아 있으면 닫지 않고 보류, 사유에 탭 사정이 붙는다
+# test_sweep_keeps_live_tab: 세션이 작업 중이면 닫지 않고 보류, 사유에 탭 사정이 붙는다
 _sw_mk tb2
 tasks_index_upsert tb2 launch-backend=herdr launch-tab=wX:t9
 tb_stub '{"pane_id":"p1","tab_id":"wX:t9","name":"n","agent_status":"working"}' tb2; tb_holder tb2
 out="$(tb_run)"
 tb_holder_stop
-if _sw_all_kept tb2 && grep -E '^정리 보류: tb2 — ' <<<"$out" | grep -q '점유 — 세션이 .* 안에 있음 (탭: 세션이 살아 있음)' \
+if _sw_all_kept tb2 && grep -E '^정리 보류: tb2 — ' <<<"$out" | grep -q '점유 — 세션이 .* 안에 있음 (탭: 세션이 작업 중)' \
    && ! grep -q '^tab close' "$TB/calls.log"; then
-  pass "살아 있는 세션의 탭은 닫지 않고 보류 사유에 탭 사정을 덧붙인다"
+  pass "작업 중인 세션의 탭은 닫지 않고 보류 사유에 탭 사정을 덧붙인다"
 else
-  fail "살아 있는 탭 보류 실패 (tab close 호출 $(grep -c '^tab close' "$TB/calls.log")회): $out"
+  fail "작업 중 탭 보류 실패 (tab close 호출 $(grep -c '^tab close' "$TB/calls.log")회): $out"
 fi
 _sw_cleanup tb2
 
@@ -1249,6 +1288,59 @@ else
   fail "비점유인데 herdr 호출: $(cat "$TB/calls.log") / $out"
 fi
 _sw_cleanup tb3
+
+# test_sweep_waits_slow_exit: 탭을 닫은 뒤 점유가 4초 뒤에 풀려도(claude 종료가 늦음) 같은 실행에서 정리한다.
+#   재확인이 예전처럼 4번(쉬는 시간 2초)이면 그 전에 끝나 보류된다. 실제로 약 4초 걸린다.
+_sw_mk tb4
+tasks_index_upsert tb4 launch-backend=herdr launch-tab=wX:t9
+tb_stub "$tb_idle_agent" tb4 4; tb_holder tb4
+out="$(tb_run)"
+tb_holder_stop
+if _sw_all_gone tb4 && grep -qxF '탭 닫음: tb4' <<<"$out"; then
+  pass "탭을 닫은 뒤 4초 뒤에 풀리는 점유를 기다려 정리한다"
+else
+  fail "늦게 풀리는 점유 정리 실패 (재확인 $(tb_rechecks)번): $out"
+fi
+_sw_cleanup tb4
+
+# test_sweep_hold_after_max_recheck: 탭을 닫아도 점유가 풀리지 않으면 0.5초 간격으로 정확히 10번 재확인한 뒤 보류한다.
+#   sleep 대역이 0.5 를 바로 끝내 실제로 기다리지 않는다.
+_sw_mk tb5
+tasks_index_upsert tb5 launch-backend=herdr launch-tab=wX:t9
+tb_stub "$tb_idle_agent" tb5 keep; tb_sleep_stub; tb_holder tb5
+out="$(tb_run)"
+tb_holder_stop
+if grep -qxF '탭 닫음: tb5' <<<"$out" && grep -E '^정리 보류: tb5 — ' <<<"$out" | grep -q '점유 — 세션이 .* 안에 있음' \
+   && [[ "$(tb_rechecks)" == 10 ]] && [[ "$(grep -cxF 0.5 "$TB/sleep.log")" == 10 ]] \
+   && ! grep -vxE '0\.5|0\.05|0\.2' "$TB/sleep.log" >/dev/null; then
+  pass "점유가 풀리지 않으면 0.5초 간격 10번 재확인 뒤 보류한다"
+else
+  fail "최대 재확인 보류 실패 (재확인 $(tb_rechecks)번, sleep 인자: $(sort "$TB/sleep.log" 2>/dev/null | uniq -c | tr '\n' ' ')): $out"
+fi
+_sw_cleanup tb5
+rm -f "$TB/bin/sleep"
+
+# test_sweep_close_tab_only: --close-tab-only <slug>(/fr do 마감의 close.sh)는 그 작업의 탭만 닫는다. 다른 작업은 세션이
+#   입력 대기여도 탭을 조회·종료하지 않고 보류 사유를 붙인다(다음 rd task list 가 닫는다). 점유가 없는 다른 작업(tc3)은
+#   탭 조회 없이 worktree·브랜치·색인 행을 정리한다.
+_sw_mk tc1; _sw_mk tc2; _sw_mk tc3
+tasks_index_upsert tc1 launch-backend=herdr launch-tab=wX:t9
+tasks_index_upsert tc2 launch-backend=herdr launch-tab=wX:t8
+tasks_index_upsert tc3 launch-backend=herdr launch-tab=wX:t7
+tb_stub "$tb_idle_agent" tc1; tb_holder tc1
+( cd "$TMP/.worktrees/tc2" && exec sleep 30 ) & tc2_pid=$!; disown "$tc2_pid" 2>/dev/null || true
+_cwd_wait "$tc2_pid" "$TMP/.worktrees/tc2" || fail "tc2 준비: 대역 프로세스의 CWD 가 20초 안에 worktree 로 잡히지 않음"
+out="$(PATH="$TB/bin:$PATH" bash "$SCRIPT_DIR/tasks_list.sh" --close-tab-only tc1 2>&1 || true)"
+tb_holder_stop; kill "$tc2_pid" 2>/dev/null || true
+if _sw_all_gone tc1 && grep -qxF '탭 닫음: tc1' <<<"$out" && _sw_all_kept tc2 \
+   && grep -E '^정리 보류: tc2 — ' <<<"$out" | grep -qF '(탭: 다른 작업의 마감 정리라 닫지 않음)' \
+   && _sw_all_gone tc3 \
+   && [[ "$(grep -c '^tab close' "$TB/calls.log")" == 1 ]] && ! grep -qE 'wX:t[78]' "$TB/calls.log"; then
+  pass "--close-tab-only 는 그 작업의 탭만 닫고 다른 작업의 대기 탭은 보류하며 점유 없는 다른 작업은 정리한다"
+else
+  fail "--close-tab-only 범위 실패 (호출: $(tr '\n' '|' < "$TB/calls.log")): $out"
+fi
+_sw_cleanup tc1; _sw_cleanup tc2; _sw_cleanup tc3
 
 # test_list_shows_queue_summary: 요청 1 + done 1 + 슬롯 없음 → 「요청 1 · 허가 없음」, 요청이 없으면 줄이 없다
 out="$(bash "$SCRIPT_DIR/tasks_list.sh" 2>&1 || true)"

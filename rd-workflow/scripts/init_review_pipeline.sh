@@ -15,7 +15,15 @@ session_slug="$1"
 review_type="$2"
 review_target="${3:--}"
 review_goal="${4:--}"
-turn_limit="${REVIEW_TURN_LIMIT:-20}"
+# 기본값은 review_common.sh 의 REVIEW_TURN_LIMIT_DEFAULT 한 곳에만 둡니다.
+source "${script_dir}/review_common.sh"
+turn_limit="${REVIEW_TURN_LIMIT:-$REVIEW_TURN_LIMIT_DEFAULT}"
+# 숫자가 아닌 한도는 세션을 만들기 전에 거부합니다. 기록하면 읽는 쪽(read_session_turn_limit)이 기본값으로 바꿔 읽어
+# SESSION.md 와 PROMPTS.md 의 한도가 갈라집니다.
+if [[ ! "$turn_limit" =~ ^[1-9][0-9]*$ ]]; then
+  echo "REVIEW_TURN_LIMIT 은 1 이상의 정수여야 합니다 (받은 값: ${turn_limit})" >&2
+  exit 1
+fi
 
 to_safe_slug() {
   printf '%s' "$1" \
@@ -30,7 +38,7 @@ if [[ -z "$safe_slug" ]]; then
 fi
 
 # 세션 이름은 <시각>_<세션 slug> 입니다. fr 브랜치에서는 시각과 세션 slug 사이에 작업 slug 를 넣습니다.
-# 이유: REQUEST·final diff·PROJECT_CONTEXT review 의 세션 slug 는 고정 값이라, 병렬 줄기가 같은 초에
+# 이유: final diff·PROJECT_CONTEXT review 의 세션 slug 는 고정 값이라, 병렬 줄기가 같은 초에
 # 세션을 열면 이름이 같아지고 나중에 병합하는 쪽이 add/add 충돌로 멈춥니다. 작업 slug 는 fr 브랜치
 # 이름에서 읽으므로 줄기끼리 겹치지 않습니다.
 # 이름 끝(`_final-diff-review` 등)과 앞 15자 시각은 그대로 둡니다. 커밋 가드의 `*_final-diff-review` glob 과
@@ -141,10 +149,5 @@ cat <<EOF > "${session_dir}/USER_ACTION.md"
 ## Question For User
 아직 사용자 확인이 필요한 단계가 아닙니다.
 EOF
-
-# 리뷰 모델이 계열 최신이 아니면 stderr 로 알린다. 알림 실패가 세션 생성을 막지 않는다.
-if source "${script_dir}/model_select.sh" 2>/dev/null; then
-  ms_codex_stale_notice "$review_type" || true
-fi
 
 echo "${session_dir}"

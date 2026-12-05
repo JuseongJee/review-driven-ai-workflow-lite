@@ -36,7 +36,7 @@ trap cleanup EXIT
 #   (2) PATH 최상단에 즉시 실패하는 tripwire 를 놓아 이름 폴백이 실물에 닿지 못하게 합니다.
 #       tripwire 는 대기 없이 죽고 호출 사실을 로그로 남기므로, "stub 이 걷혔다" 가
 #       조용한 10분이 아니라 명시적 실패로 드러납니다 (케이스 5·6 이 이를 단언합니다).
-unset REVIEW_TOOLS_CONFIG RD_REVIEW_EFFORT_OVERRIDE RD_AUTOPILOT RD_SELF_REVIEW_APPROVE \
+unset REVIEW_TOOLS_CONFIG RD_MODELS_CONFIG RD_AUTOPILOT RD_SELF_REVIEW_APPROVE \
       REVIEW_PROMPT_INLINE_MAX_BYTES TOOL_EFFORT EFFORT_SOURCE TOOL_BIN TOOL_MODEL \
       POLL_TIMEOUT SESSION_PATH PROMPT_FILE EXPECTED_TURN_FILE PROJECT_ROOT
 
@@ -78,7 +78,7 @@ for f in run_review_turn.sh review_common.sh review_wait.sh adapter_codex.sh ada
   cp "${script_dir}/$f" "$TMP/rd-workflow/scripts/$f"
 done
 
-printf '리뷰 기준 본문\n' > "$TMP/rd-workflow/docs/prompts/review/request_review.md"
+printf '리뷰 기준 본문\n' > "$TMP/rd-workflow/docs/prompts/review/spec_review.md"
 { i=0; while [ $i -lt 200 ]; do printf 'pipeline filler %s ------------------------------------\n' "$i"; i=$((i+1)); done; } \
   > "$TMP/rd-workflow/docs/flows/FILE_BASED_REVIEW_PIPELINE.md"
 printf '# 리뷰 대상\n\n본문\n' > "$TMP/TARGET.md"
@@ -120,7 +120,7 @@ awaiting-reviewer
 Reviewer
 
 ## Review Type
-request-review
+spec-plan-review
 
 ## Review Target
 TARGET.md
@@ -141,14 +141,15 @@ EOF
 
 # --- config fixture ---
 # self_review_policy=warn 으로 두어 claude 경로가 게이트에 막히지 않게 한다.
-write_cfg() { # write_cfg <priority tool> <codex effort 값|"">
-  local tool="$1" effort="$2" effort_field=""
-  [ -n "$effort" ] && effort_field=", \"reasoning_effort\": \"$effort\""
+write_cfg() { # write_cfg <priority tool> <codex effort 값|""> — effort 는 models.json 의 review.codex.effort
+  local tool="$1" effort="$2"
+  if [ -n "$effort" ]; then printf '{"review":{"codex":{"effort":"%s"}}}' "$effort" > "$TMP/rd-workflow/config/models.json"
+  else rm -f "$TMP/rd-workflow/config/models.json"; fi
   cat > "$TMP/rd-workflow/config/review-tools.json" <<EOF
 {
   "default_priority": ["$tool"],
   "tools": {
-    "codex": { "bin": "$TMP/stub_codex"$effort_field },
+    "codex": { "bin": "$TMP/stub_codex" },
     "claude": { "bin": "$TMP/stub_claude", "self_review_policy": "warn", "self_review_warning": false }
   }
 }
@@ -161,7 +162,7 @@ run_turn() { # run_turn <tool> <cap 파일 접미사> <효과 effort> <cap bytes
   write_cfg "$1" "$3"
   (
     cd "$TMP"
-    REVIEW_PROMPT_INLINE_MAX_BYTES="$4" \
+    CODEX_HOME="$TMP/no-codex-home" REVIEW_PROMPT_INLINE_MAX_BYTES="$4" \
       bash "$TMP/rd-workflow/scripts/run_review_turn.sh" sess >"$TMP/out_$2" 2>"$TMP/err_$2"
     echo "rc=$?"
   )

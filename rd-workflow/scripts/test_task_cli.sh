@@ -33,13 +33,13 @@ $2
 -
 EOF
   # v2 2b: task-state도 함께 갱신 (task-state가 권위 소스 — 결정 1/3)
-  # canonical 11종이 아닌 값(손상 테스트용)은 task-state를 생성하지 않음
+  # canonical 10종이 아닌 값(손상 테스트용)은 task-state를 생성하지 않음
   local _ts_dir="$1/rd-workflow-workspace/.lifecycle"
   mkdir -p "$_ts_dir"
   # canonical 여부 판정: 기존 STATE_CANONICAL_STATUSES 파이프 문자열 사용 가능하지만
   # 함수 환경이 없으므로 직접 case 로 처리
   case "$2" in
-    "대기 중"|"REQUEST review 대기"|"spec/plan 작성 중"|"spec/plan review 대기"|\
+    "대기 중"|"spec/plan 작성 중"|"spec/plan review 대기"|\
     "구현 대기"|"구현 중"|"검증 중"|"diff review 대기"|"아카이브 보류"|"PR 검토 중"|"완료"|"실행 중")
       # canonical 또는 legacy alias → task-state 생성
       local _ts_status="$2"
@@ -110,8 +110,10 @@ t "legacy alias 실행 중 → 구현 중 (마이그레이션 정규화)" 0 "구
 
 # --- 전이표 (spec §5) ---
 mk_task_file "$TMP" "대기 중" "-"
-t "허용 전이: 대기 중→REQUEST review 대기" 0 "-" bash "$RD" task set-status "REQUEST review 대기"
-t "결과 확인" 0 "REQUEST review 대기" bash "$RD" task status
+t "옛 값 거부: REQUEST review 대기 는 허용되지 않은 값" 4 "-" bash "$RD" task set-status "REQUEST review 대기"
+# 옛 값 마이그레이션: task-state 없이 CURRENT_TASK.md 만 옛 값이면 'spec/plan 작성 중' 으로 변환해 만든다
+mk_task_file "$TMP" "REQUEST review 대기" "x"   # 정식 목록 밖이라 task-state 를 지운다
+t "옛 값 REQUEST review 대기 마이그레이션 → spec/plan 작성 중" 0 "spec/plan 작성 중" bash "$RD" task status
 mk_task_file "$TMP" "대기 중" "-"
 t "허용 전이: 대기 중→구현 중 (small-task)" 0 "-" bash "$RD" task set-status "구현 중"
 mk_task_file "$TMP" "구현 중" "x"
@@ -133,9 +135,9 @@ t "alias 실행 중→검증 중 허용 (task-state='구현 중'으로 정규화
 mk_task_file "$TMP" "실행 중" "x"
 t "alias 실행 중→완료 차단 (task-state='구현 중')" 4 "-" bash "$RD" task set-status "완료"
 
-# 전이표 전수 (11×11, 자기 전이 제외 110건): 허용 목록 외 전부 차단인지 기계 검증
-ALLOWED="대기 중→REQUEST review 대기|대기 중→구현 중|대기 중→spec/plan 작성 중|REQUEST review 대기→spec/plan 작성 중|REQUEST review 대기→구현 중|spec/plan 작성 중→spec/plan review 대기|spec/plan 작성 중→구현 중|spec/plan review 대기→spec/plan 작성 중|spec/plan review 대기→구현 대기|spec/plan review 대기→구현 중|구현 대기→구현 중|구현 대기→spec/plan 작성 중|구현 중→spec/plan 작성 중|구현 중→검증 중|검증 중→구현 중|검증 중→diff review 대기|diff review 대기→구현 중|diff review 대기→완료|diff review 대기→아카이브 보류|아카이브 보류→완료|아카이브 보류→구현 중|아카이브 보류→검증 중|아카이브 보류→PR 검토 중|PR 검토 중→아카이브 보류|PR 검토 중→구현 중"
-STATUSES=("대기 중" "REQUEST review 대기" "spec/plan 작성 중" "spec/plan review 대기" "구현 대기" "구현 중" "검증 중" "diff review 대기" "아카이브 보류" "PR 검토 중" "완료")
+# 전이표 전수 (10×10, 자기 전이 제외 90건): 허용 목록 외 전부 차단인지 기계 검증
+ALLOWED="대기 중→구현 중|대기 중→spec/plan 작성 중|spec/plan 작성 중→spec/plan review 대기|spec/plan 작성 중→구현 중|spec/plan review 대기→spec/plan 작성 중|spec/plan review 대기→구현 대기|spec/plan review 대기→구현 중|구현 대기→구현 중|구현 대기→spec/plan 작성 중|구현 중→spec/plan 작성 중|구현 중→검증 중|검증 중→구현 중|검증 중→diff review 대기|diff review 대기→구현 중|diff review 대기→완료|diff review 대기→아카이브 보류|아카이브 보류→완료|아카이브 보류→구현 중|아카이브 보류→검증 중|아카이브 보류→PR 검토 중|PR 검토 중→아카이브 보류|PR 검토 중→구현 중"
+STATUSES=("대기 중" "spec/plan 작성 중" "spec/plan review 대기" "구현 대기" "구현 중" "검증 중" "diff review 대기" "아카이브 보류" "PR 검토 중" "완료")
 for from in "${STATUSES[@]}"; do
   for to in "${STATUSES[@]}"; do
     [[ "$from" == "$to" ]] && continue
@@ -507,6 +509,16 @@ t "T1-a status task-state 우선" 0 "검증 중" env project_root="$TMP2" bash "
 # task-state status=zzz(비canonical) → exit 3
 mk_task_state "$TMP2" "zzz" "foo"
 t "T1-b status 비canonical task-state → exit 3" 3 "-" env project_root="$TMP2" bash "$RD" task status
+# 옛 값 'REQUEST review 대기' 가 task-state 에 남은 작업: 멈추지 않고 'spec/plan 작성 중' 으로 읽고, 고치는 명령을 안내한다
+mk_task_file "$TMP2" "spec/plan 작성 중" "foo"
+mk_task_state "$TMP2" "REQUEST review 대기" "foo"
+t "T1-c 옛 값 task-state → spec/plan 작성 중 으로 읽음" 0 "spec/plan 작성 중" env project_root="$TMP2" bash "$RD" task status
+old_err="$(env project_root="$TMP2" bash "$RD" task status 2>&1 >/dev/null)"
+[[ "$old_err" == *'rd task set-status "spec/plan 작성 중"'* ]] && echo "ok: T1-c 옛 값 안내에 고치는 명령이 있음" \
+  || { echo "FAIL: T1-c 옛 값 안내에 고치는 명령이 없음: $old_err"; FAIL=1; }
+t "T1-d 옛 값에서 같은 값으로 set-status 성공" 0 "-" env project_root="$TMP2" bash "$RD" task set-status "spec/plan 작성 중"
+grep -qx "status=spec/plan 작성 중" "$TMP2/rd-workflow-workspace/.lifecycle/task-state" \
+  && echo "ok: T1-d 권위 파일이 새 값으로 바뀜" || { echo "FAIL: T1-d 권위 파일이 옛 값 그대로"; FAIL=1; }
 
 # --- TC-T2: rd task title — task-state 우선 ---
 echo "--- TC-T2: task title task-state 우선 ---"
@@ -1078,6 +1090,52 @@ fdh_out="$(env project_root="$FDH" bash "$RD" task fr-done \
   && echo "ok: fr-done: slug 셀이 있는데 제목 칸을 못 찾으면 실패" \
   || { echo "FAIL: fr-done: slug 셀이 있는데 제목 칸을 못 찾으면 실패 (rc=$fdh_rc out='$fdh_out')"; FAIL=1; }
 
+# fr-done 인덱스 행 모양 (fr-index-legacy-quirks): 요약의 이스케이프 안 된 '|', 옛 머리행, 행 끝 '|' 생략,
+# 칸 정렬을 확인할 수 없는 행. fdx_run <slug> <머리행> <데이터 행> — FDX_OUT·FDX_RC·FDX_ROW·FDX_SAME 을 채운다.
+fdx_run() {
+  local d idx before
+  d="$(new_tmp)" || { echo "test_task_cli.sh: 임시 디렉터리 생성 실패" >&2; exit 1; }
+  mkdir -p "$d/rd-workflow-workspace/backlog/items"
+  printf '%s\n' "# fr item" "- status: idea" > "$d/rd-workflow-workspace/backlog/items/2026-06-01-$1.md"
+  idx="$d/rd-workflow-workspace/backlog/FUTURE_REQUESTS.md"
+  printf '%s\n' "# FUTURE_REQUESTS" "" "## 인덱스" "" "$2" "|------|------|------|" "$3" > "$idx"
+  before="$(cksum < "$idx")"
+  FDX_OUT="$(env project_root="$d" bash "$RD" task fr-done "rd-workflow-workspace/backlog/items/2026-06-01-$1.md" 2>&1)"; FDX_RC=$?
+  FDX_ROW="$(grep "| $1 |" "$idx")"
+  [[ "$(cksum < "$idx")" == "$before" ]] && FDX_SAME=1 || FDX_SAME=0
+}
+FDX_H8="| 날짜 | 제목 | 요약 | 종류 | 상태 | 우선순위 | 관계 | 상세 |"
+fdx_ok() {  # fdx_ok <이름> <기대 행>
+  [[ "$FDX_RC" == "0" && "$FDX_OUT" == *"인덱스: done"* && "$FDX_ROW" == "$2" ]] && echo "ok: fr-done: $1" \
+    || { echo "FAIL: fr-done: $1 (rc=$FDX_RC row='$FDX_ROW' out='$FDX_OUT')"; FAIL=1; }
+}
+fdx_bad() {  # fdx_bad <이름> — 칸 정렬 실패: rc 1, 실패 문구, 인덱스 바이트 그대로
+  [[ "$FDX_RC" == "1" && "$FDX_OUT" == *"칸 정렬을 확인할 수 없습니다"* && "$FDX_OUT" == *"실패 1"* && "$FDX_SAME" == "1" ]] \
+    && echo "ok: fr-done: $1" || { echo "FAIL: fr-done: $1 (rc=$FDX_RC same=$FDX_SAME out='$FDX_OUT')"; FAIL=1; }
+}
+fdx_run rawpipe "$FDX_H8" "| 2026-06-01 | rawpipe | x | y 요약 | bug | validated | P3 | - | [상세](items/2026-06-01-rawpipe.md) |"
+fdx_ok "요약에 이스케이프 안 된 | 가 있어도 상태 칸만 done" \
+  "| 2026-06-01 | rawpipe | x | y 요약 | bug | done | P3 | - | [상세](items/2026-06-01-rawpipe.md) |"
+fdx_run legacy "| 날짜 | 제목 | 요약 | 상태 | 우선순위 | 상세 |" "| 2026-06-01 | legacy | a | b | validated | P3 | [상세](items/2026-06-01-legacy.md) |"
+fdx_ok "종류 칸 없는 옛 머리행에서도 상태 칸만 done" \
+  "| 2026-06-01 | legacy | a | b | done | P3 | [상세](items/2026-06-01-legacy.md) |"
+fdx_run notrail "$FDX_H8" "| 2026-06-01 | notrail | 끝 | bug | validated | P3 | - | [상세](items/2026-06-01-notrail.md)"
+fdx_ok "행 끝 | 를 생략한 행에서 상세 칸을 지우지 않음" \
+  "| 2026-06-01 | notrail | 끝 | bug | done | P3 | - | [상세](items/2026-06-01-notrail.md) |"
+CR=$'\r'
+fdx_run notrailcr "$FDX_H8$CR" "| 2026-06-01 | notrailcr | 끝 | bug | validated | P3 | - | [상세](items/2026-06-01-notrailcr.md)$CR"
+fdx_ok "CRLF 행에서 행 끝 | 를 생략해도 CR 을 줄 끝에 둠" \
+  "| 2026-06-01 | notrailcr | 끝 | bug | done | P3 | - | [상세](items/2026-06-01-notrailcr.md) |$CR"
+fdx_run trailcr "$FDX_H8$CR" "| 2026-06-01 | trailcr | 끝 | bug | validated | P3 | - | [상세](items/2026-06-01-trailcr.md) |$CR"
+fdx_ok "CRLF 행을 다시 써도 CR 을 지우지 않음" \
+  "| 2026-06-01 | trailcr | 끝 | bug | done | P3 | - | [상세](items/2026-06-01-trailcr.md) |$CR"
+fdx_run badpri "$FDX_H8" "| 2026-06-01 | badpri | 요약 | 둘 | feature | validated | P-1 | - | [상세](items/2026-06-01-badpri.md) |"
+fdx_bad "상태 칸은 맞지만 우선순위 칸이 형식 밖인 행은 바꾸지 않고 실패"
+fdx_run norel "$FDX_H8" "| 2026-06-01 | norel | 요약 | 둘 | feature | validated | P1 | [상세](items/2026-06-01-norel.md) |"
+fdx_bad "요약의 | 가 빠진 관계 칸을 상쇄한 행은 바꾸지 않고 실패"
+fdx_run nostat "$FDX_H8" "| 2026-06-01 | nostat | 요약 | 둘 | feature | P1 | - | [상세](items/2026-06-01-nostat.md) |"
+fdx_bad "요약의 | 가 빠진 상태 칸을 상쇄한 행은 바꾸지 않고 실패"
+
 # handed-off: 상세 status 와 인덱스 상태 칸을 done 으로 덮지 않는다
 FDHO="$(new_tmp)" || { echo "test_task_cli.sh: 임시 디렉터리 생성 실패" >&2; exit 1; }
 fdl_mk "$FDHO" "| 날짜 | 제목 | 요약 | 종류 | 상태 | 우선순위 | 상세 |" hoff
@@ -1428,7 +1486,7 @@ printf 'schema=1\nshort-title=x\nstatus=대기 중\n' \
 nst_state() { awk -F= '$1=="status"{sub(/^[^=]+=/,"");print;exit}' \
   "$ST_NOST/rd-workflow-workspace/.lifecycle/task-state"; }
 NST_FILE_BEFORE="$(cat "$ST_NOST/CURRENT_TASK.md")"
-nst_out="$(env project_root="$ST_NOST" bash "$RD" task set-status "REQUEST review 대기" 2>&1)"; nst_rc=$?
+nst_out="$(env project_root="$ST_NOST" bash "$RD" task set-status "spec/plan 작성 중" 2>&1)"; nst_rc=$?
 [[ "$nst_rc" != "0" ]] && echo "ok: set-status: Status 섹션 부재는 실패한다 (exit $nst_rc)" \
   || { echo "FAIL: set-status: Status 섹션 부재인데 성공했다"; FAIL=1; }
 [[ "$(nst_state)" == "대기 중" ]] && echo "ok: set-status: 섹션 부재 시 권위 불변 (부분 갱신 없음)" \

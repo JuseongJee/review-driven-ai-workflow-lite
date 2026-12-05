@@ -36,7 +36,7 @@ run_case() {
   local body="$1" root="${2:-$TMP}"
   rm -f "$TSV"
   printf '# Turn 002 · Reviewer\n\n## Summary\ns\n\n## Findings\n%s\n\n## Agreement\n-\n' "$body" > "$TMP/sd/turn.md"
-  ERR="$(PROJECT_ROOT="$root" check_reviewer_findings "$TMP/sd/turn.md" "$TMP/sd" 002 request_review 2>&1 >/dev/null)"
+  ERR="$(PROJECT_ROOT="$root" check_reviewer_findings "$TMP/sd/turn.md" "$TMP/sd" 002 spec_review 2>&1 >/dev/null)"
 }
 has()  { printf '%s\n' "$ERR" | grep -qF -- "$1"; }
 warns() { printf '%s\n' "$ERR" | grep -c '⚠️'; }
@@ -146,7 +146,7 @@ has 'not-a-finding'; chk $? "not-a-finding"
 
 # no-findings-section
 printf '# Turn 002 · Reviewer\n\n## Summary\ns\n' > "$TMP/sd/turn.md"
-ERR="$(check_reviewer_findings "$TMP/sd/turn.md" "$TMP/sd" 002 request_review 2>&1 >/dev/null)"
+ERR="$(check_reviewer_findings "$TMP/sd/turn.md" "$TMP/sd" 002 spec_review 2>&1 >/dev/null)"
 [ "$(warns)" = "0" ]; chk $? "no-findings-section: 경고 없음"
 has '발견 0'; chk $? "no-findings-section: 요약 발견 0"
 

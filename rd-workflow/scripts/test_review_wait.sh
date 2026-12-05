@@ -769,7 +769,7 @@ run_parse_harness() {
 set -uo pipefail
 CONFIG_FILE="$cfg"
 REVIEW_CFG_KV=""
-# load_review_config_once 가 쓰는 선택 함수(ms_jq_available·ms_load_legacy)
+# load_review_config_once 가 쓰는 선택 함수(ms_jq_available·MS_JQ_LEGACY_REVIEW·ms_models_path)
 source "$(dirname "$RUN_REVIEW_TURN")/model_select.sh"
 
 # ── load_review_config (구현 후 버전 또는 현행 버전 — 테스트는 실제 파일 실행) ──

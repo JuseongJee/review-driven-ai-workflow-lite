@@ -89,12 +89,20 @@ fn resolve_slugs(rel: &Rel, idx: &Index, slugs: &[u8]) -> Result<Vec<usize>, B> 
     Ok(out)
 }
 
-fn rank_of(pri: &[u8]) -> u8 {
-    match pri {
-        b"P1" => 1,
-        b"P2" => 2,
-        b"P3" => 3,
-        _ => 4,
+/// 우선순위 비교 키. `P<숫자>` 는 숫자 값 순(앞의 0 은 무시, 자릿수 제한 없음), 그 밖(`-`)은 모든 숫자 뒤입니다.
+/// 결과 순서: `P0` < `P01`=`P1` < `P2` < `P10` < `-`.
+type Rank = (u8, usize, B);
+
+fn rank_of(pri: &[u8]) -> Rank {
+    match pri.strip_prefix(b"P") {
+        Some(d) if !d.is_empty() && d.iter().all(|c| c.is_ascii_digit()) => {
+            let mut a = 0;
+            while a < d.len() && d[a] == b'0' {
+                a += 1;
+            }
+            (0, d.len() - a, d[a..].to_vec())
+        }
+        _ => (1, 0, B::new()),
     }
 }
 
@@ -110,6 +118,12 @@ enum Failure {
 }
 
 fn candidates_inner(src: &Source, slugs: Option<&str>) -> Result<(Rel, Index, Vec<usize>), Failure> {
+    // 공백만인 `--slugs` 는 셸이 빈 값에 내는 사유와 같게, 상세·인덱스의 읽기 결과보다 먼저 보고합니다.
+    if let Some(s) = norm_slugs(slugs) {
+        if words(s.as_bytes()).is_empty() {
+            return Err(Failure::Slugs("--slugs 에 값이 없습니다.".as_bytes().to_vec()));
+        }
+    }
     let rel = compute_relations(src).map_err(Failure::Read)?;
     let idx = read_index(src).map_err(Failure::Read)?;
     let pool = match norm_slugs(slugs) {
@@ -129,7 +143,7 @@ pub fn candidate_rows(src: &Source, slugs: Option<&str>) -> Result<Vec<CandRow>,
         is_active[a] = true;
     }
     let mut seen = vec![false; rel.items.len()];
-    let mut rows: Vec<(u8, B, B, CandRow)> = Vec::new();
+    let mut rows: Vec<(Rank, B, B, CandRow)> = Vec::new();
     for i in pool {
         if seen[i] {
             continue;
@@ -150,7 +164,7 @@ pub fn candidate_rows(src: &Source, slugs: Option<&str>) -> Result<Vec<CandRow>,
             },
         ));
     }
-    rows.sort_by(|a, b| (a.0, &a.1, &a.2).cmp(&(b.0, &b.1, &b.2)));
+    rows.sort_by(|a, b| (&a.0, &a.1, &a.2).cmp(&(&b.0, &b.1, &b.2)));
     Ok(rows.into_iter().map(|r| r.3).collect())
 }
 
@@ -182,13 +196,14 @@ fn expected_relation(rel: &Rel, i: usize) -> Option<B> {
     if let Some((name, n, m)) = &rel.series[i] {
         e = cat(&[b"series:", name, b"#", n, b"/", m]);
     }
-    let deps = &rel.items[i].dep;
-    if deps != b"-" && !deps.is_empty() {
+    // `-`·빈 토큰은 판정에서 무시하므로 비교에서도 뺍니다. 순서와 중복은 원문 그대로입니다.
+    let deps: Vec<&[u8]> = rel.items[i].dep.split(|c| *c == b',').filter(|t| !t.is_empty() && *t != b"-").collect();
+    if !deps.is_empty() {
         if !e.is_empty() {
             e.push(b';');
         }
         e.extend_from_slice(b"dep:");
-        e.extend_from_slice(deps);
+        e.extend_from_slice(&deps.join(&b','));
     }
     if e.is_empty() {
         e = b"-".to_vec();
@@ -428,7 +443,7 @@ fn cmd_auto_pick(src: &Source, slugs: Option<&str>) -> Output {
     let mut buf = B::new();
     if !selectable.is_empty() {
         let mut best: Option<usize> = None;
-        let mut best_rank = 9u8;
+        let mut best_rank: Rank = (u8::MAX, 0, B::new());
         let mut best_date: &[u8] = b"";
         for &i in &selectable {
             let pri = idx.get(&rel.items[i].stem).map(|r| r.pri.as_slice()).unwrap_or(b"-");

@@ -6,7 +6,7 @@
       "effort": null,
       "small_task_effort": "medium",
       "review_types": {
-        "request-review": { "effort": "medium" }
+        "spec-plan-review": { "effort": "medium" }
       }
     },
     "claude": {

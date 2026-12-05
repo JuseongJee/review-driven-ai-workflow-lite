@@ -11,6 +11,10 @@
 fixture_reviewer_turn() {
   local sd="$1" scripts_dir="$2" oi="${3:-- 없음}"
   local max=1 n f turn turn_file head
+  # bash 의 cd "" 는 성공하고 현재 폴더에 머물므로, 빈 경로를 그대로 정규화하면 현재 폴더
+  # (대개 저장소 루트)에 turns/·CHECKPOINT.md 를 씁니다. 빈 경로·없는 폴더는 쓰기 전에 거부합니다.
+  [ -n "$sd" ] && [ -d "$sd" ] || { echo "fixture_reviewer_turn: 세션 폴더가 비었거나 없습니다: '${sd}'" >&2; return 1; }
+  [ -n "$scripts_dir" ] && [ -d "$scripts_dir" ] || { echo "fixture_reviewer_turn: scripts 폴더가 비었거나 없습니다: '${scripts_dir}'" >&2; return 1; }
   sd="$(cd "$sd" 2>/dev/null && pwd)" || return 1
   scripts_dir="$(cd "$scripts_dir" 2>/dev/null && pwd)" || return 1
   mkdir -p "${sd}/turns" || return 1

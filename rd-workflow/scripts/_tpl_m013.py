@@ -92,9 +92,26 @@ def _remove(path: str, start: int, end: int) -> None:
     atomic_write(path, _join(lines, nl))
 
 
-def _mark(path: str, start: int) -> None:
+PREAMBLE = "(서두)"
+
+
+def _is_heading(line: bytes) -> bool:
+    """분류기 awk 의 절 제목 판정(`^##([ \t]|$)`, 줄 끝 공백·탭·CR 제거 뒤)과 같다."""
+    t = line.rstrip(b" \t\r")
+    return t.startswith(b"##") and (len(t) == 2 or t[2:3] in (b" ", b"\t"))
+
+
+def _mark(path: str, start: int, end: int, heading: str) -> None:
+    """표식 삽입. `##` 절은 제목 다음 줄, `(서두)` 는 제목 줄이 없으므로 서두의 첫 비지 않은 줄 앞(분류기 판정 위치).
+
+    합성 서두와 실제 `## (서두)` 절은 시작 줄로 가린다 — 실제 절의 시작 줄은 제목 줄이다.
+    빈 줄 판정은 분류기 awk 와 같게 줄 끝 공백·탭·CR 만 지운다(`bytes.strip()` 은 폼 피드 등도 지워 어긋난다).
+    """
     lines, nl = _split(_read(path))
-    lines.insert(start, MARKER.encode("utf-8"))
+    at = start
+    if heading == PREAMBLE and not _is_heading(lines[start - 1]):
+        at = next((i for i in range(start - 1, min(end, len(lines))) if lines[i].rstrip(b" \t\r")), start - 1)
+    lines.insert(at, MARKER.encode("utf-8"))
     atomic_write(path, _join(lines, nl))
 
 
@@ -132,7 +149,10 @@ def _loop(clone: str, project: str, path: str, decisions: Dict[str, str], det: D
             _remove(path, start, end)
             det["removed"].append(heading)
         else:
-            _mark(path, start)
+            # 표식을 넣은 절이 다시 나오면 분류기가 표식을 읽지 못한 것이다 — 표식을 거듭 넣지 않고 멈춘다
+            if heading in det["override"]:
+                raise _Fail("표식을 넣은 `%s` 절을 분류기가 다시 modified 로 냅니다. 넣은 표식 줄 1개를 확인하십시오" % heading)
+            _mark(path, start, end, heading)
             det["override"].append(heading)
     raise _Fail("재분류 루프가 끝나지 않습니다")
 

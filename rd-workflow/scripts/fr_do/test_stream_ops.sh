@@ -30,6 +30,10 @@ case "$1 $2" in
     f="$d/screen.$3.$n"; [ -f "$f" ] || f="$d/screen.$3"
     [ -f "$f" ] && cat "$f"; exit 0 ;;
   "agent prompt") echo "$*" >> "$d/prompt.log" ;;
+  "agent wait")
+    echo "$*" >> "$d/wait.log"
+    [ -f "$d/wait.rc" ] && exit "$(cat "$d/wait.rc")"
+    exit 0 ;;
   "tab close") echo "$*" >> "$d/tab.log" ;;
 esac
 exit 0
@@ -387,8 +391,25 @@ close_stale_never_closes_tab() {
   bash "$r/rd-workflow/scripts/fr_do/close.sh" s1 --stale > "$o" 2>&1
   has "$n" "$o" "탭 건드리지 않음: s1"; has "$n" "$o" "CLOSED s1"
   [ ! -e "$FAKE_DIR/tab.log" ] && P "$n 탭 닫지 않음" || F "$n" "tab.log: $(cat "$FAKE_DIR/tab.log")"
+  [ ! -e "$FAKE_DIR/calls" ] && [ ! -e "$FAKE_DIR/wait.log" ] && P "$n 세션을 조회·대기하지 않음" \
+    || F "$n" "agent get $(grep -c . "$FAKE_DIR/calls" 2>/dev/null || echo 0)회, wait.log: $(cat "$FAKE_DIR/wait.log" 2>/dev/null)"
 }
-# rd task list 가 다른 작업의 탭을 닫은 줄(「탭 닫음: <그 작업>」)은 close.sh 출력으로 넘어갑니다. rd 는 대역입니다.
+# close.sh 는 실제 rd 를 거쳐 목록 정리에 --close-tab-only <slug> 를 넘깁니다(그 줄기 탭만 닫음). 목록 정리만 인자를 남기는 대역입니다.
+close_passes_tab_only_through_rd() {
+  local n=close_passes_tab_only_through_rd; local r="$T/$n" o="$T/$n.out"; mkrepo "$r"
+  FAKE_DIR="$T/$n.fake"; mkdir -p "$FAKE_DIR"; export FAKE_DIR
+  printf '#!/bin/bash\nprintf "%%s\\n" "$*" > "%s/tl.args"\n' "$FAKE_DIR" > "$r/rd-workflow/scripts/lifecycle/tasks_list.sh"
+  # 실제 rd 는 task-state 를 CURRENT_TASK.md 의 Status 로 만들므로 유효한 Status 를 둡니다.
+  printf '# Current Task\n\n## Short Title\n-\n\n## Status\n대기 중\n' > "$r/CURRENT_TASK.md"
+  mkdir -p "$r/rd-workflow-workspace/.lifecycle/fr-do"; printf 's1\ta\n' > "$r/rd-workflow-workspace/.lifecycle/fr-do/active.tsv"
+  bash "$r/rd-workflow/scripts/fr_do/close.sh" s1 > "$o" 2>&1
+  [ "$(cat "$FAKE_DIR/tl.args" 2>/dev/null)" = "--close-tab-only s1" ] && P "$n 목록 정리 인자" || F "$n" "tasks_list 인자: $(cat "$FAKE_DIR/tl.args" 2>/dev/null) / 출력: $(tr '\n' '|' < "$o")"
+  # 낡은 줄 정리(--stale)도 같은 인자를 넘깁니다.
+  rm -f "$FAKE_DIR/tl.args"; printf 's1\ta\n' > "$r/rd-workflow-workspace/.lifecycle/fr-do/active.tsv"
+  bash "$r/rd-workflow/scripts/fr_do/close.sh" s1 --stale > "$o" 2>&1
+  [ "$(cat "$FAKE_DIR/tl.args" 2>/dev/null)" = "--close-tab-only s1" ] && P "$n 낡은 줄 정리 인자" || F "$n" "--stale 의 tasks_list 인자: $(cat "$FAKE_DIR/tl.args" 2>/dev/null) / 출력: $(tr '\n' '|' < "$o")"
+}
+# rd task list 의 정리·보류·탭 닫음 줄은 close.sh 출력으로 넘어가고 무관한 줄은 걸러집니다. rd 는 대역입니다.
 close_passes_task_list_tab_note() {
   local n=close_passes_task_list_tab_note; local r="$T/$n" o="$T/$n.out"; mkrepo "$r"
   FAKE_DIR="$T/$n.fake"; mkdir -p "$FAKE_DIR"; export FAKE_DIR
@@ -398,12 +419,70 @@ close_passes_task_list_tab_note() {
   has "$n" "$o" "탭 닫음: other"; grep -qF "무관한 줄" "$o" && F "$n" "무관한 줄이 넘어옴" || P "$n 무관한 줄 거름"
 }
 
-close_long_slug_closes_tab() {
-  local n=close_long_slug_closes_tab; local r="$T/$n" o="$T/$n.out"; mkrepo "$r"
-  FAKE_DIR="$T/$n.fake"; mkdir -p "$FAKE_DIR"; export FAKE_DIR; echo idle > "$FAKE_DIR/status.$LONG_AGENT"
-  mkdir -p "$r/rd-workflow-workspace/.lifecycle/fr-do"; printf '%s\ta\n' "$LONG" > "$r/rd-workflow-workspace/.lifecycle/fr-do/active.tsv"
+# close.sh 는 탭을 직접 닫지 않고 rd task list --close-tab-only <slug> 의 지연 정리에 맡깁니다. rd 대역은 받은 인자와 그때 wait.log 줄 수를
+#   rd.log 에 남기고, 인자가 `task list --close-tab-only <slug>` 일 때만 로컬 fr/<slug> 브랜치를 지우고 「탭 닫음: <slug>」 를 냅니다(목록 정리 흉내).
+mk_rd_stub() { # $1 저장소
+  cat > "$1/rd-workflow/scripts/rd" <<RDEOF
+#!/bin/bash
+w=0; [ -f "\$FAKE_DIR/wait.log" ] && w=\$(grep -c '' "\$FAKE_DIR/wait.log")
+echo "\$* waited=\$w" >> "\$FAKE_DIR/rd.log"
+if [ \$# -eq 4 ] && [ "\$1 \$2 \$3" = "task list --close-tab-only" ]; then
+  git branch -D -q "fr/\$4" && echo "탭 닫음: \$4"
+fi
+RDEOF
+}
+close_case() { # $1 케이스 이름 $2 slug $3 agent get 상태 — 브랜치 fr/<slug>·감시 줄·rd 대역을 둔 저장소를 만듭니다(r, o, FAKE_DIR)
+  r="$T/$1" o="$T/$1.out"; mkrepo "$r"; git -C "$r" branch "fr/$2"; mk_rd_stub "$r"
+  FAKE_DIR="$T/$1.fake"; mkdir -p "$FAKE_DIR"; export FAKE_DIR; echo "$3" > "$FAKE_DIR/status.$(echo "$2" | cut -c1-32 | sed 's/-$//')"
+  mkdir -p "$r/rd-workflow-workspace/.lifecycle/fr-do"; printf '%s\ta\n' "$2" > "$r/rd-workflow-workspace/.lifecycle/fr-do/active.tsv"
+}
+close_closed_tail() { # $1 케이스 이름 $2 slug — 목록 정리가 대상 브랜치를 지워 CLOSED 로 끝났는지
+  git -C "$r" show-ref --verify --quiet "refs/heads/fr/$2" && F "$1" "브랜치 fr/$2 가 남음" || P "$1 브랜치 정리"
+  [ "$(tail -1 "$o")" = "CLOSED $2" ] && P "$1 마지막 줄" || F "$1" "마지막 줄: $(tail -1 "$o")"
+  [ ! -e "$FAKE_DIR/tab.log" ] && P "$1 탭을 직접 닫지 않음" || F "$1" "tab.log: $(cat "$FAKE_DIR/tab.log")"
+}
+# 작업 중인 줄기는 잘린 이름으로 agent wait 한 번 기다린 뒤 목록 정리를 부르고, 목록 정리의 「탭 닫음」 줄이 넘어옵니다.
+close_waits_then_lists() {
+  local n=close_waits_then_lists r o; close_case $n "$LONG" working
   bash "$r/rd-workflow/scripts/fr_do/close.sh" "$LONG" > "$o" 2>&1
-  has "$n" "$o" "탭 닫음: $LONG"; has "$n" "$FAKE_DIR/tab.log" "tab close t-$LONG_AGENT"
+  has "$n" "$o" "세션을 기다림: $LONG — 세션이 작업 중 (최대 60초)"
+  [ "$(cat "$FAKE_DIR/wait.log" 2>/dev/null)" = "agent wait $LONG_AGENT --until idle --until done --until blocked --timeout 60000" ] \
+    && P "$n 대기 인자" || F "$n" "wait.log: $(cat "$FAKE_DIR/wait.log" 2>/dev/null)"
+  [ "$(cat "$FAKE_DIR/rd.log" 2>/dev/null)" = "task list --close-tab-only $LONG waited=1" ] && P "$n 대기 뒤 목록 정리" || F "$n" "rd.log: $(cat "$FAKE_DIR/rd.log" 2>/dev/null)"
+  has "$n" "$o" "탭 닫음: $LONG"
+  grep -qF "더 기다리지 않음" "$o" && F "$n" "상한 줄이 나옴" || P "$n 상한 줄 없음"
+  close_closed_tail $n "$LONG"
+}
+# 기다림이 상한으로 끝나도 목록 정리를 부르고, 안내는 결과를 단정하지 않으며 목록 정리의 결과 줄이 그 뒤에 나옵니다.
+close_wait_timeout() {
+  local n=close_wait_timeout r o a b; close_case $n s1 working; echo 1 > "$FAKE_DIR/wait.rc"
+  RD_FR_DO_CLOSE_WAIT=5 bash "$r/rd-workflow/scripts/fr_do/close.sh" s1 > "$o" 2>&1
+  has "$n" "$FAKE_DIR/wait.log" "--timeout 5000"
+  a="$(grep -nxF "세션을 더 기다리지 않음: s1 — herdr agent wait 종료 코드 1 (최대 5초)" "$o" | cut -d: -f1)"
+  b="$(grep -nxF "탭 닫음: s1" "$o" | cut -d: -f1)"
+  [ -n "$a" ] && [ -n "$b" ] && [ "$a" -lt "$b" ] && P "$n 상한 줄 뒤 탭 닫음" || F "$n" "출력: $(tr '\n' '|' < "$o")"
+  [ "$(cat "$FAKE_DIR/rd.log" 2>/dev/null)" = "task list --close-tab-only s1 waited=1" ] && P "$n 목록 정리 1번" || F "$n" "rd.log: $(cat "$FAKE_DIR/rd.log" 2>/dev/null)"
+  close_closed_tail $n s1
+}
+# 작업 중이 아니면(입력 대기·승인·질문 창) 기다리지 않습니다.
+close_no_wait_when_idle() {
+  local st n r o
+  for st in idle blocked; do
+    n=close_no_wait_when_idle_$st; close_case $n s1 "$st"
+    bash "$r/rd-workflow/scripts/fr_do/close.sh" s1 > "$o" 2>&1
+    [ ! -e "$FAKE_DIR/wait.log" ] && ! grep -qF "세션을 기다" "$o" && P "$n 기다리지 않음" || F "$n" "출력: $(tr '\n' '|' < "$o") wait.log: $(cat "$FAKE_DIR/wait.log" 2>/dev/null)"
+    [ "$(cat "$FAKE_DIR/rd.log" 2>/dev/null)" = "task list --close-tab-only s1 waited=0" ] && P "$n 목록 정리" || F "$n" "rd.log: $(cat "$FAKE_DIR/rd.log" 2>/dev/null)"
+    close_closed_tail $n s1
+  done
+}
+# 상한 0 이면 작업 중이어도 기다리지 않고 그 사실을 알린 뒤 목록 정리를 부릅니다.
+close_wait_zero() {
+  local n=close_wait_zero r o; close_case $n s1 working
+  RD_FR_DO_CLOSE_WAIT=0 bash "$r/rd-workflow/scripts/fr_do/close.sh" s1 > "$o" 2>&1
+  grep -qxF "세션을 기다리지 않음: s1 — 세션이 작업 중 (RD_FR_DO_CLOSE_WAIT=0)" "$o" && P "$n 안내" || F "$n" "출력: $(tr '\n' '|' < "$o")"
+  [ ! -e "$FAKE_DIR/wait.log" ] && P "$n 대기 호출 없음" || F "$n" "wait.log: $(cat "$FAKE_DIR/wait.log")"
+  [ "$(cat "$FAKE_DIR/rd.log" 2>/dev/null)" = "task list --close-tab-only s1 waited=0" ] && P "$n 목록 정리" || F "$n" "rd.log: $(cat "$FAKE_DIR/rd.log" 2>/dev/null)"
+  close_closed_tail $n s1
 }
 
 # --- handoff --------------------------------------------------------------
@@ -421,6 +500,9 @@ JSON
   has "$n" "$h" "## 발행 방법"; has "$n" "$h" "## 실행 규칙"
   has "$n" "$h" "$st/reports/<slug>-question.md"; has "$n" "$h" "$st/reports/<slug>-closing.md"
   grep -qF '{REPORTS}' "$h" && F "$n" "{REPORTS} 치환자가 남음" || P "$n 치환자 없음"
+  # 인계 파일 첫 줄 모양이 바뀌면 세션 인계 문구의 `작업: <제목>` 줄이 조용히 빠집니다.
+  [ "$(bash -c "source '$r/rd-workflow/scripts/lifecycle/session_launch.sh'; _session_handoff_title '$h'")" = t ] \
+    && P "$n 인계 문구가 제목을 읽음" || F "$n" "인계 파일 제목을 읽지 못함: $(head -1 "$h")"
 }
 
 handoff_design_qa() {
@@ -709,7 +791,7 @@ compact_recheck_line_gone() {
 
 CASES="grant_not_archive_hold grant_dirty_main_hold grant_dirty_state_dir_hint grant_merging_main_hold grant_conflict_hold grant_mergetree_error_holds grant_no_branch_skips_merge grant_auto_only_ok
 watch_blocked_once watch_two_streams_both_seen watch_report_once watch_report_across_restart watch_idle_again_after_working watch_ctx_threshold watch_ctx_working watch_queue_change watch_queue_ignores_action_path watch_long_slug_agent_name watch_beats_queue watch_queue_fail_no_beat watch_queue_recover_reemits watch_stale_row_skipped watch_stale_then_relaunch_reports
-close_not_closed_keeps_row close_closed_removes_row close_numeric_slug_string_compare close_stale_branch_back_keeps_tab close_stale_branch_back_during_pull close_stale_never_closes_tab close_passes_task_list_tab_note close_long_slug_closes_tab handoff_generate_paths handoff_design_qa handoff_bad_slug_rejected handoff_launch_session_env handoff_bad_session_value_rejected handoff_wave_reserved handoff_launch_verdict handoff_launch_dup_lines handoff_claim_state handoff_active_row
+close_not_closed_keeps_row close_closed_removes_row close_numeric_slug_string_compare close_stale_branch_back_keeps_tab close_stale_branch_back_during_pull close_stale_never_closes_tab close_passes_task_list_tab_note close_passes_tab_only_through_rd close_waits_then_lists close_wait_timeout close_no_wait_when_idle close_wait_zero handoff_generate_paths handoff_design_qa handoff_bad_slug_rejected handoff_launch_session_env handoff_bad_session_value_rejected handoff_wave_reserved handoff_launch_verdict handoff_launch_dup_lines handoff_claim_state handoff_active_row
 compact_sent compact_status_below_input compact_no_status_after_input compact_below_limit compact_typing_waits compact_working compact_unreadable compact_typing_from_start compact_no_input_line_from_start compact_blocked_from_start compact_recheck_typing compact_missing_input_line compact_recheck_read_fail compact_recheck_status_gone compact_recheck_below_limit compact_recheck_line_gone"
 # 환경변수(FAKE_DIR 등)가 섞이지 않게 케이스마다 서브셸로 병렬 실행합니다.
 for c in $CASES; do ( "$c" ) > "$T/log.$c" 2>&1 & PIDS="$PIDS $!"; done

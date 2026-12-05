@@ -1,6 +1,9 @@
 //! 고르기 표 테스트(spec D10). 기대값은 이관 전 `pick.py` 가 같은 입력에서 낸 출력입니다(stderr 접두만 `pick.sh:`).
 //! 행 `pick/workflow-huge` 만 이관 전 출력이 아니라 spec D9 I7(u64 를 넘는 상한은 기본값 4)의 기대값입니다.
 //! 이 파일의 행 표는 기준 자료(expected.jsonl)에서 생성한 것이라 손으로 고치지 않습니다.
+//! fr-index-legacy-quirks(2026-12-03)가 기대값을 바꾼 행: `pick_root_file_overlap`, `pick_root_file_active_hold`
+//! (`/` 도 `.` 도 없는 `Makefile` 을 경로로 보지 않음). 같은 작업이 더한 행: `legacy/related-funcname`.
+//! 이 행들의 기대값은 그 작업 change spec D6 의 결과입니다.
 //! I4 행(`I4_ROWS`)은 이관 전에 Python 예외로 죽던 입력이라, 기대값을 짝 행(`-twin`, 문제 바이트 `ff` 를
 //! UTF-8 `ÿ` 로 바꾼 입력)의 stdout 에서 `c3 bf` 를 `ff` 로 되돌려 얻었습니다(spec D9 I4).
 
@@ -397,7 +400,7 @@ static ROWS: &[Row] = &[
         active_known: true,
         fr_branches: None,
         workflow_json: None,
-        stdout: b"stream\t1\t2026-02-01-a,2026-02-01-b\tCLAUDE.md\nstream\t2\t2026-02-01-c,2026-02-01-d\tnewdir/new.sh\nstream\t3\t2026-02-01-e,2026-02-01-f\tMakefile\n",
+        stdout: b"stream\t1\t2026-02-01-a,2026-02-01-b\tCLAUDE.md\nstream\t2\t2026-02-01-c,2026-02-01-d\tnewdir/new.sh\nstream\t3\t2026-02-01-e\t\nstream\t4\t2026-02-01-f\t\n",
         stderr: b"",
         code: 0,
     },
@@ -414,7 +417,7 @@ static ROWS: &[Row] = &[
         active_known: true,
         fr_branches: None,
         workflow_json: None,
-        stdout: b"hold\t2026-02-01-a\t\xec\x8b\xa4\xed\x96\x89 \xec\xa4\x91 \xec\xa4\x84\xea\xb8\xb0 s9 \xec\x99\x80 \xea\xb2\xb9\xec\xb9\xa8\nhold\t2026-02-01-b\t\xec\x8b\xa4\xed\x96\x89 \xec\xa4\x91 \xec\xa4\x84\xea\xb8\xb0 s9 \xec\x99\x80 \xea\xb2\xb9\xec\xb9\xa8\n",
+        stdout: b"stream\t1\t2026-02-01-b\t\nhold\t2026-02-01-a\t\xec\x8b\xa4\xed\x96\x89 \xec\xa4\x91 \xec\xa4\x84\xea\xb8\xb0 s9 \xec\x99\x80 \xea\xb2\xb9\xec\xb9\xa8\n",
         stderr: b"",
         code: 0,
     },
@@ -993,6 +996,23 @@ static ROWS: &[Row] = &[
         fr_branches: None,
         workflow_json: None,
         stdout: b"stream\t1\t2026-02-01-a\ta/1\nstream\t2\t2026-02-01-b\tb/1\n",
+        stderr: b"",
+        code: 0,
+    },
+    Row {
+        id: "legacy/related-funcname",
+        items_dir: true,
+        items: &[(b"2026-12-02-fn.md" as &[u8], b"# 2026-12-02 fn\n- status: validated\n- kind: feature\n- summary: fixture\n- related files: `rd-workflow/scripts/_task_common.sh`(`_fr_done_index_step`), `_ROOT_FILES/`, `_probe`\n" as &[u8]), (b"2026-12-02-fn2.md" as &[u8], b"# 2026-12-02 fn2\n- status: validated\n- kind: feature\n- summary: fixture\n- related files: `e/q.sh`, `_probe`\n" as &[u8])],
+        index: Some(b"## \xec\x9d\xb8\xeb\x8d\xb1\xec\x8a\xa4\n\n| \xeb\x82\xa0\xec\xa7\x9c | \xec\xa0\x9c\xeb\xaa\xa9 | \xec\x9a\x94\xec\x95\xbd | \xec\xa2\x85\xeb\xa5\x98 | \xec\x83\x81\xed\x83\x9c | \xec\x9a\xb0\xec\x84\xa0\xec\x88\x9c\xec\x9c\x84 | \xea\xb4\x80\xea\xb3\x84 | \xec\x83\x81\xec\x84\xb8 |\n|------|------|------|------|------|----------|------|------|\n| 2026-12-02 | fn | \xec\x9a\x94\xec\x95\xbd | feature | validated | P3 | - | [\xec\x83\x81\xec\x84\xb8](items/2026-12-02-fn.md) |\n| 2026-12-02 | fn2 | \xec\x9a\x94\xec\x95\xbd | feature | validated | P3 | - | [\xec\x83\x81\xec\x84\xb8](items/2026-12-02-fn2.md) |\n" as &[u8]),
+        interactive: true,
+        slugs: b"",
+        max_streams: None,
+        exclude: b"",
+        active: None,
+        active_known: true,
+        fr_branches: None,
+        workflow_json: None,
+        stdout: b"stream\t1\t2026-12-02-fn\trd-workflow/scripts/_task_common.sh\nstream\t2\t2026-12-02-fn2\te/q.sh\n",
         stderr: b"",
         code: 0,
     },

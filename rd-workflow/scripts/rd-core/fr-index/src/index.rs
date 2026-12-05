@@ -49,6 +49,7 @@ fn unesc(s: &[u8]) -> B {
 
 /// 줄을 칸으로 나눕니다. `\|` 를 왼쪽부터 겹치지 않게 표시 바이트로 바꾼 뒤 `|` 로 나누고
 /// 첫 조각과 마지막 조각을 버립니다. 칸 수는 조각 수 - 2 (음수일 수 있음).
+/// 줄 끝 공백을 뺀 마지막 바이트가 `|` 가 아니면(행 끝 `|` 생략, GitHub 표 문법이 허용) 닫는 `|` 가 있는 것으로 봅니다.
 fn cells(line: &[u8]) -> (i64, Vec<B>) {
     let mut t = B::with_capacity(line.len());
     let mut i = 0;
@@ -60,6 +61,13 @@ fn cells(line: &[u8]) -> (i64, Vec<B>) {
             t.push(line[i]);
             i += 1;
         }
+    }
+    let mut end = t.len();
+    while end > 0 && is_ws(t[end - 1]) {
+        end -= 1;
+    }
+    if end == 0 || t[end - 1] != b'|' {
+        t.push(b'|');
     }
     let parts: Vec<&[u8]> = t.split(|c| *c == b'|').collect();
     let n = parts.len() as i64 - 2;

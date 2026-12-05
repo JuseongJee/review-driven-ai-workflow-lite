@@ -230,6 +230,8 @@ worktree **제거 실패**나 **등록 잔존**(locked·prune 만료 등)은 이
 
 정리 미완 항목이 있으면 종료 직전 stdout 에 `archive: CLEANUP-PENDING` 마커로 시작하는 블록을 출력한다. 항목마다 `사유:` 와 `복구:` 두 줄이 따르며, **`복구:` 는 그대로 복사해 실행할 수 있는 셸 한 줄**이다. 복구 명령의 기본값은 상태 확인 같은 **비파괴 명령**이며, `git worktree remove --force` 나 `git branch -D` 처럼 데이터를 잃을 수 있는 명령은 기본값으로 제시하지 않고 필요 조건과 손실 범위를 `사유:` 에 적는다. 내부 레코드는 `<kind>\t<identifier>\t<reason>\t<command>` 4필드이고, `identifier` 는 `printf '%q'` 로 인코딩해 저장한다 (경로에 따옴표·TAB·개행이 있어도 레코드와 복사 실행이 깨지지 않게 하기 위함).
 
+세션이 안에 있어 지우지 않은 worktree(호출자 worktree, 점유, 점유 판정 불가)는 지연 정리 대상이다. 그 항목의 `복구:` 는 기본 체크아웃의 `rd task list` 이고, 사유는 정리 주체(작업을 띄운 호출 세션, 없으면 사용자)를 밝힐 뿐 읽는 사람에게 실행을 요구하지 않는다. 사람이 건 잠금(`git worktree lock`, 턴 파일 보존 잠금 `rd-turns-carry` 는 제외)이 있으면 `rd task list` 도 잠금을 풀 때까지 보류하므로 지연 정리 대상으로 세지 않고, 사유에 잠금을 적고 `복구:` 는 `git worktree list --porcelain` 으로 낸다. 최종 재조회에서 남은 등록 수가 지연 정리 대상 수와 같으면 브랜치 등록 잔존 항목(`[worktree] fr/<slug>`)을 내지 않고, `local-branch` 항목도 같은 `rd task list` 명령으로 안내한다. 수가 다르면 지연 정리 대상이 아닌 등록이 섞인 것이라 두 항목을 지금처럼 수동 확인 안내로 낸다.
+
 #### 정리 잔여 기록
 
 `archive.sh` 는 종료 직전 정리 잔여를 파일로도 남긴다. stdout 블록은 그 실행에서만 보이므로, 무인 소비처(autopilot 보고서·`ralph_drain.sh` 요약·`/fr do --headless` 최종 요약)가 읽을 수 있게 하기 위해서다. 읽고 쓰는 명령은 `cleanup_pending.sh` 가 맡는다.

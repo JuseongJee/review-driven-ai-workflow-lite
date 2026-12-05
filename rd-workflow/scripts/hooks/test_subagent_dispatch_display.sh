@@ -63,8 +63,8 @@ set_models() { mkdir -p "$FX/rd-workflow/config"; printf '%s\n' "$1" > "$FX/rd-w
 
 OUT=""; RC=0; MSG=""; PARSE=1; PASSED=""; REST=""
 # run_hook <입력 JSON>
-run_hook() {
-  OUT="$(printf '%s' "$1" | env -u RD_MODELS_CONFIG "$BASH_BIN" "$HOOK_FX" 2>/dev/null)"; RC=$?
+run_hook() { # HOOK_PATH 가 있으면 hook 을 그 PATH 로 돌린다(jq 없는 PATH 시험)
+  OUT="$(printf '%s' "$1" | env -u RD_MODELS_CONFIG ${HOOK_PATH:+PATH="$HOOK_PATH"} "$BASH_BIN" "$HOOK_FX" 2>/dev/null)"; RC=$?
   MSG=""; PARSE=1
   if [[ -n "$OUT" ]]; then
     if printf '%s' "$OUT" | jq -e . >/dev/null 2>&1; then
@@ -99,7 +99,7 @@ input_cwd() { # <cwd> <model> <effort>
   [[ "$3" != "-" ]] && e=",\"effort\":\"$3\""
   printf '{"session_id":"s","hook_event_name":"PreToolUse","tool_name":"Agent","cwd":"%s","effort":{"level":"medium"},"tool_input":{"description":"d","prompt":"p"%s%s}}' "$1" "$m" "$e"
 }
-sel_line() { env -u RD_MODELS_CONFIG "$BASH_BIN" "$FX/rd-workflow/scripts/model_select.sh" subagent 2>/dev/null | tail -1; }
+sel_line() { env -u RD_MODELS_CONFIG "$BASH_BIN" "$FX/rd-workflow/scripts/model_select.sh" show subagent 2>/dev/null | tail -1; }
 
 OPUS_HIGH='{"subagent":{"claude":{"model":"opus","effort":"high"}}}'
 
@@ -177,20 +177,31 @@ SEL
   want_out "T7 작업 쪽 선택기 미실행" "$MSG" "WT-SELECTOR"
   want_out "T7 다름 미표시" "$MSG" "설정과 다름"
 
-  # T8 작업 쪽 설정 파일 없음
+  # T8 작업 쪽 설정 파일 없음 + 옛 키(model-strategy.json subagent) — 옛 키는 적용하지 않고 옮기라고 경고 (AC3·AC6)
   mv "$WT/rd-workflow/config/models.json" "$FX/wt-models.bak"
   printf '{"subagent":"opus"}\n' > "$FX/rd-workflow/config/model-strategy.json"
   run_hook "$(input_cwd "$WT/sub" opus -)"
   common T8
-  want_in  "T8 옛 키 출처" "$REST" "subagent 모델: opus (model-strategy.json subagent — 옛 키)"
+  want_in  "T8 옛 키 미적용" "$REST" "subagent 모델: sonnet (기본값)"
   want_in  "T8 effort 없음" "$REST" "effort: 넘기지 않음"
   want_out "T8 시작 쪽 effort 미사용" "$MSG" "effort: high"
-  want_out "T8 다름 미표시" "$MSG" "설정과 다름"
+  want_in  "T8 옛 키 경고" "$MSG" "subagent.claude.model 으로 옮기십시오"
+  want_in  "T8 다름 표시(넘긴 opus ≠ 설정 sonnet)" "$MSG" "설정과 다름"
   mv "$FX/wt-models.bak" "$WT/rd-workflow/config/models.json"
   rm -f "$FX/rd-workflow/config/model-strategy.json"
 else
   bad "T7·T8: fixture git init 실패"
 fi
+
+# T9 jq 없는 PATH — 설정을 읽지 못해 sonnet·effort 미전달, 경고가 화면 줄에 보임 (AC8)
+NOJQ="$FX/nojq"; mkdir -p "$NOJQ"
+for d in /bin /usr/bin /usr/sbin /sbin; do [ -d "$d" ] && ln -s "$d"/* "$NOJQ/" 2>/dev/null; done
+rm -f "$NOJQ/jq"
+set_status "구현 중"; set_models "$OPUS_HIGH"
+HOOK_PATH="$NOJQ" run_hook "$(input opus high)"
+common T9
+want_in  "T9 기본값 sonnet" "$REST" "subagent 모델: sonnet (기본값 — 경고 참조) · effort: 넘기지 않음 (경고 참조)"
+want_in  "T9 jq 경고" "$MSG" "경고: ⚠️  jq 가 없어"
 
 echo "test_subagent_dispatch_display: PASS=$PASS FAIL=$FAIL"
 [[ "$FAIL" -eq 0 ]] || exit 1

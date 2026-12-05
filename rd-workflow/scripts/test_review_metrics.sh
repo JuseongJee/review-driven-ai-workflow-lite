@@ -61,14 +61,14 @@ echo "=== 단위: append_turn_metric / compute_target_bytes ==="
   # review_cost_line: 세션 폴더 이름의 시각, 턴 파일 수, 실행 행 합, 미확인 표시
   session_dir="$TMP/20261120_100000_cost"; mkdir -p "$session_dir/turns"
   : > "$session_dir/turns/001_author.md"; : > "$session_dir/turns/002_reviewer.md"; : > "$session_dir/turns/003_author.md"
-  append_turn_metric 2 request-review codex high 1 1 100 160 fail m -
-  append_turn_metric 2 request-review codex high 1 1 200 320 ok m 1500
+  append_turn_metric 2 spec-plan-review codex high 1 1 100 160 fail m -
+  append_turn_metric 2 spec-plan-review codex high 1 1 200 320 ok m 1500
   cl="$(review_cost_line "$session_dir" 1500)"
   case "$cl" in "리뷰 비용: 누적 3턴 · 세션 경과 "*) pass "비용 줄: 누적 턴 수는 턴 파일 수(재시도 행 무관)";; *) fail "비용 줄 머리 (실제=[$cl])";; esac
   case "$cl" in *"세션 경과 - "*) fail "비용 줄: 폴더 이름 시각으로 경과 시간 계산 (실제=[$cl])";; *) pass "비용 줄: 폴더 이름 시각으로 경과 시간 계산";; esac
   case "$cl" in *"리뷰 도구 3m · 토큰 이번 턴 1500 / 누적 1500 (일부 미확인) (리뷰 도구만)") pass "비용 줄: 시간은 모든 실행 합, 토큰 - 행이 있으면 일부 미확인";; *) fail "비용 줄 합계 (실제=[$cl])";; esac
   session_dir="$TMP/sess-notime"; mkdir -p "$session_dir/turns"
-  append_turn_metric 2 request-review codex high 1 1 100 130 ok m 700
+  append_turn_metric 2 spec-plan-review codex high 1 1 100 130 ok m 700
   eq "$(review_cost_line "$session_dir" 700)" "리뷰 비용: 누적 0턴 · 세션 경과 - · 리뷰 도구 30s · 토큰 이번 턴 700 / 누적 700 (리뷰 도구만)" "비용 줄: 시각 없는 폴더 이름 → 경과 -, 전부 확인된 토큰은 표시 없음"
 
   # fail-open: 쓰기 불가 디렉토리에서도 return 0
@@ -83,8 +83,7 @@ echo "=== 단위: append_turn_metric / compute_target_bytes ==="
 
 echo "=== 통합: mock adapter 3경로 ==="
 # 선택 함수가 읽는 환경 변수를 호출 환경에서 물려받지 않는다. 값이 필요한 케이스는 그 실행에만 붙인다.
-unset RD_MODELS_CONFIG RD_REVIEW_CODEX_MODEL RD_REVIEW_CLAUDE_MODEL RD_REVIEW_CODEX_EFFORT RD_REVIEW_CLAUDE_EFFORT \
-      RD_REVIEW_EFFORT_OVERRIDE TOOL_MODEL TOOL_EFFORT EFFORT_SOURCE
+unset RD_MODELS_CONFIG TOOL_MODEL TOOL_EFFORT EFFORT_SOURCE
 MOCK_HOME="$TMP/home"; mkdir -p "$MOCK_HOME/.codex"
 cp "${script_dir}/fixtures/models_cache.sample.json" "$MOCK_HOME/.codex/models_cache.json"
 # 최소 세션 픽스처 (test_review_wait.sh 의 write_session 패턴 축약)
@@ -118,7 +117,7 @@ Reviewer
 - fr-branch: null
 - worktree-path: null
 - short-title: metrics-test
-- lifecycle-stage: request-review
+- lifecycle-stage: spec-review
 - remote-mode: local-only
 
 ## Review Scope
@@ -148,18 +147,20 @@ run_with_mock_adapter() { # $1=session $2=mock-adapter-body — rc 를 echo 하�
   local mtool="${MOCK_TOOL:-codex}"
   printf '#!/usr/bin/env bash\n%s\n' "$body" > "$fake_dir/adapter_${mtool}.sh"
   chmod +x "$fake_dir/adapter_${mtool}.sh"
-  # 옛 키 tools.codex.reasoning_effort 를 심어 EFFORT_VALUE 가 채워지게 한다 — 일반 실패 경로의 effort 복구
-  # 안내(RD_REVIEW_EFFORT_OVERRIDE=0 등)가 실제로 트리거되는지 검증하려면 필요하다.
+  # models.json 의 review.codex.effort 를 심어 EFFORT_VALUE 가 채워지게 한다 — 일반 실패 경로의 effort 복구
+  # 안내(`[effort] … default 로 두면`)가 실제로 트리거되는지 검증하려면 필요하다. MOCK_MODELS 로 바꿀 수 있다.
   # mock adapter 는 TOOL_EFFORT 를 읽지 않으므로 기존 ok/fail/timeout 케이스에는 영향 없다.
   if [[ "$mtool" == "claude" ]]; then
     printf '{"default_priority":["claude"],"tools":{"claude":{"bin":"bash","self_review_policy":"off"}},"_comment":"metrics test"}' > "$fake_dir/tools.json"
   else
-    printf '{"default_priority":["codex"],"tools":{"codex":{"bin":"bash","reasoning_effort":"high"}},"_comment":"metrics test"}' > "$fake_dir/tools.json"
+    printf '{"default_priority":["codex"],"tools":{"codex":{"bin":"bash"}},"_comment":"metrics test"}' > "$fake_dir/tools.json"
   fi
+  local mm='{"review":{"codex":{"effort":"high"}}}'
+  printf '%s' "${MOCK_MODELS:-$mm}" > "$fake_dir/models.json"
   # MOCK_PATH_PREPEND: 시간 원천 실패 주입 등 명령 shim 디렉토리 (미설정이면 무영향)
   # HOME·CODEX_HOME 은 고정 캐시 표본을 둔 임시 홈이다 — 실제 ~/.codex 를 읽지 않는다.
   HOME="$MOCK_HOME" CODEX_HOME="$MOCK_HOME/.codex" \
-  REVIEW_TOOLS_CONFIG="$fake_dir/tools.json" PATH="${MOCK_PATH_PREPEND:+$MOCK_PATH_PREPEND:}$PATH" \
+  REVIEW_TOOLS_CONFIG="$fake_dir/tools.json" RD_MODELS_CONFIG="$fake_dir/models.json" PATH="${MOCK_PATH_PREPEND:+$MOCK_PATH_PREPEND:}$PATH" \
     bash "$fake_dir/run_review_turn.sh" "$sess" \
     >"$TMP/last_out.txt" 2>"$TMP/last_err.txt" || rc=$?
   rm -rf "$fake_dir"
@@ -312,7 +313,7 @@ cl_copy() { printf 'cat "%s" > "${SESSION_PATH}/.claude_output.log"\n%s' "$1" "$
 # Codex 표본 — 머리말만, 머리말 + 복합 오류(effort·model 후보)
 printf 'OpenAI Codex v0.169.0\n--------\nmodel: gpt-6.2-sol\nreasoning effort: medium\n--------\nuser\n' > "$TMP/cx_head.log"
 { cat "$TMP/cx_head.log"; printf 'ERROR: model not found\nERROR: reasoning_effort unknown variant\n'; } > "$TMP/cx_both.log"
-# 로그 파싱 변형(O2·O2c·O2d·O2e·O2g·O3)은 아래 「원인·세션 판정 함수」 절에서 observe_actual 을 직접 부른다.
+# 로그 파싱 변형(O2·O2c·O2d·O2e·O2g·O3)은 아래 「원인·세션 판정 함수」 절에서 observe_actual(review_common.sh)을 직접 부른다.
 # 여기서는 실행기가 관측값을 종료 줄·TSV 에 잇는 경로만 실행기 실행으로 본다.
 
 # O1: Codex 머리말 → 종료 줄·TSV 11열
@@ -354,7 +355,7 @@ printf 'ERROR: model not found\n' >> \"\${SESSION_PATH}/.codex_output.log\"
 exit 124")"
 eq "$rc" "124" "O4c: 부모가 124 를 보존"
 eq "$(obs_tail)" "$(obs_line timeout gpt-6.2-sol medium)" "O4b/O4c: 시간 초과 — 머리말 값, 분류하지 않음"
-! grep -q 'RD_REVIEW_CODEX_MODEL=' "$TMP/last_err.txt"; chk $? "O4c: RD_REVIEW_CODEX_MODEL 복구 안내 없음"
+! grep -qF '[모델]' "$TMP/last_err.txt"; chk $? "O4c: 모델 복구 안내 없음"
 grep -q '리뷰 턴 대기가 종료되었습니다' "$TMP/last_err.txt"; chk $? "O4c: 기존 대기 종료 안내 유지"
 eq "$(head -n 1 "$sess/turn_metrics.tsv")" "$OLD_HDR" "O6: 10열 헤더는 그대로"
 eq "$(tail -n 1 "$sess/turn_metrics.tsv" | awk -F'\t' '{print NF}')" "10" "O6: 10열 헤더 세션의 새 행은 10열"
@@ -367,13 +368,13 @@ printf 'ERROR: model not found\n' >> \"\${SESSION_PATH}/.codex_output.log\"
 kill -TERM \$\$; sleep 5")"
 eq "$rc" "143" "O4d: 부모가 143 을 보존"
 eq "$(obs_tail)" "$(obs_line fail gpt-6.2-sol medium)" "O4d: 신호 종료 — 머리말 값, 분류하지 않음"
-! grep -q 'RD_REVIEW_CODEX_MODEL=' "$TMP/last_err.txt"; chk $? "O4d: 설정 복구 안내 없음"
+! grep -qF '[모델]' "$TMP/last_err.txt"; chk $? "O4d: 설정 복구 안내 없음"
 
 # O5: 사전 정리 실패(STALE_UNCLEARED=1) — 이번 실행이 머리말을 새로 써도 관측하지 않는다.
-# 요청값(RD_REVIEW_CODEX_MODEL=sol·EFFORT=high)이 있어도 관측 실패를 요청값으로 채우지 않는다(O3).
+# 요청값(models.json 의 sol·high)이 있어도 관측 실패를 요청값으로 채우지 않는다(O3).
 sess="$TMP/o5"; mk_full_session "$sess"
 mkdir -p "$sess/.review_wait_status"
-rc="$(export RD_REVIEW_CODEX_MODEL=sol RD_REVIEW_CODEX_EFFORT=high; run_with_mock_adapter "$sess" "$CODEX_HEAD_BODY
+rc="$(export MOCK_MODELS='{"review":{"codex":{"model":"sol","effort":"high"}}}'; run_with_mock_adapter "$sess" "$CODEX_HEAD_BODY
 $TURN_OK_BODY")"
 grep -q '모델 요청: sol→gpt-6.2-sol' "$TMP/last_err.txt"; chk $? "O5: fixture 유효 — 요청 모델이 gpt-6.2-sol 로 해석됨"
 eq "$(obs_tail)" "$(obs_line ok unknown unknown)" "O5/O3: STALE_UNCLEARED=1 → 요청값 대신 unknown"
@@ -439,7 +440,7 @@ grep -q '재개 가능 조건을 만족하지 않습니다' "$TMP/last_err.txt";
 sess="$TMP/other"; mk_full_session "$sess"
 rc="$(run_with_mock_adapter "$sess" 'exit 7')"
 [ "$rc" = "1" ] && pass "일반 실패: 부모가 1 로 매핑" || fail "일반 실패: 기대 1 — 실제 $rc"
-grep -q 'RD_REVIEW_EFFORT_OVERRIDE=0' "$TMP/last_err.txt"; chk $? "일반 실패: effort 복구 안내 보존 (기타 non-zero 경로 약화 금지)"
+grep -q '\[effort\] .*default 로 두면' "$TMP/last_err.txt"; chk $? "일반 실패: effort 복구 안내 보존 (기타 non-zero 경로 약화 금지)"
 ! grep -q '제거' "$TMP/last_err.txt"; chk $? "일반 실패: 영구 변경(제거) 지시 없음"
 grep -q '^세션: (나)' "$TMP/last_err.txt"; chk $? "일반 실패: 상태 파일 없음 → 세션 (나)"
 
@@ -462,7 +463,7 @@ eq "$rc" "1" "T1: 부모 종료 1"
 grep -q '^어댑터 실행 실패: codex\.$' "$TMP/last_err.txt"; chk $? "T1: 첫 줄 실패 도구 표시"
 grep -q '원인(로그 끝 오류 줄 기준):.*용량' "$TMP/last_err.txt"; chk $? "T1: 용량 원인 라벨"
 grep -q '재시도' "$TMP/last_err.txt"; chk $? "T1: 재시도 처방"
-! grep -q 'RD_REVIEW_EFFORT_OVERRIDE=0' "$TMP/last_err.txt"; chk $? "T1: effort 복구 안내 부재"
+! grep -qF '[effort]' "$TMP/last_err.txt"; chk $? "T1: effort 복구 안내 부재"
 ! grep -q '오염되었을 수 있으므로' "$TMP/last_err.txt"; chk $? "T1: 오염 문구 부재"
 ! grep -q '제거' "$TMP/last_err.txt"; chk $? "T1: 영구 변경(제거) 지시 부재"
 grep -q '^세션: (가)' "$TMP/last_err.txt"; chk $? "T1: 세션 (가)"
@@ -475,12 +476,12 @@ rc="$(run_with_mock_adapter "$sess" "$(mk_log_body "$NOEFF_VARIANT_LINE" 1)")"
 eq "$rc" "1" "T3: 부모 종료 1"
 grep -q '원인 불명' "$TMP/last_err.txt"; chk $? "T3: 원인 불명 표시"
 ! grep -q 'effort 거부' "$TMP/last_err.txt"; chk $? "T3: effort 거부 확정 문구 부재"
-grep -q 'RD_REVIEW_EFFORT_OVERRIDE=0' "$TMP/last_err.txt" && grep -q 'tools.codex.reasoning_effort 를 고치거나' "$TMP/last_err.txt"; chk $? "T3: 포괄 안내(일회성 무력화 + 값 출처) 존재"
+grep -q '\[effort\] .*default 로 두면' "$TMP/last_err.txt" && grep -q 'review.codex.effort 를 고치거나' "$TMP/last_err.txt"; chk $? "T3: 포괄 안내(default 로 두기 + 값 출처) 존재"
 ! grep -q '제거' "$TMP/last_err.txt"; chk $? "T3: 영구 변경(제거) 지시 부재"
 
 # T4: 끝 블록 안의 구분 불가 인용 두 변형
 grep -q '원인(로그 끝 오류 줄 기준)' "$TMP/cap_err.txt"; chk $? "T4(capacity 인용): 출처 표시 라벨"
-! grep -q 'RD_REVIEW_EFFORT_OVERRIDE' "$TMP/cap_err.txt"; chk $? "T4(capacity 인용): 설정 변경 처방 부재"
+! grep -qF '[effort]' "$TMP/cap_err.txt"; chk $? "T4(capacity 인용): 설정 변경 처방 부재"
 ! grep -q '제거' "$TMP/cap_err.txt"; chk $? "T4(capacity 인용): 영구 변경(제거) 지시 부재"
 sess="$TMP/t4b"; mk_full_session "$sess"
 rc="$(run_with_mock_adapter "$sess" "$(mk_log_body "error: invalid value for '-c model_reasoning_effort': unknown variant 'x'" 1)")"
@@ -501,7 +502,7 @@ sess="$TMP/t7"; mk_full_session "$sess"
 rc="$(run_with_mock_adapter "$sess" 'printf "done\nwriter_group: verified\n" > "${SESSION_PATH}/.review_wait_status"
 exit 1')"
 grep -q '원인 불명' "$TMP/last_err.txt"; chk $? "T7: 원인 불명"
-grep -q 'RD_REVIEW_EFFORT_OVERRIDE=0' "$TMP/last_err.txt"; chk $? "T7: 포괄 안내 존재"
+grep -q '\[effort\] .*default 로 두면' "$TMP/last_err.txt"; chk $? "T7: 포괄 안내 존재"
 grep -q '^세션: (가)' "$TMP/last_err.txt"; chk $? "T7: 세션 (가)"
 ! grep -q '제거' "$TMP/last_err.txt"; chk $? "T7: 영구 변경(제거) 지시 부재"
 
@@ -554,7 +555,7 @@ t10_check() { # $1=이름 $2=오류 줄 $3=처방 문구 $4=(선택) 이미 얻�
     run_with_mock_adapter "$sess" "$(mk_log_body "$2" 1)" >/dev/null
   fi
   grep -q "$3" "$err"; chk $? "T10($1): 처방 '$3'"
-  ! grep -q 'RD_REVIEW_EFFORT_OVERRIDE' "$err"; chk $? "T10($1): effort 안내 부재"
+  ! grep -qF '[effort]' "$err"; chk $? "T10($1): effort 안내 부재"
   ! grep -q '제거' "$err"; chk $? "T10($1): 영구 변경(제거) 지시 부재"
 }
 t10_check capacity "$CAP_LINE" '재시도' "$TMP/cap_err.txt"
@@ -686,12 +687,12 @@ echo "=== 원인·세션 판정 함수 ==="
   printf 'log_preserved: yes\nwriter_group: verified\n' > "$D/o2f/.review_wait_status"
   printf '#!/usr/bin/env bash\nprintf "claude-opus-5-5\\t\\n"\nexit 5\n' > "$D/fakejq/jq"
   chmod +x "$D/fakejq/jq"
-  o2f_out="$(PATH="$D/fakejq:$PATH" "$BASH" -c 'set -euo pipefail; source "$1"; observe_actual claude "$2" -' _ "${script_dir}/model_select.sh" "$D/o2f")"; o2f_rc=$?
+  o2f_out="$(PATH="$D/fakejq:$PATH" "$BASH" -c 'set -euo pipefail; source "$1"; observe_actual claude "$2" -' _ "${script_dir}/review_common.sh" "$D/o2f")"; o2f_rc=$?
   eq "$o2f_out|$o2f_rc" "$(printf 'unknown\tunknown|0')" "O2f: 관측 jq 실패 → 부분 출력 버리고 unknown/unknown, rc 0"
 
   # O2·O2c·O2d·O2e·O2g·O3: observe_actual 의 로그 파싱. 실행기와 같게 일반 실패(fail)일 때만 그 로그의
   # classify_adapter_failure_cause 출력을 넘기고, 성공·시간 초과는 `-` 를 넘긴다.
-  source "${script_dir}/model_select.sh"
+  source "${script_dir}/review_common.sh"
   obs() { # obs <codex|claude> <로그 원본|""> <fail|-> [상태 파일 내용] → "<model>\t<effort>"
     local d c="-"
     d="$(mktemp -d "$D/obs.XXXXXX")" || { echo "test_review_metrics.sh: 임시 디렉터리 생성 실패 (mktemp rc≠0, D='$D')" >&2; return 1; }
@@ -723,11 +724,11 @@ writer_group: unverified")" "unknown${TABC}unknown" "O7: writer_group 이 verifi
   # 이번 판정이 unverified 면 발행 파일에는 unverified 한 줄만 남고 관측하지 않는다.
   o7c="$(mktemp -d "$D/o7c.XXXXXX")" || { echo "test_review_metrics.sh: 임시 디렉터리 생성 실패 (mktemp rc≠0, D='$D')" >&2; exit 1; }
   cp "$TMP/cx_head.log" "$o7c/.codex_output.log"
-  o7c_out="$("$BASH" -c 'source "$1"; source "$2"; cd "$3"
+  o7c_out="$("$BASH" -c 'source "$1"; source "$2"; set +eu; cd "$3"
     RW_STATUS_STREAM_PATH=stream RW_LOG_STABLE=.codex_output.log
     printf "%s\n" "$RW_SNAP_DELIM" "log_path: tmp.log" "writer_group: verified" > stream
     RW_GROUP_STATE=unverified rw_render_final_block yes "" > .review_wait_status
-    grep -c "^writer_group:" .review_wait_status; observe_actual codex . -' _ "${script_dir}/review_wait.sh" "${script_dir}/model_select.sh" "$o7c" 2>/dev/null)"
+    grep -c "^writer_group:" .review_wait_status; observe_actual codex . -' _ "${script_dir}/review_wait.sh" "${script_dir}/review_common.sh" "$o7c" 2>/dev/null)"
   eq "$o7c_out" "$(printf '1\nunknown\tunknown')" "O7c: 스냅샷의 writer_group: verified 를 물려받지 않음 → 한 줄, 관측하지 않음"
 
   # S-*: assess_session_safety

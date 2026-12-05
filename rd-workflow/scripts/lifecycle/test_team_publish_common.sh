@@ -591,11 +591,13 @@ t_manual_lag() {
   eq "얕은 복제에서 조상 아님 → 판정 불가 rc 1" "$rc" "1"
   eq "얕은 복제 원인 안내" "$([[ "$_TP_LAG_CAUSE" == *"얕은 복제라"*"fetch --unshallow origin"* ]] && echo yes || echo "no [$_TP_LAG_CAUSE]")" "yes"
   # 원격 조회 실패 → rc 1, 원인 있음, 출력 없음.
+  #   원인은 git 의 오류 첫 줄입니다(명령 stderr 가 _tp_run_bounded 의 오류 파일로 감). 호출부 stderr 에는 아무것도 남지 않습니다.
   git -C "$TMP/root/sub" remote set-url origin "$TMP/missing.git"
-  rc=0; res="$(tp_manual_lag "$TMP/root/sub" "$a" 2>/dev/null)" || rc=$?
+  rc=0; res="$(tp_manual_lag "$TMP/root/sub" "$a" 2>"$TMP/lag.err")" || rc=$?
   eq "원격 조회 실패 → rc 1, 출력 없음" "$rc/$res" "1/"
+  eq "원격 조회 실패가 호출부 stderr 에 남기는 것 없음" "$(cat "$TMP/lag.err")" ""
   tp_manual_lag "$TMP/root/sub" "$a" >/dev/null 2>&1 || true
-  eq "원격 조회 실패 원인이 남음" "$([[ -n "$_TP_LAG_CAUSE" ]] && echo yes || echo no)" "yes"
+  eq "원격 조회 실패 원인은 git 오류 첫 줄" "$([[ "$_TP_LAG_CAUSE" == *missing.git* ]] && echo yes || echo "no [$_TP_LAG_CAUSE]")" "yes"
 }
 t_manual_lag
 
@@ -613,8 +615,14 @@ t_config_key
 #   팀 원격의 upload-pack 을 두 번째 호출(fetch)에서만 4초 늦추고, fetch 가 시작되면 비교를 돌리는 그룹에 TERM 을 보냅니다.
 #   TERM 은 무인 발행의 그룹 회수, INT 는 터미널 Ctrl-C 입니다. 각각 약 7초 걸립니다 — 회수 뒤 늦은 ref 쓰기가 없는지는 지연이
 #   끝난 뒤에야 볼 수 있습니다.
+#   SIGINT 를 무시한 채 시작한 셸(`&` 로 띄운 비대화형 셸 아래 — 테스트를 병렬로 띄울 때)에서는 bash 가 INT trap 을 걸지 못해
+#   Ctrl-C 를 재현할 수 없습니다. 이때 INT 사례는 건너뛰고 표식을 냅니다.
 t_manual_lag_reaped() {
   local sig="$1" a before bp i n
+  if [[ "$sig" == INT ]] && ! bash -c 'trap "exit 0" INT; kill -INT $$; exit 1' 2>/dev/null; then
+    printf 'env-skip: test_team_publish_common t_manual_lag_reaped INT — SIGINT 을 무시한 채 시작한 환경(INT trap 을 걸 수 없음)\n' >&2
+    return 0
+  fi
   mk_world
   a="$(git -C "$TMP/root" ls-tree HEAD sub | awk '{print $3}')"
   printf 'c\n' >"$TMP/teamwc/f"; G "$TMP/teamwc" commit -q -am c; G "$TMP/teamwc" push -q origin main 2>/dev/null

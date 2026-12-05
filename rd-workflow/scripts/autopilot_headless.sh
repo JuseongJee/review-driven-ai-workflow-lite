@@ -14,8 +14,7 @@
 #                             (publish-ready 는 세션과 wrapper 사이의 내부 토큰 — wrapper 가 발행 결과로 바꾼다)
 #   BASH_DEFAULT_TIMEOUT_MS  자식 세션의 Bash 기본 timeout(ms). 미설정·빈 값이면 7500000 을 넘긴다.
 #                            비어 있지 않은 값은 그대로 전달한다 (BASH_MAX_TIMEOUT_MS 는 건드리지 않는다)
-#   RD_HEADLESS_CLAUDE_MODEL  (사용자) 무인 claude -p 세션의 --model 값. 미설정이면 인자를 넘기지 않는다 (CLI 기본값)
-#   RD_HEADLESS_CLAUDE_EFFORT (사용자) 무인 claude -p 세션의 --effort 값. 미설정이면 인자를 넘기지 않는다
+#   무인 claude -p 세션의 --model·--effort 는 models.json 의 headless.claude 칸에서 읽는다(model_select.sh). 칸이 없으면 넘기지 않는다 (CLI 기본값)
 #   RD_HEADLESS_FIXED_MODEL / RD_HEADLESS_FIXED_EFFORT / RD_HEADLESS_FIXED_LINE
 #                            (ralph_drain 내부) FIXED_LINE 이 비어 있지 않으면 앞의 둘을 그대로 인자로 쓰고 다시 해석하지 않는다
 #   RD_FR_WALL_MINUTES       이 호출 1회의 경과 시간 상한(분, 소수 허용). 0 은 상한 없음.
@@ -376,13 +375,13 @@ if [[ "${RD_AUTOPILOT_HEADLESS_NO_INVOKE:-0}" != "1" ]]; then
     fi
   fi
   echo "autopilot_headless: BASH_DEFAULT_TIMEOUT_MS=${EFFECTIVE_TIMEOUT_MS} (${TIMEOUT_SOURCE})" >&2
-  # 모델·effort 인자: ralph_drain 이 해석해 넘긴 고정 값이 있으면 그대로, 없으면 여기서 해석한다 (비strict — 경고 후 계속).
+  # 모델·effort 인자: ralph_drain 이 해석해 넘긴 고정 값이 있으면 그대로, 없으면 여기서 해석한다 (잘못된 파일 값은 경고 후 계속).
   HEADLESS_ARGS=(); HL_LINE=""
   if [[ -n "${RD_HEADLESS_FIXED_LINE:-}" ]]; then
     [[ -n "${RD_HEADLESS_FIXED_MODEL:-}" ]] && HEADLESS_ARGS+=(--model "$RD_HEADLESS_FIXED_MODEL")
     [[ -n "${RD_HEADLESS_FIXED_EFFORT:-}" ]] && HEADLESS_ARGS+=(--effort "$RD_HEADLESS_FIXED_EFFORT")
     HL_LINE="$RD_HEADLESS_FIXED_LINE"
-  elif source "${SCRIPT_DIR}/model_select.sh" 2>/dev/null && ms_resolve_headless 0; then
+  elif source "${SCRIPT_DIR}/model_select.sh" 2>/dev/null && ms_resolve_headless; then
     [[ -n "$MS_HL_MODEL_ARG" ]] && HEADLESS_ARGS+=(--model "$MS_HL_MODEL_ARG")
     [[ -n "$MS_HL_EFFORT_ARG" ]] && HEADLESS_ARGS+=(--effort "$MS_HL_EFFORT_ARG")
     HL_LINE="$MS_HL_LINE"

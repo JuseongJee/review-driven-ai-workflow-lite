@@ -27,7 +27,7 @@ source "${_TC_DIR}/lifecycle/slug.sh"
 source "${_TC_DIR}/lifecycle/_tasks_index.sh"
 source "${_TC_DIR}/lifecycle/session_launch.sh"
 
-# canonical 11종 (LC-19) — `_state_common.sh` 의 STATE_CANONICAL_STATUSES 와 **같은 집합**이어야
+# canonical 10종 (LC-19) — `_state_common.sh` 의 STATE_CANONICAL_STATUSES 와 **같은 집합**이어야
 # 합니다. 한쪽만 고치면 CLI 는 받아들이는데 권위 파일 검증이 거부하는 어긋난 중간 상태가
 # 생깁니다 (self_test 의 LC-19 3자 일치 검증이 이 어긋남을 잡습니다).
 # `아카이브 보류` 는 「리뷰 종결·발행 대기」입니다 (change-spec §4.1) — 완료가 아닙니다.
@@ -36,7 +36,7 @@ source "${_TC_DIR}/lifecycle/session_launch.sh"
 # `구현 대기` 는 「spec/plan review 종결·구현 착수 대기」입니다 (change-spec
 # 2026-09-24-1836-task-status-no-implementation-pending) — spec/plan review 대기 도
 # 아니고 구현 중도 아닙니다.
-TASK_CANONICAL_STATUSES=("대기 중" "REQUEST review 대기" "spec/plan 작성 중" "spec/plan review 대기" "구현 대기" "구현 중" "검증 중" "diff review 대기" "아카이브 보류" "PR 검토 중" "완료")
+TASK_CANONICAL_STATUSES=("대기 중" "spec/plan 작성 중" "spec/plan review 대기" "구현 대기" "구현 중" "검증 중" "diff review 대기" "아카이브 보류" "PR 검토 중" "완료")
 
 task_status_canonical() {
   local s="$1" c
@@ -46,11 +46,19 @@ task_status_canonical() {
 
 # LC-19 + SEC-13: Status 읽기의 CLI 계약 wrapper.
 # canonical → stdout + return 0. legacy alias '실행 중' → stderr warning + stdout 원값 + return 0.
+# 옛 값 'REQUEST review 대기' → stderr 안내 + stdout 'spec/plan 작성 중' + return 0. 정식 목록에서 지운 값이라
+# 그대로 두면 옛 작업이 상태 파일 파손으로 멈춥니다. set-status 로 같은 값을 쓰면 권위 파일이 새 값으로 바뀝니다.
 # 빈 값(섹션 부재/파싱 불가) 또는 비canonical → return 3 (상태 파일 파손 — fail-closed).
 task_read_status() {
   local s
   s="$(get_task_status)"
   [[ -z "$s" ]] && return 3
+  if [[ "$s" == "REQUEST review 대기" ]]; then
+    echo "경고: Status 'REQUEST review 대기' 는 없어진 단계입니다 — 'spec/plan 작성 중' 으로 간주합니다 (REQUEST 는 spec/plan review 가 함께 봅니다)." >&2
+    echo "  기록을 새 값으로 고치려면: bash rd-workflow/scripts/rd task set-status \"spec/plan 작성 중\"" >&2
+    printf '%s\n' "spec/plan 작성 중"
+    return 0
+  fi
   if [[ "$s" == "실행 중" ]]; then
     echo "경고: Status '실행 중' 은 legacy alias 입니다 (canonical: '구현 중')." >&2
     printf '%s\n' "$s"
@@ -84,18 +92,17 @@ assert_no_symlink_in_path() {
 # '구현 대기'(change-spec 2026-09-24-1836-task-status-no-implementation-pending)는 spec/plan
 # review 종결과 구현 착수 사이의 상태다. 'spec/plan review 대기' 에서 들어와 '구현 중' 으로
 # 나가며, 'spec/plan 작성 중' 으로 되돌아갈 수도 있다 — 리뷰 후 변경이 필요해진 경우다.
-# 리뷰 단계 3종('REQUEST review 대기'·'spec/plan 작성 중'·'spec/plan review 대기')→'구현 중'
+# 리뷰 단계 2종('spec/plan 작성 중'·'spec/plan review 대기')→'구현 중'
 # 은 full→standard 하향 경로다. '대기 중' 을 거치면 진행 중 판정(Status ≠ 대기 중)에서 빠진다.
 # 하향 사유의 정본은 REQUEST.md ## Risk Tier 이력이고, task_set_status 가 그 기록을 안내한다.
 # '대기 중→spec/plan 작성 중' 은 full 의 기본 경로다(REQUEST review 를 spec/plan review 에 합침, 하네스 감사 2026-12).
-# 'REQUEST review 대기' 값과 그 전이는 옛 작업 호환으로 남긴다.
-TASK_DOWNGRADE_FROM_STATUSES="REQUEST review 대기|spec/plan 작성 중|spec/plan review 대기"
+# 옛 값 'REQUEST review 대기' 는 task_read_status 가 'spec/plan 작성 중' 으로 읽는다.
+TASK_DOWNGRADE_FROM_STATUSES="spec/plan 작성 중|spec/plan review 대기"
 task_transition_allowed() {
   local from="$1" to="$2"
   [[ "$to" == "대기 중" ]] && return 0
   case "${from}→${to}" in
-    "대기 중→REQUEST review 대기"|"대기 중→구현 중"|"대기 중→spec/plan 작성 중"|\
-    "REQUEST review 대기→spec/plan 작성 중"|"REQUEST review 대기→구현 중"|\
+    "대기 중→구현 중"|"대기 중→spec/plan 작성 중"|\
     "spec/plan 작성 중→spec/plan review 대기"|"spec/plan 작성 중→구현 중"|\
     "spec/plan review 대기→spec/plan 작성 중"|"spec/plan review 대기→구현 대기"|\
     "spec/plan review 대기→구현 중"|\
@@ -113,7 +120,7 @@ task_transition_allowed() {
 task_set_status() {
   local to="$1" force="${2:-0}" from rc=0
   if ! task_status_canonical "$to"; then
-    echo "허용되지 않은 Status 값: ${to} (canonical 11종만 허용 — LC-19)" >&2
+    echo "허용되지 않은 Status 값: ${to} (canonical 10종만 허용 — LC-19)" >&2
     return 4
   fi
   from="$(task_read_status)" || {
@@ -539,6 +546,10 @@ task_resolve_launch() {
   # token 자체는 상태와 무관하게 관측 전에 읽는다 — 확정 때 같은 slug 로 다시 만든 작업을 가리는
   # 기대값이다(_task_resolve_launch_commit).
   token="$(tasks_index_get "$slug" launch-token 2>/dev/null)" || token=""
+  # 기동 때 남긴 사유(인계 확인 실패·Enter 복구 결과 — promote 가 색인 행에 기록)를 먼저 보인다.
+  local _lreason=""
+  _lreason="$(tasks_index_get "$slug" launch-reason 2>/dev/null)" || _lreason=""
+  [[ -z "$_lreason" ]] || echo "resolve-launch: 기동 때 기록한 사유 — ${_lreason}" >&2
   if [[ "$launch" == "launching" ]]; then
     pid="${token##*-}"
     if [[ -n "$pid" && "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null; then
@@ -580,8 +591,16 @@ task_resolve_launch() {
         echo "resolve-launch: 인계가 처리됐습니다 (worktree=${wt})."
         return 0
       fi
+      # 재전달 모드 — 이번 기동이 인계를 보내지 않았음이 기록된 행(launch-handoff=unsent, 결과 기록 완료)만
+      # 문구를 보낼 수 있다(send). 제출 여부를 몰랐거나·이미 보냈거나·기록이 없거나·결과 기록 전에 멈춘(launching)
+      # 행은 확인만 한다(recheck) — launching 에 남은 값은 앞선 기동의 것일 수 있어 믿지 않는다.
+      local _handoff="" _mode="recheck"
+      _handoff="$(tasks_index_get "$slug" launch-handoff 2>/dev/null)" || _handoff=""
+      [[ "$launch" != "launching" && "$_handoff" == "unsent" ]] && _mode="send"
       # 확정에 실패하면 인계를 보내지 않는다 — 행이 바뀌었으면 그 세션이 이 작업의 것이라고 단정할 수 없다.
-      _task_resolve_launch_commit "$slug" "$launch" "$wt" "$token" ok "$retry_suffix" || return 1
+      # 확정과 함께 launch-handoff=uncertain 을 쓴다 — 전달 도중 멈추거나 실패해도 뒤의 --assume-ended 재실행이
+      # 문구를 다시 보내지 않게 한다.
+      _task_resolve_launch_commit "$slug" "$launch" "$wt" "$token" ok "$retry_suffix" launch-handoff=uncertain || return 1
       echo "resolve-launch: '${slug}' 세션이 살아 있어 launch=ok 로 확정했습니다."
       echo "resolve-launch: $(session_launch_status_hint ok "$slug")"
       # 인계 전달 (F4) — 락 **밖**에서 한다. 전달은 herdr 응답을 기다리는 일이라 락 안에
@@ -590,7 +609,7 @@ task_resolve_launch() {
       # 전달 결과: 0 성공 / 1 보내지 않았음이 확실함 / 2 제출 여부를 모름(이미 입력됐을 수 있음).
       if [[ -n "$_req" ]]; then
         _drc=0
-        session_handoff_deliver "$slug" "$wt" "$_req" || _drc=$?
+        session_handoff_deliver "$slug" "$wt" "$_req" herdr "$_mode" || _drc=$?
       fi
       if [[ "$_drc" -eq 0 ]]; then
         echo "resolve-launch: 인계를 전달했습니다 (worktree=${wt})."
@@ -691,8 +710,10 @@ _task_session_cwd_alive() {
 #   행 존재는 slug 칸으로 본다 — launch 키가 없는 행도 있는 행이다.
 #   <retry_suffix> 는 저장 실패 때 안내하는 재시도 명령 끝에 붙인다(예: ` --assume-ended`).
 #   rc 0: 확정. rc 1: 락 실패·색인 변경·저장 실패 — 색인은 그대로이고 문구는 이 함수가 stderr 로 낸다.
-_task_resolve_launch_commit() {
+_task_resolve_launch_commit() {  # <slug> <exp-launch> <exp-wt> <exp-token> <new-launch> [<retry-suffix>] [<k=v>...]
   local slug="$1" exp_launch="$2" exp_wt="$3" exp_token="$4" new_launch="$5" retry_suffix="${6-}"
+  local -a extra=()
+  [[ $# -gt 6 ]] && extra=("${@:7}")
   tasks_lock_acquire "resolve-launch" "$slug" || {
     echo "resolve-launch: 락을 얻지 못했습니다 — 잠시 후 다시 시도하세요." >&2
     return 1
@@ -707,7 +728,7 @@ _task_resolve_launch_commit() {
     echo "resolve-launch: '${slug}' 의 색인이 확인 중에 바뀌어(launch=${cur_launch:-없음}) 확정하지 않았습니다 — bash rd-workflow/scripts/rd task status 로 상태를 본 뒤 다시 실행하십시오." >&2
     return 1
   fi
-  if ! tasks_index_upsert "$slug" "launch=${new_launch}"; then
+  if ! tasks_index_upsert "$slug" "launch=${new_launch}" ${extra[@]+"${extra[@]}"}; then
     tasks_lock_release
     echo "resolve-launch: '${slug}' 색인 저장에 실패해 launch=${exp_launch:-(빈 값)} 가 남아 있습니다 — 같은 명령으로 다시 시도하십시오: bash rd-workflow/scripts/rd task resolve-launch ${slug}${retry_suffix}" >&2
     return 1
@@ -1514,7 +1535,7 @@ _fr_done_items_step() {
 # 2=건너뜀(이미 종료 상태) / 3=행 부재(실패로 세지 않는다, change spec §2.5.1)
 _fr_done_index_step() {
   local slug="${1-}" f="${project_root}/rd-workflow-workspace/backlog/FUTURE_REQUESTS.md"
-  local tmp sf found changed rc
+  local tmp sf found changed bad bad_st bad_pri rc
   if [[ ! -f "$f" ]]; then
     printf '  인덱스: 행 부재 (FUTURE_REQUESTS.md 없음)\n'
     return 3
@@ -1526,40 +1547,78 @@ _fr_done_index_step() {
   # LC_ALL=C — 한글 칸 이름(`제목`·`상태`)을 바이트로 비교한다. macOS awk 는 `==` 를 strcoll 로
   # 비교하므로 en_US.UTF-8 에서는 서로 다른 한글 문자열이 같다고 나와 머리행을 잘못 읽는다.
   LC_ALL=C awk -v slug="$slug" -v newv="done" -v sf="$sf" '
-    function esc_split(line, arr,    t, i, n) {
+    # 행 끝 `|` 를 생략한 행(GitHub 표 문법이 허용)도 닫는 `|` 가 있는 것으로 보고 나눈다.
+    # arr 는 앞뒤 공백을 뗀 칸, raw 는 공백을 두고 `\|` 만 되돌린 칸이다(요약 칸을 원문대로 다시 잇는 데 쓴다).
+    # CRLF 행의 끝 CR 은 칸에 넣지 않는다. 다시 쓴 행은 출력할 때 CR 을 되붙인다.
+    function esc_split(line, arr, raw,    t, i, n) {
       t = line
+      sub(/\r$/, "", t)
       gsub(/\\\|/, "@@ESCPIPE@@", t)
+      if (t !~ /\|[ \t]*$/) t = t "|"
       n = split(t, arr, "|")
       for (i = 1; i <= n; i++) {
+        raw[i] = arr[i]
+        gsub(/@@ESCPIPE@@/, "\\|", raw[i])
         gsub(/^[ \t]+/, "", arr[i]); gsub(/[ \t]+$/, "", arr[i])
         gsub(/@@ESCPIPE@@/, "\\|", arr[i])
       }
       return n
     }
-    BEGIN { title_idx = 0; status_idx = 0; found = 0; changed = 0 }
+    function trim(s) { gsub(/^[ \t]+/, "", s); gsub(/[ \t]+$/, "", s); return s }
+    # 머리행 칸 번호 p 가 데이터 행에서 가리키는 칸 번호. 요약에 이스케이프 안 된 `|` 가 있어 칸이
+    # extra 개 늘어난 행에서는 요약 뒤 칸이 그만큼 밀린다(rd-fr-index 의 요약 칸 규칙과 같다).
+    function col(p, extra) { return (sum_idx > 0 && extra > 0 && p > sum_idx) ? p + extra : p }
+    BEGIN {
+      title_idx = 0; status_idx = 0; sum_idx = 0; pri_idx = 0; hn = 0; found = 0; changed = 0; bad = 0
+      nst = split("idea validated ready-for-request blocked done dropped parked handed-off", stl, " ")
+      for (i = 1; i <= nst; i++) okst[stl[i]] = 1
+    }
     {
       line = $0
       if (title_idx == 0 && line ~ /^\|/ && index(line, "제목") && index(line, "상태")) {
-        n = esc_split(line, hdr)
+        n = esc_split(line, hdr, hraw)
+        hn = n
         for (i = 1; i <= n; i++) {
           if (hdr[i] == "제목") title_idx = i
           if (hdr[i] == "상태") status_idx = i
+          if (hdr[i] == "요약") sum_idx = i
+          if (hdr[i] == "우선순위") pri_idx = i
         }
         print line; next
       }
       if (title_idx > 0 && status_idx > 0 && line ~ /^\|/ && line !~ /^\|[-: ]+\|/) {
-        n = esc_split(line, fld)
-        if (n >= title_idx && fld[title_idx] == slug) {
+        n = esc_split(line, fld, raw)
+        extra = n - hn
+        ti = col(title_idx, extra); si = col(status_idx, extra)
+        if (n >= ti && fld[ti] == slug) {
           found = 1
-          if (n >= status_idx) {
-            cur = fld[status_idx]
-            if (cur != "done" && cur != "dropped" && cur != "handed-off") { fld[status_idx] = newv; changed = 1 }
-            # 재구성은 **실제 셀만**(2..n-1) 돈다. split 은 바깥쪽 구분자에 해당하는
+          if (n >= si) {
+            cur = fld[si]
+            # 칸 정렬 확인: 요약의 `|` 가 빠진 칸을 상쇄하면 칸 수가 머리행과 같아 보정이 걸리지 않는다.
+            # 상태 칸 값이 허용 상태값 밖이거나 우선순위 칸이 형식에 맞지 않으면 바꾸지 않고 실패로 알린다.
+            pv = "없음"
+            if (pri_idx > 0) { pv = fld[col(pri_idx, extra)]; gsub(/[ \t]/, "", pv) }
+            if (!(cur in okst) || (pri_idx > 0 && pv != "" && pv != "-" && pv !~ /^P[0-9]+$/)) {
+              bad = 1; bad_st = cur; bad_pri = pv
+              print line; next
+            }
+            if (cur != "done" && cur != "dropped" && cur != "handed-off") { fld[si] = newv; changed = 1 }
+            # 재구성은 **실제 칸만**(2..n-1) 돈다. split 은 바깥쪽 구분자에 해당하는
             # 처음·마지막 빈 원소도 돌려주므로, 1..n 을 그대로 출력하면 7열 행이
             # 9열이 되어 상태 칸이 한 칸 밀린다 (final diff review F1 — 실측 손상).
+            # 요약 칸에 속한 조각(sum_idx..sum_idx+extra)은 원문 그대로 `|` 로 이어 한 칸으로 쓴다.
             out = "|"
-            for (i = 2; i <= n - 1; i++) { out = out " " fld[i] " |" }
-            print out
+            for (i = 2; i <= n - 1; i++) {
+              if (sum_idx > 0 && extra > 0 && i == sum_idx) {
+                s = raw[i]
+                for (j = i + 1; j <= i + extra; j++) s = s "|" raw[j]
+                out = out " " trim(s) " |"
+                i += extra
+                continue
+              }
+              out = out " " fld[i] " |"
+            }
+            print out ((line ~ /\r$/) ? "\r" : "")
             next
           }
         }
@@ -1569,6 +1628,9 @@ _fr_done_index_step() {
     END {
       print "FOUND=" found > sf
       print "CHANGED=" changed >> sf
+      print "BAD=" bad >> sf
+      print "BAD_ST=" bad_st >> sf
+      print "BAD_PRI=" bad_pri >> sf
     }
   ' "$f" > "$tmp"
   rc=$?
@@ -1579,7 +1641,15 @@ _fr_done_index_step() {
   fi
   found="$(awk -F= '$1=="FOUND"{print $2}' "$sf" 2>/dev/null)"
   changed="$(awk -F= '$1=="CHANGED"{print $2}' "$sf" 2>/dev/null)"
+  bad="$(awk -F= '$1=="BAD"{print $2}' "$sf" 2>/dev/null)"
+  bad_st="$(awk '/^BAD_ST=/{sub(/^BAD_ST=/, ""); print}' "$sf" 2>/dev/null)"
+  bad_pri="$(awk '/^BAD_PRI=/{sub(/^BAD_PRI=/, ""); print}' "$sf" 2>/dev/null)"
   rm -f "$sf"
+  if [[ "$bad" == "1" ]]; then
+    rm -f "$tmp"
+    printf "  인덱스: 실패 — '%s' 행의 칸 정렬을 확인할 수 없습니다 (상태 칸 값: %s, 우선순위 칸 값: %s) — 요약의 이스케이프 안 된 | 나 빠진 칸을 확인하십시오\n" "$slug" "$bad_st" "$bad_pri"
+    return 1
+  fi
   if [[ "$found" != "1" ]]; then
     rm -f "$tmp"
     # 행을 못 찾았어도 slug 와 정확히 같은 셀이 인덱스 어딘가에 있으면 「행 부재」 가 아니라

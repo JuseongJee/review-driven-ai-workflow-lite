@@ -112,8 +112,12 @@ parse_turn_limit_line() {
   return 1
 }
 
+# 리뷰 턴 한도 기본값의 단일 출처. init_review_pipeline.sh 가 SESSION.md 에 기록하고,
+# prepare_review_pipeline.sh·rd 는 기록된 값을 read_session_turn_limit 으로 읽습니다.
+REVIEW_TURN_LIMIT_DEFAULT=20
+
 # Turn Limit을 SESSION.md에서 읽음 (source-of-truth).
-# session_file 우선 → REVIEW_TURN_LIMIT env → default 20 순.
+# session_file 우선 → REVIEW_TURN_LIMIT env → REVIEW_TURN_LIMIT_DEFAULT 순.
 # 턴 한도는 리뷰가 끝없이 도는 것을 막는 장치이고, 리뷰를 빨리 끝내는 수단이 아니다.
 # "## Turn Limit" 섹션 첫 줄을 parse_turn_limit_line 으로 정본 형식 검증 후 추출한다.
 # 섹션이 존재하나 정본 형식과 불일치하면 숫자를 채택하지 않고 stderr 경고 후 fallback 한다.
@@ -135,7 +139,7 @@ read_session_turn_limit() {
   elif [[ -n "${REVIEW_TURN_LIMIT:-}" && "${REVIEW_TURN_LIMIT}" =~ ^[0-9]+$ ]]; then
     printf '%s\n' "$REVIEW_TURN_LIMIT"
   else
-    printf '20\n'
+    printf '%s\n' "$REVIEW_TURN_LIMIT_DEFAULT"
   fi
 }
 
@@ -278,7 +282,6 @@ _rp_render_block() {
 # review_type -> 리뷰 기준 파일 (미매핑은 빈 값 = fail-closed)
 _rp_criteria_path() {
   case "$1" in
-    request-review)         printf 'rd-workflow/docs/prompts/review/request_review.md' ;;
     spec-plan-review)       printf 'rd-workflow/docs/prompts/review/spec_review.md' ;;
     diff-review)            printf 'rd-workflow/docs/prompts/review/diff_review.md' ;;
     project-context-review) printf 'rd-workflow/docs/prompts/review/project_context_review.md' ;;
@@ -308,8 +311,72 @@ get_review_response_language() {
 # === 리뷰 비용·범위 밖 (review-loop-formal-closure) ===
 # 모두 표시용이며 fail-open 이다 — 값을 못 얻으면 `-` 를 내고 턴 진행·종료 코드를 바꾸지 않는다.
 
+# ------------------------------------------------------------
+# 실제 값 관측 (spec D8) — 표시·계측 전용. model_select.sh 에서 옮김(model-select-to-config D10)
+# observe_actual <codex|claude> <세션 디렉터리|-> <분류 출력|-> → <model>\t<effort>, 항상 rc 0
+#   세션 자리의 `-` 는 사전 정리 실패(STALE_UNCLEARED=1)다 — 이번 실행의 로그로 믿을 수 없어 읽지 않는다.
+#   로그는 어댑터가 이번 실행에서 안정 이름으로 발행했을 때만 읽는다. 근거는 어댑터가 리뷰 도구의 process
+#   group 종료를 확인한 뒤 남기는 상태 파일(`.review_wait_status`, 일반 파일)의 `log_preserved: yes` 와
+#   `writer_group: verified` 두 줄이다. 없으면 살아 있는 도구가 쓴 파일일 수 있어 읽지 않는다(unknown).
+#   분류 출력은 일반 실패 경로의 classify_adapter_failure_cause 한 줄이다. 시간 초과·신호 종료는 `-`.
+#   로그 없음·해당 줄 없음·읽기/파싱 실패 → unknown. 요청값으로 채우지 않는다.
+#   Claude init 행이 있을 때만: 빈 모델 → unknown, 빈 effort → 미확인.
+# ------------------------------------------------------------
+observe_actual() {
+  local tool="${1:-}" sd="${2:--}" cause="${3:--}"
+  local log out="" rc m="unknown" e="unknown" keys st
+  st="${sd}/.review_wait_status"
+  if [[ -n "$sd" && "$sd" != "-" && -f "$st" && ! -L "$st" ]] \
+     && grep -q '^log_preserved: yes$' "$st" 2>/dev/null \
+     && grep -q '^writer_group: verified$' "$st" 2>/dev/null; then
+    case "$tool" in
+      codex)
+        log="${sd}/.codex_output.log"
+        if [[ -f "$log" && ! -L "$log" ]]; then
+          rc=0
+          # 첫 `--------` 줄과 두 번째 `--------` 줄 사이의 머리말만 읽는다.
+          out="$(awk '
+            /^--------[[:space:]]*$/ { n++; if (n >= 2) exit; next }
+            n == 1 && mv == "" && index($0, "model: ") == 1            { mv = substr($0, 8) }
+            n == 1 && ev == "" && index($0, "reasoning effort: ") == 1 { ev = substr($0, 19) }
+            END { printf "%s\t%s", mv, ev }' "$log" 2>/dev/null)" || rc=$?
+          if [[ "$rc" -eq 0 ]]; then
+            m="${out%%$'\t'*}"; e="${out#*$'\t'}"
+            [[ -n "$m" ]] || m="unknown"
+            [[ -n "$e" ]] || e="unknown"
+          fi
+        fi
+        ;;
+      claude)
+        log="${sd}/.claude_output.log"
+        if [[ -f "$log" && ! -L "$log" ]] && command -v jq >/dev/null 2>&1; then
+          rc=0
+          # stderr 가 섞인 로그다 — JSON 아닌 줄·잘린 줄은 fromjson? 으로 건너뛰고, init 앞의 hook 줄도 지나친다.
+          out="$(jq -nrR 'first(inputs | fromjson? | select(type=="object" and .type=="system" and .subtype=="init")) | [(.model // ""), (.effort // "")] | @tsv' "$log" 2>/dev/null)" || rc=$?
+          # 실패하면 부분 출력을 버린다. 성공했지만 행이 없으면(init 없음) 두 값 모두 unknown 이다.
+          if [[ "$rc" -eq 0 && -n "$out" ]]; then
+            # IFS=$'\t' read 는 앞쪽 빈 칸을 지워 effort 를 모델 자리로 옮기므로 첫 탭 앞뒤로 나눈다.
+            m="${out%%$'\t'*}"; e="${out#*$'\t'}"
+            [[ -n "$m" ]] || m="unknown"
+            [[ -n "$e" ]] || e="미확인"
+          fi
+        fi
+        ;;
+    esac
+  fi
+  # 모델 거부: 분류 키 목록에 model 이 있으면(confirmed·candidates 모두) 머리말·init 의 모델은 실제 사용 근거가 아니다.
+  if [[ -n "$cause" && "$cause" != "-" ]]; then
+    keys="${cause#* }"
+    case ",${keys}," in
+      *,model,*) m="unknown" ;;
+    esac
+  fi
+  printf '%s\t%s\n' "$m" "$e"
+  return 0
+}
+
 # observe_turn_tokens <tool> <session_dir|-> — 이번 실행의 리뷰 도구 토큰 수(정수) 또는 `-`.
-# 로그 확인 조건은 observe_actual(model_select.sh)과 같다: 상태 파일의 log_preserved·writer_group 두 줄.
+# 로그 확인 조건은 observe_actual 과 같다: 상태 파일의 log_preserved·writer_group 두 줄.
 # 사전 정리에 실패한 실행은 호출부가 `-` 를 넘긴다.
 observe_turn_tokens() {
   local tool="${1:-}" sd="${2:--}" st log v=""
@@ -439,28 +506,20 @@ decided_out_of_scope() {
     session_out_of_scope "$sd" | sed "s|^|$(basename "$sd") |"
     return 0
   fi
-  # promote 는 이름에 slug 가 없는 REQUEST review 세션을 옮기지 않는다 — 그 세션은 기본 체크아웃에 남으므로
-  # 현재 작업 트리와 기본 체크아웃(main worktree)의 리뷰 세션 폴더를 함께 본다.
-  local rootp wt wtp rel common seen=" "
+  local rootp rel seen=" "
   rootp="$(cd "$root" 2>/dev/null && pwd -P)" || return 0
-  common="$(git -C "$root" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || common=""
-  for wt in "$rootp" ${common:+"$(dirname "$common")"}; do
-    wtp="$(cd "$wt" 2>/dev/null && pwd -P)" || continue
-    [[ "$seen" == *" ${wtp} "* ]] && continue
-    seen="${seen}${wtp} "
-    for d in "${wtp}/rd-workflow-workspace/handoffs/review_pipeline"/*/ "$(dirname "$sd")"/*/; do
-      d="${d%/}"; dn="$(basename "$d")"
-      [[ -f "${d}/SESSION.md" ]] || continue
-      rel="$(cd "$d" 2>/dev/null && pwd -P)" || continue
-      [[ "$rel" == "${wtp}/"* ]] || continue
-      [[ "$seen" == *" ${rel} "* ]] && continue
-      seen="${seen}${rel} "
-      dst="$(_rc_short_title "${d}/SESSION.md")"
-      [[ "$dst" == "$st" ]] || continue
-      rel="${rel#"${wtp}"/}"
-      git -C "$root" cat-file -e "${base}:${rel}/SESSION.md" 2>/dev/null && continue
-      session_out_of_scope "$d" | sed "s|^|${dn} |"
-    done
+  for d in "${rootp}/rd-workflow-workspace/handoffs/review_pipeline"/*/ "$(dirname "$sd")"/*/; do
+    d="${d%/}"; dn="$(basename "$d")"
+    [[ -f "${d}/SESSION.md" ]] || continue
+    rel="$(cd "$d" 2>/dev/null && pwd -P)" || continue
+    [[ "$rel" == "${rootp}/"* ]] || continue
+    [[ "$seen" == *" ${rel} "* ]] && continue
+    seen="${seen}${rel} "
+    dst="$(_rc_short_title "${d}/SESSION.md")"
+    [[ "$dst" == "$st" ]] || continue
+    rel="${rel#"${rootp}"/}"
+    git -C "$root" cat-file -e "${base}:${rel}/SESSION.md" 2>/dev/null && continue
+    session_out_of_scope "$d" | sed "s|^|${dn} |"
   done
   return 0
 }
@@ -489,10 +548,10 @@ build_review_prompt() {
   local _attempt_history=""
 
   # AC enforcement notice (safeguard-ac-enforcement)
-  # request-review / diff-review 의 첫 reviewer 턴에만 주입.
+  # diff-review 의 첫 reviewer 턴에만 주입.
   local _ac_notice=""
   case "$review_type" in
-    request-review|diff-review)
+    diff-review)
       local _turns_dir="${PROJECT_ROOT:-.}/${session_dir_rel}/turns"
       local _rev_count=0
       if [[ -d "$_turns_dir" ]]; then
@@ -1108,7 +1167,7 @@ validate_branch_context() {
   done
 
   case "$lifecycle_stage" in
-    request-review|spec-review|plan-review|implementing|validating|archive-pending|archived) ;;
+    spec-review|plan-review|implementing|validating|archive-pending|archived) ;;
     *) printf '[branch-context] FAIL — lifecycle-stage enum 위반: [%s]\n' "$lifecycle_stage" >&2; return 1 ;;
   esac
   case "$remote_mode" in

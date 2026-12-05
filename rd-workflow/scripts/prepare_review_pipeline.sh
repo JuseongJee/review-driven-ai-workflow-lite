@@ -10,8 +10,9 @@ source "${script_dir}/lifecycle/_lifecycle_common.sh"
 # 리뷰 대상 문자열·완전성 검사(rd_review_diff_target·rd_review_input_check). _rd_is_repo_root 가 _state_common.sh 에 있어 먼저 부릅니다.
 source "${script_dir}/_state_common.sh"
 source "${script_dir}/_submodule_common.sh"
-
-turn_limit="${REVIEW_TURN_LIMIT:-20}"
+# 턴 한도는 init_review_pipeline.sh 가 SESSION.md 에 기록한 값을 read_session_turn_limit 으로 읽어 지시문에 씁니다.
+# 기본값은 review_common.sh 의 REVIEW_TURN_LIMIT_DEFAULT 한 곳에만 둡니다.
+source "${script_dir}/review_common.sh"
 
 usage() {
   cat <<'EOF' >&2
@@ -21,7 +22,6 @@ usage() {
 review-kind:
   project-context
   spec-plan [spec-path] [plan-path]    # REQUEST.md 도 함께 리뷰합니다
-  request                              # 옛 작업 호환 전용 — 새 작업은 spec-plan
   diff [--base <ref>] [diff-target]   # diff-target: [git diff ]<a>...<b> | <a>..<b> | <ref>
 
 예:
@@ -303,12 +303,6 @@ case "$review_kind" in
     review_target="PROJECT_CONTEXT.md"
     review_goal="\`rd-workflow/docs/prompts/review/project_context_review.md\` 기준으로 build / test / lint / typecheck 명령과 프로젝트 규칙이 구현 입력으로 충분한지 점검"
     ;;
-  request|request-review)
-    review_type="request-review"
-    session_slug="request-review"
-    review_target="REQUEST.md"
-    review_goal="\`rd-workflow/docs/prompts/review/request_review.md\` 기준으로 제약, 완료 조건, 플랫폼, 위험 요소, 영향 범위 누락이 없는지 점검"
-    ;;
   spec-plan|spec-plan-review|spec-review)
     spec_path="${1:-}"
     plan_path="${2:-}"
@@ -541,6 +535,7 @@ esac
 
 session_path="$("${script_dir}/init_review_pipeline.sh" "${session_slug}" "${review_type}" "${review_target}" "${review_goal}")"
 prompts_path="${session_path}/PROMPTS.md"
+turn_limit="$(read_session_turn_limit "${session_path}/SESSION.md")"
 
 # ref 하나 형태로 해석한 세션은 해석 결과를 알립니다 (change-spec 2.3). 거부하지 않고 알려서,
 # 기본 브랜치에서 리뷰할 브랜치를 기준으로 착각해 준 경우도 바로 알아차리게 합니다.
@@ -614,10 +609,9 @@ CTX_WT_PATH="$(git rev-parse --show-toplevel 2>/dev/null || echo "null")"
 CTX_SHORT_TITLE="$(awk '/^## Short Title/{flag=1; next} flag && /^[^#]/{sub(/^[ \t]+/,""); sub(/[ \t]+$/,""); print; exit}' CURRENT_TASK.md 2>/dev/null || true)"
 [[ -z "$CTX_SHORT_TITLE" || "$CTX_SHORT_TITLE" == "-" ]] && CTX_SHORT_TITLE="unknown"
 # lifecycle-stage 는 alias 가 정규화된 review_type 을 source-of-truth 로 삼는다.
-# review_kind 는 alias(`request|request-review`, `diff|diff-review|final-diff` 등)를 받지만
+# review_kind 는 alias(`spec-plan|spec-plan-review|spec-review`, `diff|diff-review|final-diff` 등)를 받지만
 # review_type 은 case 문에서 단일 값으로 정규화된 뒤 stage 매핑된다.
 case "${review_type:-}" in
-  request-review) CTX_STAGE="request-review" ;;
   spec-plan-review) CTX_STAGE="spec-review" ;;
   diff-review) CTX_STAGE="validating" ;;
   project-context-review) CTX_STAGE="implementing" ;;

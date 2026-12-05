@@ -28,7 +28,7 @@ mk_session() {
     printf '# Review Session\n\n## Session ID\nhandoff-test\n\n## Review Type\n%s\n\n' "$rtype"
     printf '## Review Target\nREQUEST.md\n\n## Review Goal\n전환 테스트\nawaiting-author\nAuthor\n\n'
     printf '## Status\n%s\n\n## Current Owner\n%s\n\n## Turn Limit\n%s\n\n' "$st" "$ow" "$limit"
-    printf '## Branch Context\n- fr-branch: null\n- worktree-path: null\n- short-title: handoff-test\n- lifecycle-stage: request-review\n- remote-mode: local-only\n'
+    printf '## Branch Context\n- fr-branch: null\n- worktree-path: null\n- short-title: handoff-test\n- lifecycle-stage: spec-review\n- remote-mode: local-only\n'
     [[ -n "$bc_extra" ]] && printf '%s\n' "$bc_extra"
     printf '\n## Review Scope\n- execution-path: other\n'
   } > "$d/SESSION.md"

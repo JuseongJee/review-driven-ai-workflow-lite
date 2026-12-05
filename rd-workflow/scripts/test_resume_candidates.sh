@@ -93,6 +93,9 @@ hasnt() { case "$OUT" in *"$2"*) fail "$1 (출력에 '$2' 존재: $OUT)" ;; *) p
 
 new_repo; mk a none "구현 중"; run
 check "활성 후보 select" "select${TAB}a${TAB}$R/wt/a" 0
+# 옛 값 REQUEST review 대기 는 spec/plan 작성 중 과 같이 활성 후보입니다(단계 판정 불가로 빠지지 않음).
+new_repo; mk a none "REQUEST review 대기"; run
+check "옛 상태 REQUEST review 대기 select" "select${TAB}a${TAB}$R/wt/a" 0
 
 # R6 herdr 없음 — launch=ok 는 종료 판정 불가로 제외하고 수동 확정을 안내한다 (HERDR_ENV 명시 지정)
 new_repo; mk a ok "구현 중"; T_HERDR_ENV="" run

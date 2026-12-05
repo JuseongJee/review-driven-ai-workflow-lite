@@ -193,7 +193,7 @@ _rd_seal_script_cmd() {
 # 한도 판정은 run_review_turn.sh 의 limit_reached 와 같은 식입니다(턴 파일 수 ≥ 한도 또는 다음 리뷰어 턴 번호 > 한도).
 # 한도에 닿지 않은 세션에 --extend-turns 를 붙이면 run_review_turn.sh 가 거부하므로 필요할 때만 붙입니다.
 _rd_seal_turn_plan() {
-  local sd="$1" f b lf="" cnt=0 last=0 limit="" line next
+  local sd="$1" f b lf="" cnt=0 last=0 limit="" next
   for f in "${sd}"/turns/*.md; do
     [[ -f "$f" ]] || continue
     cnt=$((cnt + 1))
@@ -201,10 +201,10 @@ _rd_seal_turn_plan() {
     lf="$b"
   done
   [[ "$lf" =~ ^([0-9]{3})_ ]] && last=$((10#${BASH_REMATCH[1]}))
-  line="$(_rd_session_section "$sd" "Turn Limit" 2>/dev/null)" || line=""
-  [[ "$line" =~ ^([0-9]+)' total turns in' ]] && limit="${BASH_REMATCH[1]}"
-  [[ -n "$limit" ]] || { [[ "${REVIEW_TURN_LIMIT:-}" =~ ^[0-9]+$ ]] && limit="$REVIEW_TURN_LIMIT"; }
-  [[ -n "$limit" ]] || limit=20
+  # 턴 한도는 run_review_turn.sh 와 같은 함수로 읽습니다(기본값은 review_common.sh 한 곳).
+  limit="$( source "${SCRIPT_DIR}/review_common.sh" && read_session_turn_limit "${sd}/SESSION.md" 2>/dev/null )" || limit=""
+  # 한도를 읽지 못하면(review_common.sh 를 못 읽는 손상 설치) 연장 안내를 내지 않습니다.
+  [[ "$limit" =~ ^[0-9]+$ ]] || limit=""
   if [[ "$lf" =~ ^[0-9]{3}_(author|claude)\.md$ ]]; then
     RD_SEAL_AUTHOR_STEP="마지막 턴(${lf})이 Author 턴이므로 바로"
     next=$((last + 1))
@@ -214,7 +214,7 @@ _rd_seal_turn_plan() {
     cnt=$((cnt + 1)); next=$((last + 2))
   fi
   RD_SEAL_EXTEND=""; RD_SEAL_EXTEND_MIN=""
-  if [[ "$cnt" -ge "$limit" || "$next" -gt "$limit" ]]; then
+  if [[ -n "$limit" ]] && [[ "$cnt" -ge "$limit" || "$next" -gt "$limit" ]]; then
     RD_SEAL_EXTEND=" --extend-turns <N>"
     # 연장 뒤 run_review_turn.sh 는 다음 리뷰어 턴 번호가 (한도 + N) 안에 드는지만 봅니다.
     RD_SEAL_EXTEND_MIN=$((next - limit)); [[ "$RD_SEAL_EXTEND_MIN" -ge 1 ]] || RD_SEAL_EXTEND_MIN=1
@@ -498,7 +498,7 @@ _rd_seal_run_check() {
 # ---------------------------------------------------------------------------
 # 이의 없음으로 수렴한 세션은 `awaiting-user` 로 끝나고, 그 상태를 `closed` 로 바꾸는 경로가 없었습니다. 그래서
 # 마감한 작업의 세션이 쌓여 「열린 세션」 을 보는 곳(/tpl update 0단계, 무인 실행 진단)이 늘 진행 중으로 봤습니다.
-# seal 은 종결을 기계로 확인하는 자리이므로, 마커를 쓴 뒤 그 세션과 같은 fr 브랜치의 수렴한 세션을 닫습니다.
+# seal 은 종결을 기계로 확인하는 자리이므로, 마커를 쓴 뒤 그 세션과 같은 작업의 수렴한 세션을 닫습니다.
 # 닫는 대상: Status `awaiting-user` + Open Issues 종결(`is_review_session_resolved`). 미해결 이의가 남은 세션은 그대로 둡니다.
 # 값: Status `closed`, Closure Reason 이 비어 있으면 `reviewer-no-objection`(user-override 는 그대로).
 # 닫은 뒤의 재확인은 새 세션으로 합니다(final-diff-review skill 「종결된 세션 뒤 재확인」).
@@ -532,28 +532,61 @@ _rd_seal_close_session() {
   return 0
 }
 
+# _rd_seal_plan_name_is <spec/plan 세션 dir> <작업 이름> — Review Target 의 plan 파일 이름(`YYYY-MM-DD-HHMM-<작업 이름>-plan.md`)
+# 에서 뽑은 작업 이름이 정확히 같으면 0. 폴더 이름은 derive_task_slug 가 정규화해 다른 작업과 같아질 수 있지만 plan 파일 이름은
+# 원래 이름 그대로입니다. Review Target 에 plan 경로가 없는 세션(옛 형식)은 판정할 근거가 없어 0(폴더 이름 판정을 따름)입니다.
+_rd_seal_plan_name_is() {
+  local plan n
+  plan="$(awk '$0 == "## Review Target" { f = 1; next } f && /^## / { exit }
+    f && /-plan\.md[ \t]*$/ { sub(/^[ \t]+/, ""); sub(/[ \t]+$/, ""); print; exit }' "$1/SESSION.md" 2>/dev/null)"
+  [[ -n "$plan" ]] || return 0
+  n="${plan##*/}"; n="${n%.md}"; n="${n%-plan}"
+  [[ "$n" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{4}-(.+)$ ]] || return 1
+  [[ "${BASH_REMATCH[1]}" == "$2" ]]
+}
+
 # _rd_seal_close_sessions <sealed-session-dir> <fr-branch 값|null> — 닫은 세션을 stdout 에 알립니다. 실패해도 seal 은 성공입니다.
 # 같은 작업의 세션은 fr 브랜치에서 만든 세션(Branch Context 의 fr-branch 가 같음)과, 기본 체크아웃에서 만들어 promote 가
 # 옮긴 기획 세션(fr-branch: null)입니다. 뒤쪽은 promote 의 귀속 기준(lifecycle/promote.sh `_carry_name_ok`)을 그대로 씁니다.
-# spec/plan 리뷰는 폴더 이름 끝 `_<HHMM>-<slug>-spec-plan-review`, request-review 는 Branch Context short-title 이 slug 입니다.
-# spec/plan 리뷰는 작업 이름을 정하기 전에 열 수 있어 short-title 이 `unknown` 일 수 있으므로 이름으로 고릅니다.
-# short-title 의 `unknown` 은 작업 이름이 없다는 표식이기도 해서, promote 처럼 request-review 갈래에서만 slug `unknown` 을 뺍니다.
+# spec/plan 리뷰는 폴더 이름 끝 `_<HHMM>-<slug>-spec-plan-review` 로 고릅니다. 작업 이름을 정하기 전에 열 수 있어
+# short-title 이 `unknown` 일 수 있기 때문입니다.
+# no-fr 작업(Issue 65)은 모든 세션의 fr-branch 가 null 이라 fr-branch 일치로는 같은 작업을 고를 수 없습니다. 같은 작업은
+# 봉인한 세션이 기록한 Branch Context short-title 로 정합니다 — fr 모드의 fr-branch 일치처럼 리뷰 종류를 가리지 않습니다.
+# 현재 task-state 가 아니라 봉인한 세션의 값을 쓰므로, 다른 작업을 시작한 뒤 옛 세션을 다시 seal 해도 그 작업의 세션만 고릅니다.
+# 폴더 이름은 short-title 이 `unknown`(이름을 정하기 전에 연 세션)인 spec/plan 리뷰에만 씁니다. 이름에는 prepare_review_pipeline.sh
+# `derive_task_slug` 가 정규화한 slug 가 들어가므로 같은 정규화를 거친 값과 맞춥니다. short-title 이 기록된 세션은 이름이 같아도
+# short-title 로만 판정해, 정규화하면 이름이 같아지는 다른 작업(예: `demo--task` 와 `demo-task`)을 구분합니다.
+# short-title 이 `unknown` 인 세션끼리도 이름이 같아질 수 있으므로, 폴더 이름이 맞으면 Review Target 의 plan 파일 이름(정규화 전)으로
+# 다시 가립니다(`_rd_seal_plan_name_is`).
 _rd_seal_close_sessions() {
-  local sealed="${1%/}" fr="$2" d b rc closed="" failed="" slug="" sfr
+  local sealed="${1%/}" fr="$2" d b rc closed="" failed="" slug="" sfr sst name_slug=""
   local -a cands=("$sealed")
-  if [[ -n "$fr" && "$fr" != "null" ]]; then
-    [[ "$fr" == fr/* ]] && slug="${fr#fr/}"
+  if [[ "$fr" == "null" ]]; then
+    slug="$(_rd_session_bc "$sealed" "short-title" 2>/dev/null)" || slug=""
+    case "$slug" in -|null|unknown) slug="" ;; esac
+    name_slug="$(printf '%s' "$slug" | tr '[:upper:]' '[:lower:]' | sed -e 's/[^a-z0-9._-]/-/g' -e 's/--*/-/g' -e 's/^-//' -e 's/-$//')"
+  elif [[ "$fr" == fr/* ]]; then
+    slug="${fr#fr/}"
+  fi
+  if [[ -n "$slug" ]] || [[ -n "$fr" && "$fr" != "null" ]]; then
     for d in "$(dirname "$sealed")"/*/; do
       d="${d%/}"; b="$(basename "$d")"
       [[ "$d" == "$sealed" || ! -f "$d/SESSION.md" ]] && continue
       sfr="$(_rd_session_bc "$d" "fr-branch" 2>/dev/null)" || sfr=""
-      if [[ "$sfr" == "$fr" ]]; then
+      if [[ "$fr" == "null" ]]; then
+        [[ "$sfr" == "null" ]] || continue
+        sst="$(_rd_session_bc "$d" "short-title" 2>/dev/null)" || sst=""
+        if [[ "$sst" == "$slug" ]]; then
+          cands+=("$d")
+        elif [[ "$sst" == "unknown" && -n "$name_slug" \
+                && "$b" == [0-9]*_[0-9][0-9][0-9][0-9]-"$name_slug"-spec-plan-review ]] \
+             && _rd_seal_plan_name_is "$d" "$slug"; then
+          cands+=("$d")
+        fi
+      elif [[ "$sfr" == "$fr" ]]; then
         cands+=("$d")
       elif [[ "$sfr" == "null" && -n "$slug" ]]; then
         if [[ "$b" == [0-9]*_[0-9][0-9][0-9][0-9]-"$slug"-spec-plan-review ]]; then
-          cands+=("$d")
-        elif [[ "$slug" != "unknown" && "$b" =~ ^[0-9]{8}_[0-9]{6}_request-review$ \
-                && "$(_rd_session_bc "$d" "short-title" 2>/dev/null)" == "$slug" ]]; then
           cands+=("$d")
         fi
       fi
@@ -934,8 +967,10 @@ usage() {
                                            기본 체크아웃의 fr 브랜치 없는 진행 중 작업).
                                            현재 체크아웃에 작업이 없고 다른 진행 중 작업이
                                            있으면 자동으로 고르지 않고 목록 안내 후 exit 1
-  list [--rebuild]                         진행 중인 모든 작업의 단계·worktree·세션 상태 출력
+  list [--rebuild] [--close-tab-only <slug>]
+                                           진행 중인 모든 작업의 단계·worktree·세션 상태 출력
                                            (--rebuild: 색인을 worktree 목록에서 재구성)
+                                           (--close-tab-only: 지연 정리가 <slug> 작업의 탭만 닫음 — /fr do 마감용)
   resolve-launch <slug> [--assume-ended]    기동 예약(launching)·미확정(unknown)을 사람이 확정/해소
                                            (진행 중이면 exit 1, 확정 시 launch=ok|failed|none)
                                            --assume-ended: 기동한 백엔드로 조회할 수 없을 때, 세션이
@@ -1294,17 +1329,18 @@ case "$cmd" in
     fr_register_run "$slug"
     ;;
   list)
-    lr_rebuild=()
+    lr_args=()
     while [[ $# -gt 0 ]]; do
       case "$1" in
-        --rebuild) lr_rebuild=(--rebuild); shift ;;
+        --rebuild) lr_args+=(--rebuild); shift ;;
+        --close-tab-only) [[ -n "${2:-}" ]] || { usage; exit 1; }; lr_args+=(--close-tab-only "$2"); shift 2 ;;
         *) usage; exit 1 ;;
       esac
     done
     # bash 3.2(macOS 기본) 에서는 빈 배열의 "${arr[@]}" 가 set -u 아래 unbound
     # variable 로 죽는다 — ${arr[@]+"${arr[@]}"} 로 우회한다(이 파일 상단 usage 의
     # 다른 배열 확장과 test_lifecycle.sh 의 _ast_cleanup 이 이미 쓰는 패턴).
-    bash "${SCRIPT_DIR}/lifecycle/tasks_list.sh" ${lr_rebuild[@]+"${lr_rebuild[@]}"}
+    bash "${SCRIPT_DIR}/lifecycle/tasks_list.sh" ${lr_args[@]+"${lr_args[@]}"}
     ;;
   resolve-launch)
     rl_slug="${1:-}"; [[ $# -gt 0 ]] && shift

@@ -141,9 +141,18 @@ pub fn compute(parsed: Parsed) -> Rel {
                 bad_field = Some("depends-on");
                 break;
             }
+            // 같은 토큰이 여러 번 있어도 선행·dangling 목록에는 처음 나온 자리에 한 번만 넣습니다.
             match by_stem.get(tok) {
-                Some(&j) => prq.push(j),
-                None => dg.push(tok.to_vec()),
+                Some(&j) => {
+                    if !prq.contains(&j) {
+                        prq.push(j);
+                    }
+                }
+                None => {
+                    if !dg.iter().any(|d| d.as_slice() == tok) {
+                        dg.push(tok.to_vec());
+                    }
+                }
             }
         }
         if bad_field.is_none() {
@@ -152,7 +161,7 @@ pub fn compute(parsed: Parsed) -> Rel {
                     bad_field = Some("relates");
                     break;
                 }
-                if !by_stem.contains_key(tok) {
+                if !by_stem.contains_key(tok) && !dg.iter().any(|d| d.as_slice() == tok) {
                     dg.push(tok.to_vec());
                 }
             }

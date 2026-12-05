@@ -10,7 +10,7 @@ TMP="$(mktemp -d)" || { echo "test_ralph_drain.sh: 임시 디렉터리 생성 �
 [[ -n "$TMP" && -d "$TMP" ]] || { echo "test_ralph_drain.sh: 임시 디렉터리 경로 검증 실패 (TMPDIR='${TMPDIR:-}')" >&2; exit 1; }
 trap 'rm -rf "$TMP"' EXIT
 # 무인 세션 모델·effort 해석이 부모 셸 값이나 사용자 models.json 에 흔들리지 않게 한다.
-unset RD_HEADLESS_CLAUDE_MODEL RD_HEADLESS_CLAUDE_EFFORT RD_HEADLESS_FIXED_MODEL RD_HEADLESS_FIXED_EFFORT RD_HEADLESS_FIXED_LINE
+unset RD_HEADLESS_FIXED_MODEL RD_HEADLESS_FIXED_EFFORT RD_HEADLESS_FIXED_LINE
 export RD_MODELS_CONFIG="${TMP}/none.json"
 
 # exit code 시퀀스를 반환하는 stub wrapper. 호출마다 counter 파일로 다음 코드를 낸다.
@@ -403,12 +403,10 @@ FAKE
 chmod +x "${HD_BIN}/claude"
 HD_PYFAIL="${TMP}/hdpyfail"; mkdir -p "$HD_PYFAIL"
 printf '#!/bin/sh\nexit 1\n' > "${HD_PYFAIL}/python3"; chmod +x "${HD_PYFAIL}/python3"
-# jq 없는 PATH
+# jq 없는 PATH: 기본 유틸 폴더를 심링크하고 jq 만 뺀다 (드레인·wrapper 가 끝까지 돈다)
 HD_NOJQ="${TMP}/hdnojq"; mkdir -p "$HD_NOJQ"
-for _t in bash awk grep sed cat dirname basename head tr env cut; do
-  _p="$(command -v "$_t" 2>/dev/null)" && ln -sf "$_p" "${HD_NOJQ}/${_t}"
-done
-ln -sf "${HD_BIN}/claude" "${HD_NOJQ}/claude"
+for _d in /bin /usr/bin /usr/sbin /sbin; do [ -d "$_d" ] && ln -s "$_d"/* "$HD_NOJQ/" 2>/dev/null; done
+rm -f "${HD_NOJQ}/jq"; ln -sf "${HD_BIN}/claude" "${HD_NOJQ}/claude"
 
 # 케이스 CWD(공백 없음)의 rd-workflow/scripts 를 루트 미러로 이어, 드레인 기본 호출이 실제 wrapper 에 닿게 한다.
 HD_CWD="${TMP}/hdcwd"; mkdir -p "$HD_CWD/rd-workflow"; ln -s "$SCRIPT_DIR" "$HD_CWD/rd-workflow/scripts"
@@ -432,20 +430,20 @@ hd_in_summary() { printf '%s\n' "$HD_OUT" | awk '/---- ralph_drain 요약 ----/{
 
 # AC1·AC4 setsid / AC1 fallback
 L='무인 세션 모델: sonnet (플래그 --model) · effort: high (플래그 --effort)'
-hd_run RD_HEADLESS_CLAUDE_MODEL=haiku RD_HEADLESS_CLAUDE_EFFORT=low -- --model sonnet --effort high
+hd_run -- --model sonnet --effort high
 hd_chk "AC1 setsid exit 0" "$([ "$HD_RC" = 0 ]; echo $?)" "rc=$HD_RC"
 hd_chk "AC1 setsid --model" "$([ "$(hd_arg_after "$HD_ARGS" --model)" = sonnet ]; echo $?)" "$(tr '\n' ' ' < "$HD_ARGS" 2>/dev/null)"
 hd_chk "AC1 setsid --effort" "$([ "$(hd_arg_after "$HD_ARGS" --effort)" = high ]; echo $?)" "$(tr '\n' ' ' < "$HD_ARGS" 2>/dev/null)"
 hd_chk "AC1 드레인 표시 줄" "$(hd_has "ralph_drain: $L"; echo $?)" "$HD_OUT"
 hd_chk "AC1 wrapper 표시 줄" "$(hd_has "autopilot_headless: $L"; echo $?)" "$HD_OUT"
 hd_chk "AC4 요약 절 표시 줄" "$(hd_in_summary "$L"; echo $?)" "$HD_OUT"
-hd_run RD_HEADLESS_CLAUDE_MODEL=haiku RD_HEADLESS_CLAUDE_EFFORT=low PATH="${HD_PYFAIL}:${HD_BIN}:${PATH}" -- --model sonnet --effort high
+hd_run PATH="${HD_PYFAIL}:${HD_BIN}:${PATH}" -- --model sonnet --effort high
 hd_chk "AC1 fallback --model" "$([ "$(hd_arg_after "$HD_ARGS" --model)" = sonnet ]; echo $?)" "$HD_OUT"
 hd_chk "AC1 fallback --effort" "$([ "$(hd_arg_after "$HD_ARGS" --effort)" = high ]; echo $?)" "$HD_OUT"
 hd_chk "AC1 fallback 경로 확인(세션 추적 불가)" "$([[ "$HD_OUT" == *"세션 추적 불가"* ]]; echo $?)"
 
 # AC8: ultra → max, 변환 경고는 드레인 해석에서 한 번만
-hd_run RD_HEADLESS_CLAUDE_MODEL=haiku RD_HEADLESS_CLAUDE_EFFORT=low -- --model sonnet --effort ultra
+hd_run -- --model sonnet --effort ultra
 hd_chk "AC8 --effort max" "$([ "$(hd_arg_after "$HD_ARGS" --effort)" = max ]; echo $?)" "$(tr '\n' ' ' < "$HD_ARGS" 2>/dev/null)"
 hd_chk "AC8 변환 경고 1회" "$([ "$(printf '%s\n' "$HD_OUT" | grep -cF "'max' 로 바꿉니다")" = 1 ]; echo $?)" "$HD_OUT"
 
@@ -474,8 +472,8 @@ L_SET="$(printf '%s\n' "$LAST_OUT" | grep -n 'ralph_drain: 무인 세션 모델:
 L_ENTER="$(printf '%s\n' "$LAST_OUT" | grep -n 'STUB-ENTER 1' | head -n1 | cut -d: -f1)"
 hd_chk "AC9 설정 줄이 wrapper 진입보다 먼저" "$([ -n "$L_SET" ] && [ -n "$L_ENTER" ] && [ "$L_SET" -lt "$L_ENTER" ]; echo $?)" "set=$L_SET enter=$L_ENTER"
 
-# AC6: strict 실패는 wrapper 를 부르기 전에 멈춘다
-HD_FAILMSG='ralph_drain: 무인 세션 모델·effort 설정을 적용할 수 없습니다 — 위 이유를 고친 뒤 다시 실행하십시오'
+# AC6: 플래그 값이 잘못되면 wrapper 를 부르기 전에 멈춘다
+HD_FAILMSG='ralph_drain: 무인 세션 모델·effort 플래그를 적용할 수 없습니다 — 위 이유를 고친 뒤 다시 실행하십시오'
 hd_strict_fail() {  # hd_strict_fail <이름> <포함 문자열…> — 직전 run_case 결과 점검
   local name="$1"; shift; local s
   hd_chk "$name HLLOG 없음" "$([ ! -e "$HD_LL" ]; echo $?)"
@@ -485,24 +483,26 @@ hd_strict_fail() {  # hd_strict_fail <이름> <포함 문자열…> — 직전 r
 rm -f "$HD_LL"; DRAIN_ARGS=(--model gpt-5)
 run_case "hl_fail_a_flag_model" 1 "30" RD_STUB_HLLOG="$HD_LL"; DRAIN_ARGS=()
 hd_strict_fail "AC6(a)" "플래그 --model" "opus"
-rm -f "$HD_LL"
-run_case "hl_fail_a2_env_model" 1 "30" RD_STUB_HLLOG="$HD_LL" RD_HEADLESS_CLAUDE_MODEL=gpt-5
-hd_strict_fail "AC6(a2)" "환경 변수 RD_HEADLESS_CLAUDE_MODEL" "opus"
-printf '{"headless":{"claude":{"effort":"turbo"}}}' > "${TMP}/hd-bad-effort.json"; rm -f "$HD_LL"
-run_case "hl_fail_b_file_effort" 1 "30" RD_STUB_HLLOG="$HD_LL" RD_MODELS_CONFIG="${TMP}/hd-bad-effort.json"
-hd_strict_fail "AC6(b)" "${TMP}/hd-bad-effort.json" "headless.claude.effort" "low"
-printf '{"headless":' > "${TMP}/hd-bad-syntax.json"; rm -f "$HD_LL"
-run_case "hl_fail_c_syntax" 1 "30" RD_STUB_HLLOG="$HD_LL" RD_MODELS_CONFIG="${TMP}/hd-bad-syntax.json"
-hd_strict_fail "AC6(c)" "파일을 고치십시오"
-printf '{"headless":{"claude":{"model":"opus"}}}' > "${TMP}/hd-nojq.json"; rm -f "$HD_LL"
-run_case "hl_fail_d_nojq" 1 "30" RD_STUB_HLLOG="$HD_LL" RD_MODELS_CONFIG="${TMP}/hd-nojq.json" PATH="$HD_NOJQ"
-hd_strict_fail "AC6(d)" "brew install jq"
+rm -f "$HD_LL"; DRAIN_ARGS=(--effort lowest)
+run_case "hl_fail_a3_flag_effort" 1 "30" RD_STUB_HLLOG="$HD_LL"; DRAIN_ARGS=()
+hd_strict_fail "AC6(a3)" "플래그 --effort" "lowest"
 
-# AC7: CLI 가 --effort 를 모르면 strict 실패
-rm -f "$HD_LL"; DRAIN_ARGS=(--effort high)
-run_case "hl_fail_ac7_cli" 1 "30" RD_STUB_HLLOG="$HD_LL" RD_FAKE_HELP="  --model <model>" PATH="${HD_BIN}:${PATH}"; DRAIN_ARGS=()
-hd_chk "AC7 HLLOG 없음" "$([ ! -e "$HD_LL" ]; echo $?)"
-assert_contains "claude update"
+# AC6b: models.json 값이 잘못되거나 파일·jq 문제면 경고하고 그 칸은 CLI 기본값으로 기동한다 (AC5·AC8)
+hd_warn_launch() {  # hd_warn_launch <이름> <포함 문자열…> — 직전 run_case 결과 점검
+  local name="$1"; shift; local s
+  hd_chk "$name wrapper 기동(HLLOG 있음)" "$([ -s "$HD_LL" ]; echo $?)" "$LAST_OUT"
+  hd_chk "$name 넘긴 모델·effort 없음" "$(grep -q '^HLM=|HLE=|' "$HD_LL"; echo $?)" "$(cat "$HD_LL" 2>/dev/null)"
+  for s in "$@"; do hd_chk "$name 포함 [$s]" "$([[ "$LAST_OUT" == *"$s"* ]]; echo $?)" "$LAST_OUT"; done
+}
+printf '{"headless":{"claude":{"effort":"turbo"}}}' > "${TMP}/hd-bad-effort.json"; rm -f "$HD_LL"
+run_case "hl_warn_b_file_effort" 0 "30" RD_STUB_HLLOG="$HD_LL" RD_MODELS_CONFIG="${TMP}/hd-bad-effort.json"
+hd_warn_launch "AC6b(b)" "headless.claude.effort 값이 올바르지 않습니다: turbo" "effort: CLI 기본값 (경고 참조, models.json headless.claude.effort)"
+printf '{"headless":' > "${TMP}/hd-bad-syntax.json"; rm -f "$HD_LL"
+run_case "hl_warn_c_syntax" 0 "30" RD_STUB_HLLOG="$HD_LL" RD_MODELS_CONFIG="${TMP}/hd-bad-syntax.json"
+hd_warn_launch "AC6b(c)" "hd-bad-syntax.json 를 읽지 못했습니다"
+printf '{"headless":{"claude":{"model":"opus"}}}' > "${TMP}/hd-nojq.json"; rm -f "$HD_LL"
+run_case "hl_nojq_launch" 0 "30" RD_STUB_HLLOG="$HD_LL" RD_MODELS_CONFIG="${TMP}/hd-nojq.json" PATH="$HD_NOJQ"
+hd_warn_launch "AC6b(d) jq 없음" "jq 가 없어" "brew install jq"
 
 # 인자 오류
 hd_arg_case() {  # hd_arg_case <이름> <드레인 인자…>

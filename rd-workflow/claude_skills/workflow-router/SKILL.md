@@ -22,7 +22,7 @@ Route the request like this:
 2. If the task is `standard` and implementation is next, recommend `/small-task-implement`.
 3. If implementation is mostly done or the user wants PR text, final review, or merge readiness, recommend `/final-diff-review` (`standard`·`full`). For `light`, recommend the 커밋 전 재분류 step instead.
 4. If there is a reviewed spec / plan or the user is asking to implement from spec / plan, recommend `/implement-reviewed-plan`.
-5. When recommending a skill that keeps `disable-model-invocation: true` (`comprehensive-audit`, `tpl`, and in the development repository `ship`, `publish`), state explicitly that the user must type the command themselves — the model cannot invoke it. For every other skill, recommend it normally; the model may invoke it directly subject to the execution mode (`AUTONOMY.md`, 「실행 모드와 skill 호출 권한」).
+5. When recommending a skill that keeps `disable-model-invocation: true` (`comprehensive-audit`, `tpl`, and in the development repository `rd-ship`, `publish`), state explicitly that the user must type the command themselves — the model cannot invoke it. For every other skill, recommend it normally; the model may invoke it directly subject to the execution mode (`AUTONOMY.md`, 「실행 모드와 skill 호출 권한」).
 
 When you answer, keep it short and use this format:
 

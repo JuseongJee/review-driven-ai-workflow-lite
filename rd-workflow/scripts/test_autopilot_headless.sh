@@ -11,7 +11,7 @@ TMP="$(mktemp -d)" || { echo "test_autopilot_headless.sh: 임시 디렉터리 �
 trap 'rm -rf "$TMP"' EXIT
 
 # 호출 셸·설치본 설정이 기존 케이스에 새지 않게 격리한다 (무인 모델·effort 선택 변수).
-unset RD_HEADLESS_CLAUDE_MODEL RD_HEADLESS_CLAUDE_EFFORT RD_HEADLESS_FIXED_MODEL RD_HEADLESS_FIXED_EFFORT RD_HEADLESS_FIXED_LINE
+unset RD_HEADLESS_FIXED_MODEL RD_HEADLESS_FIXED_EFFORT RD_HEADLESS_FIXED_LINE
 export RD_MODELS_CONFIG="${TMP}/none.json"
 
 FAIL=0
@@ -575,17 +575,12 @@ j_check "J8 기록 줄 cost unknown" \
   "$([[ "$(cat "$J8_FILE" 2>/dev/null)" == "$(printf 'cost\tunknown\t비용 값이 유한한 0 이상의 수가 아님')" ]]; echo $?)"
 
 # ------------------------------------------------------------
-# 무인 절 해석 (model_select.sh headless)
+# 무인 절 해석 (model_select.sh show headless)
 # ------------------------------------------------------------
 MS_SH="${SCRIPT_DIR}/model_select.sh"
 HL_BIN="${TMP}/hlbin"; mkdir -p "$HL_BIN"
 cat > "${HL_BIN}/claude" <<'FAKE'
 #!/usr/bin/env bash
-if [[ "${1:-}" == "--help" ]]; then
-  printf '%s\n' "${RD_FAKE_HELP-  --model <model>
-  --effort <level>}"
-  exit 0
-fi
 if [[ "${1:-}" == "-p" ]]; then
   [[ -n "${RD_FAKE_ARGS:-}" ]] && printf '%s\n' "$@" > "$RD_FAKE_ARGS"
   [[ -n "${RD_AUTOPILOT_OUTCOME_FILE:-}" ]] && printf 'queue-empty\n' > "$RD_AUTOPILOT_OUTCOME_FILE"
@@ -595,12 +590,10 @@ fi
 exit 0
 FAKE
 chmod +x "${HL_BIN}/claude"
-# jq 없는 PATH: 가짜 claude 와 기본 도구만 링크한다.
+# jq 없는 PATH: 기본 유틸 폴더를 심링크하고 jq 만 뺀 뒤 가짜 claude 를 둔다 (wrapper 도 끝까지 돈다).
 HL_NOJQ="${TMP}/hlnojq"; mkdir -p "$HL_NOJQ"
-for _t in bash awk grep sed cat dirname basename head tr env cut; do
-  _p="$(command -v "$_t" 2>/dev/null)" && ln -sf "$_p" "${HL_NOJQ}/${_t}"
-done
-ln -sf "${HL_BIN}/claude" "${HL_NOJQ}/claude"
+for _d in /bin /usr/bin /usr/sbin /sbin; do [[ -d "$_d" ]] && ln -s "$_d"/* "$HL_NOJQ/" 2>/dev/null; done
+rm -f "${HL_NOJQ}/jq" "${HL_NOJQ}/claude"; ln -sf "${HL_BIN}/claude" "${HL_NOJQ}/claude"
 
 HL_OUT=""; HL_ERR=""; HL_RC=0
 # hl_run <설정 파일 내용|-> <env 할당…> -- <인자…> ; `-` 는 파일 없음, 빈 문자열은 빈 파일
@@ -614,7 +607,7 @@ hl_run() {
   local hlpath="${HL_PATH:-${HL_BIN}:${PATH}}"
   HL_RC=0
   env RD_MODELS_CONFIG="$conf" PATH="$hlpath" ${envs[@]+"${envs[@]}"} \
-    "$BASH" "$MS_SH" headless "$@" >"${TMP}/hl.out" 2>"${TMP}/hl.err" || HL_RC=$?
+    "$BASH" "$MS_SH" show headless "$@" >"${TMP}/hl.out" 2>"${TMP}/hl.err" || HL_RC=$?
   HL_OUT="$(cat "${TMP}/hl.out")"; HL_ERR="$(cat "${TMP}/hl.err")"
 }
 hl_pass() { echo "  PASS: $1"; }
@@ -623,6 +616,14 @@ hl_fail() { echo "  FAIL: $1 — $2" >&2; FAIL=1; }
 hl_line() {
   if [[ "$HL_RC" == "$2" && "$HL_OUT" == "$3" ]]; then hl_pass "$1"
   else hl_fail "$1" "rc=${HL_RC} out=[${HL_OUT}] err=[${HL_ERR}]"; fi
+}
+# hl_warns <설명> <기대 표시 줄 전체> <stderr 에 있어야 할 문자열…> — rc 0 이고 경고가 있어야 한다
+hl_warns() {
+  local desc="$1" line="$2"; shift 2
+  local miss="" w
+  for w in "$@"; do case "$HL_ERR" in *"$w"*) ;; *) miss="${miss} [${w}]" ;; esac; done
+  if [[ "$HL_RC" == 0 && "$HL_OUT" == "$line" && -z "$miss" ]]; then hl_pass "$desc"
+  else hl_fail "$desc" "rc=${HL_RC} out=[${HL_OUT}] 없는 문구:${miss} err=[${HL_ERR}]"; fi
 }
 # hl_fails <설명> <stderr 에 있어야 할 문자열…> — rc 1 이어야 한다
 hl_fails() {
@@ -640,37 +641,31 @@ hl_run '{"headless":{"claude":{"model":"default","effort":"default"}}}' --
 hl_line "headless default 지정" 0 '무인 세션 모델: CLI 기본값 (default 지정, models.json headless.claude.model) · effort: CLI 기본값 (default 지정, models.json headless.claude.effort)'
 
 HL_FILE='{"headless":{"claude":{"model":"opus","effort":"low"}}}'
-hl_run "$HL_FILE" RD_HEADLESS_CLAUDE_MODEL=haiku RD_HEADLESS_CLAUDE_EFFORT=high --
-hl_line "headless 두 칸 동시 환경 변수 우선" 0 '무인 세션 모델: haiku (환경 변수 RD_HEADLESS_CLAUDE_MODEL) · effort: high (환경 변수 RD_HEADLESS_CLAUDE_EFFORT)'
-hl_run "$HL_FILE" RD_HEADLESS_CLAUDE_EFFORT=high --
-hl_line "headless 칸별 대체 (effort 만 env)" 0 '무인 세션 모델: opus (models.json headless.claude.model) · effort: high (환경 변수 RD_HEADLESS_CLAUDE_EFFORT)'
-hl_run "$HL_FILE" RD_HEADLESS_CLAUDE_MODEL=haiku --
-hl_line "headless 칸별 대체 (model 만 env)" 0 '무인 세션 모델: haiku (환경 변수 RD_HEADLESS_CLAUDE_MODEL) · effort: low (models.json headless.claude.effort)'
-hl_run "$HL_FILE" RD_HEADLESS_CLAUDE_MODEL=haiku RD_HEADLESS_CLAUDE_EFFORT=low -- --model sonnet --effort high
-hl_line "headless 플래그가 환경 변수보다 우선" 0 '무인 세션 모델: sonnet (플래그 --model) · effort: high (플래그 --effort)'
+hl_run "$HL_FILE" --
+hl_line "headless 파일 두 칸" 0 '무인 세션 모델: opus (models.json headless.claude.model) · effort: low (models.json headless.claude.effort)'
+hl_run "$HL_FILE" -- --model sonnet
+hl_line "headless 플래그가 그 칸만 파일을 이김" 0 '무인 세션 모델: sonnet (플래그 --model) · effort: low (models.json headless.claude.effort)'
+hl_run "$HL_FILE" -- --model sonnet --effort high
+hl_line "headless 플래그 두 칸" 0 '무인 세션 모델: sonnet (플래그 --model) · effort: high (플래그 --effort)'
 hl_run - -- --effort ultra
 hl_line "headless ultra 는 max 로 바꿔 표시" 0 '무인 세션 모델: CLI 기본값 (미설정) · effort: ultra → max (플래그 --effort)'
 case "$HL_ERR" in *"'max' 로 바꿉니다"*) hl_pass "headless ultra 경고 줄" ;; *) hl_fail "headless ultra 경고 줄" "err=[${HL_ERR}]" ;; esac
 
 hl_run - -- --model gpt-5;                       hl_fails "headless (a) 플래그 모델 형식 오류" "플래그 --model" "opus"
-hl_run - RD_HEADLESS_CLAUDE_EFFORT=turbo -- ;   hl_fails "headless (a2) 환경 변수 effort 형식 오류" "환경 변수 RD_HEADLESS_CLAUDE_EFFORT" "low"
-hl_run '{"headless":{"claude":{"effort":"turbo"}}}' -- ; hl_fails "headless (b) 파일 effort 형식 오류" "hl-models.json" "headless.claude.effort" "low"
-hl_run "" -- ;                                  hl_fails "headless (c) 빈 파일" "파일을 고치십시오"
-hl_run '{"headless":' -- ;                      hl_fails "headless (c) 문법 오류 파일" "파일을 고치십시오"
-hl_run $'{"headless":{}}\n{"headless":{}}' -- ; hl_fails "headless (c) 객체 두 개 파일" "파일을 고치십시오"
-hl_run '{"headless":"x"}' -- ;                  hl_fails "headless (c) headless 비객체" "파일을 고치십시오"
+hl_run - -- --effort lowest;                     hl_fails "headless (a) 플래그 effort 지운 상대값" "플래그 --effort" "low"
+HL_WARN_BOTH='무인 세션 모델: CLI 기본값 (경고 참조, models.json headless.claude.model) · effort: CLI 기본값 (경고 참조, models.json headless.claude.effort)'
+hl_run '{"headless":{"claude":{"effort":"turbo"}}}' --
+hl_warns "headless (b) 파일 effort 형식 오류 → 경고 후 기본값" '무인 세션 모델: CLI 기본값 (미설정) · effort: CLI 기본값 (경고 참조, models.json headless.claude.effort)' "hl-models.json" "headless.claude.effort 값이 올바르지 않습니다: turbo"
+hl_run "" -- ;                                  hl_warns "headless (c) 빈 파일" "$HL_WARN_BOTH" "를 읽지 못했습니다"
+hl_run '{"headless":' -- ;                      hl_warns "headless (c) 문법 오류 파일" "$HL_WARN_BOTH" "를 읽지 못했습니다"
+hl_run $'{"headless":{}}\n{"headless":{}}' -- ; hl_warns "headless (c) 객체 두 개 파일" "$HL_WARN_BOTH" "를 읽지 못했습니다"
+hl_run '{"headless":"x"}' -- ;                  hl_warns "headless (c) headless 비객체" "$HL_WARN_BOTH" "headless 이 객체가 아닙니다"
+hl_run '{"review":"x"}' -- ;                    hl_line "headless 다른 단계 절(review) 비객체는 영향 없음" 0 "$HL_UNSET"
 HL_PATH="$HL_NOJQ"
-hl_run '{"headless":{"claude":{"model":"opus"}}}' -- ; hl_fails "headless (d) jq 없음 + headless 절" "brew install jq"
-hl_run '{"review":{}}' -- ;                     hl_line "headless (d') jq 없음 + review 전용" 0 "$HL_UNSET"
+hl_run '{"headless":{"claude":{"model":"opus"}}}' -- ; hl_warns "headless (d) jq 없음" "$HL_WARN_BOTH" "brew install jq"
 unset HL_PATH
 hl_run '{"headless":{"claude":{"effort":"turbo"}}}' -- --model sonnet
-hl_fails "headless 플래그 정상 + 파일 effort 오류" "headless.claude.effort"
-hl_run - RD_FAKE_HELP="  --model <model>" -- --effort high
-hl_fails "headless strict CLI 가 --effort 미지원" "claude update"
-HL_PATH="$HL_NOJQ"; rm -f "${HL_NOJQ}/claude"
-hl_run - -- --model sonnet
-hl_line "headless claude 없음이면 지원 확인 생략" 0 '무인 세션 모델: sonnet (플래그 --model) · effort: CLI 기본값 (미설정)'
-unset HL_PATH
+hl_warns "headless 플래그 정상 + 파일 effort 오류" '무인 세션 모델: sonnet (플래그 --model) · effort: CLI 기본값 (경고 참조, models.json headless.claude.effort)' "headless.claude.effort"
 hl_run - -- --model;                            hl_fails "headless 인자 (값 없는 --model)" "사용법"
 hl_run - -- --model sonnet --model haiku;       hl_fails "headless 인자 (--model 중복)" "사용법"
 hl_run - -- --bogus;                            hl_fails "headless 인자 (모르는 인자)" "사용법"
@@ -698,10 +693,11 @@ wr_check() {  # wr_check <설명> <조건 rc 0=참>
   if [[ "$2" == 0 ]]; then hl_pass "$1"; else hl_fail "$1" "rc=${WR_RC} err=[${WR_ERR}] args=[$(tr '\n' ' ' < "$WR_ARGS" 2>/dev/null)]"; fi
 }
 
-wr_run RD_HEADLESS_CLAUDE_MODEL=sonnet RD_HEADLESS_CLAUDE_EFFORT=high
-wr_check "wrapper env 값 --model" "$([[ "$(arg_after "$WR_ARGS" --model)" == sonnet ]]; echo $?)"
-wr_check "wrapper env 값 --effort" "$([[ "$(arg_after "$WR_ARGS" --effort)" == high ]]; echo $?)"
-wr_check "wrapper env 값 stderr 표시 줄·exit 30" "$([[ "$WR_RC" == 30 && "$WR_ERR" == *$'autopilot_headless: 무인 세션 모델: sonnet (환경 변수 RD_HEADLESS_CLAUDE_MODEL) · effort: high (환경 변수 RD_HEADLESS_CLAUDE_EFFORT)'* ]]; echo $?)"
+printf '{"headless":{"claude":{"model":"sonnet","effort":"high"}}}' > "${TMP}/wr-file.json"
+wr_run RD_MODELS_CONFIG="${TMP}/wr-file.json"
+wr_check "wrapper 파일 값 --model" "$([[ "$(arg_after "$WR_ARGS" --model)" == sonnet ]]; echo $?)"
+wr_check "wrapper 파일 값 --effort" "$([[ "$(arg_after "$WR_ARGS" --effort)" == high ]]; echo $?)"
+wr_check "wrapper 파일 값 stderr 표시 줄·exit 30" "$([[ "$WR_RC" == 30 && "$WR_ERR" == *$'autopilot_headless: 무인 세션 모델: sonnet (models.json headless.claude.model) · effort: high (models.json headless.claude.effort)'* ]]; echo $?)"
 
 wr_run
 wr_check "wrapper 미설정 args 파일에 -p" "$([[ -f "$WR_ARGS" ]] && has_line "$WR_ARGS" -p; echo $?)"
@@ -714,10 +710,11 @@ wr_check "wrapper 고정 값 --model 은 고정 값" "$([[ "$(arg_after "$WR_ARG
 wr_check "wrapper 고정 값 --effort 없음" "$(! has_line "$WR_ARGS" --effort; echo $?)"
 wr_check "wrapper 고정 값 표시 줄 그대로" "$([[ "$WR_ERR" == *"autopilot_headless: ${FIXED_LINE}"* ]]; echo $?)"
 
-# AC7 직접 호출 (비strict): CLI 가 --effort 를 몰라 effort 를 빼고 계속한다
-wr_run RD_FAKE_HELP="  --model <model>" RD_HEADLESS_CLAUDE_EFFORT=high
-wr_check "wrapper CLI 미지원 --effort 뺌" "$(! has_line "$WR_ARGS" --effort; echo $?)"
-wr_check "wrapper CLI 미지원 경고·표시 줄·exit 30" "$([[ "$WR_RC" == 30 && "$WR_ERR" == *"claude update"* && "$WR_ERR" == *"effort: CLI 기본값 (CLI 미지원으로 뺌, 환경 변수 RD_HEADLESS_CLAUDE_EFFORT)"* ]]; echo $?)"
+# 직접 기동 + jq 없음: 경고하고 --model·--effort 없이 기동한다 (AC8)
+wr_run RD_MODELS_CONFIG="${TMP}/wr-file.json" PATH="$HL_NOJQ"
+wr_check "wrapper jq 없음 args 파일에 -p" "$([[ -f "$WR_ARGS" ]] && has_line "$WR_ARGS" -p; echo $?)"
+wr_check "wrapper jq 없음 --model·--effort 없음" "$(! has_line "$WR_ARGS" --model && ! has_line "$WR_ARGS" --effort; echo $?)"
+wr_check "wrapper jq 없음 경고" "$([[ "$WR_ERR" == *"jq 가 없어"* ]]; echo $?)"
 
 if [[ $FAIL == 0 ]]; then echo "test_autopilot_headless: PASS"; exit 0
 else echo "test_autopilot_headless: FAIL" >&2; exit 1; fi

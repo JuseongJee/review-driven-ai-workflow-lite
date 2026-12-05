@@ -39,7 +39,7 @@
 |----|--------|--------|------|
 | `schema` | `1` | lifecycle | 파일 형식 버전 |
 | `short-title` | kebab-case slug \| `-` (sentinel) | `rd task set-status` / promote | LC-18: 단 한 번 설정, 이후 immutable |
-| `status` | canonical 11종 (아래 목록) | `rd task set-status` / guard | LC-19: 집합 불변 |
+| `status` | canonical 10종 (아래 목록) | `rd task set-status` / guard | LC-19: 집합 불변 |
 | `fr-branch` | `fr/<slug>` \| `null` | promote / archive | 활성 여부는 `!= null` 이 아니라 **ref 실재**로 판정 — 아래 'fr-branch 활성 판정' 참조 |
 | `worktree-path` | 절대 경로 \| `null` | promote / archive | worktree 미사용 시 `null` |
 | `source-fr` | `-`(sentinel) 또는 `\|` 로 구분한 backlog item path 목록(복수 가능) | promote / `rd task set-source-fr` / `rd task fr-done` | FR 출처 경로(들) — 저장은 `\|` 구분 한 줄(저장 전용 직렬화), 그 외 자리는 줄 단위 목록 — 아래 'source-fr 계약' 참조 |
@@ -54,11 +54,10 @@
 
 병렬 작업을 연달아 발행해 `stage_metrics.tsv` 가 `main` 병합에서 충돌하면 `archive.sh` 가 줄 합집합(`git merge-file --union`)으로 해소합니다. 합친 결과의 첫 줄이 정확한 헤더가 아니거나, 헤더가 두 번 이상 나오거나, 탭 4필드가 아닌 행(빈 줄 포함)이 있으면 해소하지 않고 충돌 상태로 멈춥니다. `FUTURE_REQUESTS.md` 와 함께 충돌해도 둘을 모두 해소하며, 그 밖의 파일이 섞이면 멈춥니다.
 
-### canonical 11종 Status (LC-19)
+### canonical 10종 Status (LC-19)
 
 ```
 대기 중
-REQUEST review 대기
 spec/plan 작성 중
 spec/plan review 대기
 구현 대기
@@ -69,6 +68,8 @@ diff review 대기
 PR 검토 중
 완료
 ```
+
+옛 값 `REQUEST review 대기` 는 목록에서 지웠습니다(REQUEST 는 spec/plan review 가 함께 봅니다). 그 값으로 남은 작업은 `rd task` 가 경고와 함께 `spec/plan 작성 중` 으로 읽습니다. `bash rd-workflow/scripts/rd task set-status "spec/plan 작성 중"` 을 실행하면 기록이 새 값으로 바뀝니다.
 
 `아카이브 보류` 의 의미는 「**리뷰 종결·발행 대기**」이며 **완료가 아닙니다.** final diff review 가 종결되고 종결 마커(`rd review seal`)를 만든 뒤, `archive.sh` 로 발행하기 전까지의 구간입니다. 이 상태에서만 `pre_commit_archive_gate.sh` 가 archive 기록 커밋(REQUEST 아카이브·FR done·completion report·결함 보고 등 워크플로 기록 경로만 바꾸는 커밋)을 통과시킵니다.
 
@@ -252,8 +253,8 @@ extensions.<ext-name>.<key>=<value>
 1. `task-state` 존재 → no-op.
 2. `task-state` 부재, `CURRENT_TASK.md` 존재:
    - CURRENT_TASK.md의 `## Status` 섹션에서 Status를 추출합니다.
-   - legacy alias `실행 중` → `구현 중` 자동 변환합니다.
-   - Status가 canonical 11종이 아니면 **fail-closed**: task-state를 만들지 않고 exit 3 + 복구 안내 메시지 출력(SEC-13).
+   - legacy alias `실행 중` → `구현 중`, 옛 값 `REQUEST review 대기` → `spec/plan 작성 중` 으로 자동 변환합니다.
+   - Status가 canonical 10종이 아니면 **fail-closed**: task-state를 만들지 않고 exit 3 + 복구 안내 메시지 출력(SEC-13).
    - `active-fr`(있으면)에서 fr-branch / worktree-path / short-title을 추출합니다.
    - 백업 저장: `.lifecycle/migration-backup/<YYYYMMDD-HHMMSS>/CURRENT_TASK.md` 및 `active-fr`
    - task-state 생성 후 active-fr 삭제(단일 트랜잭션 — 임시 파일 + mv).
@@ -269,7 +270,7 @@ rd-workflow-workspace/.lifecycle/migration-backup/<YYYYMMDD-HHMMSS>/
 
 ### 실패 시 복구
 
-1. `CURRENT_TASK.md`의 `## Status` 값을 canonical 11종 중 하나로 수정합니다.
+1. `CURRENT_TASK.md`의 `## Status` 값을 canonical 10종 중 하나로 수정합니다.
 2. task-state 파일이 잔존하면 삭제합니다(`rm rd-workflow-workspace/.lifecycle/task-state`).
 3. `bash rd-workflow/scripts/rd task status` 재실행 → 마이그레이션 재시도.
 

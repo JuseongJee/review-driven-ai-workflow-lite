@@ -225,9 +225,10 @@ pub(crate) fn related_from_content(content: &[u8]) -> Vec<String> {
             let Some(b) = after.find('`') else { break };
             let tok = py_strip(&after[..b]);
             rest = &after[b + 1..];
-            if is_path_token(tok) {
+            // 경로는 `/` 나 `.` 를 담은 토큰만입니다. 함수·명령 이름(`_probe`)은 버립니다.
+            if is_path_token(tok) && tok.contains(['/', '.']) {
                 let p = tok.strip_prefix("_ROOT_FILES/").unwrap_or(tok);
-                if !is_shared(p) && !out.iter().any(|x| x == p) {
+                if !p.is_empty() && !is_shared(p) && !out.iter().any(|x| x == p) {
                     out.push(p.to_string());
                 }
             }

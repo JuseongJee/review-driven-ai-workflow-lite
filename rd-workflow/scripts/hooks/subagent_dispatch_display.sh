@@ -43,11 +43,11 @@ sel_out=""; sel_rc="파일 없음"; warn=""
 if [[ -f "$sel" ]]; then
   ef="$(mktemp 2>/dev/null)" || ef=""
   if [[ -n "${RD_MODELS_CONFIG:-}" ]]; then
-    if [[ -n "$ef" ]]; then sel_out="$(bash "$sel" subagent 2>"$ef")"; sel_rc=$?
-    else sel_out="$(bash "$sel" subagent 2>/dev/null)"; sel_rc=$?; fi
+    if [[ -n "$ef" ]]; then sel_out="$(bash "$sel" show subagent 2>"$ef")"; sel_rc=$?
+    else sel_out="$(bash "$sel" show subagent 2>/dev/null)"; sel_rc=$?; fi
   else
-    if [[ -n "$ef" ]]; then sel_out="$(RD_MODELS_CONFIG="${project_root}/rd-workflow/config/models.json" bash "$sel" subagent 2>"$ef")"; sel_rc=$?
-    else sel_out="$(RD_MODELS_CONFIG="${project_root}/rd-workflow/config/models.json" bash "$sel" subagent 2>/dev/null)"; sel_rc=$?; fi
+    if [[ -n "$ef" ]]; then sel_out="$(RD_MODELS_CONFIG="${project_root}/rd-workflow/config/models.json" bash "$sel" show subagent 2>"$ef")"; sel_rc=$?
+    else sel_out="$(RD_MODELS_CONFIG="${project_root}/rd-workflow/config/models.json" bash "$sel" show subagent 2>/dev/null)"; sel_rc=$?; fi
   fi
   if [[ -n "$ef" ]]; then
     while IFS= read -r _l || [[ -n "$_l" ]]; do
@@ -76,7 +76,7 @@ if [[ "$sel_rc" == "0" && -n "$cfg_line" ]]; then
     msg="${msg} | 설정과 다름"
   fi
 else
-  msg="${msg} | 설정 확인 실패 (model_select.sh subagent 종료 코드 ${sel_rc})"
+  msg="${msg} | 설정 확인 실패 (model_select.sh show subagent 종료 코드 ${sel_rc})"
 fi
 [[ -z "$warn" ]] || msg="${msg} | 경고: ${warn}"
 msg="$(printf '%s' "$msg" | tr '\r\n' '  ')"

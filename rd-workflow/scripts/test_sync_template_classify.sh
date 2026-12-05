@@ -51,7 +51,7 @@ tpl_run "$WORK/프로젝트 dir" "$WORK/c1/clone" classify --no-save
 tpl_check "C1 종료 코드" "$TPL_RC" "0"
 tpl_check "C1 stderr 비어 있음" "$TPL_ERR" ""
 tpl_check "C1 머리 줄" "$(printf '%s\n' "$TPL_OUT" | head -1)" "# rd-tpl-plan v1${TAB}clone-version=2026-11-13-000000"
-tpl_check "C1 요약 줄(same 제외)" "$(printf '%s\n' "$TPL_OUT" | grep '^# 요약' | cut -f1-6)" "# 요약${TAB}update=2${TAB}add=3${TAB}delete=1${TAB}keep=6${TAB}ask=3"
+tpl_check "C1 요약 줄(same 제외)" "$(printf '%s\n' "$TPL_OUT" | grep '^# 요약' | cut -f1-6)" "# 요약${TAB}update=2${TAB}add=3${TAB}delete=0${TAB}keep=6${TAB}ask=4"
 tpl_check "C1 본문" "$(body)" "keep	.claude/settings.json	M003 이 만듦
 keep	CLAUDE.md	부재 시 생성: 경로 있음
 keep	README.md	미전파
@@ -65,7 +65,7 @@ add	rd-workflow/docs/x.md	템플릿에만 있음
 add	rd-workflow/extensions/verify/SKILL.md	템플릿에만 있음
 update	rd-workflow/scripts/a.sh	내용 다름
 keep	rd-workflow/scripts/build.sh	미전파
-delete	rd-workflow/scripts/old.sh	템플릿에 없음
+ask	rd-workflow/scripts/old.sh	배포 목록 없음 — 템플릿 파일인지 알 수 없음
 ask	weird/unknown.txt	전파 정책 표에 없음"
 
 echo "== C1: lite clone 실행 확인 =="
@@ -99,6 +99,105 @@ tpl_run "$d/proj" "$d/clone" apply --delete
 tpl_check "C1 models apply --delete 종료 코드" "$TPL_RC" "0"
 tpl_check "C1 models 예시는 clone 내용" "$(cmp -s "$d/clone/$MJ.example" "$d/proj/$MJ.example" && echo same || echo diff)" "same"
 tpl_check "C1 models.json 사용자 원문 보존" "$(cmp -s "$d/user_models.json" "$d/proj/$MJ" 2>/dev/null && echo same || echo diff)" "same"
+
+# ---------------------------------------------------------------- C6 배포 파일 목록
+# 템플릿에 없는 덮어쓰기 경로는 프로젝트의 이전 배포 목록(rd-workflow/TEMPLATE_FILES)에 있을 때만 delete 다.
+# 막는 실수: 프로젝트가 만든 파일을 삭제 후보로 냄 / 템플릿이 지운 파일을 지우지 않음 / 목록 정책 행 누락.
+echo "== C6: 배포 파일 목록으로 삭제 후보 가리기 =="
+d="$WORK/c6"
+TF=rd-workflow/TEMPLATE_FILES
+tpl_make_clone "$d/clone"
+tpl_put "$d/clone" rd-workflow/docs/x.md 'x'
+printf '%s\n' '# rd-workflow template files v1' rd-workflow/VERSION rd-workflow/docs/x.md > "$d/clone/$TF"
+tpl_make_project "$d/proj" "$d/clone"
+tpl_put "$d/proj" rd-workflow/docs/x.md 'x'
+tpl_put "$d/proj" rd-workflow/scripts/old.sh 'old'
+tpl_put "$d/proj" rd-workflow/scripts/e2e.sh 'e2e'
+tpl_put "$d/proj" rd-workflow/docs/analysis/a.md 'a'
+printf '%s\n' '# rd-workflow template files v1' rd-workflow/VERSION rd-workflow/docs/x.md rd-workflow/scripts/old.sh > "$d/proj/$TF"
+tpl_run "$d/proj" "$d/clone" classify --no-save
+tpl_check "C6 종료 코드" "$TPL_RC" "0"
+tpl_check "C6 목록에 있던 파일은 delete, 없던 파일은 keep" "$(body | awk -F'\t' '$2 ~ /(old|e2e)\.sh$|analysis\/|TEMPLATE_FILES/')" "update	rd-workflow/TEMPLATE_FILES	내용 다름
+keep	rd-workflow/docs/analysis/a.md	템플릿이 배포하지 않은 파일(프로젝트 소유)
+keep	rd-workflow/scripts/e2e.sh	템플릿이 배포하지 않은 파일(프로젝트 소유)
+delete	rd-workflow/scripts/old.sh	템플릿에 없음"
+tpl_make_project "$d/proj2" "$d/clone"
+tpl_run "$d/proj2" "$d/clone" classify --no-save
+tpl_check "C6 프로젝트에 목록이 없으면 add" "$(lines_of "$TF")" "add	$TF	템플릿에만 있음"
+
+# ---------------------------------------------------------------- C7 템플릿에서 지운 정확한 경로 덮어쓰기 파일
+# prefix 밖의 정확한 경로 덮어쓰기 행(예: 지운 config 예시)도 프로젝트에 남아 있으면 C6 규칙으로 분류한다.
+# 막는 실수: 분류 대상에 넣지 않아 기존 설치본에 남음 / 배포 목록 확인을 건너뜀 / 프로젝트에 없는 경로·삭제 뒤
+# 경로에도 줄을 냄 / 목록이 있을 때만 넣어 목록 없는 설치본에 ask 가 안 나옴 / 한 경로에만 적용함(.gitkeep 줄).
+echo "== C7: 템플릿에서 지운 정확한 경로 덮어쓰기 파일 =="
+d="$WORK/c7"
+MS=rd-workflow/config/model-strategy.json.example
+GK=rd-workflow-workspace/reports/autopilot/.gitkeep
+tpl_make_clone "$d/clone"
+printf '%s\n' '# rd-workflow template files v1' rd-workflow/VERSION > "$d/clone/$TF"
+tpl_make_project "$d/proj" "$d/clone"
+tpl_put "$d/proj" "$MS" '{"session_model":"opus"}'
+tpl_put "$d/proj" "$GK" ''
+printf '%s\n' '# rd-workflow template files v1' rd-workflow/VERSION "$MS" "$GK" > "$d/proj/$TF"
+tpl_run "$d/proj" "$d/clone" classify
+tpl_check "C7 목록에 있으면 delete" "$(lines_of "$MS" "$GK")" "delete	$GK	템플릿에 없음
+delete	$MS	템플릿에 없음"
+tpl_run "$d/proj" "$d/clone" apply --delete
+tpl_check "C7 apply --delete 종료 코드" "$TPL_RC" "0"
+tpl_check "C7 apply --delete 뒤 파일 없음" "$([[ -e "$d/proj/$MS" ]] && echo 있음 || echo 없음)" "없음"
+tpl_run "$d/proj" "$d/clone" classify --no-save
+tpl_check "C7 삭제 뒤 재분류 종료 코드" "$TPL_RC" "0"
+tpl_check "C7 삭제 뒤 재분류에 줄 없음" "$(lines_of "$MS" "$GK")" ""
+tpl_make_project "$d/proj2" "$d/clone"
+tpl_put "$d/proj2" "$MS" '{}'
+tpl_put "$d/proj2" "$GK" ''
+printf '%s\n' '# rd-workflow template files v1' rd-workflow/VERSION > "$d/proj2/$TF"
+tpl_run "$d/proj2" "$d/clone" classify --no-save
+tpl_check "C7 목록에 없으면 keep" "$(lines_of "$MS" "$GK")" "keep	$GK	템플릿이 배포하지 않은 파일(프로젝트 소유)
+keep	$MS	템플릿이 배포하지 않은 파일(프로젝트 소유)"
+tpl_make_project "$d/proj3" "$d/clone"
+tpl_put "$d/proj3" "$MS" '{}'
+tpl_run "$d/proj3" "$d/clone" classify --no-save
+tpl_check "C7 배포 목록이 없으면 ask" "$(lines_of "$MS")" "ask	$MS	배포 목록 없음 — 템플릿 파일인지 알 수 없음"
+
+# ---------------------------------------------------------------- C8 예전 배포 경로 목록
+# clone 의 rd-workflow/TEMPLATE_FILES_REMOVED 에 있는 경로는 프로젝트 배포 목록이 없거나 그 목록에 없어도 delete 다.
+# 막는 실수: 목록을 읽지 않음 / 배포 목록이 있는 쪽에서만 읽음 / 프로젝트 파일까지 delete 로 냄 /
+# 미룬 후보를 배포 목록에 넣어 다음 갱신 근거가 「템플릿에 없음」(배포 단정)으로 바뀜 / 미룬 후보가 소유권 이전됨 /
+# 두 목록에 함께 있는 경로를 원본 이력 근거로 내 배포 소유권을 잃음.
+echo "== C8: 예전 배포 경로 목록 =="
+d="$WORK/c8"
+RR=rd-workflow/docs/prompts/review/request_review.md
+MINE=rd-workflow/docs/mine.md
+NR="템플릿 원본 이력에 있던 경로 — 프로젝트 파일일 수 있음"
+tpl_make_clone "$d/clone"
+printf '%s\n' '# rd-workflow template files v1' rd-workflow/VERSION > "$d/clone/$TF"
+BOTH=rd-workflow/docs/both.md
+printf '%s\n' '# rd-workflow removed template files v1' "$RR" "$BOTH" > "$d/clone/rd-workflow/TEMPLATE_FILES_REMOVED"
+tpl_make_project "$d/proj" "$d/clone"
+tpl_put "$d/proj" "$RR" 'old template prompt'
+tpl_put "$d/proj" "$MINE" 'project doc'
+tpl_run "$d/proj" "$d/clone" classify
+tpl_check "C8 배포 목록 없음: 원본 이력 경로는 delete, 프로젝트 파일은 keep" "$(lines_of "$RR" "$MINE")" "keep	$MINE	템플릿이 배포하지 않은 파일(프로젝트 소유)
+delete	$RR	$NR"
+tpl_run "$d/proj" "$d/clone" apply
+tpl_check "C8 apply(--delete 없음) 종료 코드" "$TPL_RC" "0"
+tpl_check "C8 미룬 원본 이력 후보는 배포 목록에 없음" "$(grep -cxF "$RR" "$d/proj/$TF")" "0"
+tpl_run "$d/proj" "$d/clone" classify --no-save
+tpl_check "C8 다음 갱신에도 같은 근거로 delete" "$(lines_of "$RR" "$MINE")" "keep	$MINE	템플릿이 배포하지 않은 파일(프로젝트 소유)
+delete	$RR	$NR"
+tpl_make_project "$d/proj2" "$d/clone"
+tpl_put "$d/proj2" "$RR" 'frozen copy'
+printf '%s\n' '# rd-workflow template files v1' rd-workflow/VERSION > "$d/proj2/$TF"
+tpl_run "$d/proj2" "$d/clone" classify --no-save
+tpl_check "C8 배포 목록에 없이 굳은 파일도 delete" "$(lines_of "$RR")" "delete	$RR	$NR"
+tpl_make_project "$d/proj4" "$d/clone"
+tpl_put "$d/proj4" "$BOTH" 'deployed copy'
+printf '%s\n' '# rd-workflow template files v1' rd-workflow/VERSION "$BOTH" > "$d/proj4/$TF"
+tpl_run "$d/proj4" "$d/clone" classify
+tpl_check "C8 두 목록에 함께 있으면 배포 목록 근거" "$(lines_of "$BOTH")" "delete	$BOTH	템플릿에 없음"
+tpl_run "$d/proj4" "$d/clone" apply
+tpl_check "C8 미룬 배포 목록 후보는 배포 목록에 남음" "$(grep -cxF "$BOTH" "$d/proj4/$TF")" "1"
 
 # ---------------------------------------------------------------- C2 A1
 echo "== C2: A1 (표에 행이 있음) =="

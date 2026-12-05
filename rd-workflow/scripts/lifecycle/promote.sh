@@ -73,7 +73,7 @@ if [[ -n "$SIZE_VAL" ]]; then
   esac
 elif [[ -n "$STATUS_VAL" ]]; then
   if ! _state_status_canonical "$STATUS_VAL"; then
-    echo "promote: --status 값이 canonical 11종이 아닙니다: '$STATUS_VAL'" >&2
+    echo "promote: --status 값이 canonical 10종이 아닙니다: '$STATUS_VAL'" >&2
     echo "  허용: ${STATE_CANONICAL_STATUSES//|/, }" >&2
     exit 1
   fi
@@ -311,31 +311,12 @@ _carry_name_ok() {  # <rel>
       re="^[0-9]{4}-[0-9]{2}-[0-9]{2}-(request|spec|plan)-${SLUG}\.md$"; base="$rest" ;;
     "$ws"/handoffs/review_pipeline/*/*)
       rest="${rel#"$ws"/handoffs/review_pipeline/}"; base="${rest%%/*}"
-      # request-review 세션은 이름에 slug 가 없다 — 그 세션의 SESSION.md 기록으로만 귀속한다.
-      if [[ "$base" =~ ^[0-9]{8}_[0-9]{6}_request-review$ ]]; then
-        _carry_request_session_ok "$project_root/$ws/handoffs/review_pipeline/$base/SESSION.md"
-        return
-      fi
       # fr 브랜치에서 다른 작업의 plan 을 검토한 세션은 시각 뒤에 그 브랜치의 작업 slug 가 붙는다
       # (init_review_pipeline.sh). 귀속은 여전히 끝부분 `_<HHMM>-<slug>-spec-plan-review` 의 정확한 일치로 정한다.
       re="^[0-9]{8}_[0-9]{6}_([a-z0-9._-]+_)?[0-9]{4}-${SLUG}-spec-plan-review$" ;;
     *) return 1 ;;
   esac
   [[ "$base" =~ $re ]]
-}
-
-# request-review 세션의 귀속 — prepare_review_pipeline.sh 가 쓴 `## Branch Context` 가
-# 이 작업의 slug(정확히 일치)이고 fr 브랜치 밖(`fr-branch: null`, 즉 기본 체크아웃)에서
-# 만든 세션일 때만 이 작업의 것으로 본다. `unknown`·다른 slug·SESSION.md 없음은 귀속 불가다.
-# `unknown` 은 short-title 부재 표식이지만 slug 로도 허용되므로 slug 쪽에서 먼저 배제한다.
-_carry_request_session_ok() {  # <SESSION.md 경로>
-  [[ "$SLUG" != "unknown" && -f "$1" ]] || return 1
-  awk -v slug="$SLUG" '
-    /^## /{ in_ctx = ($0 == "## Branch Context"); next }
-    in_ctx && $0 == "- short-title: " slug { st = 1 }
-    in_ctx && $0 == "- fr-branch: null" { fb = 1 }
-    END { exit !(st && fb) }
-  ' "$1"
 }
 
 # D3 — REQUEST.md 는 이름으로 귀속할 수 없어 Source FR 집합이 작업의 것과 같을 때만 후보다.
@@ -1600,10 +1581,14 @@ if [[ -n "$LAUNCH_TOKEN" ]]; then
   # session_launch 가 만든 탭 식별자를 임시 파일로 받는다(stdout 은 결과 한 줄 계약이라 쓰지 않는다).
   _LAUNCH_META="$(mktemp "${TMPDIR:-/tmp}/rd-launch-meta.XXXXXX" 2>/dev/null)" || _LAUNCH_META=""
   LAUNCH_RESULT="$(RD_LAUNCH_META_FILE="$_LAUNCH_META" RD_CHILD_DETECTED="$_CHILD_DETECTED" session_launch "$TARGET_DIR" "$SLUG" "$REQUEST_HANDOFF_PATH" "$SL_MODEL" "$_LAUNCH_BACKEND" "$SL_EFFORT")"
-  _LAUNCH_TAB=""; _LAUNCH_PANE=""
+  _LAUNCH_TAB=""; _LAUNCH_PANE=""; _LAUNCH_REASON=""; _LAUNCH_HANDOFF=""
   if [[ -n "$_LAUNCH_META" && -f "$_LAUNCH_META" ]]; then
     _LAUNCH_TAB="$(sed -n 's/^launch-tab=//p' "$_LAUNCH_META" | head -n 1)"
     _LAUNCH_PANE="$(sed -n 's/^launch-pane=//p' "$_LAUNCH_META" | head -n 1)"
+    # 기동·인계 사유(확인 실패, Enter 복구) — 호출 세션이 출력 끝만 봐도 남도록 색인 행과 결과 줄에 싣는다.
+    _LAUNCH_REASON="$(sed -n 's/^launch-reason=//p' "$_LAUNCH_META" | tail -n 1)"
+    # 인계 전달 상태(unsent·uncertain·sent) — resolve-launch 가 재전달 모드를 고르는 근거다.
+    _LAUNCH_HANDOFF="$(sed -n 's/^launch-handoff=//p' "$_LAUNCH_META" | tail -n 1)"
     rm -f "$_LAUNCH_META"
   fi
   # 락은 유한 재시도한다 — rc=1(다른 명령이 잠깐 점유)만 0.25초 간격 최대 20회(약 5초).
@@ -1622,7 +1607,9 @@ if [[ -n "$LAUNCH_TOKEN" ]]; then
     _cur_token="$(tasks_index_get "$SLUG" launch-token 2>/dev/null)" || _cur_token=""
     if [[ "$_cur_token" == "$LAUNCH_TOKEN" ]]; then
       # 새 기동이므로 launch-tab 은 항상 덮어쓴다 — 값이 없으면 빈 값으로 옛 탭을 가리키지 않게 한다.
-      tasks_index_upsert "$SLUG" launch="$LAUNCH_RESULT" launch-tab="$_LAUNCH_TAB" launch-pane="$_LAUNCH_PANE"
+      # launch-reason·launch-handoff 도 새 기동마다 덮어쓴다 — 값이 없으면 빈 값으로 앞선 기동의 값을 지운다.
+      tasks_index_upsert "$SLUG" launch="$LAUNCH_RESULT" launch-tab="$_LAUNCH_TAB" launch-pane="$_LAUNCH_PANE" \
+        launch-reason="$_LAUNCH_REASON" launch-handoff="$_LAUNCH_HANDOFF"
     fi
     tasks_lock_release
     _rec_ok=1
@@ -1639,6 +1626,7 @@ if [[ -n "$LAUNCH_TOKEN" ]]; then
   else
     echo "promote: 세션 기동 결과 — ${LAUNCH_RESULT} ($(session_launch_status_hint "$LAUNCH_RESULT" "$SLUG")) / 상태 기록 미완료 — launch 는 launching 으로 남았습니다. 복구: bash rd-workflow/scripts/rd task resolve-launch ${SLUG}"
   fi
+  [[ -z "$_LAUNCH_REASON" ]] || echo "promote: 기동 사유 — ${_LAUNCH_REASON}"
   if [[ "$LAUNCH_RESULT" == "ok" || "$LAUNCH_RESULT" == "unknown" ]]; then
     _agent_name="$(session_agent_name "$SLUG")"
     if [[ "${_LAUNCH_BACKEND:-}" == "orca" ]]; then
@@ -1661,11 +1649,13 @@ if [[ -n "$LAUNCH_TOKEN" ]]; then
       echo "promote: 호출 세션은 발행 요청을 받으려면 bash rd-workflow/scripts/rd publish watch 를 백그라운드로 실행해 두십시오"
     fi
   fi
-  # D8 — 자동 기동이 없었으면(--no-worktree·자동 기동을 지원하지 않는 환경·자식 세션) 사람이 세션을 손으로
-  # 연다. 그 세션에 붙여 넣을 인계 문구와 인계 파일 경로를 함께 보인다.
-  _handoff_dst="$(session_handoff_file_path "$TARGET_DIR")"
-  if [[ "$LAUNCH_RESULT" == "none" && -f "$_handoff_dst" ]]; then
-    echo "promote: 인계 파일 — ${_handoff_dst}"
+  # D8 — 자동 기동이 없었으면(자동 기동을 지원하지 않는 환경·자식 세션) 사람이 세션을 손으로 연다.
+  # 인계 파일이 없어도 그 세션에 붙여 넣을 인계 문구(작업 개요 포함)를 보인다. 인계 파일이 있을 때만
+  # 그 경로를 함께 보이고 문구에 확정 결정 줄을 더한다(resolve-launch 의 인계 문구와 같은 처리).
+  if [[ "$LAUNCH_RESULT" == "none" ]]; then
+    _handoff_dst="$(session_handoff_file_path "$TARGET_DIR")" || _handoff_dst=""
+    [[ -n "$_handoff_dst" && -f "$_handoff_dst" ]] || _handoff_dst=""
+    [[ -z "$_handoff_dst" ]] || echo "promote: 인계 파일 — ${_handoff_dst}"
     echo "promote: 새 세션에 붙여 넣을 인계 문구:"
     session_handoff_text "$SLUG" "$REQUEST_HANDOFF_PATH" "$TARGET_DIR" "$_handoff_dst" "$(session_handoff_autopilot "$TARGET_DIR")"
     echo

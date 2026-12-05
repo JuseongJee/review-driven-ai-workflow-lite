@@ -113,7 +113,7 @@ skill 진입 직후, Step 0 이전에 `REQUEST.md` 상태를 확인한다:
 
 | 시점 | 옮길 값 | 출발 Status |
 |---|---|---|
-| spec/plan 작성을 시작할 때 | `spec/plan 작성 중` | `대기 중` (옛 작업은 `REQUEST review 대기`) |
+| spec/plan 작성을 시작할 때 | `spec/plan 작성 중` | `대기 중` |
 | spec/plan review 세션을 만들기 직전 | `spec/plan review 대기` | `spec/plan 작성 중` |
 | spec/plan review 가 `이의 없음` 으로 종결될 때 | `구현 대기` | `spec/plan review 대기` |
 | 종결 뒤 spec/plan 변경이 필요해질 때 | `spec/plan 작성 중` | `구현 대기` |
@@ -124,7 +124,7 @@ skill 진입 직후, Step 0 이전에 `REQUEST.md` 상태를 확인한다:
   spec/plan review 가 REQUEST.md 도 리뷰하므로 `request=` 를 함께 남긴다. 종결 뒤 REQUEST 의 범위·AC 를 바꾸면 이 값이 달라져 `/implement-reviewed-plan` 이 재리뷰로 보낸다.
   이전 종결 기록이 있으면 새 기록으로 바꾼다.
 - `구현 대기` 에서 이 skill 이 끝난다. `구현 중` 전이는 `/implement-reviewed-plan` 이 착수할 때 한다.
-- 재진입은 현재 Status 의 단계부터 재개한다: `REQUEST review 대기`(옛 작업) → 표의 첫 행으로 spec·plan 작성 시작 / `spec/plan 작성 중` → spec·plan 작성 계속 / `spec/plan review 대기` → spec/plan review 계속 / `구현 대기` → 사용자가 spec/plan 변경 또는 재리뷰를 요청했거나 `/implement-reviewed-plan` 이 증거 무효로 재리뷰를 안내해 온 경우에는 표의 마지막 행(`spec/plan 작성 중`)을 먼저 실행해 (내용 수정 없이도) 작성·재리뷰로 진행하고 재리뷰 수렴 뒤 새 종결 기록을 남긴다. 그런 요청이 없을 때만 `/implement-reviewed-plan` 을 안내 / `구현 중` 이후 → 이 skill 의 대상이 아니므로 중단한다. `대기 중` 에서 시작하면 첫 행부터 실행한다.
+- 재진입은 현재 Status 의 단계부터 재개한다: `spec/plan 작성 중` → spec·plan 작성 계속 / `spec/plan review 대기` → spec/plan review 계속 / `구현 대기` → 사용자가 spec/plan 변경 또는 재리뷰를 요청했거나 `/implement-reviewed-plan` 이 증거 무효로 재리뷰를 안내해 온 경우에는 표의 마지막 행(`spec/plan 작성 중`)을 먼저 실행해 (내용 수정 없이도) 작성·재리뷰로 진행하고 재리뷰 수렴 뒤 새 종결 기록을 남긴다. 그런 요청이 없을 때만 `/implement-reviewed-plan` 을 안내 / `구현 중` 이후 → 이 skill 의 대상이 아니므로 중단한다. `대기 중` 에서 시작하면 첫 행부터 실행한다.
 
 ## Execution rules
 

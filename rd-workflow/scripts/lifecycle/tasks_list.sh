@@ -18,9 +18,15 @@ source "$SCRIPT_DIR/_lifecycle_common.sh"
 source "$SCRIPT_DIR/../_submodule_common.sh"
 
 REBUILD=0
+# --close-tab-only <slug> — 지연 정리가 탭을 닫는 작업을 이 하나로 한정한다. /fr do 마감(fr_do/close.sh)이 쓴다
+#   (그 줄기 탭만 닫음, 사용자 결정 2026-12-05). 다른 작업의 worktree·브랜치 정리는 그대로 하고, 탭은 건드리지 않는다.
+TAB_ONLY=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --rebuild) REBUILD=1; shift ;;
+    --close-tab-only)
+      [[ -n "${2:-}" ]] || { echo "tasks_list: --close-tab-only 에 작업 이름이 필요합니다" >&2; exit 1; }
+      TAB_ONLY="$2"; shift 2 ;;
     *) echo "tasks_list: 알 수 없는 옵션: $1" >&2; exit 1 ;;
   esac
 done
@@ -330,11 +336,20 @@ _tl_sweep_one() {  # <slug>
     tab_why=""
     if [[ "$orc" -eq 0 ]]; then
       # 점유 중이면 끝난 작업 탭인지 보고 닫는다 (change spec D14). 닫았으면 탭 셸이 끝나길 기다려 다시 본다.
-      trc=0; tab_why="$(session_tab_close_if_ended "$slug")" || trc=$?
+      #   판정 규칙은 session_tab_close_if_ended 머리 주석에 있다(입력 대기 세션도 닫으므로 발행 증거 확인 뒤에만 부른다).
+      #   --close-tab-only 로 다른 작업을 지정했으면 이 작업의 탭은 건드리지 않는다(다음 rd task list 가 닫는다).
+      trc=1
+      if [[ -n "$TAB_ONLY" && "$slug" != "$TAB_ONLY" ]]; then
+        tab_why="다른 작업의 마감 정리라 닫지 않음"
+      else
+        trc=0; tab_why="$(session_tab_close_if_ended "$slug")" || trc=$?
+      fi
       if [[ "$trc" -eq 0 ]]; then
         _tl_note "탭 닫음: ${slug}"
         tab_why=""
-        for _i in 1 2 3 4; do
+        # 0.5초 쉬고 다시 보기를 최대 10번 한다(쉬는 시간 합 5초). 닫은 탭의 claude 가 끝나며 SessionEnd hook 을 돌리면
+        #   점유가 늦게 풀릴 수 있다. 풀린 회차에서 바로 멈춘다. 10번 뒤에도 점유면 아래에서 보류한다.
+        for _i in 1 2 3 4 5 6 7 8 9 10; do
           sleep 0.5
           orc=0; tasks_path_occupied "$rn" || orc=$?
           [[ "$orc" -eq 0 ]] || break

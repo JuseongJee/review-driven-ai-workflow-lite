@@ -749,7 +749,8 @@ _tag11="$(cd "$REPO" && git tag --list "fr/*/test-master" | head -1)"
 # 통과하던 원 결함을 막는 의도된 동작). 두 상태를 모두 단언합니다.
 ( cd "$REPO" && mkdir -p rd-workflow/scripts \
   && cp "$PROJECT_ROOT/_ROOT_FILES/rd-workflow/scripts/prepare_review_pipeline.sh" rd-workflow/scripts/ \
-  && cp "$PROJECT_ROOT/_ROOT_FILES/rd-workflow/scripts/init_review_pipeline.sh" rd-workflow/scripts/ )
+  && cp "$PROJECT_ROOT/_ROOT_FILES/rd-workflow/scripts/init_review_pipeline.sh" rd-workflow/scripts/ \
+  && cp "$PROJECT_ROOT/_ROOT_FILES/rd-workflow/scripts/review_common.sh" rd-workflow/scripts/ )
 # 세션 디렉터리 개수 — 없으면 0. `ls` 실패가 set -e 로 스위트를 죽이지 않게 감쌉니다.
 _ses_count() {
   local n=0
@@ -1422,7 +1423,7 @@ assert_eq "$(sz_status "$SZ1")" "대기 중" "promote --size large → 대기 �
 cp "$PROJECT_ROOT"/_ROOT_FILES/rd-workflow/scripts/rd \
    "$PROJECT_ROOT"/_ROOT_FILES/rd-workflow/scripts/_task_common.sh \
    "$PROJECT_ROOT"/_ROOT_FILES/rd-workflow/scripts/_submodule_common.sh "$SZ1/rd-workflow/scripts/"
-( cd "$SZ1" && bash rd-workflow/scripts/rd task set-status "REQUEST review 대기" ) >/dev/null 2>&1 && rc=0 || rc=1
+( cd "$SZ1" && bash rd-workflow/scripts/rd task set-status "spec/plan 작성 중" ) >/dev/null 2>&1 && rc=0 || rc=1
 assert_eq "$rc" "0" "promote --size large 후 첫 전이가 --force 없이 성공"
 
 # (2) --size small → 구현 중 (AC 2)
@@ -2251,15 +2252,17 @@ rm -rf "$REPO"
 # "들어갈 수 없는 상태" 가 드러납니다. 각 단계를 쪼갠 단위 테스트로는 대체되지 않습니다.
 echo "== scenario 22: 정상 경로 E2E + 권위 tree =="
 
-# add_review_scripts <repo> — prepare/init_review_pipeline 은 setup_repo 가 복사하지 않습니다.
+# add_review_scripts <repo> — prepare/init_review_pipeline 과 그 둘이 읽는 review_common.sh 는 setup_repo 가 복사하지 않습니다.
 add_review_scripts() {
   cp "$PROJECT_ROOT/_ROOT_FILES/rd-workflow/scripts/prepare_review_pipeline.sh" "$1/rd-workflow/scripts/"
   cp "$PROJECT_ROOT/_ROOT_FILES/rd-workflow/scripts/init_review_pipeline.sh" "$1/rd-workflow/scripts/"
+  cp "$PROJECT_ROOT/_ROOT_FILES/rd-workflow/scripts/review_common.sh" "$1/rd-workflow/scripts/"
   cp "$PROJECT_ROOT/_ROOT_FILES/rd-workflow/scripts/verify_record.sh" "$1/rd-workflow/scripts/"
 }
 source "$PROJECT_ROOT/_ROOT_FILES/rd-workflow/scripts/fixtures/review_run_fixture.sh"
 # close_session <session-dir> — Status=closed + Open Issues=`- 없음` (정상 종결 형태)
 close_session() {
+  [ -n "$1" ] || { echo "close_session: 세션 경로가 비었습니다" >&2; return 1; }
   local t
   t="$(mktemp "$TMPROOT/out.XXXXXXXX")" || { echo "test_integration.sh: 임시 파일 생성 실패 (mktemp rc≠0, TMPDIR='${TMPDIR:-}')" >&2; return 1; }
   [[ -n "$t" && -f "$t" ]] || { echo "test_integration.sh: 임시 파일 경로 검증 실패 (TMPDIR='${TMPDIR:-}')" >&2; return 1; }
@@ -2268,8 +2271,7 @@ close_session() {
   [[ -n "$t" && -f "$t" ]] || { echo "test_integration.sh: 임시 파일 경로 검증 실패 (TMPDIR='${TMPDIR:-}')" >&2; return 1; }
   awk '/^## Open Issues$/{s=1; print; next} s && /^## /{s=0} s && $0=="-"{print "- 없음"; next} {print}' \
     "$1/CHECKPOINT.md" > "$t" && mv "$t" "$1/CHECKPOINT.md"
-  # seal 은 리뷰어 턴 실행 기록을 대조합니다. 복사본 repo 에는 review_common.sh 가 없어
-  # 원본 scripts 를 씁니다(기록을 쓰는 코드는 제품 함수 그대로).
+  # seal 은 리뷰어 턴 실행 기록을 대조합니다. 기록은 원본 scripts 의 제품 함수로 씁니다.
   fixture_reviewer_turn "$1" "$PROJECT_ROOT/_ROOT_FILES/rd-workflow/scripts" || return 1
 }
 # latest_diff_session <repo> — 최신 final-diff-review 세션 경로 (없으면 빈 문자열)

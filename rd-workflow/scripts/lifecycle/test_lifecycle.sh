@@ -61,7 +61,7 @@ export HERDR_ENV=
 export HC_TERMINAL_ID=
 export ORCA_AGENT_SESSION_ID= ORCA_TERMINAL_HANDLE=
 export RD_CHILD_SESSION=1
-# 부모 세션 상속(모델·effort)이 실제 transcript 를 읽고 PATH 의 실제 claude --help 를 부르지 않게 파일 전역에서 비운다.
+# 부모 세션 상속(모델·effort)이 실제 transcript 를 읽지 않게 파일 전역에서 비운다.
 export CLAUDE_CODE_SESSION_ID=
 
 PASS=0; FAIL=0
@@ -1834,11 +1834,6 @@ echo "== build_review_prompt: AC enforcement 주입 =="
   # 첫 reviewer 턴 세션 (turns/ 에 reviewer 파일 없음)
   mkdir -p "$bp_tmp/sess/turns"; printf '# Turn 001 — Author\n' > "$bp_tmp/sess/turns/001_author.md"
 
-  out_f="$bp_tmp/p1.txt"
-  build_review_prompt "$out_f" sess sess/SESSION.md c u sess/turns/001_author.md sess/turns/002_reviewer.md request-review target goal 20 002
-  grep -q "완료 기준이 정의되지 않" "$out_f" || { echo "  FAIL: request-review 첫 턴 주입 누락" >&2; exit 9; }
-  echo "  PASS: request-review 첫 reviewer 턴 주입"
-
   out_f="$bp_tmp/p2.txt"
   build_review_prompt "$out_f" sess sess/SESSION.md c u sess/turns/001_author.md sess/turns/002_reviewer.md diff-review target goal 20 002
   grep -q "완료 기준이 정의되지 않" "$out_f" || { echo "  FAIL: diff-review 첫 턴 주입 누락" >&2; exit 9; }
@@ -1847,7 +1842,7 @@ echo "== build_review_prompt: AC enforcement 주입 =="
   # 둘째 reviewer 턴: turns/ 에 reviewer 파일 존재 → 미주입
   printf '# Turn 002 — Reviewer\n' > "$bp_tmp/sess/turns/002_reviewer.md"
   out_f="$bp_tmp/p3.txt"
-  build_review_prompt "$out_f" sess sess/SESSION.md c u sess/turns/002_reviewer.md sess/turns/004_reviewer.md request-review target goal 20 004
+  build_review_prompt "$out_f" sess sess/SESSION.md c u sess/turns/002_reviewer.md sess/turns/004_reviewer.md diff-review target goal 20 004
   if grep -q "완료 기준이 정의되지 않" "$out_f"; then echo "  FAIL: 둘째 reviewer 턴인데 주입됨" >&2; exit 9; fi
   echo "  PASS: 둘째 reviewer 턴 → 미주입"
 
@@ -1855,7 +1850,7 @@ echo "== build_review_prompt: AC enforcement 주입 =="
   rm -f "$bp_tmp/sess/turns/002_reviewer.md"
   printf '# Turn 002 — Reviewer (codex)\n' > "$bp_tmp/sess/turns/002_codex.md"
   out_f="$bp_tmp/p_legacy.txt"
-  build_review_prompt "$out_f" sess sess/SESSION.md c u sess/turns/002_codex.md sess/turns/004_reviewer.md request-review target goal 20 004
+  build_review_prompt "$out_f" sess sess/SESSION.md c u sess/turns/002_codex.md sess/turns/004_reviewer.md diff-review target goal 20 004
   if grep -q "완료 기준이 정의되지 않" "$out_f"; then echo "  FAIL: legacy codex 턴 있는데 재주입됨" >&2; exit 9; fi
   echo "  PASS: legacy *_codex.md 턴 → reviewer 인식 → 미주입"
   rm -f "$bp_tmp/sess/turns/002_codex.md"
@@ -3080,6 +3075,37 @@ printf '%s\n' "$rl_ok_out"
 rl_launch="$(cd "$RLREPO" && bash -c 'source rd-workflow/scripts/lifecycle/_tasks_index.sh; tasks_index_get launchok launch')"
 [[ "$rl_launch" == "ok" ]] \
   && pass "기동 예약 → token 일치 시 결과를 기록한다(ok)" || fail "예약-확정 불일치: launch=$rl_launch"
+# 자동 기동이 된 경우(ok)는 손으로 세션을 열지 않으므로 수동 인계 문구를 내지 않는다(none 일 때만).
+[[ "$rl_ok_out" == *"promote: 세션 기동 결과 — ok"* && "$rl_ok_out" != *"새 세션에 붙여 넣을 인계 문구"* ]] \
+  && pass "기동 결과 ok 면 수동 인계 문구를 내지 않는다" || fail "기동 ok 인데 수동 인계 문구: $rl_ok_out"
+
+# T11 — 기동이 메타 파일에 남긴 사유·인계 전달 상태를 색인 행과 promote 출력으로 옮긴다
+#        (launch-handoff-enter-recovery change spec D4). 대역이 실제 기동 함수처럼 메타 파일에 덧붙인다.
+RL_STUB_WHY="$RLREPO/stub-why.sh"
+cat > "$RL_STUB_WHY" <<'STUBEOF'
+#!/usr/bin/env bash
+printf 'launch-reason=agent prompt 확인 실패(agent_prompt_stalled, rc=1)\nlaunch-handoff=uncertain\n' >> "$RD_LAUNCH_META_FILE"
+printf 'unknown\n'
+STUBEOF
+chmod +x "$RL_STUB_WHY"
+rl_why_out="$(RD_LAUNCH_STUB="$RL_STUB_WHY" bash "$RLREPO/rd-workflow/scripts/lifecycle/promote.sh" \
+  --short-title launchwhy --size large --source-fr - 2>&1)"
+[[ "$rl_why_out" == *"promote: 기동 사유 — agent prompt 확인 실패(agent_prompt_stalled, rc=1)"* ]] \
+  && pass "promote 출력에 기동 사유 줄이 나온다(T11)" || fail "T11 기동 사유 줄 없음: $rl_why_out"
+[[ "$rl_why_out" == *"promote: 세션 기동 결과 — unknown"* && "$rl_why_out" != *"새 세션에 붙여 넣을 인계 문구"* ]] \
+  && pass "기동 결과 unknown 이면 수동 인계 문구를 내지 않는다" || fail "기동 unknown 인데 수동 인계 문구: $rl_why_out"
+rl_why_idx="$(cd "$RLREPO" && bash -c 'source rd-workflow/scripts/lifecycle/_tasks_index.sh; printf "%s|%s|%s" "$(tasks_index_get launchwhy launch)" "$(tasks_index_get launchwhy launch-reason)" "$(tasks_index_get launchwhy launch-handoff)"')"
+[[ "$rl_why_idx" == "unknown|agent prompt 확인 실패(agent_prompt_stalled, rc=1)|uncertain" ]] \
+  && pass "색인 행에 launch-reason·launch-handoff 가 남는다(T11)" || fail "T11 색인: $rl_why_idx"
+
+# 기동 실패(failed)도 수동 인계 문구를 내지 않는다(none 일 때만). 실패 안내는 기동 결과 줄의 힌트가 맡는다.
+RL_STUB_FAIL="$RLREPO/stub-fail.sh"
+printf '#!/usr/bin/env bash\nprintf "failed\\n"\n' > "$RL_STUB_FAIL"
+chmod +x "$RL_STUB_FAIL"
+rl_fail_out="$(RD_LAUNCH_STUB="$RL_STUB_FAIL" bash "$RLREPO/rd-workflow/scripts/lifecycle/promote.sh" \
+  --short-title launchfail --size large --source-fr - 2>&1)" || true
+[[ "$rl_fail_out" == *"promote: 세션 기동 결과 — failed"* && "$rl_fail_out" != *"새 세션에 붙여 넣을 인계 문구"* ]] \
+  && pass "기동 결과 failed 면 수동 인계 문구를 내지 않는다" || fail "기동 failed 인데 수동 인계 문구: $rl_fail_out"
 
 # 32자 초과 slug — 잘린 herdr 에이전트 이름을 경고·기동 결과 뒤에 낸다.
 # 가짜 herdr(rc 0)와 HERDR_ENV=1 로 session_backend_usable herdr 를 참으로 만든다(기동은 대역이 맡는다).
@@ -3186,6 +3212,9 @@ if out="$(RD_LAUNCH_STUB="$RL_STUB_HANDOFF" bash "$RLREPO/rd-workflow/scripts/li
 else
   fail "T1: 기록이 기동보다 먼저 — 대역이 기동 시점에 원본과 같은 인계 파일을 보지 못했다: $out"
 fi
+# 인계 파일이 있어도 자동 기동이 됐으면(ok) 수동 안내(인계 파일 줄·붙여 넣을 문구)를 내지 않는다.
+[[ "$out" == *"promote: 세션 기동 결과 — ok"* && "$out" != *"새 세션에 붙여 넣을 인계 문구"* && "$out" != *"promote: 인계 파일 — "* ]] \
+  && pass "인계 파일이 있어도 기동 결과 ok 면 수동 인계 안내를 내지 않는다(T1)" || fail "T1 기동 ok 인데 수동 인계 안내: $out"
 
 # T3 — 살아 있는 worktree + 미확정 기동(unknown) 에 다른 내용으로 재호출 → 거부·파일 불변.
 (cd "$RLREPO" && bash -c 'source rd-workflow/scripts/lifecycle/_tasks_index.sh; tasks_index_upsert hand1 launch=unknown')
@@ -3202,7 +3231,8 @@ else
 fi
 
 # T3b — 기동 실패(failed) 뒤 다른 내용으로 재호출 → 교체 후 기동(D12 복구 경로).
-(cd "$RLREPO" && bash -c 'source rd-workflow/scripts/lifecycle/_tasks_index.sh; tasks_index_upsert hand1 launch=failed')
+#   T12 — 앞선 기동의 사유·전달 상태를 심어 두고, 사유 없는 새 기동(ok)이 두 키를 지우는지도 본다.
+(cd "$RLREPO" && bash -c 'source rd-workflow/scripts/lifecycle/_tasks_index.sh; tasks_index_upsert hand1 launch=failed "launch-reason=옛 사유" launch-handoff=uncertain')
 if out="$(RD_LAUNCH_STUB="$RL_STUB_HANDOFF" bash "$RLREPO/rd-workflow/scripts/lifecycle/promote.sh" \
     --short-title hand1 --size large --source-fr - --handoff "$RLREPO/h2.md" 2>&1)" \
   && cmp -s "$HAND1_FILE" "$RLREPO/h2.md" \
@@ -3211,6 +3241,9 @@ if out="$(RD_LAUNCH_STUB="$RL_STUB_HANDOFF" bash "$RLREPO/rd-workflow/scripts/li
 else
   fail "T3b: 재호출이 교체한다 — 살아 있는 worktree 의 인계 파일이 새 내용으로 바뀌지 않았다: $out"
 fi
+rl_h1_idx="$(cd "$RLREPO" && bash -c 'source rd-workflow/scripts/lifecycle/_tasks_index.sh; printf "%s|%s|%s" "$(tasks_index_get hand1 launch)" "$(tasks_index_get hand1 launch-reason)" "$(tasks_index_get hand1 launch-handoff)"')"
+[[ "$rl_h1_idx" == "ok||" ]] \
+  && pass "새 기동이 앞선 기동의 launch-reason·launch-handoff 를 지운다(T12)" || fail "T12 색인: $rl_h1_idx"
 
 # T3c — 인계 파일 자리에 디렉터리가 남아 있으면 mv 가 그 안으로 옮기고 성공한다.
 # 그대로 두면 "ok" 를 내고 기동하지만 고정 경로에는 파일이 없다(FR 본질 재현).
@@ -3444,7 +3477,6 @@ _nf_a_ts="$RBREPO/.worktrees/alpha/rd-workflow-workspace/.lifecycle/task-state"
 cp "$_nf_a_ts" "$NF_SAVE/alpha-task-state"; cp "$RBREPO/.worktrees/alpha/CURRENT_TASK.md" "$NF_SAVE/alpha-CURRENT_TASK.md"
 case "$(_nf_field "$_nf_a_ts" status)" in
   "대기 중") _nf_to="구현 중" ;;
-  "REQUEST review 대기") _nf_to="spec/plan 작성 중" ;;
   *) _nf_to="대기 중" ;;
 esac
 _nf_rc=0
@@ -4029,7 +4061,7 @@ dg_promote "$DG_D/a" --short-title dg-a --size small --source-fr "$DG_FR"
 dg_new
 DG_C="$DG_D"
 DG_LOCAL_FR="rd-workflow-workspace/backlog/items/2026-11-02-dg-local.md"
-printf '# FR\n\n- status: validated\n' > "$DG_C/a/$DG_LOCAL_FR"
+printf '# FR\n\n- status: validated\n- summary: 로컬 FR 요약\n' > "$DG_C/a/$DG_LOCAL_FR"
 git -C "$DG_C/a" add -A && git -C "$DG_C/a" commit -q -m "docs: FR 등록"
 git init -q --bare -b main "$DG_C/empty.git"
 cp -R "$DG_C/a" "$DG_C/a5b"; git -C "$DG_C/a5b" remote set-url origin "$DG_C/empty.git"
@@ -4040,18 +4072,32 @@ git -C "$DG_C/a14" config push.followTags true
 git -C "$DG_C/a14" tag local-draft -m x
 
 # T5 — 로컬 기본 브랜치에만 있는 FR 등록 커밋 위의 정상 착수
-dg_promote "$DG_C/a" --short-title dg-ok --size small --source-fr "$DG_LOCAL_FR"
+#   표준 출력을 따로 받아 인계 문구가 stdout 에 나오는지도 본다. OUT 은 dg_promote 처럼 두 출력을 합친 값이다.
+RC=0
+DG_T5_STDOUT="$( cd "$DG_C/a" && bash rd-workflow/scripts/lifecycle/promote.sh --short-title dg-ok --size small --source-fr "$DG_LOCAL_FR" 2>"$DG_C/t5.err" )" || RC=$?
+OUT="${DG_T5_STDOUT}"$'\n'"$(cat "$DG_C/t5.err")"
 [[ "$RC" -eq 0 ]] && pass "T5 정상 착수 RC=0" || fail "T5 RC=$RC: $OUT"
 [[ -n "$(dg_remote_oid "$DG_C" refs/heads/fr/dg-ok)" && "$(dg_remote_oid "$DG_C" refs/heads/fr/dg-ok)" == "$(git -C "$DG_C/a" rev-parse fr/dg-ok)" ]] \
   && pass "T5 원격 fr/dg-ok 가 로컬 끝과 같다" || fail "T5 원격 fr/dg-ok: $(dg_remote_oid "$DG_C" refs/heads/fr/dg-ok)"
 [[ "$OUT" == *"착수 표시"* && "$OUT" == *"원격 기본 브랜치에 없는 커밋 1개"* ]] \
   && pass "T5 착수 표시 줄과 미발행 커밋 수" || fail "T5 출력: $OUT"
 if git --git-dir "$DG_C/remote.git" show "main:$DG_LOCAL_FR" >/dev/null 2>&1; then fail "T5 원격 기본 브랜치에 FR 상세가 올라갔다"; else pass "T5 원격 기본 브랜치에는 FR 상세 없음"; fi
+# 이 스위트는 RD_CHILD_SESSION=1 이라 기동이 none 이다 — 인계 파일이 없어도 손으로 연 세션에 붙여 넣을 인계 문구(개요 포함)를
+# stdout 에 낸다. REQUEST·Worktree 줄이 이 작업의 파일·폴더를 가리키는지까지 문구 전체로 본다.
+dg_t5_wt="$DG_C/a/.worktrees/dg-ok"
+dg_t5_text="promote: 새 세션에 붙여 넣을 인계 문구:"$'\n'"개요: 로컬 FR 요약"$'\n'"작업(FR): dg-ok"$'\n'"REQUEST: ${dg_t5_wt}/REQUEST.md"$'\n'"Worktree: ${dg_t5_wt}"$'\n'"이 작업을 이어서 진행해 주십시오."$'\n'
+[[ "$DG_T5_STDOUT" == *"$dg_t5_text"* && "$OUT" != *"promote: 인계 파일 — "* && "$OUT" != *"확정 결정:"* ]] \
+  && pass "T5 기동 없음: 인계 파일 없이도 개요가 든 인계 문구를 stdout 에 낸다" || fail "T5 인계 문구(stdout): $DG_T5_STDOUT"
 
 # T5c — 같은 작업의 인계 재실행: 표시가 자기 것이면 「이미 있음」 줄
 printf '# handoff\n' > "$DG_C/h5.md"
 dg_promote "$DG_C/a" --short-title dg-ok --size small --source-fr "$DG_LOCAL_FR" --handoff "$DG_C/h5.md"
 [[ "$OUT" == *"이미 이 작업의 착수 표시가 있습니다"* ]] && pass "T5c 이어 가기에서 이미 있음 줄" || fail "T5c RC=$RC: $OUT"
+# 두 줄 모두 이 작업 worktree 의 인계 파일 전체 경로를 가리켜야 한다(기본 체크아웃의 같은 상대 경로가 아님).
+dg_t5c_hf="$DG_C/a/.worktrees/dg-ok/rd-workflow-workspace/.lifecycle/handoff.md"
+[[ "$OUT" == *"promote: 인계 파일 — ${dg_t5c_hf}"$'\n'"promote: 새 세션에 붙여 넣을 인계 문구:"* \
+   && "$OUT" == *"확정 결정: ${dg_t5c_hf} — 먼저 읽고 시작하십시오."* ]] \
+  && pass "T5c 기동 없음: 인계 파일이 있으면 경로와 확정 결정 줄을 함께 낸다" || fail "T5c 인계 문구: $OUT"
 
 # T5b — 기본 브랜치가 없는 빈 원격
 dg_promote "$DG_C/a5b" --short-title dg-eb --size small --source-fr "$DG_LOCAL_FR"
@@ -4475,76 +4521,68 @@ rm -f "${CREPO:?}/$P10"
 git -C "$CREPO" switch -q main 2>/dev/null || true
 git -C "$CREPO" reset -q --hard main
 
-# ---- T12 (REQUEST review 세션 — 이름에 slug 가 없어 SESSION.md 의 Branch Context 로 귀속) ----
+# ---- T12 (spec/plan review 세션 — 폴더 단위 이관·정리·보류·재실행) ----
 C_RP="rd-workflow-workspace/handoffs/review_pipeline"
 c_mkrsess() {  # <폴더 이름> <short-title> <fr-branch>
   mkdir -p "$CREPO/$C_RP/$1/turns"
-  printf '# Review Session\n\n## Topic\nrequest-review\n\n## Branch Context\n- fr-branch: %s\n- worktree-path: %s\n- short-title: %s\n- lifecycle-stage: request-review\n' \
+  printf '# Review Session\n\n## Topic\nspec-plan-review\n\n## Branch Context\n- fr-branch: %s\n- worktree-path: %s\n- short-title: %s\n- lifecycle-stage: spec-review\n' \
     "$3" "$CREPO" "$2" > "$CREPO/$C_RP/$1/SESSION.md"
   printf 'cp\n' > "$CREPO/$C_RP/$1/CHECKPOINT.md"
 }
 printf 'rd-workflow-workspace/handoffs/review_pipeline/*/.codex_output.log\n' >> "$CREPO/.gitignore"
 git -C "$CREPO" commit -q -m "ignore review log" -- .gitignore
-c_mkrsess 20261122_100000_request-review ct12 null
-printf 'log\n' > "$CREPO/$C_RP/20261122_100000_request-review/.codex_output.log"
-printf 'ua\n' > "$CREPO/$C_RP/20261122_100000_request-review/USER_ACTION.md"
-c_mkrsess 20261122_100001_request-review ct12-bar null
-c_mkrsess 20261122_100002_request-review ct12 fr/ct12
+c_mkrsess 20261122_100000_1000-ct12-spec-plan-review ct12 null
+printf 'log\n' > "$CREPO/$C_RP/20261122_100000_1000-ct12-spec-plan-review/.codex_output.log"
+printf 'ua\n' > "$CREPO/$C_RP/20261122_100000_1000-ct12-spec-plan-review/USER_ACTION.md"
+c_mkrsess 20261122_100001_1000-ct12-bar-spec-plan-review ct12-bar null
 c_out="$(cpromote --short-title ct12 --size large --source-fr - 2>&1)" || true
 CT="$CREPO/.worktrees/ct12"
 if [[ "$c_out" == *"문서 이관 — 3건 → fr/ct12"* ]] \
-   && git -C "$CT" show "HEAD:$C_RP/20261122_100000_request-review/SESSION.md" 2>/dev/null | grep -qx -- '- short-title: ct12' \
-   && git -C "$CT" cat-file -e "HEAD:$C_RP/20261122_100000_request-review/CHECKPOINT.md" 2>/dev/null \
-   && [[ ! -e "$CREPO/$C_RP/20261122_100000_request-review" && -d "$CT/$C_RP/20261122_100000_request-review/turns" ]] \
-   && [[ "$(cat "$CT/$C_RP/20261122_100000_request-review/.codex_output.log" 2>/dev/null)" == "log" ]] \
-   && ! git -C "$CT" cat-file -e "HEAD:$C_RP/20261122_100000_request-review/.codex_output.log" 2>/dev/null; then
-  pass "T12 기본 체크아웃에서 만든 이 작업의 REQUEST review 세션은 이관되고 폴더째 정리됨(빈 turns/·git 제외 로그 포함, 로그는 대상으로 옮기고 커밋 안 함)"
-else fail "T12 REQUEST review 세션 이관: $c_out"; fi
+   && git -C "$CT" show "HEAD:$C_RP/20261122_100000_1000-ct12-spec-plan-review/SESSION.md" 2>/dev/null | grep -qx -- '- short-title: ct12' \
+   && git -C "$CT" cat-file -e "HEAD:$C_RP/20261122_100000_1000-ct12-spec-plan-review/CHECKPOINT.md" 2>/dev/null \
+   && [[ ! -e "$CREPO/$C_RP/20261122_100000_1000-ct12-spec-plan-review" && -d "$CT/$C_RP/20261122_100000_1000-ct12-spec-plan-review/turns" ]] \
+   && [[ "$(cat "$CT/$C_RP/20261122_100000_1000-ct12-spec-plan-review/.codex_output.log" 2>/dev/null)" == "log" ]] \
+   && ! git -C "$CT" cat-file -e "HEAD:$C_RP/20261122_100000_1000-ct12-spec-plan-review/.codex_output.log" 2>/dev/null; then
+  pass "T12 기본 체크아웃에서 만든 이 작업의 spec/plan review 세션은 이관되고 폴더째 정리됨(빈 turns/·git 제외 로그 포함, 로그는 대상으로 옮기고 커밋 안 함)"
+else fail "T12 spec/plan review 세션 이관: $c_out"; fi
 # 정리가 도중에 끊겨도 재실행이 세션을 다시 찾도록 SESSION.md 는 그 세션에서 맨 뒤에 지운다.
-if [[ "$(printf '%s\n' "$c_out" | grep '원본 정리: 완료: .*20261122_100000_request-review/' | tail -1)" == *"/SESSION.md" ]]; then
+if [[ "$(printf '%s\n' "$c_out" | grep '원본 정리: 완료: .*20261122_100000_1000-ct12-spec-plan-review/' | tail -1)" == *"/SESSION.md" ]]; then
   pass "T12 리뷰 세션의 원본 정리는 SESSION.md 를 맨 뒤에 지움"
 else fail "T12 SESSION.md 정리 순서: $c_out"; fi
-if [[ -f "$CREPO/$C_RP/20261122_100001_request-review/SESSION.md" && -f "$CREPO/$C_RP/20261122_100002_request-review/SESSION.md" \
-      && ! -e "$CT/$C_RP/20261122_100001_request-review" && ! -e "$CT/$C_RP/20261122_100002_request-review" ]]; then
-  pass "T12 다른 slug(접두 일치)·fr 브랜치에서 만든 세션은 P 에 남고 T 에 없음"
-else fail "T12 REQUEST review 세션 귀속 배제"; fi
-rm -rf "${CREPO:?}/$C_RP"
-# short-title 부재 표식 unknown 은 같은 이름의 slug 로 promote 해도 귀속하지 않는다.
-c_mkrsess 20261122_100003_request-review unknown null
-c_out="$(cpromote --short-title unknown --size large --source-fr - 2>&1)" || true
-if [[ -f "$CREPO/$C_RP/20261122_100003_request-review/SESSION.md" && ! -e "$CREPO/.worktrees/unknown/$C_RP/20261122_100003_request-review" ]]; then
-  pass "T12 short-title unknown 세션은 slug unknown 으로 promote 해도 P 에 남음"
-else fail "T12 unknown 배제: $c_out"; fi
+if [[ -f "$CREPO/$C_RP/20261122_100001_1000-ct12-bar-spec-plan-review/SESSION.md" \
+      && ! -e "$CT/$C_RP/20261122_100001_1000-ct12-bar-spec-plan-review" ]]; then
+  pass "T12 다른 slug(접두 일치) 세션은 P 에 남고 T 에 없음"
+else fail "T12 spec/plan review 세션 귀속 배제"; fi
 rm -rf "${CREPO:?}/$C_RP"
 # 세션의 일부 파일을 건너뛰면 세션 전체를 원본에 남기고, 원인을 풀고 재실행하면 통째로 옮긴다.
-c_mkrsess 20261122_100004_request-review ct12s null
-git -C "$CREPO" add -- "$C_RP/20261122_100004_request-review/CHECKPOINT.md"
+c_mkrsess 20261122_100004_1000-ct12s-spec-plan-review ct12s null
+git -C "$CREPO" add -- "$C_RP/20261122_100004_1000-ct12s-spec-plan-review/CHECKPOINT.md"
 c_out="$(cpromote --short-title ct12s --size large --source-fr - 2>&1)" || true
-if [[ "$c_out" == *"같은 리뷰 세션의 다른 파일을 건너뜀"* && -f "$CREPO/$C_RP/20261122_100004_request-review/SESSION.md" ]] \
-   && ! git -C "$CREPO/.worktrees/ct12s" cat-file -e "HEAD:$C_RP/20261122_100004_request-review/SESSION.md" 2>/dev/null; then
+if [[ "$c_out" == *"같은 리뷰 세션의 다른 파일을 건너뜀"* && -f "$CREPO/$C_RP/20261122_100004_1000-ct12s-spec-plan-review/SESSION.md" ]] \
+   && ! git -C "$CREPO/.worktrees/ct12s" cat-file -e "HEAD:$C_RP/20261122_100004_1000-ct12s-spec-plan-review/SESSION.md" 2>/dev/null; then
   pass "T12 일부 파일을 건너뛴 세션은 나누지 않고 P 에 통째로 남음"
 else fail "T12 세션 단위 보존: $c_out"; fi
-git -C "$CREPO" reset -q -- "$C_RP/20261122_100004_request-review/CHECKPOINT.md"
+git -C "$CREPO" reset -q -- "$C_RP/20261122_100004_1000-ct12s-spec-plan-review/CHECKPOINT.md"
 # 리뷰 턴이 실행 중(Status awaiting-reviewer)인 같은 작업의 세션은 원본에 통째로 남긴다.
-c_mkrsess 20261122_100005_request-review ct12s null
-printf '\n## Status\nawaiting-reviewer\n' >> "$CREPO/$C_RP/20261122_100005_request-review/SESSION.md"
+c_mkrsess 20261122_100005_1000-ct12s-spec-plan-review ct12s null
+printf '\n## Status\nawaiting-reviewer\n' >> "$CREPO/$C_RP/20261122_100005_1000-ct12s-spec-plan-review/SESSION.md"
 c_out="$(cpromote --short-title ct12s --size large --source-fr - 2>&1)" || true
-if git -C "$CREPO/.worktrees/ct12s" cat-file -e "HEAD:$C_RP/20261122_100004_request-review/SESSION.md" 2>/dev/null \
-   && git -C "$CREPO/.worktrees/ct12s" cat-file -e "HEAD:$C_RP/20261122_100004_request-review/CHECKPOINT.md" 2>/dev/null \
-   && [[ ! -e "$CREPO/$C_RP/20261122_100004_request-review" ]]; then
+if git -C "$CREPO/.worktrees/ct12s" cat-file -e "HEAD:$C_RP/20261122_100004_1000-ct12s-spec-plan-review/SESSION.md" 2>/dev/null \
+   && git -C "$CREPO/.worktrees/ct12s" cat-file -e "HEAD:$C_RP/20261122_100004_1000-ct12s-spec-plan-review/CHECKPOINT.md" 2>/dev/null \
+   && [[ ! -e "$CREPO/$C_RP/20261122_100004_1000-ct12s-spec-plan-review" ]]; then
   pass "T12 원인을 풀고 재실행하면 세션 전체가 이관됨"
 else fail "T12 세션 재실행 이관: $c_out"; fi
-if [[ "$c_out" == *"리뷰 턴이 실행 중이거나 Reviewer 차례"* && -f "$CREPO/$C_RP/20261122_100005_request-review/SESSION.md" ]] \
-   && ! git -C "$CREPO/.worktrees/ct12s" cat-file -e "HEAD:$C_RP/20261122_100005_request-review/SESSION.md" 2>/dev/null; then
+if [[ "$c_out" == *"리뷰 턴이 실행 중이거나 Reviewer 차례"* && -f "$CREPO/$C_RP/20261122_100005_1000-ct12s-spec-plan-review/SESSION.md" ]] \
+   && ! git -C "$CREPO/.worktrees/ct12s" cat-file -e "HEAD:$C_RP/20261122_100005_1000-ct12s-spec-plan-review/SESSION.md" 2>/dev/null; then
   pass "T12 리뷰 턴 실행 중(awaiting-reviewer) 세션은 사유와 함께 P 에 통째로 남음"
 else fail "T12 실행 중 세션 보존: $c_out"; fi
 # 복사만 끝나고 중단된 상태(대상에 같은 바이트의 파일만 있고 turns/ 없음)에서 재실행하면 turns/ 까지 갖춰 이관한다.
-c_mkrsess 20261122_100006_request-review ct12s null
-mkdir -p "$CREPO/.worktrees/ct12s/$C_RP/20261122_100006_request-review"
-cp "$CREPO/$C_RP/20261122_100006_request-review/"*.md "$CREPO/.worktrees/ct12s/$C_RP/20261122_100006_request-review/"
+c_mkrsess 20261122_100006_1000-ct12s-spec-plan-review ct12s null
+mkdir -p "$CREPO/.worktrees/ct12s/$C_RP/20261122_100006_1000-ct12s-spec-plan-review"
+cp "$CREPO/$C_RP/20261122_100006_1000-ct12s-spec-plan-review/"*.md "$CREPO/.worktrees/ct12s/$C_RP/20261122_100006_1000-ct12s-spec-plan-review/"
 c_out="$(cpromote --short-title ct12s --size large --source-fr - 2>&1)" || true
-if git -C "$CREPO/.worktrees/ct12s" cat-file -e "HEAD:$C_RP/20261122_100006_request-review/SESSION.md" 2>/dev/null \
-   && [[ -d "$CREPO/.worktrees/ct12s/$C_RP/20261122_100006_request-review/turns" && ! -e "$CREPO/$C_RP/20261122_100006_request-review" ]]; then
+if git -C "$CREPO/.worktrees/ct12s" cat-file -e "HEAD:$C_RP/20261122_100006_1000-ct12s-spec-plan-review/SESSION.md" 2>/dev/null \
+   && [[ -d "$CREPO/.worktrees/ct12s/$C_RP/20261122_100006_1000-ct12s-spec-plan-review/turns" && ! -e "$CREPO/$C_RP/20261122_100006_1000-ct12s-spec-plan-review" ]]; then
   pass "T12 복사 뒤 중단 상태의 재실행은 대상 turns/ 를 만들고 원본을 정리함"
 else fail "T12 복사 뒤 재실행 turns: $c_out"; fi
 
@@ -4776,14 +4814,14 @@ assert_eq "$CPR_RC" "1" "T2-5 기록 해제 실패 → rc 1"
 assert_eq "$(printf '%s\n' "$CPR_ERR" | grep -c 'archive: CLEANUP-RECORD-FAILED clear')" "1" "T2-5 stderr 표식 clear"
 
 echo "== promote 모델·effort 선택 — 실제 promote 진입점 (spec 2026-11-22-1010 D4~D8) =="
-# 가짜 herdr(호출을 calls.log 에 적고 tab create·agent start·agent prompt 에 성공 JSON)와 가짜 claude(--help 출력 제어)를
+# 가짜 herdr(호출을 calls.log 에 적고 tab create·agent start·agent prompt 에 성공 JSON)와 가짜 claude 를
 # PATH 앞에 두고 HERDR_ENV=1 로 promote 를 실제로 부른다. RD_LAUNCH_STUB 은 쓰지 않는다.
 LS_DIR="$(mktemp -d)" || { echo "test_lifecycle.sh: 임시 디렉터리 생성 실패 (promote 선택)" >&2; exit 1; }
 [[ -n "$LS_DIR" && -d "$LS_DIR" ]] || { echo "test_lifecycle.sh: 임시 디렉터리 경로 검증 실패 (promote 선택)" >&2; exit 1; }
 LS_DIR="$(cd "$LS_DIR" && pwd -P)"
 _ast_cleanup+=("$LS_DIR")
-LS_H="$LS_DIR/herdr-bin"; LS_OK="$LS_DIR/claude-ok"; LS_NE="$LS_DIR/claude-noeff"; LS_NJ="$LS_DIR/nojq-bin"
-mkdir -p "$LS_H" "$LS_OK" "$LS_NE" "$LS_NJ"
+LS_H="$LS_DIR/herdr-bin"; LS_OK="$LS_DIR/claude-ok"
+mkdir -p "$LS_H" "$LS_OK"
 cat > "$LS_H/herdr" <<STUBEOF
 #!/usr/bin/env bash
 printf '%s\n' "\$*" >> "$LS_DIR/calls.log"
@@ -4796,36 +4834,13 @@ case "\$1 \$2" in
   "tab close") exit 0 ;;
 esac
 STUBEOF
-cat > "$LS_OK/claude" <<STUBEOF
-#!/usr/bin/env bash
-if [[ "\${1-}" == --help ]]; then
-  echo "\$*" >> "$LS_DIR/help.log"
-  [[ -n "\${LS_LOCKDIR-}" ]] && { [[ -d "\$LS_LOCKDIR/tasks.lock" ]] && echo held || echo free; } >> "$LS_DIR/lock.log"
-  echo "  --model <model>"; echo "  --effort <level>"
-fi
-exit 0
-STUBEOF
-cat > "$LS_NE/claude" <<STUBEOF
-#!/usr/bin/env bash
-if [[ "\${1-}" == --help ]]; then echo "\$*" >> "$LS_DIR/help.log"; echo "  --model <model>"; fi
-exit 0
-STUBEOF
-chmod +x "$LS_H/herdr" "$LS_OK/claude" "$LS_NE/claude"
+# 가짜 claude — 실제 CLI 가 실행되지 않게 막는 자리만 둔다(선택은 claude 를 부르지 않는다).
+printf '#!/usr/bin/env bash\nexit 0\n' > "$LS_OK/claude"
+chmod +x "$LS_H/herdr" "$LS_OK/claude"
 # ps·lsof 는 claude 프로세스가 없다고 고정한다(resolve-launch 의 cwd 관측이 실제 프로세스를 보지 않게).
 mkdir -p "$LS_DIR/procs-bin"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$LS_DIR/procs-bin/ps"; printf '#!/usr/bin/env bash\nexit 0\n' > "$LS_DIR/procs-bin/lsof"
 chmod +x "$LS_DIR/procs-bin/ps" "$LS_DIR/procs-bin/lsof"
-# jq 만 뺀 PATH — 현재 PATH 의 모든 실행 파일을 링크하되 jq 는 건너뛴다.
-_ls_oldifs="$IFS"; IFS=':'
-for _d in $PATH; do
-  [[ -d "$_d" ]] || continue
-  for _f in "$_d"/*; do
-    _b="${_f##*/}"
-    [[ "$_b" == jq || -e "$LS_NJ/$_b" || ! -x "$_f" || -d "$_f" ]] && continue
-    ln -s "$_f" "$LS_NJ/$_b" 2>/dev/null || true
-  done
-done
-IFS="$_ls_oldifs"
 
 # lsf_new <dir> — rd-workflow 스크립트 사본이 든 임시 저장소(RBREPO 와 같은 모양)를 만든다
 lsf_new() {
@@ -4847,24 +4862,13 @@ LSF_CFG="$LSF/rd-workflow/config"; mkdir -p "$LSF_CFG"
 # lsf_promote <slug> <PATH 값> <env 대입...> — LSF 에서 promote 를 실제로 실행한다. stdout→$LS_DIR/out, stderr→$LS_DIR/err
 lsf_promote() {
   local slug="$1" path="$2"; shift 2
-  : > "$LS_DIR/calls.log"; : > "$LS_DIR/help.log"
+  : > "$LS_DIR/calls.log"
   ( cd "$LSF" && env -u RD_LAUNCH_STUB RD_SESSION_MODEL= RD_SESSION_EFFORT= RD_MODELS_CONFIG= CLAUDE_CODE_SESSION_ID= \
       RD_CHILD_SESSION= HERDR_ENV=1 HC_TERMINAL_ID= PATH="$path" "$@" \
       bash rd-workflow/scripts/lifecycle/promote.sh --short-title "$slug" --size large --source-fr - ) >"$LS_DIR/out" 2>"$LS_DIR/err" || true
 }
 lsf_start_call() { grep '^agent start' "$LS_DIR/calls.log" || true; }
 LS_P="$LS_H:$LS_OK:$PATH"
-
-# L-1 (AC6·7) 낡은 CLI: 출처 줄에 CLI 미지원으로 뺌, 경고, agent start 에 --effort 없음
-lsf_promote ls-l1 "$LS_H:$LS_NE:$PATH" RD_SESSION_EFFORT=high
-_ls_line="$(grep '다음 기동에 사용할 모델 —' "$LS_DIR/out" || true)"
-assert_eq "$(grep -c '^promote: 다음 기동에 사용할 모델 —' "$LS_DIR/out")" "1" "L-1 출처 줄이 정확히 한 번 나온다"
-[[ "$_ls_line" == *"effort — CLI 기본값 (CLI 미지원으로 뺌, RD_SESSION_EFFORT)"* ]] \
-  && pass "L-1 출처 줄에 effort — CLI 기본값 (CLI 미지원으로 뺌, RD_SESSION_EFFORT)" || fail "L-1 출처 줄: [$_ls_line]"
-grep -q -- '--effort 를 받지 않습니다' "$LS_DIR/err" && pass "L-1 stderr 에 --effort 를 받지 않습니다" || fail "L-1 stderr: $(cat "$LS_DIR/err")"
-_ls_start="$(lsf_start_call)"
-[[ -n "$_ls_start" ]] && pass "L-1 agent start 가 불렸다" || fail "L-1 agent start 없음: $(cat "$LS_DIR/calls.log") / $(cat "$LS_DIR/err")"
-[[ -n "$_ls_start" && "$_ls_start" != *"--effort"* ]] && pass "L-1 agent start 에 --effort 가 없다" || fail "L-1 agent start: [$_ls_start]"
 
 # L-2 (AC7) env 로 모델·effort 를 정하면 출처 줄과 agent start 에 함께 나온다
 lsf_promote ls-l2 "$LS_P" RD_SESSION_MODEL=sonnet RD_SESSION_EFFORT=xhigh
@@ -4884,19 +4888,11 @@ _ls_line="$(grep '다음 기동에 사용할 모델 —' "$LS_DIR/out" || true)"
 _ls_start="$(lsf_start_call)"
 [[ "$_ls_start" == *"--model opus --effort high" ]] && pass "L-3 agent start 에 --model opus --effort high" || fail "L-3 agent start: [$_ls_start]"
 
-# L-4 (AC8a) 같은 설정을 jq 없는 PATH 로
-lsf_promote ls-l4 "$LS_H:$LS_OK:$LS_NJ"
-_ls_line="$(grep '다음 기동에 사용할 모델 —' "$LS_DIR/out" || true)"
-[[ "$_ls_line" == *"opus (출처: models.json) · effort — high (출처: models.json)" ]] \
-  && pass "L-4 jq 없는 PATH 에서도 같은 출처 줄" || fail "L-4 출처 줄: [$_ls_line] err=$(cat "$LS_DIR/err")"
-_ls_start="$(lsf_start_call)"
-[[ "$_ls_start" == *"--model opus --effort high" ]] && pass "L-4 jq 없는 PATH 에서 agent start 에 --model opus --effort high" || fail "L-4 agent start: [$_ls_start]"
-
 # L-3c (AC8b promote 쪽) 하위 디렉터리에서 상대 RD_MODELS_CONFIG 를 호출 체크아웃 기준으로 읽는다
 mkdir -p "$LSF/sub" "$LSF/elsewhere/sub"
 printf '%s' '{"session":{"claude":{"model":"sonnet","effort":"low"}}}' > "$LSF/sub/m.json"
 printf '%s' '{"session":{"claude":{"model":"haiku","effort":"max"}}}' > "$LSF/elsewhere/sub/m.json"
-: > "$LS_DIR/calls.log"; : > "$LS_DIR/help.log"
+: > "$LS_DIR/calls.log"
 ( cd "$LSF/elsewhere" && env -u RD_LAUNCH_STUB RD_SESSION_MODEL= RD_SESSION_EFFORT= RD_MODELS_CONFIG=sub/m.json CLAUDE_CODE_SESSION_ID= \
     RD_CHILD_SESSION= HERDR_ENV=1 HC_TERMINAL_ID= PATH="$LS_P" \
     bash ../rd-workflow/scripts/lifecycle/promote.sh --short-title ls-l3c --size large --source-fr - ) >"$LS_DIR/out" 2>"$LS_DIR/err" || true
@@ -4930,21 +4926,17 @@ _ls_man="$(printf '%s\n' "$_ls_rl" | grep '수동 기동:' || true)"
 [[ "$_ls_man" == *"$LSF/.worktrees/ls-l5"* && "$_ls_man" == *"--model opus"* && "$_ls_man" != *haiku* ]] \
   && pass "L-5 resolve-launch 수동 기동 줄이 대상 worktree 경로와 호출 체크아웃 설정(opus)" || fail "L-5: [$_ls_man] / $_ls_rl"
 
-# L-6 (review F7) 인계 파일 기록 실패 — 수동 명령에 선택값이 실리고, 그때 작업 색인 락이 이미 풀려 있다
+# L-6 (review F7) 인계 파일 기록 실패 — 수동 명령에 선택값이 실린다
 lsf_promote ls-l6 "$LS_H:$LS_OK:$PATH" RD_CHILD_SESSION=1
 _ls_wt6="$LSF/.worktrees/ls-l6"
 mkdir -p "$_ls_wt6/rd-workflow-workspace/.lifecycle/handoff.md"
 printf 'handoff\n' > "$LS_DIR/handoff-src.md"
-_ls_lockdir="$( cd "$LSF" && bash -c 'source rd-workflow/scripts/lifecycle/_tasks_index.sh; _tasks_shared_dir_fill >/dev/null 2>&1; printf "%s" "$_TASKS_SD_VAL"' )"
-: > "$LS_DIR/lock.log"; : > "$LS_DIR/help.log"
 _ls_rc=0
 ( cd "$LSF" && env -u RD_LAUNCH_STUB RD_SESSION_MODEL= RD_SESSION_EFFORT=high RD_MODELS_CONFIG= CLAUDE_CODE_SESSION_ID= \
-    RD_CHILD_SESSION= HERDR_ENV=1 HC_TERMINAL_ID= LS_LOCKDIR="$_ls_lockdir" PATH="$LS_H:$LS_OK:$PATH" \
+    RD_CHILD_SESSION= HERDR_ENV=1 HC_TERMINAL_ID= PATH="$LS_H:$LS_OK:$PATH" \
     bash rd-workflow/scripts/lifecycle/promote.sh --short-title ls-l6 --size large --source-fr - --handoff "$LS_DIR/handoff-src.md" ) >"$LS_DIR/out" 2>"$LS_DIR/err" || _ls_rc=$?
 [[ "$_ls_rc" -eq 1 ]] && pass "L-6 인계 기록 실패는 exit 1" || fail "L-6 rc=$_ls_rc: $(cat "$LS_DIR/err")"
 grep -F -- '--effort high' "$LS_DIR/err" >/dev/null && pass "L-6 수동 명령에 선택값(--effort high)" || fail "L-6 stderr: $(cat "$LS_DIR/err")"
-[[ -s "$LS_DIR/lock.log" && "$(sort -u "$LS_DIR/lock.log")" == "free" ]] \
-  && pass "L-6 claude --help 가 실행될 때 작업 색인 락이 없다" || fail "L-6 락 기록: [$(cat "$LS_DIR/lock.log")] lockdir=$_ls_lockdir"
 
 # T2-12 (promote) bash 3.2 — 설정·transcript 가 없어도(두 칸 미지정) promote 가 끝까지 간다
 printf '%s' '{}' > "$LSF_CFG/models.json"
@@ -4955,17 +4947,15 @@ _ls_start="$(lsf_start_call)"
 grep -q '^promote: 세션 기동 결과' "$LS_DIR/out" && [[ -n "$_ls_start" && "$_ls_start" != *" -- "* ]] \
   && pass "T2-12 /bin/bash 로 두 칸 미지정 promote 가 세션 기동 결과 줄까지 간다" || fail "T2-12 promote: [$_ls_start] out=$(cat "$LS_DIR/out") err=$(cat "$LS_DIR/err")"
 
-# T2-11 (review F6) rd task list — 수동 안내 행이 둘이어도 claude --help 는 한 번, 각 행은 자기 worktree
+# T2-11 (review F6) rd task list — 수동 안내 행이 둘이면 각 행은 자기 worktree
 LST="$LS_DIR/fx-list"; lsf_new "$LST"; mkdir -p "$LST/rd-workflow/config"
 printf '%s' '{"session":{"claude":{"model":"opus","effort":"high"}}}' > "$LST/rd-workflow/config/models.json"
 for _sl in ls-t11a ls-t11b; do
   ( cd "$LST" && env -u RD_LAUNCH_STUB RD_SESSION_MODEL= RD_SESSION_EFFORT= RD_MODELS_CONFIG= CLAUDE_CODE_SESSION_ID= RD_CHILD_SESSION=1 HERDR_ENV= HC_TERMINAL_ID= \
       PATH="$LS_OK:$PATH" bash rd-workflow/scripts/lifecycle/promote.sh --short-title "$_sl" --size large --source-fr - ) >/dev/null 2>&1 || true
 done
-: > "$LS_DIR/help.log"
 _ls_list="$( cd "$LST" && env -u RD_LAUNCH_STUB RD_SESSION_MODEL= RD_SESSION_EFFORT= RD_MODELS_CONFIG= CLAUDE_CODE_SESSION_ID= HERDR_ENV= HC_TERMINAL_ID= \
     PATH="$LS_H:$LS_OK:$PATH" bash rd-workflow/scripts/rd task list 2>&1 )" || true
-assert_eq "$(wc -l < "$LS_DIR/help.log" | tr -d ' ')" "1" "T2-11 rd task list 의 claude --help 는 한 번"
 _ls_a="$(printf '%s\n' "$_ls_list" | grep -F "cd $(printf '%q' "$LST/.worktrees/ls-t11a") && claude --model opus --effort high" || true)"
 _ls_b="$(printf '%s\n' "$_ls_list" | grep -F "cd $(printf '%q' "$LST/.worktrees/ls-t11b") && claude --model opus --effort high" || true)"
 [[ -n "$_ls_a" && -n "$_ls_b" ]] && pass "T2-11 두 행의 수동 안내가 각자의 worktree 경로와 --model opus --effort high" || fail "T2-11: $_ls_list"

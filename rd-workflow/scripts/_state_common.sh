@@ -1504,7 +1504,7 @@ _state_legacy_section() {
   ' "$file"
 }
 
-# canonical 11종 집합 (LC-19) — _state_common.sh 독자 정의 (guard_common.sh에 의존하지 않음)
+# canonical 10종 집합 (LC-19) — _state_common.sh 독자 정의 (guard_common.sh에 의존하지 않음)
 # 파이프(|) 구분 문자열. _state_status_canonical() 의 단일 진실 출처.
 # `아카이브 보류` 는 「리뷰 종결·발행 대기」입니다 (change-spec §4.1). 완료가 아니며,
 # 이 상태에서만 기록 커밋(제외 경로 한정)이 게이트를 통과합니다.
@@ -1512,7 +1512,7 @@ _state_legacy_section() {
 # 2026-09-24-1836-task-status-no-implementation-pending).
 # `PR 검토 중` 은 「seal 을 마치고 팀 저장소에 PR 을 올렸으며 merge 를 기다리는」 진행 중 상태입니다
 # (change-spec publish-via-pull-request D3). `_task_common.sh` 의 배열과 같은 순서입니다.
-STATE_CANONICAL_STATUSES="대기 중|REQUEST review 대기|spec/plan 작성 중|spec/plan review 대기|구현 대기|구현 중|검증 중|diff review 대기|아카이브 보류|PR 검토 중|완료"
+STATE_CANONICAL_STATUSES="대기 중|spec/plan 작성 중|spec/plan review 대기|구현 대기|구현 중|검증 중|diff review 대기|아카이브 보류|PR 검토 중|완료"
 
 # _state_status_canonical <status> — return 0: canonical, 1: 비canonical
 # STATE_CANONICAL_STATUSES 변수를 단일 출처로 사용 (Bash 3.2 호환: IFS 분리 루프)
@@ -1556,10 +1556,15 @@ state_ensure() {
     echo "경고: legacy Status '실행 중' 을 canonical '구현 중' 으로 변환합니다." >&2
     st="구현 중"
   fi
+  # 옛 Status 'REQUEST review 대기' → 'spec/plan 작성 중' (REQUEST review 를 spec/plan review 에 합침)
+  if [[ "$st" == "REQUEST review 대기" ]]; then
+    echo "경고: 옛 Status 'REQUEST review 대기' 를 'spec/plan 작성 중' 으로 변환합니다 (REQUEST 는 spec/plan review 가 함께 봅니다)." >&2
+    st="spec/plan 작성 중"
+  fi
 
   # Status 비어있거나 비canonical → fail-closed (SEC-13)
   if [[ -z "$st" ]] || ! _state_status_canonical "$st"; then
-    echo "task-state 마이그레이션 실패: CURRENT_TASK.md ## Status ('${st:-<없음>}') 가 canonical 11종이 아닙니다." >&2
+    echo "task-state 마이그레이션 실패: CURRENT_TASK.md ## Status ('${st:-<없음>}') 가 canonical 10종이 아닙니다." >&2
     echo "CURRENT_TASK.md 의 Status 를 유효한 값으로 복구한 뒤 다시 실행하세요 (묵시적 초기화 금지 — SEC-13)." >&2
     return 3
   fi

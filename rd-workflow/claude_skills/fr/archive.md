@@ -55,7 +55,7 @@
 - 리뷰 종결 직후 seal → `아카이브 보류` 전이 순으로 준비합니다. 이 둘은 커밋 **앞**입니다 — 게이트가 워킹트리의 task-state 를 읽으므로 전이는 즉시 반영되고, 보류 상태에서만 archive 기록 커밋이 통과합니다.
 - archive content 는 seal 파일과 함께 fr branch 에서 commit 합니다. **마커는 커밋되어야 효력이 생깁니다** — `archive.sh` 는 워킹트리가 아니라 fr tip(no-fr 모드면 현재 `HEAD`)에서 마커를 읽습니다.
 - 작업 worktree 에서 `bash rd-workflow/scripts/lifecycle/archive.sh` 를 실행합니다.
-- `archive.sh` 가 merge/tag/push/cleanup 을 자동 처리하므로 사용자는 seal·상태 전이·archive content commit 만 수동 수행하면 됩니다. `archive.sh` 의 호출 형태·인자·내부 순서는 종전과 같아, 위 준비를 마친 뒤 곧바로 부르면 종전의 one-shot 실행과 동일합니다.
+- `archive.sh` 가 merge/tag/push/cleanup 을 자동 처리하므로 사용자는 seal·상태 전이·archive content commit 만 수동 수행하면 됩니다. 위 준비를 마친 뒤 `archive.sh` 를 한 번 부르면 발행이 끝납니다.
 - 다음에 할 일이 헷갈리면 `bash rd-workflow/scripts/rd task status` 를 실행합니다 — `발행` / `seal 과 archive 기록을 커밋하세요` / 실패 사유별 복구 안내 중 하나를 냅니다.
 
 ### fr 브랜치 없이 작업한 경우 (no-fr 모드)

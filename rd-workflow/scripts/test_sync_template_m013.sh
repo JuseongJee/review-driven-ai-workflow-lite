@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# test_sync_template_m013.sh — migrate M013 시험 (C6b: template 절 걷어내기·목차 보충·modified 질문·결정 반영·기준본 변경·fence)
+# test_sync_template_m013.sh — migrate M013 시험 (C6b: template 절 걷어내기·목차 보충·modified 질문·결정 반영·기준본 변경·fence·서두 keep)
 # fixture 는 mktemp -d 아래에만 만든다. 네트워크·실제 프로젝트 접근 없음.
 # 호출 경로: _tpl_migrate.py 가 소스 디렉터리에 있으면 `migrate M013` 하위 명령, 없으면 _tpl_m013.run 직접 호출 보조(M013<TAB>상태 + 세부 줄).
 set -u
@@ -182,6 +182,81 @@ m013 "$PJ" "$CL"
 tpl_check "7 상태 FAIL" "$(printf '%s\n' "$TPL_OUT" | head -1)" "M013${TAB}FAIL"
 tpl_check "7 걷어낸 절 보고" "$(printf '%s\n' "$TPL_OUT" | grep -c '^removed	Intake 규칙')" "1"
 tpl_check "7 파일에서도 절이 없음" "$(has "$PJ/CLAUDE.md" '## Intake 규칙')" "no"
+
+# 9: 서두(첫 `##` 앞 본문)에 keep — 제목 줄이 없는 절이라 분류기가 표식을 못 읽어 표식만 끝없이 넣던 결함.
+#    제목 뒤에 빈 줄을 둔 서두(보고된 형태), 제목 바로 뒤에 본문이 붙은 서두, 제목 없는 서두 모두 한 번에 끝나고
+#    다음 실행에서 다시 묻지 않아야 합니다. 표식은 서두 본문 바로 앞(빈 줄 뒤)에 들어갑니다.
+CL9="$WORK/clone9"
+tpl_make_clone "$CL9"
+tpl_put "$CL9" CLAUDE.md "# P
+
+템플릿 서두
+
+## rd-workflow 규칙
+
+- core.md"
+tpl_put "$CL9" .claude/rules/rd-workflow/core.md "템플릿 서두
+
+## Intake 규칙
+
+본문 A"
+git -C "$CL9" init -q
+tpl_commit "$CL9"
+for c in titleblank title notitle formfeed; do
+  PJ9="$WORK/proj9-$c"
+  tpl_make_project "$PJ9" "$CL9"
+  case "$c" in
+    titleblank) pre="# 내 프로젝트
+
+" ;;
+    title) pre="# 내 프로젝트
+" ;;
+    formfeed) pre=$'# 내 프로젝트\n\n\f\n' ;;   # 폼 피드 줄은 분류기(awk)가 빈 줄로 보지 않음 — 표식 위치 판정이 같아야 함
+    *) pre="" ;;
+  esac
+  tpl_put "$PJ9" CLAUDE.md "${pre}작업공간을 소개하는 프로젝트 고유 문단
+
+## rd-workflow 규칙
+
+- core.md"
+  tpl_commit "$PJ9"
+  m013 "$PJ9" "$CL9"
+  tpl_check "9 $c 서두 modified 질문" "$(printf '%s\n' "$TPL_OUT" | grep -c '^modified	(서두)	')" "1"
+  m013 "$PJ9" "$CL9" '(서두)=keep'
+  tpl_check "9 $c keep 상태 APPLIED" "$(printf '%s\n' "$TPL_OUT" | head -1)" "M013${TAB}APPLIED"
+  tpl_check "9 $c 표식 1줄" "$(grep -cxF '<!-- rd-workflow:project-override -->' "$PJ9/CLAUDE.md")" "1"
+  # 표식은 서두의 첫 비지 않은 줄 바로 앞 — 폼 피드 입력은 그 줄이 폼 피드 줄입니다
+  want9="작업공간을 소개하는 프로젝트 고유 문단"; [[ "$c" == formfeed ]] && want9=$'\f'
+  tpl_check "9 $c 표식이 서두의 첫 비지 않은 줄 바로 앞" \
+    "$(grep -A1 -xF '<!-- rd-workflow:project-override -->' "$PJ9/CLAUDE.md" | tail -1)" "$want9"
+  cp -p "$PJ9/CLAUDE.md" "$WORK/after9-$c.md"
+  m013 "$PJ9" "$CL9"
+  tpl_check "9 $c 재실행 NOOP" "$(printf '%s\n' "$TPL_OUT" | head -1)" "M013${TAB}NOOP"
+  tpl_check "9 $c 재실행 바이트 무변경" "$(cmp -s "$PJ9/CLAUDE.md" "$WORK/after9-$c.md" && echo same || echo diff)" "same"
+done
+
+# 9b: 실제 제목이 `## (서두)` 인 절은 합성 서두가 아니므로 표식을 제목 다음 줄에 넣습니다(기존 `##` 절 규칙).
+PJ9B="$WORK/proj9b"
+tpl_make_project "$PJ9B" "$CL9"
+tpl_put "$PJ9B" CLAUDE.md "# 내 프로젝트
+
+## (서두)
+
+프로젝트 고유 문단
+
+## rd-workflow 규칙
+
+- core.md"
+tpl_commit "$PJ9B"
+m013 "$PJ9B" "$CL9"
+m013 "$PJ9B" "$CL9" '(서두)=keep'
+tpl_check "9b 실제 (서두) 제목: keep 상태 APPLIED" "$(printf '%s\n' "$TPL_OUT" | head -1)" "M013${TAB}APPLIED"
+tpl_check "9b 실제 (서두) 제목: 표식이 제목 다음 줄" "$(grep -A1 -x '## (서두)' "$PJ9B/CLAUDE.md" | tail -1)" "<!-- rd-workflow:project-override -->"
+cp -p "$PJ9B/CLAUDE.md" "$WORK/after9b.md"
+m013 "$PJ9B" "$CL9"
+tpl_check "9b 실제 (서두) 제목: 재실행 NOOP·ambiguous 없음" \
+  "$(printf '%s\n' "$TPL_OUT" | head -1):$(printf '%s\n' "$TPL_OUT" | grep -c '^ambiguous')" "M013${TAB}NOOP:0"
+tpl_check "9b 실제 (서두) 제목: 재실행 바이트 무변경" "$(cmp -s "$PJ9B/CLAUDE.md" "$WORK/after9b.md" && echo same || echo diff)" "same"
 
 # 8: 실제 템플릿 CLAUDE.md 의 목차 절을 `## 프로젝트 규칙` 절이 없는 프로젝트에 붙여도, 대체 규칙을 적을 곳을
 #    알 수 있어야 합니다 — 목차 절 끝 문장이 없는 절을 「위」 로 가리키던 결함(결함 6). 템플릿 CLAUDE.md 는

@@ -389,7 +389,7 @@ bash rd-workflow/scripts/claudemd_rules_migrate.sh classify <project CLAUDE.md> 
 - 종료코드는 0(정상), 2(사용법 오류), 1(입력 부재·읽기/비교 오류)입니다.
 - fence 줄(앞 공백 0~3칸 뒤 ```` ``` ```` 또는 `~~~` 로 시작하는 줄)이 하나라도 있으면 `abort<TAB>fence-present` 한 줄만 냅니다. 이 경우 어떤 절도 분류하지 않고 파일 전체를 보존합니다.
 - class 는 다섯입니다.
-  - `keep` — 새 템플릿 `CLAUDE.md` 에도 있는 제목(`## 언어` 등), 또는 제목 다음 줄에 `<!-- rd-workflow:project-override -->` 표식이 있는 절. 손대지 않습니다.
+  - `keep` — 새 템플릿 `CLAUDE.md` 에도 있는 제목(`## 언어` 등), 또는 제목 다음 줄에 `<!-- rd-workflow:project-override -->` 표식이 있는 절. `(서두)` 는 제목 줄이 없으므로 맨 앞 `#` 제목 줄을 뺀 첫 비지 않은 줄이 표식이면 `keep` 입니다. 손대지 않습니다.
   - `template` — 현재 또는 과거 템플릿의 같은 제목 절과 본문이 정확히 같은 절(구버전 미수정 포함). 걷어냅니다. `dest` 는 그 절이 옮겨 간 rules 파일입니다.
   - `modified` — 어느 판의 템플릿 제목과 같지만 본문이 어느 판과도 다른 절. 사용자에게 묻습니다.
   - `project` — 어느 판의 템플릿에도 없는 제목. 손대지 않습니다.
@@ -408,7 +408,7 @@ bash rd-workflow/scripts/claudemd_rules_migrate.sh classify <project CLAUDE.md> 
 **사용자에게 묻는 것**: `modified` 절마다 diff 를 보여 주고 셋 중 하나를 받습니다. 결정은 제목으로 기록합니다(`ambiguous` 를 뺀 제목은 파일 안에서 유일합니다). 사용자 답을 받기 전에는 그 절을 바꾸지 않습니다.
 
 - 템플릿 채택(`adopt`) → 절을 지웁니다.
-- 프로젝트 판 유지(`keep`) → 절을 남기고 제목 다음 줄에 `<!-- rd-workflow:project-override -->` 표식을 넣습니다. 다음 sync 의 분류기는 이 절을 `keep` 으로 봅니다. 이 절과 rules 판이 함께 로드되므로, 사용자가 절 첫 줄에 대체 대상을 적도록 안내합니다.
+- 프로젝트 판 유지(`keep`) → 절을 남기고 제목 다음 줄에 `<!-- rd-workflow:project-override -->` 표식을 넣습니다. `(서두)` 는 서두의 첫 비지 않은 줄 바로 앞에 넣습니다. 다음 sync 의 분류기는 이 절을 `keep` 으로 봅니다. 이 절과 rules 판이 함께 로드되므로, 사용자가 절 첫 줄에 대체 대상을 적도록 안내합니다.
 - 보류(`defer`) → 원문 그대로 둡니다. 다음 sync 에 다시 묻습니다.
 
 **`--decide` 로 답 넘기기**:
@@ -419,7 +419,7 @@ bash "$C/rd-workflow/scripts/sync_template.sh" migrate M013 --decide '<제목>=a
 
 1. 기준본이 없으면 `결정 없이 먼저 실행하십시오` 와 함께 exit 2 입니다.
 2. 기준본과 현재 `CLAUDE.md` 가 다르면 사용자가 본 diff 와 지금 본문이 다를 수 있으므로 결정을 모두 버립니다. `changed<TAB>CLAUDE.md 가 결정을 받는 동안 바뀌어 다시 묻습니다` 를 내고 결정 없이 실행을 처음부터 합니다(새 기준본·새 `modified` 줄). Claude 는 사유를 알리고 다시 묻습니다.
-3. 편집은 한 번에 하나씩, 매번 재분류한 범위로 합니다. 첫 처리 대상(`template` 절, 또는 결정이 `adopt`·`keep` 인 `modified` 절)을 그 절의 현재 `start`·`end` 로 편집하고 다시 분류합니다. 처리 대상이 없을 때까지 반복합니다. 반복 중에도 분류기 종료코드가 0 이 아니면 멈추고 `FAIL` 입니다.
+3. 편집은 한 번에 하나씩, 매번 재분류한 범위로 합니다. 첫 처리 대상(`template` 절, 또는 결정이 `adopt`·`keep` 인 `modified` 절)을 그 절의 현재 `start`·`end` 로 편집하고 다시 분류합니다. 처리 대상이 없을 때까지 반복합니다. 반복 중에도 분류기 종료코드가 0 이 아니면 멈추고 `FAIL` 입니다. 표식을 넣은 절이 같은 실행에서 다시 처리 대상으로 나오면 표식을 거듭 넣지 않고 `FAIL` 입니다.
 4. 세부 줄은 `removed`·`override`·`deferred`(보류 절 — 이 절과 rules 판이 두 벌로 로드되는 상태)·`unknown-decision`(분류 결과에 `modified` 절로 없어 반영하지 않음)·`ambiguous`·`index`·`gitignore` 입니다. 상태는 `unknown-decision`·`gitignore` 가 있으면 `ASK`, 보류 절이 남으면 `NOTICE`, 아니면 `APPLIED`·`NOOP` 입니다.
 5. 끝나면 기준본을 지웁니다. 쓰기는 같은 디렉터리 임시 파일 + `os.replace` 이고, symlink 면 실경로에서 교체하고 권한을 잇습니다.
 
