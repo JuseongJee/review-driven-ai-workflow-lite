@@ -2430,5 +2430,39 @@ _nofr_out="$( cd "$REPO" && bash rd-workflow/scripts/lifecycle/archive.sh --no-r
   && pass "no-fr: task-state baseline 복귀 (base-commit 포함)" || fail "no-fr: task-state 미복귀"
 rm -rf "$REPO" "$BARE23"
 
+# === archive Step 0 — 기본 체크아웃의 미추적 파일 (archive-clean-check-transient-untracked) ===
+# 다른 세션의 /fr add 가 기본 체크아웃에 남긴 미추적 상세 파일은 발행을 막지 않고, fr 브랜치가 들여오는 경로와 겹치는
+# 미추적 파일은 병합 전에 멈춘다. 두 번째 archive 실행은 완주하므로 이 블록이 몇 초 걸린다.
+echo "== archive Step 0: 미추적 파일은 발행 경로와 겹칠 때만 멈춤 =="
+REPO="$(setup_repo)"
+run_promote "$REPO" --short-title test-untr --size small --no-worktree >/dev/null 2>&1
+( cd "$REPO" && mkdir -p src && echo fr > src/new.txt && git add src/new.txt && git commit -q -m "fr 작업" && git switch main -q )
+( cd "$REPO" && mkdir -p rd-workflow-workspace/backlog/items src && echo x > rd-workflow-workspace/backlog/items/other.md \
+  && echo mine > src/new.txt && echo keep > CURRENT_TASK.md.baseline.tmp )
+ut_head="$(git -C "$REPO" rev-parse HEAD)"
+ut_rc=0
+ut_out="$( cd "$REPO" && bash rd-workflow/scripts/lifecycle/archive.sh --task test-untr --no-remote \
+    --force-skip-review-check "통합 테스트 fixture" --allow-status-mismatch "테스트" 2>&1 )" || ut_rc=$?
+# CURRENT_TASK.md.baseline.tmp 는 Step 4 가 고정 경로로 쓰고 옮기는 임시 파일 — 통과시키면 덮어써 없앤다.
+[[ "$ut_rc" -ne 0 && "$ut_out" == *"archive:   src/new.txt"* && "$ut_out" == *"archive:   CURRENT_TASK.md.baseline.tmp"* \
+   && "$ut_out" == *"겹칩니다"* && "$(cat "$REPO/CURRENT_TASK.md.baseline.tmp")" == "keep" ]] \
+  && pass "untracked/archive: 병합이 들여오는 경로의 미추적 파일 → 멈춤 (rc=$ut_rc)" \
+  || fail "untracked/archive: 겹치는 미추적 파일에서 멈추지 않음 (rc=$ut_rc) — $ut_out"
+[[ "$(git -C "$REPO" rev-parse HEAD)" == "$ut_head" ]] && ! git -C "$REPO" rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1 \
+  && pass "untracked/archive: 멈춘 뒤 HEAD 불변·MERGE_HEAD 없음" || fail "untracked/archive: 멈췄는데 기본 브랜치가 바뀜"
+rm -f "$REPO/src/new.txt" "$REPO/CURRENT_TASK.md.baseline.tmp"
+ut_rc=0
+ut_out="$( cd "$REPO" && bash rd-workflow/scripts/lifecycle/archive.sh --task test-untr --no-remote \
+    --force-skip-review-check "통합 테스트 fixture" --allow-status-mismatch "테스트" 2>&1 )" || ut_rc=$?
+[[ "$ut_rc" -eq 0 && "$ut_out" == *"미추적 파일 1개"* && "$ut_out" == *"archive:   rd-workflow-workspace/backlog/items/other.md"* ]] \
+  && pass "untracked/archive: 겹치지 않는 미추적 파일은 경고만 내고 발행 완주" \
+  || fail "untracked/archive: 겹치지 않는 미추적 파일에서 발행 실패 (rc=$ut_rc) — $ut_out"
+( cd "$REPO" && git tag --list "fr/*/test-untr" | grep -q . ) && pass "untracked/archive: tag 생성" || fail "untracked/archive: tag 부재"
+[[ -f "$REPO/rd-workflow-workspace/backlog/items/other.md" ]] \
+  && ! git -C "$REPO" ls-files --error-unmatch rd-workflow-workspace/backlog/items/other.md >/dev/null 2>&1 \
+  && ! ( git -C "$REPO" log --all --format= --name-only | out_has "items/other.md" ) \
+  && pass "untracked/archive: 미추적 파일은 남고 어떤 커밋에도 들어가지 않음" || fail "untracked/archive: 미추적 파일이 사라졌거나 커밋됨"
+rm -rf "$REPO"
+
 echo "== 결과: PASS=$PASS FAIL=$FAIL =="
 [[ $FAIL -eq 0 ]]

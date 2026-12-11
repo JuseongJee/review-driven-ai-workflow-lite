@@ -489,6 +489,12 @@ task_resolve_target() {
 # 기본 동작은 아무것도 바꾸지 않는 nonzero 다. 안내 문구는 herdr 가 이 셸에서 실제로
 # 실행 가능할 때만 herdr 명령을 권한다.
 task_resolve_launch() {
+  # light 줄기의 행은 작업 색인이 아니라 light.local 에 있다(light_stream.sh). 작업 색인에 없고 그쪽에 있을 때만 그 파일을 쓴다.
+  local TASKS_INDEX_NAME=tasks.local
+  if ! tasks_index_get "${1:-}" slug >/dev/null 2>&1; then
+    TASKS_INDEX_NAME=light.local
+    tasks_index_get "${1:-}" slug >/dev/null 2>&1 || TASKS_INDEX_NAME=tasks.local
+  fi
   local slug="$1"; shift || true
   [[ -n "$slug" ]] || { echo "resolve-launch: slug 인자가 필요합니다." >&2; return 1; }
 
@@ -657,7 +663,7 @@ task_resolve_launch() {
           case "$_otab" in
             structured-agent-session-?*) echo "  확인: orca agent show ${_otab#structured-agent-session-} --json" >&2 ;;
             term_?*) echo "  확인: orca terminal show --terminal ${_otab} --json" >&2 ;;
-            *) echo "  확인: Orca 사이드바의 fr/${slug} 아래 에이전트" >&2 ;;
+            *) echo "  확인: Orca 사이드바의 $(_session_branch_label "$slug") 아래 에이전트" >&2 ;;
           esac
         else
           echo "  확인: herdr agent get $(_session_launch_agent_name "$slug")" >&2

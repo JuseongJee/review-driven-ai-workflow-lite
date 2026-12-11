@@ -9,6 +9,8 @@ TEMPLATE_GITIGNORE="$(rd_template_gitignore "$SCRIPT_DIR/..")" || exit 1
 export GIT_CONFIG_GLOBAL=/dev/null
 export GIT_CONFIG_SYSTEM=/dev/null
 PASS=0; FAIL=0
+# 시험이 실제 사용자 감시 데몬을 찌르지 않게 막는다(찌르기 시험만 푼다).
+export RD_WATCHD_DISABLE=1 RD_WATCHD_HOME="${TMPDIR:-/tmp}/rd-watchd-test-unused"
 # 사례는 서브셸에서 병렬로 돌 수 있어, 집계는 파일에 한 줄씩 덧붙여 센다.
 fail() { printf 'F\n' >>"$TMP/cnt"; printf '  FAIL: %s\n' "$1" >&2; }
 pass() { printf 'P\n' >>"$TMP/cnt"; printf '  PASS: %s\n' "$1"; }
@@ -145,7 +147,10 @@ set_status() {
   awk -v v="$2" 'index($0,"status=")==1{print "status=" v; next}{print}' "$f" >"$f.n" && cat "$f.n" >"$f" && rm -f "$f.n"
   git -C "$1" commit -q -am "status $2"
 }
-reset_q() { rm -f "$(pqf "$1" pq_dir)"/*.req "$(pqf "$1" pq_dir)/ACTIVE"; }
+reset_q() { rm -f "$(pqf "$1" pq_dir)"/*.req "$(pqf "$1" pq_dir)/ACTIVE"; rm -rf "$(pqf "$1" pq_dir)/done"; }
+# age_req <요청 파일>: 끝난 시각(done-at)과 마지막 갱신 시각(updated-at)을 오래전으로 바꾼다 — 끝난 요청을 큐 폴더에 두는
+#   시간이 지난 것으로 만든다.
+age_req() { awk 'index($0,"updated-at=")==1{print "updated-at=1"; next} index($0,"done-at=")==1{print "done-at=1"; next}{print}' "$1" >"$1.n" && mv "$1.n" "$1"; }
 
 # --- 설정 (D1)
 test_config_default_caller() {
@@ -324,11 +329,42 @@ test_unlock_not_owner() {
 }
 test_prune_done_path_with_space() {
   local SP d; SP="$(mk_repo "sp ace")"; d="$(pqf "$SP" pq_dir)"
-  mkreq "$SP" old state=done seq=1
+  # 끝난 지 오래된 done 은 알렸든 아니든(/fr do 감시처럼 결과를 알리지 않는 흐름) 지우지 않고 보관 폴더로 옮기고,
+  #   막 끝난 done 은 감시가 알릴 수 있게 큐 폴더에 둔다.
+  mkreq "$SP" old state=done notified=done seq=1 head=first
+  mkreq "$SP" quiet state=done seq=3
   mkreq "$SP" young state=done seq=2
-  touch -t 200001010000 "$d/old.req"
+  # 끝나고 오래 지나 알린 done — 한 시간은 알린 시각이 아니라 끝난 시각(done-at)부터 센다.
+  mkreq "$SP" late state=done seq=4
+  # done-at 이 없는 done(이 변경 전에 끝난 요청)을 새 감시가 알려도 끝난 시각(그때의 updated-at)부터 센다.
+  mkreq "$SP" legacy state=done seq=5
+  local lt; lt="$(( $(date +%s) - 1800 ))"
+  awk -v t="$lt" 'index($0,"done-at=")==1{next} index($0,"updated-at=")==1{print "updated-at=" t; next}{print}' "$d/legacy.req" >"$d/legacy.req.n" && mv "$d/legacy.req.n" "$d/legacy.req"
+  age_req "$d/old.req"; age_req "$d/quiet.req"; age_req "$d/late.req"; pqf "$SP" "pq_set late notified=done"
+  local lc; lc="$(pqf "$SP" 'pq_lock; _pq_claim_result legacy done 5; echo "rc=$?"; pq_unlock')"
+  if [[ "$lc" == "rc=0" ]] && grep -qx 'notified=done' "$d/legacy.req" && grep -qx "done-at=$lt" "$d/legacy.req"; then
+    pass "done-at 없는 옛 done 을 알리면 notified 와 함께 그때의 updated-at 을 끝난 시각으로 남김"
+  else
+    fail "옛 done 알림: $lc $(tr '\n' ' ' <"$d/legacy.req" 2>&1)"
+  fi
+  age_req "$d/legacy.req"
   pq "$SP" status
-  [[ ! -f "$d/old.req" && -f "$d/young.req" ]] && pass "공백 경로에서 7일 지난 done 만 정리" || fail "정리: old=$([[ -f "$d/old.req" ]] && echo 남음) young=$([[ -f "$d/young.req" ]] && echo 있음 || echo 없음)"
+  [[ ! -f "$d/old.req" && ! -f "$d/quiet.req" && ! -f "$d/late.req" && ! -f "$d/legacy.req" && -f "$d/young.req" ]] \
+    && compgen -G "$d/done/old/*.req" >/dev/null && compgen -G "$d/done/quiet/*.req" >/dev/null && compgen -G "$d/done/late/*.req" >/dev/null && compgen -G "$d/done/legacy/*.req" >/dev/null \
+    && pass "공백 경로에서 끝난 지 오래된 done 만 지우지 않고 보관 폴더로 옮김" || fail "옮김: top=$(ls "$d"/*.req 2>&1) done=$(ls "$d/done" 2>&1)"
+  # 같은 slug 가 다시 끝나도 지난 보관본을 덮어쓰지 않고, seq 가 같아도 가장 최근 보관본을 읽는다.
+  pqf "$SP" "pq_set old state=done notified=done seq=1 head=second"; age_req "$d/old.req"; pqf "$SP" _pq_prune_done
+  [[ "$(compgen -G "$d/done/old/*.req" | wc -l | tr -d ' ')" == 2 && "$(pqf "$SP" "pq_get old head")" == second ]] \
+    && pass "같은 slug 의 보관본을 덮어쓰지 않고 둘 다 남기며 가장 최근 것을 읽음" || fail "보관본: $(ls "$d/done/old" 2>&1) head=$(pqf "$SP" "pq_get old head")"
+  # 이 변경 전 코드의 감시는 읽은 요청이 보관된 뒤에도 notified 를 써서 state 없는 조각을 큐 폴더에 만든다(pq_set 과 같은 결과).
+  #   조각이 손상으로 읽혀 다른 요청의 허가를 막지 않고, 지우지 않고 보관 폴더로 옮겨진다.
+  pqf "$SP" "pq_set old notified=done"
+  # 조각이 있는 동안에도 같은 slug 의 명령(run·status <slug> 등)은 보관된 성공을 읽는다.
+  local stv; stv="$(pqf "$SP" "_pq_state_of old")"
+  mkreq "$SP" nx state=requested seq=10
+  pq "$SP" next
+  [[ "$stv" == done && "$RC" -eq 0 && "$OUT" == *"허가했습니다: nx"* && ! -f "$d/old.req" && "$(pqf "$SP" "pq_get old head")" == second ]] && compgen -G "$d/done/old/*.stray" >/dev/null \
+    && pass "옛 감시가 남긴 state 없는 조각은 보관된 성공을 가리지 않고, 보관 폴더로 옮겨 다음 요청을 허가" || fail "조각: state=$stv rc=$RC out=$OUT top=$(ls "$d"/*.req 2>&1) done=$(ls "$d/done/old" 2>&1)"
 }
 test_cancel_more_states() {
   mkreq "$R" ua state=user-approval
@@ -362,9 +398,12 @@ test_request_user_mode() {
   mkdir -p "$W/rd-workflow/config"
   printf '{"publish_approval":"user"}\n' >"$W/rd-workflow/config/workflow.json"
   git -C "$W" add -A && git -C "$W" commit -q -m "approval=user"
+  # 큐를 거치지 않는 경로도 큐 폴더의 끝난 지 오래된 요청은 옮긴다.
+  local d; d="$(pqf "$W" pq_dir)"
+  mkreq "$W" olddone state=done seq=1; age_req "$d/olddone.req"
   pq "$W" request
-  if [[ "$RC" -eq 10 && "$OUT" == *"사용자 승인 대상"* && ! -f "$(pqf "$W" pq_dir)/pq-a.req" ]]; then
-    pass "설정 user → rc 10, 요청 파일 없음"
+  if [[ "$RC" -eq 10 && "$OUT" == *"사용자 승인 대상"* && ! -f "$d/pq-a.req" && ! -f "$d/olddone.req" ]] && compgen -G "$d/done/olddone/*.req" >/dev/null; then
+    pass "설정 user → rc 10, 요청 파일 없음, 오래된 done 은 보관"
   else
     fail "user 모드: rc=$RC out=$OUT"
   fi
@@ -635,12 +674,36 @@ test_request_caller_lost() {
   local st; st="$(pqf "$W" "pq_get pq-e state")"
   [[ "$RC" -eq 11 && "$st" == user-approval ]] && pass "호출 세션 소실 → rc 11, user-approval" || fail "소실 사례: rc=$RC state=$st out=$OUT"
 }
+test_request_parks_stray() {
+  local W d out; W="$(mk_work rq7 pq-g)"; d="$(pqf "$W" pq_dir)"
+  # 처음 정리 뒤에 이 변경 전 코드의 감시가 남긴 조각도 새 요청이 덮어쓰지 않고 보관 폴더로 옮긴다
+  #   (처음 정리를 건너뛰어 그 순서를 만든다).
+  pqf "$W" 'pq_set pq-g state=done seq=1 head=prev; pq_lock; _pq_dir_fill; _pq_archive_file "$_PQ_DIR_VAL/pq-g.req" pq-g; pq_unlock'
+  pqf "$W" "pq_set pq-g notified=done"
+  # 조각을 옮기지 못하면(보관 폴더 쓰기 불가) 요청을 받지 않고 조각을 그대로 둔다.
+  chmod u-w "$d/done/pq-g"
+  out="$(pqf "$W" '_pq_prune_done() { :; }; pq_cmd_request; echo "rc=$?"' 2>&1)"
+  chmod u+w "$d/done/pq-g"
+  [[ "${out##*$'\n'}" == "rc=1" ]] && grep -qx 'notified=done' "$d/pq-g.req" && ! grep -q '^state=' "$d/pq-g.req" && ! compgen -G "$d/done/pq-g/*.stray" >/dev/null \
+    && pass "조각을 보관하지 못하면 재요청을 거부하고 조각을 그대로 둠" || fail "조각 보관 실패: out=$out top=$(tr '\n' ' ' <"$d/pq-g.req" 2>&1)"
+  out="$(pqf "$W" '_pq_prune_done() { :; }; pq_cmd_request; echo "rc=$?"' 2>&1)"
+  [[ "${out##*$'\n'}" == "rc=0" && "$(pqf "$W" "pq_get pq-g state")" == requested && "$(cat "$d"/done/pq-g/*.req 2>/dev/null | grep -c '^head=prev$')" == 1 ]] && compgen -G "$d/done/pq-g/*.stray" >/dev/null \
+    && pass "처음 정리 뒤에 생긴 조각은 새 요청이 보관 폴더로 옮김" || fail "조각 재요청: out=$out top=$(tr '\n' ' ' <"$d/pq-g.req" 2>&1) done=$(ls "$d/done/pq-g" 2>&1)"
+}
 test_request_duplicate_updates() {
-  local W n s1 s2; W="$(mk_work rq6 pq-f)"
+  local W n s1 s2 d; W="$(mk_work rq6 pq-f)"; d="$(pqf "$W" pq_dir)"
+  # 같은 slug 의 최근 done 은 새 요청을 쓰기 전에 보관하고, 보관하지 못하면(보관 폴더 자리에 파일) 덮어쓰지 않고 거부한다.
+  pqf "$W" "pq_set pq-f state=done seq=1 head=prev"
+  mkdir -p "$d/done" && : >"$d/done/pq-f"
+  pq "$W" request
+  [[ "$RC" -eq 1 && "$(pqf "$W" "pq_get pq-f state")" == done && "$(pqf "$W" "pq_get pq-f head")" == prev ]] \
+    && pass "같은 slug 의 done 을 보관하지 못하면 재요청을 거부하고 기록을 그대로 둠" || fail "보관 실패 재요청: rc=$RC out=$OUT"
+  rm -f "$d/done/pq-f"
   pq "$W" request; s1="$(pqf "$W" "pq_get pq-f seq")"
-  [[ "$RC" -eq 0 ]] || fail "첫 요청: rc=$RC out=$OUT"
+  [[ "$RC" -eq 0 && "$(pqf "$W" "pq_get pq-f state")" == requested && "$(cat "$d"/done/pq-f/*.req 2>/dev/null | grep -c '^head=prev$')" == 1 ]] \
+    && pass "같은 slug 의 done 은 보관하고 새 요청을 씀" || fail "보관 뒤 재요청: rc=$RC out=$OUT done=$(ls "$d/done/pq-f" 2>&1)"
   pq "$W" request; s2="$(pqf "$W" "pq_get pq-f seq")"
-  n="$(ls "$(pqf "$W" pq_dir)"/*.req | wc -l | tr -d ' ')"
+  n="$(ls "$d"/*.req | wc -l | tr -d ' ')"
   [[ "$RC" -eq 0 && "$n" == 1 && "$s2" -gt "$s1" ]] && pass "같은 slug 재요청 → 파일 하나, seq 갱신" || fail "재요청: rc=$RC n=$n seq ${s1}→$s2"
   pqf "$W" "pq_set pq-f state=granted"
   pq "$W" request
@@ -690,6 +753,31 @@ test_next_refuses_with_corrupt() {
   mkreq "$M" bad state=
   pq "$M" next
   [[ "$RC" -eq 3 && "$(pqf "$M" "pq_get a state")" == requested && -z "$(pqf "$M" pq_slot_get)" && "$OUT" == *"bad.req"* ]] && pass "손상 요청 파일이 있으면 next 는 허가하지 않고 rc 3" || fail "손상 next: rc=$RC out=$OUT"
+  # 내용 없는 요청 파일도 손상이다 — 큐를 한 번에 읽는 도우미가 빈 파일을 건너뛰면 허가가 난다.
+  rm -f "$(pqf "$M" pq_dir)/bad.req"; : >"$(pqf "$M" pq_dir)/empty.req"
+  pq "$M" next
+  [[ "$RC" -eq 3 && "$(pqf "$M" "pq_get a state")" == requested && "$OUT" == *"empty.req"* ]] && pass "내용 없는 요청 파일이 있으면 next 는 허가하지 않고 rc 3" || fail "빈 요청 파일 next: rc=$RC out=$OUT"
+}
+# 읽을 수 없는 요청 파일은 순번을 알 수 없다 — 건너뛰고 뒤 요청을 허가하면 발행 순서가 알림 없이 바뀐다.
+test_next_refuses_unreadable() {
+  local M f
+  if [[ "$(id -u)" -eq 0 ]]; then
+    printf 'env-skip: test_publish_queue test_next_refuses_unreadable — root 로 돌면 읽기 권한이 막히지 않음\n' >&4
+    printf 'S\n' >>"$TMP/cnt"
+    return 0
+  fi
+  M="$(mk_repo nx6)"
+  mkreq "$M" a state=requested seq=1
+  mkreq "$M" b state=requested seq=2
+  f="$(pqf "$M" pq_dir)/a.req"
+  chmod 000 "$f"
+  pq "$M" next
+  chmod 644 "$f"
+  [[ "$RC" -eq 3 && "$(pqf "$M" "pq_get b state")" == requested && -z "$(pqf "$M" pq_slot_get)" && "$OUT" == *"$f"* ]] \
+    && pass "앞 요청 파일을 읽을 수 없으면 next 는 뒤 요청을 허가하지 않고 rc 3, 그 파일 경로를 알림" || fail "읽을 수 없는 요청 next: rc=$RC out=$OUT"
+  pq "$M" next
+  [[ "$RC" -eq 0 && "$(pqf "$M" pq_slot_get)" == a && "$(pqf "$M" "pq_get b state")" == requested ]] \
+    && pass "읽기 권한을 되돌리면 앞 요청 a 를 먼저 허가" || fail "권한 복구 뒤 next: rc=$RC out=$OUT"
 }
 test_approve_user_approval() {
   local M; M="$(mk_repo nx4)"
@@ -788,6 +876,12 @@ test_run_success() {
   else
     fail "run 성공: rc=$RC state=$(getk rd state) tag=$tag out=$OUT"
   fi
+  # 끝난 요청은 감시가 알릴 때까지 큐 폴더에 그대로 둔다 — 큐 폴더 바로 아래만 보는 감시(이 변경 전 코드로 도는 호출 세션의
+  #   감시 포함)가 결과를 놓치지 않게. 같은 slug 의 run 은 「성공」 으로 거부한다.
+  local d; d="$(pqf "$W" pq_dir)"
+  pq "$W" run
+  grep -qx 'state=done' "$d/rd.req" 2>/dev/null && [[ "$RC" -eq 1 && "$OUT" == *"성공 상태"* ]] \
+    && pass "성공한 요청은 알릴 때까지 큐 폴더에 두고 다시 run 하면 성공 상태로 거부" || fail "done 남김: top=$(cat "$d/rd.req" 2>&1) rc=$RC out=$OUT"
   pq "$M" next
   [[ "$RC" -eq 0 && "$(pqf "$M" "pq_get nx state")" == granted ]] && pass "성공 뒤 다음 요청 next 허가" || fail "성공 뒤 next: rc=$RC out=$OUT"
 }
@@ -798,8 +892,11 @@ test_partial_retry() {
   touch "$B/REJECT"
   pq "$W" run
   [[ "$RC" -eq 1 && "$(getk re state)" == partial && "$(pqf "$W" pq_slot_get)" == re ]] && pass "push 거부 → partial, 슬롯 유지" || fail "partial 1: rc=$RC state=$(getk re state) out=$OUT"
+  # 첫 부분 완료를 감시가 알렸다고 두고 다시 실행한다 — 재시도의 결과는 같은 상태라도 새로 알려야 한다.
+  pqf "$W" "pq_set re notified=partial"
   pq "$W" run
   [[ "$RC" -eq 1 && "$(getk re state)" == partial && "$(pqf "$W" pq_slot_get)" == re ]] && pass "재실행도 거부 → partial 유지" || fail "partial 2: rc=$RC state=$(getk re state) out=$OUT"
+  [[ -z "$(getk re notified)" ]] && pass "재실행은 지난 알림 표시를 지워 다시 멈춘 결과를 새로 알리게 함" || fail "재실행 뒤 notified=$(getk re notified)"
   rm -f "$B/REJECT"
   pq "$W" run
   [[ "$RC" -eq 0 && "$(getk re state)" == done ]] && pass "거부 해소 뒤 run → done" || fail "partial 3: rc=$RC state=$(getk re state) out=$OUT"
@@ -1172,7 +1269,11 @@ test_watch_on_request() {
   bgend "$p"
 }
 test_watch_on_result() {
-  local M2 rc; M2="$(mk_repo wt5)"
+  local M2 rc d; M2="$(mk_repo wt5)"; d="$(pqf "$M2" pq_dir)"
+  # 감시가 없던 사이에 끝나 오래된 결과는 알리지 않고 보관 폴더로 옮긴다(지우지 않음). 옮기지 못해도(보관 폴더 자리에 파일)
+  #   알리지 않고 그대로 둔다.
+  mkreq "$M2" old state=done seq=0; age_req "$d/old.req"
+  mkreq "$M2" stale state=done seq=0; age_req "$d/stale.req"; mkdir -p "$d/done" && : >"$d/done/stale"
   mkreq "$M2" a state=running seq=1
   pqf "$M2" "pq_slot_set a"
   bgrun "$M2" "$TMP/wt5.out" watch --timeout 60; local p=$BGPID
@@ -1188,6 +1289,15 @@ test_watch_on_result() {
   if core_text "watch 결과 줄의 → 다음 행동"; then
     [[ "$(cat "$TMP/wt5.out")" == *"발행 결과 a: 성공 → 없음"* ]] && pass "watch 결과 줄의 → 다음 행동" || fail "watch 결과 다음 행동: $(cat "$TMP/wt5.out")"
   fi
+  [[ ! -f "$d/old.req" && "$(cat "$TMP/wt5.out")" != *"발행 결과 old"* ]] && compgen -G "$d/done/old/*.req" >/dev/null \
+    && pass "watch 는 오래된 done 을 알리지 않고 보관 폴더로 옮김" || fail "오래된 done: top=$([[ -f "$d/old.req" ]] && echo 남음) done=$(ls "$d/done" 2>&1) out=$(cat "$TMP/wt5.out")"
+  [[ -f "$d/stale.req" && "$(cat "$TMP/wt5.out")" != *"발행 결과 stale"* ]] && ! grep -q '^notified=' "$d/stale.req" \
+    && pass "watch 는 옮기지 못한 오래된 done 도 알리지 않고 그대로 둠" || fail "옮기지 못한 오래된 done: top=$(cat "$d/stale.req" 2>&1) out=$(cat "$TMP/wt5.out")"
+  # 보관을 기다리는 오래된 done 은 status 목록에 내지 않고, status <slug> 로는 보인다.
+  local lst one; pq "$M2" status; lst="$OUT"; pq "$M2" status stale; one="$OUT"
+  [[ "$lst" != *"stale"* && "$one" == *"stale"*"성공"* ]] && pass "보관을 기다리는 오래된 done 은 status 목록에서 빼고 status <slug> 로 보임" || fail "목록: $lst / slug: $one"
+  rm -f "$d/done/stale"; pq "$M2" status
+  [[ ! -f "$d/stale.req" ]] && compgen -G "$d/done/stale/*.req" >/dev/null && pass "막힌 보관이 풀리면 다음 정리가 원본을 보관" || fail "다음 정리: top=$([[ -f "$d/stale.req" ]] && echo 남음) done=$(ls "$d/done/stale" 2>&1)"
   bgend "$p"
 }
 test_watch_result_between_watches() {
@@ -1205,6 +1315,32 @@ test_watch_result_between_watches() {
   else
     fail "watch 사이 결과: rc1=$rc1 out1=$out1 rc2=$rc2 out2=$out2"
   fi
+}
+test_watch_claim_rechecks() {
+  local M d out; M="$(mk_repo wcl)"; d="$(pqf "$M" pq_dir)"
+  # 감시가 읽은 뒤 요청이 바뀌었거나(상태·seq) 다른 감시가 먼저 알렸으면 알리지 않고, 없는 요청 파일을 만들지 않는다.
+  mkreq "$M" c state=done seq=7
+  # 알리는 순간의 시각으로 끝난 지 한 시간이 된 done 은 알리지 않는다(락을 기다리는 사이에 한 시간이 지난 경우).
+  mkreq "$M" e state=done seq=3
+  awk -v t="$(( $(date +%s) - 3600 ))" 'index($0,"done-at=")==1{print "done-at=" t; next}{print}' "$d/e.req" >"$d/e.req.n" && mv "$d/e.req.n" "$d/e.req"
+  out="$(pqf "$M" 'pq_lock; _pq_claim_result c partial 7; echo "s=$?"; _pq_claim_result c done 6; echo "q=$?"; _pq_claim_result c done 7; echo "a=$?"; _pq_claim_result c done 7; echo "b=$?"; _pq_claim_result gone done 1; echo "g=$?"; _pq_claim_result e done 3; echo "e=$?"; pq_unlock')"
+  if [[ "$out" == *"s=1"* && "$out" == *"q=1"* && "$out" == *"a=0"* && "$out" == *"b=1"* && "$out" == *"g=1"* && "$out" == *"e=1"* && ! -e "$d/gone.req" ]] \
+    && grep -qx 'state=done' "$d/c.req" && [[ "$(grep -c '^notified=done$' "$d/c.req")" == 1 ]] && ! grep -q '^notified=' "$d/e.req"; then
+    pass "감시는 락 안에서 읽은 요청 그대로일 때만 한 번 알리고 없는 요청 파일을 만들지 않음"
+  else
+    fail "알림 재확인: out=$out c=$(cat "$d/c.req" 2>&1) gone=$([[ -e "$d/gone.req" ]] && cat "$d/gone.req")"
+  fi
+  # 감시가 락을 기다리는 사이에 한 시간이 되면 알리지 않는다 — 락 전 3599초, 락을 쥔 뒤 3600초가 되도록 시각을 돌린다.
+  local M3 d3; M3="$(mk_repo wcl2)"; d3="$(pqf "$M3" pq_dir)"
+  mkreq "$M3" edge state=done seq=4
+  awk 'index($0,"done-at=")==1{print "done-at=1999996401"; next}{print}' "$d3/edge.req" >"$d3/edge.req.n" && mv "$d3/edge.req.n" "$d3/edge.req"
+  printf '2000000000\n' >"$TMP/wcl2.clk"
+  out="$(CLK="$TMP/wcl2.clk" pqf "$M3" 'date() { if [[ "${1:-}" == +%s ]]; then cat "$CLK"; else command date "$@"; fi; }
+    eval "real_pq_lock() $(declare -f pq_lock | sed 1d)"
+    pq_lock() { real_pq_lock || return 1; printf "2000000001\n" >"$CLK"; }
+    _pq_watch_scan; echo "rc=$?"')"
+  [[ "$out" != *"발행 결과 edge"* && "$out" == *"rc=1"* ]] && ! grep -q '^notified=' "$d3/edge.req" \
+    && pass "감시가 락을 기다리는 사이에 한 시간이 된 done 은 알리지 않음" || fail "락 대기 중 만료: out=$out file=$(tr '\n' ' ' <"$d3/edge.req" 2>&1)"
 }
 check_no_input_injection() {
   if grep -qE '^(herdr agent prompt|herdr pane send-text|hc send|herdr .*send-text|herdr .*agent prompt)' "$CALLS"; then
@@ -1481,6 +1617,101 @@ test_request_dup_own_remote_ahead() {
   [[ "$RC" -eq 0 && "$OUT" != *"같은 작업의 다른 구현"* ]] && pass "Q4 원격 fr 이 HEAD 보다 앞서도 자기 것 → 중복 거절 없음" || fail "Q4: rc=$RC out=$OUT"
 }
 
+# rebase 된 자기 착수(promote-rebase-duplicate-publish-block spec D1·D3): 착수 표시를 올린 뒤 기본 브랜치 위로 rebase 하면
+#   요청이 거절하지 않고 원격 fr 을 rebase 된 커밋(로컬 끝의 조상)으로 lease 교체한다. git 2.40 미만은 rebase 인식을 하지 않는다(설계).
+test_request_dup_own_rebased() {
+  local W o main s sp got v ma mi
+  v="$(git --version 2>/dev/null | awk '{print $3}')"; ma="${v%%.*}"; mi="${v#*.}"; mi="${mi%%.*}"
+  if ! { [[ "$ma" =~ ^[0-9]+$ && "$mi" =~ ^[0-9]+$ ]] && (( ma > 2 || (ma == 2 && mi >= 40) )); }; then
+    printf 'env-skip: test_publish_queue test_request_dup_own_rebased — git 2.40 미만(merge-tree --merge-base 없음)\n' >&4
+    printf 'S\n' >>"$TMP/cnt"; return 0
+  fi
+  W="$(dq_work rq35 dq-g)"; o="$(dq_other rq35)"; main="$TMP/rq35"
+  s="$(git -C "$W" rev-parse HEAD)"
+  git -C "$W" push -q origin "$s:refs/heads/fr/dq-g" 2>/dev/null
+  printf '5\n' >>"$W/code.txt"; git -C "$W" commit -q -am "구현"
+  printf 'o\n' >"$o/other.txt"; git -C "$o" add -A && git -C "$o" commit -q -m "다른 작업 발행" && git -C "$o" push -q origin master 2>/dev/null
+  git -C "$main" pull -q --no-tags origin master 2>/dev/null
+  git -C "$W" rebase -q master >/dev/null 2>&1
+  sp="$(git -C "$W" rev-parse HEAD~1)"
+  pq "$W" request
+  got="$(git -C "$TMP/rq35.git" rev-parse --verify -q refs/heads/fr/dq-g)"
+  [[ "$RC" -eq 0 && "$OUT" == *"착수 표시 갱신"* && "$OUT" != *"같은 작업의 다른 구현"* ]] \
+    && pass "Q5 rebase 된 자기 착수 → 거절 없이 착수 표시 갱신" || fail "Q5: rc=$RC out=$OUT"
+  [[ -n "$got" && "$got" == "$sp" && "$sp" != "$s" ]] && git -C "$W" merge-base --is-ancestor "$got" HEAD \
+    && pass "Q5 원격 fr 이 rebase 된 커밋(로컬 끝의 조상)" || fail "Q5 원격 fr=$got 기대 $sp (이전 $s)"
+}
+
+# 원격 중복 확인의 시간 초과(FR publish-request-remote-dup-check-timeout spec D1~D3). 원격 응답 지연은 remote.origin.uploadpack 으로
+#   만들고(2026-12-10 의 실제 증상과 같은 조건), 상한은 RD_DUP_CHECK_TIMEOUT=1 로 둡니다.
+# dq_slow <work> <mode> — first: 첫 호출만 10초 늦춤 / always: 매번 늦춤 / fail: 호출마다 <work>.calls 에 한 줄 쓰고 곧바로 실패.
+#   git 은 이 명령 끝에 원격 경로를 붙여 셸로 돌리므로 마지막 명령은 인자를 받아도 되는 것(git-upload-pack·false)으로 둡니다.
+dq_slow() {
+  local W="$1" mk="$1.slow-mark" ck="$1.calls"
+  case "$2" in
+    first) git -C "$W" config remote.origin.uploadpack "if [ ! -e '$mk' ]; then : >'$mk'; sleep 10; fi; git-upload-pack" ;;
+    always) git -C "$W" config remote.origin.uploadpack "sleep 10; git-upload-pack" ;;
+    fail) git -C "$W" config remote.origin.uploadpack "echo x >>'$ck'; false" ;;
+  esac
+}
+test_request_dup_timeout_retry() {
+  local W; W="$(dq_work rq36 dq-h)"
+  local -x RD_DUP_CHECK_TIMEOUT=1
+  dq_slow "$W" first
+  pq "$W" request
+  [[ "$RC" -eq 0 && "$OUT" == *"한 번 다시 시도합니다"* && "$OUT" != *"확인 없이 요청합니다"* && "$OUT" == *"요청했습니다"* ]] \
+    && pass "Q6 첫 조회만 시간 초과 → 다시 시도해 확인을 마치고 경고 없이 요청" || fail "Q6: rc=$RC out=$OUT"
+  [[ "$(pqf "$W" "pq_get dq-h state")" == requested && -z "$(pqf "$W" "pq_get dq-h dup-unverified")" ]] \
+    && pass "Q6 요청 파일 dup-unverified 빈 값" || fail "Q6 dup-unverified=[$(pqf "$W" "pq_get dq-h dup-unverified")]"
+}
+test_request_dup_timeout_unverified() {
+  local W n; W="$(dq_work rq37 dq-i)"
+  local -x RD_DUP_CHECK_TIMEOUT=1
+  dq_slow "$W" always
+  pq "$W" request
+  [[ "$RC" -eq 0 && "$OUT" == *"한 번 다시 시도합니다"* && "$OUT" == *"확인 없이 요청합니다. 발행 때 archive.sh 가 다시 확인합니다"* && "$OUT" == *"요청했습니다"* ]] \
+    && pass "Q7 다시 시도도 시간 초과 → 경고 뒤 요청" || fail "Q7: rc=$RC out=$OUT"
+  [[ "$(pqf "$W" "pq_get dq-i dup-unverified")" == *"초 안에 끝나지 않았습니다"* ]] \
+    && pass "Q7 요청 파일에 확인하지 못한 사유" || fail "Q7 dup-unverified=[$(pqf "$W" "pq_get dq-i dup-unverified")]"
+  # 시간 초과가 아닌 조회 실패는 다시 시도하지 않는다 — 최종 기록만으로는 구분되지 않아 원격 호출 횟수를 센다.
+  dq_slow "$W" fail
+  pq "$W" request
+  n="$(wc -l <"$W.calls" 2>/dev/null | tr -d ' ')"
+  [[ "$RC" -eq 0 && "$OUT" != *"다시 시도합니다"* && "$OUT" == *"확인 없이 요청합니다"* && "$n" == 1 ]] \
+    && pass "Q7 조회 실패 → 다시 시도 없이(원격 호출 1번) 경고 뒤 요청" || fail "Q7 조회 실패: rc=$RC 호출=$n out=$OUT"
+  [[ "$(pqf "$W" "pq_get dq-i dup-unverified")" == *"조회 실패"* ]] \
+    && pass "Q7 조회 실패 사유를 기록" || fail "Q7 조회 실패 dup-unverified=[$(pqf "$W" "pq_get dq-i dup-unverified")]"
+}
+test_request_dup_timeout_then_found() {
+  local W o; W="$(dq_work rq38 dq-j)"; o="$(dq_other rq38)"
+  local -x RD_DUP_CHECK_TIMEOUT=1
+  printf -- '- status: done\n' >"$o/$DQ_FR"; git -C "$o" commit -q -am "fr done" && git -C "$o" push -q origin master 2>/dev/null
+  dq_slow "$W" first
+  pq "$W" request
+  [[ "$RC" -eq 1 && "$OUT" == *"한 번 다시 시도합니다"* && "$OUT" == *"다른 구현이 있습니다"* ]] \
+    && pass "Q9 시간 초과 뒤 다시 시도에서 다른 곳의 발행을 찾음 → rc 1·거절" || fail "Q9: rc=$RC out=$OUT"
+  [[ -z "$(pqf "$W" "pq_get dq-j state" 2>/dev/null)" ]] && pass "Q9 .req 없음" || fail "Q9 .req 있음: $(pqf "$W" "pq_get dq-j state")"
+}
+# 허가·승인 출력의 확인하지 못한 요청 표시(spec D3). 원격 없이 요청 파일만 만든다.
+test_grant_shows_dup_unverified() {
+  local M why='원격 조회가 1초 안에 끝나지 않았습니다(ls-remote)'
+  M="$(mk_repo nx9)"
+  mkreq "$M" a state=requested seq=1
+  pq "$M" next
+  [[ "$RC" -eq 0 && "$OUT" == *"허가했습니다: a"* && "$OUT" != *"원격 중복 확인을 하지 못한 요청"* ]] \
+    && pass "Q8 확인을 마친 요청의 허가 → 경고 줄 없음" || fail "Q8 a: rc=$RC out=$OUT"
+  pqf "$M" "pq_set a state=cancelled; pq_slot_clear"
+  mkreq "$M" b state=requested seq=2 "'dup-unverified=$why'"
+  pq "$M" next
+  [[ "$RC" -eq 0 && "$OUT" == *"허가했습니다: b"* && "$OUT" == *"원격 중복 확인을 하지 못한 요청입니다($why) — 발행 때 archive.sh 가 다시 확인합니다"* ]] \
+    && pass "Q8 확인하지 못한 요청의 허가 → 사유가 든 경고 줄" || fail "Q8 b: rc=$RC out=$OUT"
+  pqf "$M" "pq_set b state=cancelled; pq_slot_clear"
+  mkreq "$M" c state=user-approval seq=3 "'dup-unverified=$why'"
+  pq "$M" approve c
+  [[ "$RC" -eq 0 && "$OUT" == *"승인했습니다: c"* && "$OUT" == *"원격 중복 확인을 하지 못한 요청입니다($why)"* ]] \
+    && pass "Q8 확인하지 못한 요청의 승인 → 사유가 든 경고 줄" || fail "Q8 c: rc=$RC out=$OUT"
+}
+
 # --- publish_approval=auto (publish-auto-defect-record spec D1·D2·D2a) ---
 AUTO_SID="20261203_000000_final-diff-review"
 # mk_seal <repo> <마커 추가 줄(printf 서식)> — 종결 마커를 쓰고 task-state 의 review-session 을 가리킨 뒤 커밋한다.
@@ -1533,11 +1764,12 @@ test_auto_mode_source() {
   [[ "$got" == caller ]] && pass "auto: origin/master 에 키 없음 → caller" || fail "auto origin 키 없음: $got"
 }
 test_auto_request_direct() {
-  local W; W="$(mk_auto ar1 ar-a nocaller)"
+  local W d; W="$(mk_auto ar1 ar-a nocaller)"; d="$(pqf "$W" pq_dir)"
+  mkreq "$W" olddone state=done seq=0; age_req "$d/olddone.req"
   pq "$W" request
-  if [[ "$RC" -eq 12 && ! -f "$(pqf "$W" pq_dir)/ar-a.req" && "$OUT" == *"발행 방식: 기본 브랜치 병합·push"* && "$OUT" == *"merge: fr/ar-a → master"* \
-        && "$OUT" == *"미push 커밋(지금 로컬 기준): 0개"* && "$OUT" == *"archive.sh --auto-publish"* ]]; then
-    pass "auto·호출 세션 없음·자격 충족 → rc 12, 요청 파일 없음, 예고 줄"
+  if [[ "$RC" -eq 12 && ! -f "$d/ar-a.req" && "$OUT" == *"발행 방식: 기본 브랜치 병합·push"* && "$OUT" == *"merge: fr/ar-a → master"* \
+        && "$OUT" == *"미push 커밋(지금 로컬 기준): 0개"* && "$OUT" == *"archive.sh --auto-publish"* && ! -f "$d/olddone.req" ]] && compgen -G "$d/done/olddone/*.req" >/dev/null; then
+    pass "auto·호출 세션 없음·자격 충족 → rc 12, 요청 파일 없음, 예고 줄, 오래된 done 보관"
   else
     fail "auto 직접: rc=$RC out=$OUT"
   fi
@@ -1575,8 +1807,10 @@ test_auto_request_ineligible() {
   done
   W="$(mk_auto ai9 ai-9 nocaller)"
   mkreq "$W" other state=partial seq=1; pqf "$W" "pq_slot_set other"
+  mkreq "$W" olddone state=done seq=0; age_req "$(pqf "$W" pq_dir)/olddone.req"
   pq "$W" request
-  [[ "$RC" -eq 10 && "$OUT" == *"허가 슬롯"* && "$(pqf "$W" pq_slot_get)" == other ]] && pass "auto: 다른 작업이 슬롯을 쥠 → rc 10 + 사유, 슬롯 그대로" || fail "auto 슬롯: rc=$RC out=$OUT"
+  [[ "$RC" -eq 10 && "$OUT" == *"허가 슬롯"* && "$(pqf "$W" pq_slot_get)" == other && ! -f "$(pqf "$W" pq_dir)/olddone.req" ]] \
+    && pass "auto: 다른 작업이 슬롯을 쥠 → rc 10 + 사유, 슬롯 그대로, 오래된 done 보관" || fail "auto 슬롯: rc=$RC out=$OUT"
   W="$(mk_auto ai8 ai-8 nocaller)"; M="$TMP/ai8"
   printf 'left\n' >"$M/leftover.txt"; git -C "$M" add -A; git -C "$M" commit -q -m "남은 병합 모양 커밋"
   pq "$W" request
@@ -1650,9 +1884,407 @@ test_auto_wait_lost() {
     && pass "auto·대기 중 원격에서 auto 끔+소실 → rc 11, user-approval, 정책 경고와 승인 안내" || fail "auto wait 정책 철회: rc=$rc out=$(cat "$TMP/aw4.out")"
 }
 
+# --- scan / scan-commit / 찌르기 (공유 감시 데몬, spec D5)
+# stage_dir <이름>: 빈 묶음 폴더를 만들어 경로를 낸다.
+stage_dir() { mkdir -p "$TMP/stage.$1" && printf '%s\n' "$TMP/stage.$1"; }
+count_lines() { grep -c "$2" "$1" 2>/dev/null || true; }
+test_scan_stage_and_commit() {
+  local M st; M="$(mk_repo sc1)"; st="$(stage_dir sc1)"
+  mkreq "$M" a state=failed seq=10 "reason=사유1"
+  pq "$M" scan --stage-dir "$st"
+  [[ "$RC" -eq 0 && -z "$OUT" ]] && pass "scan: stdout 없음, 남은 일 있음 → rc 0" || fail "scan 출력/코드: rc=$RC out=$OUT"
+  if grep -q '^발행 결과 a: 실패 (사유1) → .* \[요청 10\]$' "$st/lines" && grep -q '^a 10 failed ' "$st/queue"; then
+    pass "scan: lines 에 결과 줄(요청 번호), queue 에 열쇠"
+  else
+    fail "scan 기록: lines=$(cat "$st/lines" 2>/dev/null) queue=$(cat "$st/queue" 2>/dev/null)"
+  fi
+  [[ -z "$(pqf "$M" "pq_get a notified")" ]] && pass "scan 은 notified 를 쓰지 않음" || fail "scan 뒤 notified=$(pqf "$M" "pq_get a notified")"
+  pq "$M" scan --stage-dir "$st"
+  [[ "$(count_lines "$st/lines" '^발행 결과')" == 1 ]] && pass "commit 없이 다시 scan 해도 결과 줄 그대로" || fail "중복 줄: $(cat "$st/lines")"
+  pq "$M" scan-commit --stage-dir "$st"
+  [[ "$RC" -eq 0 && "$(pqf "$M" "pq_get a notified")" == failed && ! -f "$st/queue" ]] && pass "scan-commit 뒤 notified 확정, queue 삭제" || fail "commit: rc=$RC notified=$(pqf "$M" "pq_get a notified") out=$OUT"
+}
+test_scan_rerequest_seq() {
+  local M st st2; M="$(mk_repo sc2)"; st="$(stage_dir sc2)"; st2="$(stage_dir sc2b)"
+  mkreq "$M" a state=failed seq=10 "reason=같은 사유"
+  pq "$M" scan --stage-dir "$st"
+  mkreq "$M" a state=failed seq=11 "reason=같은 사유" notified=
+  pq "$M" scan --stage-dir "$st"
+  pq "$M" scan --stage-dir "$st"
+  if [[ "$(count_lines "$st/lines" '^발행 결과')" == 2 ]] && grep -q '\[요청 10\]' "$st/lines" && grep -q '\[요청 11\]' "$st/lines"; then
+    pass "같은 사유 재실패 → 요청 번호 다른 두 줄, 다시 scan 해도 그대로"
+  else
+    fail "재요청 줄: $(cat "$st/lines")"
+  fi
+  pq "$M" scan-commit --stage-dir "$st"
+  [[ "$(pqf "$M" "pq_get a notified")" == failed ]] && pass "commit 뒤 지금 요청(11)의 notified 확정" || fail "재요청 commit: notified=$(pqf "$M" "pq_get a notified")"
+  mkreq "$M" b state=failed seq=20 "reason=x"
+  pq "$M" scan --stage-dir "$st2"
+  mkreq "$M" b state=failed seq=21 "reason=x" notified=
+  pq "$M" scan-commit --stage-dir "$st2"
+  [[ -z "$(pqf "$M" "pq_get b notified")" ]] && pass "앞 요청의 줄만 staged 면 지금 요청의 notified 그대로" || fail "앞 요청 commit: notified=$(pqf "$M" "pq_get b notified")"
+}
+test_scan_check_and_exit_codes() {
+  local M st d; M="$(mk_repo sc3)"; st="$(stage_dir sc3)"; d="$(pqf "$M" pq_dir)"
+  pq "$M" scan --stage-dir "$st"
+  [[ "$RC" -eq 3 ]] && pass "큐 비어 있음 → scan rc 3" || fail "빈 큐: rc=$RC out=$OUT"
+  mkreq "$M" a state=done seq=1 notified=done
+  mkreq "$M" c state=cancelled seq=2
+  pq "$M" scan --stage-dir "$st"
+  [[ "$RC" -eq 3 && ! -e "$st/lines" ]] && pass "알린 done·cancelled 만 있으면 rc 3, 줄 없음" || fail "끝난 요청: rc=$RC lines=$(cat "$st/lines" 2>/dev/null)"
+  mkreq "$M" r state=done seq=3 notified=
+  pq "$M" scan --check --stage-dir "$st"
+  [[ "$RC" -eq 0 && -z "$OUT" && ! -e "$st/queue" && ! -e "$st/lines" ]] && pass "scan --check: 알리지 않은 결과 → rc 0, 출력·묶음 폴더 변화 없음" || fail "check: rc=$RC out=$OUT"
+  pq "$M" scan --check
+  [[ "$RC" -eq 0 ]] && pass "scan --check(묶음 폴더 없이) → rc 0" || fail "check 단독: rc=$RC"
+  mkreq "$M" r state=done notified=done
+  mkreq "$M" q state=requested seq=4
+  pq "$M" scan --check
+  [[ "$RC" -eq 0 ]] && pass "끝나지 않은 요청 → rc 0" || fail "requested check: rc=$RC"
+  rm -f "$d/q.req"
+  pq "$M" scan --check
+  [[ "$RC" -eq 3 ]] && pass "모두 끝나고 알림 → rc 3" || fail "check 3: rc=$RC out=$OUT"
+  mkreq "$M" bad state=zzz
+  pq "$M" scan --stage-dir "$st"
+  [[ "$RC" -eq 1 ]] && pass "상태 판정 실패 → scan rc 1" || fail "판정 실패 scan: rc=$RC out=$OUT"
+  pq "$M" scan --check
+  [[ "$RC" -eq 1 ]] && pass "상태 판정 실패 → scan --check rc 1" || fail "판정 실패 check: rc=$RC out=$OUT"
+}
+test_scan_write_failures() {
+  local M st; [[ "$(id -u)" -ne 0 ]] || return 0
+  M="$(mk_repo sc4)"; st="$(stage_dir sc4)"
+  mkreq "$M" a state=done seq=5 notified=
+  : >"$st/lines"; chmod 444 "$st/lines"
+  pq "$M" scan --stage-dir "$st"
+  [[ "$RC" -eq 6 && ! -s "$st/queue" ]] && pass "lines 쓰기 실패 → 6, queue 에 열쇠 없음" || fail "lines RO: rc=$RC queue=$(cat "$st/queue" 2>/dev/null)"
+  st="$(stage_dir sc4b)"
+  RD_WATCH_SCAN_RO_QUEUE=1 pq "$M" scan --stage-dir "$st"
+  [[ "$RC" -eq 6 && -s "$st/lines" && ! -s "$st/queue" ]] && pass "queue 쓰기 실패(RD_WATCH_SCAN_RO_QUEUE) → 6" || fail "queue RO: rc=$RC"
+  [[ -z "$(pqf "$M" "pq_get a notified")" ]] && pass "쓰기 실패 뒤에도 notified 그대로" || fail "RO notified 변함"
+  chmod u+w "$st/queue" 2>/dev/null
+  st="$(stage_dir sc4c)"
+  pq "$M" scan --stage-dir "$st"
+  [[ "$RC" -eq 0 && "$(count_lines "$st/lines" '\[요청 5\]')" == 1 ]] && pass "새 묶음의 다음 scan 이 같은 요청 번호의 줄을 한 번 냄" || fail "재scan: rc=$RC lines=$(cat "$st/lines" 2>/dev/null)"
+}
+# 끝난 지 한 시간이 지나 보관된 미전달 done 도 데몬 훑기가 전달한다(사용자 결정 2026-12-10). 데몬이 처음 훑기 전에 끝난 것·
+#   이미 알린 것은 전달하지 않고, 확정 뒤에는 다시 내지 않는다.
+set_done_at() { awk -v t="$2" 'index($0,"done-at=")==1{print "done-at=" t; next}{print}' "$1" >"$1.n" && mv "$1.n" "$1"; }
+test_scan_archived() {
+  local M d st st2 now; M="$(mk_repo sc6)"; d="$(pqf "$M" pq_dir)"; st="$(stage_dir sc6)"; st2="$(stage_dir sc6b)"
+  now="$(date +%s)"
+  printf '%s\n' "$((now-10000))" >"$d/watchd-since"
+  mkreq "$M" a state=done seq=7
+  mkreq "$M" b state=done seq=8
+  mkreq "$M" c state=done seq=9 notified=done
+  set_done_at "$d/a.req" "$((now-5000))"; set_done_at "$d/b.req" "$((now-20000))"; set_done_at "$d/c.req" "$((now-5000))"
+  pq "$M" status
+  [[ ! -f "$d/a.req" && -f "$d/done/a/0000000001.req" ]] && pass "알리지 않은 done 도 한 시간 뒤 보관 폴더로 옮김" || fail "보관: $(ls -R "$d" 2>/dev/null | tr '\n' ' ')"
+  pq "$M" scan --check
+  [[ "$RC" -eq 0 ]] && pass "보관된 미전달 결과가 있으면 scan --check rc 0" || fail "보관본 check: rc=$RC out=$OUT"
+  pq "$M" scan --stage-dir "$st"
+  if [[ "$(count_lines "$st/lines" '^발행 결과')" == 1 ]] && grep -q '^발행 결과 a: .*\[요청 7\]$' "$st/lines" \
+    && grep -qxF '@archive a/0000000001.req' "$st/queue" && grep -qxF '@seen b/0000000001.req' "$st/queue" && grep -qxF '@seen c/0000000001.req' "$st/queue"; then
+    pass "보관본: 미전달만 한 줄, 데몬 이전에 끝난 것·알린 것은 줄 없이 표시만"
+  else
+    fail "보관본 scan: rc=$RC lines=$(cat "$st/lines" 2>/dev/null) queue=$(cat "$st/queue" 2>/dev/null)"
+  fi
+  pq "$M" scan-commit --stage-dir "$st"
+  [[ "$RC" -eq 0 && ! -f "$st/queue" && "$(grep -c . "$d/watchd-seen" 2>/dev/null)" == 3 ]] && pass "scan-commit 이 보관본 셋을 watchd-seen 에 남김" || fail "보관본 commit: rc=$RC seen=$(cat "$d/watchd-seen" 2>/dev/null)"
+  pq "$M" scan --stage-dir "$st2"
+  [[ "$RC" -eq 3 && ! -e "$st2/lines" ]] && pass "확정 뒤 다시 훑으면 보관본을 다시 내지 않고 rc 3" || fail "보관본 재scan: rc=$RC lines=$(cat "$st2/lines" 2>/dev/null)"
+  # watchd-seen 의 줄과 줄 전체가 같을 때만 같은 보관본이다 — 기록된 a/0000000001.req 를 끝에 품은 ba/0000000001.req 는 전달한다.
+  st2="$(stage_dir sc6c)"
+  mkreq "$M" ba state=done seq=10
+  set_done_at "$d/ba.req" "$((now-5000))"
+  pq "$M" status
+  pq "$M" scan --stage-dir "$st2"
+  if [[ "$RC" -eq 0 && "$(count_lines "$st2/lines" '^발행 결과')" == 1 ]] && grep -q '^발행 결과 ba: .*\[요청 10\]$' "$st2/lines"; then
+    pass "기록된 보관본 이름을 품은 다른 보관본은 건너뛰지 않음(줄 전체 일치)"
+  else
+    fail "줄 전체 일치: rc=$RC lines=$(cat "$st2/lines" 2>/dev/null)"
+  fi
+}
+# 한 시간 경계: 보관 전에 담은 결과는 보관 뒤 다시 훑어도 한 줄, 전달 뒤 확정이 경계를 넘어도 다시 내지 않음,
+#   보관본 안내는 같은 slug 의 새 요청이 아니라 그 보관본을 가리킴.
+test_scan_archive_boundary() {
+  local M d st st2 now; M="$(mk_repo sc7)"; d="$(pqf "$M" pq_dir)"; st="$(stage_dir sc7)"; st2="$(stage_dir sc7b)"
+  now="$(date +%s)"
+  printf '%s\n' "$((now-10000))" >"$d/watchd-since"
+  mkreq "$M" a state=done seq=7 "reason=첫결과"
+  set_done_at "$d/a.req" "$((now-3500))"
+  pq "$M" scan --stage-dir "$st"
+  set_done_at "$d/a.req" "$((now-3700))"
+  pq "$M" status
+  pq "$M" scan --stage-dir "$st"
+  [[ "$(count_lines "$st/lines" '^발행 결과 a:')" == 1 ]] && grep -qxF '@seen a/0000000001.req' "$st/queue" && pass "보관 전에 담은 결과는 보관 뒤 다시 훑어도 한 줄, 보관본은 표시만" || fail "경계 중복: lines=$(cat "$st/lines") queue=$(cat "$st/queue")"
+  pq "$M" scan-commit --stage-dir "$st"
+  mkreq "$M" a state=failed seq=8 "reason=newer"
+  pq "$M" scan --stage-dir "$st2"
+  [[ "$(count_lines "$st2/lines" '\[요청 7\]')" == 0 && "$(count_lines "$st2/lines" '\[요청 8\]')" == 1 ]] && pass "확정 뒤 보관본(요청 7)은 다시 내지 않고 새 요청(8)만 냄" || fail "경계 재전달: $(cat "$st2/lines" 2>/dev/null)"
+  local M2 d2 s3 s4; M2="$(mk_repo sc8)"; d2="$(pqf "$M2" pq_dir)"; s3="$(stage_dir sc8)"; s4="$(stage_dir sc8b)"
+  printf '%s\n' "$((now-10000))" >"$d2/watchd-since"
+  mkreq "$M2" b state=done seq=3
+  set_done_at "$d2/b.req" "$((now-1500))"
+  pq "$M2" scan --stage-dir "$s3"
+  # 훑기와 확정 사이에 한 시간이 흐른 것을 내용을 바꾸지 않고 흉내 낸다 — 확정 때만 보관 기준을 1000초로 줄인다.
+  RC=0; pqf "$M2" "_PQ_DONE_KEEP=1000; pq_cmd_scan_commit --stage-dir '$s3'" || RC=$?
+  [[ "$RC" -eq 0 && "$(pqf "$M2" "pq_get b notified")" == done ]] && pass "전달 뒤 확정이 한 시간을 넘겨도 notified 기록" || fail "경계 확정: rc=$RC notified=$(pqf "$M2" "pq_get b notified")"
+  pq "$M2" scan --stage-dir "$s4"
+  [[ ! -e "$s4/lines" ]] && pass "경계를 넘겨 확정한 결과는 보관 뒤 다시 내지 않음" || fail "경계 확정 뒤 재전달: $(cat "$s4/lines")"
+  local M3 d3 s5 s6; M3="$(mk_repo sc9)"; d3="$(pqf "$M3" pq_dir)"; s5="$(stage_dir sc9)"; s6="$(stage_dir sc9b)"
+  printf '%s\n' "$((now-10000))" >"$d3/watchd-since"
+  mkreq "$M3" c state=done seq=4 "reason=보관사유"
+  set_done_at "$d3/c.req" "$((now-5000))"
+  pq "$M3" status
+  mkreq "$M3" c state=failed seq=5 "reason=newer"
+  pq "$M3" scan --stage-dir "$s5"
+  if grep -q "^발행 결과 c: 성공 (보관사유) → .*보관본 $d3/done/c/0000000001.req.*\[요청 4\]$" "$s5/lines" && ! grep -q 'rd publish status' "$s5/lines"; then
+    pass "보관본 안내는 그 보관본의 사유·경로·요청 번호를 씀"
+  else
+    fail "보관본 안내: lines=$(cat "$s5/lines" 2>/dev/null) queue=$(cat "$s5/queue" 2>/dev/null) files=$(cd "$d3" && find . -type f | tr '\n' ' ') since=$(cat "$d3/watchd-since")"
+  fi
+  # 보관 뒤 다시 훑지 않고 확정: 보관본을 찾아 watchd-seen 에 남기고, 같은 slug 의 새 요청이 있어도 그 notified 는 그대로.
+  local M4 d4 s7 s8; M4="$(mk_repo sc10)"; d4="$(pqf "$M4" pq_dir)"; s7="$(stage_dir sc10)"; s8="$(stage_dir sc10b)"
+  printf '%s\n' "$((now-10000))" >"$d4/watchd-since"
+  mkreq "$M4" e state=done seq=7
+  mkreq "$M4" g state=done seq=2
+  set_done_at "$d4/e.req" "$((now-3500))"; set_done_at "$d4/g.req" "$((now-3500))"
+  pq "$M4" scan --stage-dir "$s7"
+  set_done_at "$d4/e.req" "$((now-3700))"; set_done_at "$d4/g.req" "$((now-3700))"
+  pq "$M4" status
+  mkreq "$M4" g state=failed seq=3 "reason=newer"
+  pq "$M4" scan-commit --stage-dir "$s7"
+  if [[ "$RC" -eq 0 ]] && grep -qxF 'e/0000000001.req' "$d4/watchd-seen" && grep -qxF 'g/0000000001.req' "$d4/watchd-seen" && [[ -z "$(pqf "$M4" "pq_get g notified")" ]]; then
+    pass "보관 뒤 재훑기 없이 확정해도 보관본을 watchd-seen 에 남기고 같은 slug 새 요청의 notified 는 그대로"
+  else
+    fail "보관 뒤 확정: rc=$RC seen=$(cat "$d4/watchd-seen" 2>/dev/null) g.notified=$(pqf "$M4" "pq_get g notified")"
+  fi
+  pq "$M4" scan --stage-dir "$s8"
+  [[ "$(count_lines "$s8/lines" '\[요청 7\]')" == 0 && "$(count_lines "$s8/lines" '\[요청 2\]')" == 0 && "$(count_lines "$s8/lines" '\[요청 3\]')" == 1 ]] && pass "그 뒤 훑기는 이미 전달한 보관본을 다시 내지 않고 새 요청만 냄" || fail "보관 뒤 확정 재전달: $(cat "$s8/lines" 2>/dev/null)"
+}
+# 끝난 요청을 보관한 뒤 같은 초에 다시 요청해도 번호가 다르다. 같은 초를 결정적으로 만들려고 보관본 번호를 지금 초보다
+#   뒤로 둔다(같은 초의 번호와 같은 조건: 새 번호 후보 <= 보관본 번호).
+test_request_seq_after_archive() {
+  local W d s1 now; W="$(mk_work sq1 pq-seq)"; d="$(pqf "$W" pq_dir)"
+  now="$(date +%s)"
+  mkreq "$W" pq-seq state=done seq=$(( (now + 100) * 1000 ))
+  pqf "$W" "pq_lock && _pq_archive_file '$d/pq-seq.req' pq-seq; pq_unlock"
+  pqf "$W" "pq_lock && _pq_write_request pq-seq requested '' herdr x fr/pq-seq h; pq_unlock"
+  s1="$(pqf "$W" "pq_get pq-seq seq")"
+  [[ -f "$d/done/pq-seq/0000000001.req" && "$s1" -gt $(( (now + 100) * 1000 )) ]] && pass "보관 뒤 같은 초 재요청의 번호가 보관본 번호보다 큼" || fail "재요청 번호: seq=$s1 archived=$(( (now + 100) * 1000 ))"
+}
+# 훑기가 요청을 읽은 뒤 사유를 읽기 전에 같은 slug 재요청이 끼어든다(재요청은 앞선 done 을 보관하고 새 요청을 쓴다).
+#   앞선 번호의 줄은 보관본의 사유를 한 번만 담고, 새 요청의 사유는 새 번호에만 붙는다.
+test_scan_rerequest_race() {
+  local M d st st2 now; M="$(mk_repo sc11)"; d="$(pqf "$M" pq_dir)"; st="$(stage_dir sc11)"; st2="$(stage_dir sc11b)"
+  now="$(date +%s)"; printf '%s\n' "$((now-10000))" >"$d/watchd-since"
+  mkreq "$M" a state=done seq=7 "reason=앞결과"
+  PQ_RACE_FLAG="$TMP/race.sc11" PQ_RACE_STAGE="$st" pqf "$M" '
+    eval "$(declare -f _pq_reason | sed "1s/_pq_reason/_pq_reason_orig/")"
+    _pq_reason() {
+      if [[ "$1" == a && ! -f "$PQ_RACE_FLAG" ]]; then
+        : >"$PQ_RACE_FLAG"
+        _pq_archive_file "$_PQ_DIR_VAL/a.req" a
+        pq_set a state=failed seq=8 reason=newer notified=
+      fi
+      _pq_reason_orig "$@"
+    }
+    pq_cmd_scan --stage-dir "$PQ_RACE_STAGE" >/dev/null 2>&1'
+  if [[ -f "$TMP/race.sc11" && "$(count_lines "$st/lines" '\[요청 7\]')" == 1 ]] && grep -q '^발행 결과 a: 성공 (앞결과) .*\[요청 7\]$' "$st/lines" && ! grep -q newer "$st/lines"; then
+    pass "재요청이 끼어든 훑기: 앞선 번호의 줄은 보관본 사유로 한 번, 새 요청 사유는 섞이지 않음"
+  else
+    fail "재요청 경합: lines=$(cat "$st/lines" 2>/dev/null) queue=$(cat "$st/queue" 2>/dev/null)"
+  fi
+  pq "$M" scan-commit --stage-dir "$st"
+  pq "$M" scan --stage-dir "$st2"
+  [[ "$(count_lines "$st2/lines" '\[요청 7\]')" == 0 ]] && grep -q '^발행 결과 a: 실패 (newer) .*\[요청 8\]$' "$st2/lines" && pass "다음 훑기는 새 요청(8)만 그 사유로 냄" || fail "재요청 경합 다음: $(cat "$st2/lines" 2>/dev/null)"
+}
+# 같은 번호 안에서 요청이 바뀌는 경합: 훑기가 결과 줄을 만드는 사이 사용자 승인 대상이 승인되거나(granted), 부분 완료가
+#   재시도 뒤 새 사유로 다시 부분 완료가 된다. 지난 내용의 줄은 내지 않고, 확정은 바뀐 결과를 알린 것으로 기록하지 않는다.
+test_scan_same_seq_change_race() {
+  local M d st st2 st3 st4; M="$(mk_repo sc12)"; d="$(pqf "$M" pq_dir)"; st="$(stage_dir sc12)"; st2="$(stage_dir sc12b)"; st3="$(stage_dir sc12c)"; st4="$(stage_dir sc12d)"
+  mkreq "$M" u state=user-approval seq=5 "reason=호출세션소실"
+  PQ_RACE_FLAG="$TMP/race.sc12" PQ_RACE_STAGE="$st" pqf "$M" '
+    eval "$(declare -f _pq_reason | sed "1s/_pq_reason/_pq_reason_orig/")"
+    _pq_reason() {
+      if [[ "$1" == u && ! -f "$PQ_RACE_FLAG" ]]; then : >"$PQ_RACE_FLAG"; pq_set u state=granted reason=; fi
+      _pq_reason_orig "$@"
+    }
+    pq_cmd_scan --stage-dir "$PQ_RACE_STAGE" >/dev/null 2>&1'
+  [[ -f "$TMP/race.sc12" ]] && ! grep -q '^발행 결과 u:' "$st/lines" 2>/dev/null && pass "훑는 사이 승인되면 지난 승인 안내 줄을 내지 않음" || fail "승인 경합: $(cat "$st/lines" 2>/dev/null)"
+  mkreq "$M" p state=partial seq=9 "reason=옛사유"
+  pq "$M" scan --stage-dir "$st2"
+  grep -q '^발행 결과 p: .*옛사유' "$st2/lines" || fail "부분 완료 첫 줄 없음: $(cat "$st2/lines" 2>/dev/null)"
+  mkreq "$M" p state=running
+  mkreq "$M" p state=partial "reason=재검증실패새사유"
+  pq "$M" scan-commit --stage-dir "$st2"
+  [[ "$RC" -eq 0 && -z "$(pqf "$M" "pq_get p notified")" ]] && pass "전달 뒤 같은 번호로 다시 부분 완료되면 확정이 notified 를 쓰지 않음" || fail "재시도 확정: rc=$RC notified=$(pqf "$M" "pq_get p notified")"
+  pq "$M" scan --stage-dir "$st3"
+  grep -q '^발행 결과 p: .*재검증실패새사유.*\[요청 9\]$' "$st3/lines" && pass "다음 훑기가 새 사유의 부분 완료를 냄" || fail "재시도 다음 훑기: $(cat "$st3/lines" 2>/dev/null)"
+  pq "$M" scan-commit --stage-dir "$st3"
+  pq "$M" scan --stage-dir "$st4"
+  ! grep -q '^발행 결과 p:' "$st4/lines" 2>/dev/null && pass "새 사유를 확정한 뒤에는 다시 내지 않음" || fail "재시도 확정 뒤: $(cat "$st4/lines")"
+  # 전달이 미뤄져 같은 묶음을 이어 쓰는 경로: 옛 사유 줄 뒤에 새 사유 줄이 붙고, 확정은 새 사유를 알린 것으로 기록한다.
+  local st5; st5="$(stage_dir sc12e)"
+  mkreq "$M" q state=partial seq=11 "reason=미커밋변경"
+  pq "$M" scan --stage-dir "$st5"
+  mkreq "$M" q state=running
+  mkreq "$M" q state=partial "reason=push미확인"
+  pq "$M" scan --stage-dir "$st5"
+  if [[ "$(count_lines "$st5/lines" '^발행 결과 q:')" == 2 ]] && [[ "$(grep '^발행 결과 q:' "$st5/lines" | tail -n 1)" == *push미확인*'[요청 11]' ]] && grep -q '미커밋변경' "$st5/lines"; then
+    pass "이어 쓴 묶음: 같은 번호·상태의 옛 사유 줄 뒤에 새 사유 줄(나중 줄이 지금 결과)"
+  else
+    fail "이어 쓴 묶음: $(cat "$st5/lines" 2>/dev/null)"
+  fi
+  pq "$M" scan-commit --stage-dir "$st5"
+  [[ "$(pqf "$M" "pq_get q notified")" == partial ]] && pass "이어 쓴 묶음 확정은 새 사유를 알린 것으로 기록" || fail "이어 쓴 묶음 확정: notified=$(pqf "$M" "pq_get q notified")"
+}
+# 옛 감시가 사유를 읽은 뒤 확정하기 전에 같은 번호의 재시도가 다른 사유로 끝난다. 옛 감시는 지난 사유를 내지 않고
+#   알림도 확정하지 않으며, 다음 데몬 훑기가 새 사유를 낸다.
+test_watch_same_seq_change_race() {
+  local M st out; M="$(mk_repo sc13)"; st="$(stage_dir sc13)"
+  mkreq "$M" p state=partial seq=9 "reason=옛사유"
+  out="$(PQ_RACE_FLAG="$TMP/race.sc13" pqf "$M" '
+    eval "$(declare -f _pq_reason | sed "1s/_pq_reason/_pq_reason_orig/")"
+    _pq_reason() {
+      local r; r="$(_pq_reason_orig "$@")"
+      if [[ "$1" == p && ! -f "$PQ_RACE_FLAG" ]]; then : >"$PQ_RACE_FLAG"; pq_set p state=running notified= reason=; pq_set p state=partial "reason=새사유"; fi
+      printf "%s" "$r"
+    }
+    _pq_watch_scan')"
+  if [[ -f "$TMP/race.sc13" ]] && ! grep -q '옛사유' <<<"$out" && [[ -z "$(pqf "$M" "pq_get p notified")" ]]; then
+    pass "옛 감시: 읽는 사이 재시도로 사유가 바뀌면 지난 사유를 내지 않고 알림도 확정하지 않음"
+  else
+    fail "옛 감시 경합: out=$out notified=$(pqf "$M" "pq_get p notified")"
+  fi
+  pq "$M" scan --stage-dir "$st"
+  grep -q '^발행 결과 p: .*새사유.*\[요청 9\]$' "$st/lines" && pass "다음 데몬 훑기가 새 사유를 냄" || fail "옛 감시 경합 뒤 훑기: $(cat "$st/lines" 2>/dev/null)"
+}
+# 찌르기: 스크립트 폴더를 사본으로 만들고(lifecycle 은 복사, 나머지는 링크) 실패 코드로 끝나는 대역 watchd.py 를 둔다.
+test_poke_after_request() {
+  local FK="$TMP/pokefake" W e n o1 o2 r1 r2 i calls="$TMP/poke.calls"
+  mkdir -p "$FK/watchd"
+  for e in "$SCRIPT_DIR/.."/*; do
+    n="$(basename "$e")"; case "$n" in lifecycle|watchd) continue ;; esac
+    ln -s "$e" "$FK/$n"
+  done
+  cp -R "$SCRIPT_DIR" "$FK/lifecycle"
+  printf 'import sys\nopen(%s, "a").write(" ".join(sys.argv[1:]) + "\\n")\nsys.exit(1)\n' "\"$calls\"" >"$FK/watchd/watchd.py"
+  : >"$calls"
+  W="$(mk_work pk1 pq-poke)"
+  mkdir -p "$W/rd-workflow/config"
+  printf '{"publish_approval":"user"}\n' >"$W/rd-workflow/config/workflow.json"
+  git -C "$W" add -A && git -C "$W" commit -q -m "approval=user"
+  o1="$(cd "$W" && project_root="$W" RD_WATCHD_DISABLE=1 bash "$FK/lifecycle/publish_queue.sh" request 2>&1)"; r1=$?
+  sleep 0.5
+  [[ ! -s "$calls" ]] && pass "RD_WATCHD_DISABLE=1 이면 찌르지 않음" || fail "DISABLE 인데 찌름: $(cat "$calls")"
+  o2="$(cd "$W" && project_root="$W" RD_WATCHD_DISABLE= bash "$FK/lifecycle/publish_queue.sh" request 2>&1)"; r2=$?
+  for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do grep -qx poke "$calls" && break; sleep 0.2; done
+  grep -qx poke "$calls" && pass "request 뒤 watchd.py poke 를 부름" || fail "poke 안 불림: $(cat "$calls")"
+  [[ "$r1" -eq "$r2" && "$o1" == "$o2" && "$r2" -eq 10 ]] && pass "poke 가 실패해도 request 의 종료 코드·출력 그대로" || fail "poke 영향: rc $r1/$r2 out1=$o1 out2=$o2"
+}
+
+# --- 탭 정리 (publish-watch-close-finished-tab)
+# 정리 호출(_pq_tidy_tasks_list)과 세션 상태(_pq_tidy_busy)는 대역으로 바꾼다 — 탭을 닫는 규칙은 test_tasks_list.sh 가 본다.
+#   대역 세션은 $TIDY_DIR/busy.<slug> 가 있으면 작업 중이다. 대역 정리는 부른 slug 를 $TIDY_DIR/calls 에 남기고, 다른 작업과
+#   이름 앞부분이 같은 작업(<slug>-2)의 줄을 섞어 낸다.
+cat >"$TMP/tidy_stub.sh" <<'TSEOF'
+_pq_tidy_busy() { [[ -f "$TIDY_DIR/busy.$1" ]]; }
+_pq_tidy_tasks_list() {
+  printf '%s\n' "$1" >>"$TIDY_DIR/calls"
+  printf '작업 표\n\n정리 보류: other — 점유. 재시도: x\n탭 닫음: %s\n정리됨: %s — worktree·로컬 브랜치 제거, 색인 행 삭제\n정리됨: %s-2 — 로컬 브랜치 제거\n' "$1" "$1" "$1"
+}
+TSEOF
+test_tidy_watch() {
+  local M d out
+  M="$(mk_repo td1)"; d="$(pqf "$M" pq_dir)"; export TIDY_DIR="$TMP/td1.tidy"; mkdir -p "$TIDY_DIR"
+  pqf "$M" "tasks_index_upsert ta launch=ok launch-backend=herdr launch-tab=tT; tasks_index_upsert tb launch=ok" >/dev/null
+  mkreq "$M" ta state=done seq=1
+  mkreq "$M" tb state=done seq=1
+  out="$(pqf "$M" _pq_watch_scan)"
+  [[ "$(cut -f1 "$d/tidy" 2>/dev/null | tr '\n' ' ')" == "ta " && "$out" == *"발행 결과 ta: "*"탭 정리: "*"--close-tab-only ta"* && "$out" == *"발행 결과 tb: "* ]] \
+    && pass "감시가 알린 성공 가운데 herdr 탭을 기록한 작업만 탭 정리 대기에 올리고 안내함" || fail "탭 정리 올리기: tidy=$(cat "$d/tidy" 2>&1) out=$out"
+  : >"$TIDY_DIR/busy.ta"
+  out="$(pqf "$M" "source '$TMP/tidy_stub.sh'; _pq_tidy_pass; echo rc=\$?")"
+  [[ "$out" == "rc=1" && ! -f "$TIDY_DIR/calls" && "$(cut -f1 "$d/tidy")" == ta ]] \
+    && pass "세션이 작업 중이면 정리를 부르지 않고 대기에 남김" || fail "작업 중: out=$out calls=$(cat "$TIDY_DIR/calls" 2>&1) tidy=$(cat "$d/tidy")"
+  rm -f "$TIDY_DIR/busy.ta"
+  out="$(RD_PQ_TIDY_POLL=0 pqf "$M" "source '$TMP/tidy_stub.sh'; pq_cmd_watch --timeout 30; echo rc=\$?")"
+  if [[ "$out" == *"탭 정리 ta:"$'\n'"  탭 닫음: ta"$'\n'"  정리됨: ta — worktree"* && "$out" != *other* && "$out" != *"ta-2"* \
+        && "$out" == *"rd publish watch 를 다시"*"rc=0" && "$(cat "$TIDY_DIR/calls")" == ta ]] && ! _tidy_has_line "$d" ta; then
+    pass "입력 대기가 되면 감시가 정리를 한 번 부르고 그 작업의 줄만 사건으로 내고 끝남"
+  else
+    fail "감시 정리: out=$out calls=$(cat "$TIDY_DIR/calls" 2>&1) tidy=$(cat "$d/tidy" 2>&1)"
+  fi
+  # 기다림 상한이 지난 줄은 작업 중이어도 한 번 부르고 지운다. 색인에서 빠진 작업은 출력 없이 지운다.
+  : >"$TIDY_DIR/calls"; : >"$TIDY_DIR/busy.tc"
+  pqf "$M" "tasks_index_upsert tc launch=ok launch-backend=herdr launch-tab=tT" >/dev/null
+  printf 'tc\t1\ngone\t%s\n' "$(date +%s)" >"$d/tidy"
+  out="$(pqf "$M" "source '$TMP/tidy_stub.sh'; _pq_tidy_pass; echo rc=\$?")"
+  [[ "$out" == *"탭 정리 tc (세션이 1800초 안에 입력 대기가 되지 않아"* && "$out" != *gone* && "$out" == *"rc=0" && "$(cat "$TIDY_DIR/calls")" == tc && ! -s "$d/tidy" ]] \
+    && pass "기다림 상한이 지나면 지금 상태로 한 번 부르고, 색인에 없는 작업은 조용히 지움" || fail "상한·색인 없음: out=$out calls=$(cat "$TIDY_DIR/calls") tidy=$(cat "$d/tidy")"
+}
+_tidy_has_line() { awk -F'\t' -v s="$2" '$1 == s {f=1} END {exit !f}' "$1/tidy" 2>/dev/null; }
+# 세션 상태 판정은 실제 함수로 본다. herdr 대역이 탭 tT 의 에이전트 상태를 바꿔 내고, 다른 탭(tO)의 작업 중 세션은 섞어 둔다.
+test_tidy_busy_states() {
+  local M b f r="" s row
+  M="$(mk_repo td2)"; b="$TMP/td2.bin"; mkdir -p "$b"; f="$TMP/td2.agents"
+  printf '#!/usr/bin/env bash\n[[ -f "%s.fail" ]] && exit 1\n[[ "$1 $2" == "agent list" ]] && cat "%s"\nexit 0\n' "$f" "$f" >"$b/herdr"; chmod +x "$b/herdr"
+  pqf "$M" "tasks_index_upsert ta launch=ok launch-backend=herdr launch-tab=tT" >/dev/null
+  for s in working blocked unknown idle,done none fail; do
+    row='{"tab_id":"tO","pane_id":"q1","agent_status":"working"}'
+    case "$s" in
+      working|blocked|unknown) row="$row,{\"tab_id\":\"tT\",\"pane_id\":\"p1\",\"agent_status\":\"idle\"},{\"tab_id\":\"tT\",\"pane_id\":\"p2\",\"agent_status\":\"$s\"}" ;;
+      idle,done) row="$row,{\"tab_id\":\"tT\",\"pane_id\":\"p1\",\"agent_status\":\"idle\"},{\"tab_id\":\"tT\",\"pane_id\":\"p2\",\"agent_status\":\"done\"}" ;;
+    esac
+    printf '{"result":{"agents":[%s]}}' "$row" >"$f"
+    rm -f "$f.fail"; [[ "$s" == fail ]] && : >"$f.fail"
+    r="$r $s=$(PATH="$b:$PATH" pqf "$M" '_pq_tidy_busy ta && echo wait || echo go')"
+  done
+  [[ "$r" == " working=wait blocked=wait unknown=wait idle,done=go none=go fail=wait" ]] \
+    && pass "작업 중·승인 창·판정 불가·조회 실패면 기다리고, 입력 대기·에이전트 없음이면 정리로 넘김" || fail "세션 상태 판정:$r"
+}
+# 정리 호출은 대역 없이 실제 _pq_tidy_tasks_list 로 본다. 기본 체크아웃에 받은 위치·인자를 남기는 가짜 rd 를 두고, 작업 worktree 에서
+#   부른다. 세션 상태는 herdr 대역이 unknown 에서 idle 로 바뀐다 — unknown 주기는 부르지 않고 idle 주기에 한 번만 불러야 한다.
+test_tidy_real_call() {
+  local M W b f out
+  M="$(mk_repo td4)"; W="$TMP/td4-w"; b="$TMP/td4.bin"; f="$TMP/td4.agents"; mkdir -p "$b" "$M/rd-workflow/scripts"
+  git -C "$M" worktree add -q -b fr/tw "$W" master 2>/dev/null
+  printf '#!/usr/bin/env bash\nprintf "%%s|%%s\\n" "$PWD" "$*" >>"%s"\nprintf "작업 표\\n\\n탭 닫음: %%s\\n정리됨: %%s — worktree·로컬 브랜치 제거, 색인 행 삭제\\n" "$4" "$4"\n' "$TMP/td4.calls" >"$M/rd-workflow/scripts/rd"
+  printf '#!/usr/bin/env bash\n[[ "$1 $2" == "agent list" ]] && cat "%s"\nexit 0\n' "$f" >"$b/herdr"; chmod +x "$b/herdr"
+  pqf "$W" "tasks_index_upsert tw launch=ok launch-backend=herdr launch-tab=tT; pq_lock; _pq_tidy_add tw; pq_unlock" >/dev/null
+  printf '{"result":{"agents":[{"tab_id":"tT","pane_id":"p1","agent_status":"unknown"}]}}' >"$f"
+  out="$(PATH="$b:$PATH" pqf "$W" '_pq_tidy_pass; echo rc=$?')"
+  [[ "$out" == "rc=1" && ! -f "$TMP/td4.calls" ]] && pass "세션 상태가 unknown 이면 정리를 부르지 않고 대기에 남김" || fail "unknown 주기: out=$out calls=$(cat "$TMP/td4.calls" 2>&1)"
+  printf '{"result":{"agents":[{"tab_id":"tT","pane_id":"p1","agent_status":"idle"}]}}' >"$f"
+  out="$(RD_PQ_TIDY_POLL=0 PATH="$b:$PATH" pqf "$W" 'pq_cmd_watch --timeout 30; echo rc=$?')"
+  [[ "$out" == *"탭 정리 tw:"$'\n'"  탭 닫음: tw"$'\n'"  정리됨: tw — "* && "$out" == *"rc=0" && "$(cat "$TMP/td4.calls")" == "$M|task list --close-tab-only tw" ]] \
+    && pass "입력 대기가 되면 기본 체크아웃에서 rd task list --close-tab-only <slug> 를 한 번 부르고 그 출력을 사건으로 냄" || fail "실제 정리 호출: out=$out calls=$(cat "$TMP/td4.calls" 2>&1)"
+}
+test_tidy_cmd() {
+  local M d out
+  M="$(mk_repo td3)"; d="$(pqf "$M" pq_dir)"; export TIDY_DIR="$TMP/td3.tidy"; mkdir -p "$TIDY_DIR"
+  pqf "$M" "tasks_index_upsert tc launch=ok launch-backend=herdr launch-tab=tT; tasks_index_upsert tn launch=none" >/dev/null
+  # 세션이 두 번 작업 중으로 보인 뒤 입력 대기가 된다
+  out="$(RD_PQ_TIDY_POLL=0 pqf "$M" "source '$TMP/tidy_stub.sh'; _pq_tidy_busy() { local n; n=\$(cat \"\$TIDY_DIR/n\" 2>/dev/null || echo 0); echo \$((n+1)) >\"\$TIDY_DIR/n\"; (( n < 2 )); }; pq_cmd_tidy tc; echo rc=\$?")"
+  [[ "$out" == *"탭 정리 tc:"$'\n'"  탭 닫음: tc"* && "$out" == *"rc=0" && "$(cat "$TIDY_DIR/n")" == 3 && "$(cat "$TIDY_DIR/calls")" == tc ]] && ! _tidy_has_line "$d" tc \
+    && pass "rd publish tidy <slug> 가 입력 대기까지 기다렸다가 정리를 한 번 부르고 rc 0" || fail "tidy 명령: out=$out n=$(cat "$TIDY_DIR/n" 2>&1) calls=$(cat "$TIDY_DIR/calls" 2>&1)"
+  : >"$TIDY_DIR/calls"; : >"$TIDY_DIR/busy.tc"
+  out="$(pqf "$M" "source '$TMP/tidy_stub.sh'; pq_cmd_tidy tc --timeout 0; echo rc=\$?")"
+  [[ "$out" == *"대기 시간 초과"*"rc=4" && ! -s "$TIDY_DIR/calls" ]] && _tidy_has_line "$d" tc \
+    && pass "tidy --timeout 을 넘기면 rc 4, 정리하지 않고 대기에 남김" || fail "tidy 시간 초과: out=$out calls=$(cat "$TIDY_DIR/calls")"
+  out="$(pqf "$M" "source '$TMP/tidy_stub.sh'; pq_cmd_tidy tn --timeout 0; echo rc=\$?")"
+  [[ "$out" == *"탭 정리 tn:"*"rc=0" && "$(cat "$TIDY_DIR/calls")" == tn ]] \
+    && pass "herdr 탭을 기록하지 않은 작업은 기다리지 않고 바로 정리를 부름" || fail "tidy 비 herdr: out=$out calls=$(cat "$TIDY_DIR/calls")"
+}
+
 SEQ_CASES="test_config_default_caller test_config_invalid_user test_config_file_without_key test_cancel_granted_releases_slot test_cancel_running_refused test_cancel_terminal_and_missing test_cancel_more_states test_status_line test_status_orders_by_seq test_corrupt_req_is_undecidable test_stale_lock_reclaimed test_stale_guard_cleared test_lock_reclaim_rechecks_pid test_lock_without_pid test_unlock_not_owner test_live_lock_blocks test_unimplemented_and_usage"
-PAR_CASES="test_slot_state_must_hold test_prune_done_path_with_space test_request_user_mode test_request_no_caller test_request_preconditions test_request_auto_files_ok test_request_hangul_conflict test_request_auto_plus_code test_request_newline_path test_precheck_task_state_auto test_precheck_index_merge_fails test_precheck_index_merge_ok test_precheck_merger_missing test_gitlink_desc_and_optin test_gitlink_pr_mode_no_auto test_gitlink_diverged test_gitlink_fetch_timeout test_gitlink_rollback test_gitlink_crisscross test_gitlink_base_not_gitlink test_request_undecidable test_request_caller_lost test_request_duplicate_updates test_next_blocked_by_merge_head test_next_oldest_first test_next_parallel_single_grant test_next_refuses_with_corrupt test_approve_user_approval test_run_without_grant test_run_twice test_run_head_changed test_run_success test_partial_retry test_partial_reverify_keeps_slot test_partial_recover_with_worktree test_detached_request_branch test_partial_other_checkout test_partial_orphan_recover_published test_partial_orphan_unpublished test_partial_orphan_publish_choice test_recover_alive_pid test_recover_not_merged test_recover_orphan_archive test_recover_lock_owner test_exec_refused_after_recover test_exec_records_pgid_then_recover_refused test_exec_stale_token_next_generation test_exec_refused_non_running_state test_run_failed_reason_last_line test_wait_wakes_on_grant test_wait_timeout test_wait_caller_lost test_request_watch_warning test_wait_watch_gone test_watch_no_default_timeout test_watch_on_request test_watch_on_result test_watch_result_between_watches test_real_archive_partial_recovery test_status_wait_reason test_recover_ps_fail test_exec_ps_fail test_request_bypass_rejects test_request_bypass_passes test_request_bypass_cleared test_run_bypass_hint test_user_approval_bypass_shown test_request_dup_published test_request_dup_same_slug test_request_dup_rerun_ok test_request_dup_claim_warns test_request_dup_own_remote_ahead test_auto_mode_source test_auto_request_direct test_auto_request_pr_mode test_auto_request_preconditions test_auto_request_ineligible test_auto_nofr test_auto_request_lost test_auto_wait_lost"
+PAR_CASES="test_scan_stage_and_commit test_scan_rerequest_seq test_scan_check_and_exit_codes test_scan_write_failures test_scan_archived test_scan_archive_boundary test_request_seq_after_archive test_scan_rerequest_race test_scan_same_seq_change_race test_watch_same_seq_change_race test_poke_after_request test_slot_state_must_hold test_prune_done_path_with_space test_request_user_mode test_request_no_caller test_request_preconditions test_request_auto_files_ok test_request_hangul_conflict test_request_auto_plus_code test_request_newline_path test_precheck_task_state_auto test_precheck_index_merge_fails test_precheck_index_merge_ok test_precheck_merger_missing test_gitlink_desc_and_optin test_gitlink_pr_mode_no_auto test_gitlink_diverged test_gitlink_fetch_timeout test_gitlink_rollback test_gitlink_crisscross test_gitlink_base_not_gitlink test_request_undecidable test_request_caller_lost test_request_parks_stray test_request_duplicate_updates test_next_blocked_by_merge_head test_next_oldest_first test_next_parallel_single_grant test_next_refuses_with_corrupt test_approve_user_approval test_run_without_grant test_run_twice test_run_head_changed test_run_success test_partial_retry test_partial_reverify_keeps_slot test_partial_recover_with_worktree test_detached_request_branch test_partial_other_checkout test_partial_orphan_recover_published test_partial_orphan_unpublished test_partial_orphan_publish_choice test_recover_alive_pid test_recover_not_merged test_recover_orphan_archive test_recover_lock_owner test_exec_refused_after_recover test_exec_records_pgid_then_recover_refused test_exec_stale_token_next_generation test_exec_refused_non_running_state test_run_failed_reason_last_line test_wait_wakes_on_grant test_wait_timeout test_wait_caller_lost test_request_watch_warning test_wait_watch_gone test_watch_no_default_timeout test_watch_on_request test_watch_on_result test_watch_result_between_watches test_watch_claim_rechecks test_real_archive_partial_recovery test_status_wait_reason test_recover_ps_fail test_exec_ps_fail test_request_bypass_rejects test_request_bypass_passes test_request_bypass_cleared test_run_bypass_hint test_user_approval_bypass_shown test_request_dup_published test_request_dup_same_slug test_request_dup_rerun_ok test_request_dup_claim_warns test_request_dup_own_remote_ahead test_request_dup_own_rebased test_request_dup_timeout_retry test_request_dup_timeout_unverified test_request_dup_timeout_then_found test_grant_shows_dup_unverified test_auto_mode_source test_auto_request_direct test_auto_request_pr_mode test_auto_request_preconditions test_auto_request_ineligible test_auto_nofr test_auto_request_lost test_auto_wait_lost"
 want() { [[ -z "${PQ_TEST_ONLY:-}" || "$PQ_TEST_ONLY" == "$1" ]]; }
+# 탭 정리 사례(publish-watch-close-finished-tab) — 다른 줄기가 고치는 사례 목록 줄과 병합 충돌하지 않게 따로 덧붙임
+PAR_CASES="$PAR_CASES test_tidy_watch test_tidy_busy_states test_tidy_cmd test_tidy_real_call"
+# 읽을 수 없는 요청 파일 사례(publish-queue-unreadable-front-skip) — 다른 줄기가 고치는 사례 목록 줄과 병합 충돌하지 않게 따로 덧붙임
+PAR_CASES="$PAR_CASES test_next_refuses_unreadable"
 # 실제 ps 를 한 번 실행해 쓸 수 있는지 정한다(샌드박스 등에서는 실패).
 PQ_PS_OK=0
 ps -o pgid= -p $$ >/dev/null 2>&1 && PQ_PS_OK=1

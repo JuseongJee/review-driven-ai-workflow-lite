@@ -17,7 +17,13 @@
 
 | 경로 | 역할 |
 |------|------|
-| flows/WORKFLOW.md | 작업 분기 판단 기준 |
+| flows/WORKFLOW.md | 위험 등급 판정·등급별 절차·기본 분기 (머리의 상황 색인) |
+| flows/PROMOTE.md | promote 단계(문서 이관·세션 기동·작업 세션 모델 기준·취소) |
+| flows/LIGHT.md | light 등급 체크리스트와 light 줄기 체크리스트 |
+| flows/AUTONOMY.md | 자율 실행 공용 규칙(멈추지 않기·중단 조건) |
+| flows/EXECUTION_MODE.md | 기본 실행 모드 판정 규칙 |
+| flows/PUBLISH.md | 발행 승인과 순서, `아카이브 보류` (머리의 상황 색인) |
+| flows/TEAM_PR.md | 팀 저장소 PR 반영과 직접 설치 PR 발행 |
 | prompts/review/ | 리뷰 평가 프롬프트 |
 | guides/setup.md | 초기 설정 가이드 (수동) |
 | guides/setup_with_claude.md | Claude 실행 설치 가이드 (권장) |

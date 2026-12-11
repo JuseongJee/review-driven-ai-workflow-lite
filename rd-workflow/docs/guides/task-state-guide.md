@@ -89,7 +89,7 @@ PR 검토 중      → 구현 중              수정 요청을 반영하러 돌
 
 외부 검증 대기 절차는 `아카이브 보류` → `검증 중` → 작업물 커밋 → 검증 후 `검증 중` → `diff review 대기` → (보호 트리가 바뀌었으면 재seal) → `아카이브 보류` → 발행입니다. 이미 작성돼 워킹트리에 있던 파일을 그대로 커밋하면 seal 의 보호 트리 해시는 바뀌지 않고, 보호 트리 내용을 바꾸면 재seal 이 필요합니다. `archive.sh` 는 발행 대상 커밋의 Status 가 `아카이브 보류` 가 아니면 merge·push 전에 거부하므로 대기 상태에서는 발행되지 않습니다(건너뛰려면 `--allow-status-mismatch <사유>`).
 
-`PR 검토 중` 은 「seal 을 마치고 팀 저장소에 PR 을 올렸으며 merge 를 기다리는 상태」이며 **완료가 아닙니다.** 진행 중 작업이고 `rd task list` 가 submodule 별 PR 상태와 다음 행동을 보입니다. `pre_commit_archive_gate.sh` 는 이 상태에서 변경이 전부 워크플로 기록 경로(PR 기록 `rd-workflow-workspace/.lifecycle/team-prs.tsv` 포함)인 커밋만 통과시키고 코드를 바꾸는 커밋은 막습니다. 발행 요청(`rd publish request`)은 `아카이브 보류` 만 받으므로 이 상태에서는 거부됩니다. 흐름의 정본은 `rd-workflow/docs/flows/WORKFLOW.md` 「`PR 검토 중` — 팀 저장소 반영」 절입니다.
+`PR 검토 중` 은 「seal 을 마치고 팀 저장소에 PR 을 올렸으며 merge 를 기다리는 상태」이며 **완료가 아닙니다.** 진행 중 작업이고 `rd task list` 가 submodule 별 PR 상태와 다음 행동을 보입니다. `pre_commit_archive_gate.sh` 는 이 상태에서 변경이 전부 워크플로 기록 경로(PR 기록 `rd-workflow-workspace/.lifecycle/team-prs.tsv` 포함)인 커밋만 통과시키고 코드를 바꾸는 커밋은 막습니다. 발행 요청(`rd publish request`)은 `아카이브 보류` 만 받으므로 이 상태에서는 거부됩니다. 흐름의 정본은 `rd-workflow/docs/flows/TEAM_PR.md` 「`PR 검토 중` — 팀 저장소 반영」 절입니다.
 
 **게이트가 보는 것은 index 만이 아닙니다.** hook 은 커밋 명령이 실행되기 **전**에 돌므로, `git commit -a`·`git commit <경로>` 처럼 커밋 집합을 명령 실행 중에 만드는 형태에서는 index 가 비어 있습니다. 그래서 판정 대상은 **index ∪ 워킹트리(추적 파일)** 이고, 보류 상태에서 기록 경로 밖의 파일이 **수정되어 있기만 해도** 커밋이 막힙니다. 코드 변경이 필요해진 것이므로 복구 경로는 상태를 되돌리는 것입니다: `bash rd-workflow/scripts/rd task set-status "구현 중"`.
 

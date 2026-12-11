@@ -18,6 +18,97 @@ ensure_worktree_clean() {
   return 1
 }
 
+# archive_untracked_overlap <보호 경로 목록> <미추적 경로 목록> — 두 목록 모두 줄 단위.
+#   stdout: 보호 경로와 겹치는 미추적 경로(줄 단위, 받은 표기 그대로). 겹침은 같은 경로이거나 한쪽이 다른 쪽의
+#   상위 폴더인 경우다 — git merge 는 미추적 파일 자리에 파일·폴더를 만들어야 하면 병합을 거부하고, 정리 커밋은
+#   보호 경로를 git add 하므로 같은 경로의 미추적 파일을 커밋에 담는다.
+#   보호 목록의 `*` 줄은 「판정 불가 — 모든 미추적 파일이 겹침」 이다. git 이 따옴표로 감싼 경로(특수 문자 포함)는
+#   비교할 수 없으므로 겹침으로 본다. 목록은 ENVIRON 으로 넘긴다(awk -v 는 역슬래시를 해석해 경로를 바꾼다).
+archive_untracked_overlap() {
+  [[ -n "$2" ]] || return 0
+  _RD_PROT="$1" awk '
+    function parent(x) { if (match(x, "/[^/]*$")) return substr(x, 1, RSTART - 1); return "" }
+    BEGIN {
+      n = split(ENVIRON["_RD_PROT"], p, "\n")
+      for (i = 1; i <= n; i++) {
+        x = p[i]; sub("/$", "", x)
+        if (x == "") continue
+        if (x == "*") all = 1
+        P[x] = 1
+        for (d = parent(x); d != ""; d = parent(d)) D[d] = 1
+      }
+    }
+    {
+      u = $0; sub("/$", "", u)
+      if (u == "") next
+      if (all || substr(u, 1, 1) == "\"" || (u in P) || (u in D)) { print $0; next }
+      for (a = parent(u); a != ""; a = parent(a)) if (a in P) { print $0; next }
+    }' <<<"$2"
+}
+
+# _archive_clean_list <줄 목록> — 앞 10줄을 「archive:   」 접두로 stderr 에 내고, 나머지는 개수만 낸다.
+#   pipefail 아래에서 head 가 먼저 닫아 생기는 SIGPIPE 실패가 없도록 awk 하나로 끝까지 읽는다.
+_archive_clean_list() {
+  printf '%s\n' "$1" | awk 'length($0) { c++; if (c <= 10) print "archive:   " $0 }
+    END { if (c > 10) printf "archive:   … 외 %d개\n", c - 10 }' >&2
+}
+
+# archive_clean_wait <보호 경로 목록> <최대 초> <간격 초> — archive.sh Step 0 의 기본 체크아웃 검사.
+#   다른 세션이 기본 체크아웃에 잠깐 남기는 중간 상태(/fr add 의 캡처·상세 파일과 인덱스 행)로 발행이 실패하지
+#   않게 한다 (FR archive-clean-check-transient-untracked).
+#   - 미추적 파일이 보호 경로와 겹치면(archive_untracked_overlap) 기다리지 않고 rc 1.
+#   - 추적 파일 변경(git status 의 `??` 밖 줄 — 수정·삭제·staged·submodule)이 있으면 간격마다 다시 보고,
+#     최대 초가 지나도 남으면 rc 1. 최대 0 이면 기다리지 않는다. 남은 시간이 간격보다 짧으면 남은 시간만 자고 상한 시점에
+#     다시 본다 — 상한을 넘겨 기다리거나 상한 뒤에 사라진 변경을 통과시키지 않는다.
+#   - 겹치지 않는 미추적 파일만 남으면 경고와 목록을 stderr 로 내고 rc 0. 정리 커밋은 경로를 지정하므로 이 파일들은
+#     커밋되지 않는다.
+#   - git 조회가 실패하면 rc 1 (판정할 수 없으면 발행하지 않는다).
+#   멈출 때는 목록을 먼저, 요약을 마지막 줄에 낸다 — 발행 큐가 archive 출력의 마지막 줄을 실패 사유로 기록한다.
+archive_clean_wait() {
+  local prot="$1" max="$2" step="$3"
+  local start="$SECONDS" announced=0 top st untr overlap tracked left
+  # ls-files --others 는 현재 폴더 아래만, 현재 폴더 기준 경로로 낸다 — 보호 경로(저장소 최상위 기준)와 맞추려고 최상위에서 본다.
+  top="$(git rev-parse --show-toplevel 2>/dev/null)" \
+    || { printf 'archive: 저장소 최상위를 찾지 못해 기본 체크아웃 상태를 판정할 수 없습니다 — 발행하지 않습니다\n' >&2; return 1; }
+  while :; do
+    st="$(git -C "$top" status --porcelain 2>/dev/null)" \
+      || { printf 'archive: git status 실패 — 기본 체크아웃 상태를 판정할 수 없어 발행하지 않습니다\n' >&2; return 1; }
+    untr="$(git -C "$top" -c core.quotepath=false ls-files --others --exclude-standard 2>/dev/null)" \
+      || { printf 'archive: 미추적 파일 조회(git ls-files) 실패 — 기본 체크아웃 상태를 판정할 수 없어 발행하지 않습니다\n' >&2; return 1; }
+    overlap="$(archive_untracked_overlap "$prot" "$untr")"
+    if [[ -n "$overlap" ]]; then
+      _archive_clean_list "$overlap"
+      printf 'archive: worktree dirty — 위 미추적 파일이 이번 발행이 쓰는 경로(병합이 들여오는 파일·정리 커밋 경로)와 겹칩니다. 옮기거나 지운 뒤 재실행하십시오\n' >&2
+      return 1
+    fi
+    tracked="$(printf '%s\n' "$st" | awk 'length($0) && substr($0, 1, 3) != "?? "')"
+    if [[ -z "$tracked" ]]; then
+      if [[ -n "$untr" ]]; then
+        printf 'archive: 경고 — 미추적 파일 %s개가 있지만 이번 발행과 경로가 겹치지 않아 그대로 두고 진행합니다(커밋에 넣지 않습니다):\n' \
+          "$(printf '%s\n' "$untr" | awk 'length($0) { c++ } END { print c + 0 }')" >&2
+        _archive_clean_list "$untr"
+      fi
+      return 0
+    fi
+    if (( SECONDS - start >= max )); then
+      _archive_clean_list "$tracked"
+      if (( max > 0 )); then
+        printf 'archive: worktree dirty — 위 추적 파일 변경이 %s초를 기다린 뒤에도 남아 있습니다. git status 확인 후 commit/stash 후 재실행\n' "$max" >&2
+      else
+        printf 'archive: worktree dirty — 위 추적 파일 변경이 있습니다. git status 확인 후 commit/stash 후 재실행\n' >&2
+      fi
+      return 1
+    fi
+    if (( announced == 0 )); then
+      printf 'archive: 기본 체크아웃에 커밋하지 않은 추적 파일 변경이 있습니다 — 다른 세션이 기록하는 중일 수 있어 %s초 간격으로 최대 %s초 다시 확인합니다:\n' "$step" "$max" >&2
+      _archive_clean_list "$tracked"
+      announced=1
+    fi
+    left=$(( max - (SECONDS - start) ))
+    sleep "$(( step < left ? step : left ))"
+  done
+}
+
 # resolve_unique_ref <kind=branch|tag> <base>: 충돌 시 -N suffix 적용한 ref 반환
 resolve_unique_ref() {
   local kind="$1" base="$2"

@@ -1103,6 +1103,31 @@ metadata_clear
 assert_eq "$(metadata_read_field fr-branch)" "null" "metadata_clear 후 fr-branch=null"
 assert_eq "$(metadata_read_field worktree-path)" "null" "metadata_clear 후 worktree-path=null"
 
+echo "== archive Step 0 기본 체크아웃 검사 (archive-clean-check-transient-untracked) =="
+# 겹침 판정 — 같은 경로, 미추적 파일이 보호 경로의 상위 폴더 자리(a), 보호 경로가 미추적 파일의 상위 경로(c.txt/x),
+# 비교할 수 없는 인용 경로는 겹침이다. 같은 폴더의 다른 파일(a/z.txt)·무관한 파일(d.txt)은 겹치지 않는다.
+_ov="$(archive_untracked_overlap "$(printf 'a/b.txt\nc.txt\n')" "$(printf 'a/b.txt\na\nc.txt/x\na/z.txt\nd.txt\n"q\\tq"\n')")"
+assert_eq "$_ov" "$(printf 'a/b.txt\na\nc.txt/x\n"q\\tq"')" "archive_untracked_overlap: 같은 경로·상위 폴더 충돌·인용 경로만 겹침"
+# 추적 변경 대기 — 대기 중에 사라지면 통과하고, 상한 뒤에도 남으면 멈춘다. 실제로 1초씩 기다린다(합쳐 약 2초).
+#   사라지는 사례가 없으면 루프가 다시 보지 않는 실수(한 번 보고 바로 멈춤)를 잡지 못한다.
+_cw="$TMPDIR_TEST/clean-wait"
+mkdir -p "$_cw" && git -C "$_cw" init -q -b main && echo a > "$_cw/f" && git -C "$_cw" add f \
+  && git -C "$_cw" -c user.name=t -c user.email=t@t commit -qm init
+echo b > "$_cw/f"
+( sleep 1; echo a > "$_cw/f" ) &
+_cw_bg=$!
+_rc=0; _out="$(cd "$_cw" && archive_clean_wait "" 10 1 2>&1)" || _rc=$?
+wait "$_cw_bg" || true
+assert_eq "$_rc" "0" "archive_clean_wait: 대기 중 사라진 추적 변경은 통과"
+assert_eq "$([[ "$_out" == *"다시 확인합니다"* ]] && echo y || echo n)" "y" "archive_clean_wait: 통과 전에 실제로 기다림 (대기 안내)"
+echo b > "$_cw/f"
+# 간격(3초)이 상한(1초)보다 길어도 상한 시점에 다시 보고 멈춘다 — 간격만큼 자면 3초 뒤에 멈춘다.
+_cw_t0=$SECONDS
+_rc=0; _out="$(cd "$_cw" && archive_clean_wait "" 1 3 2>&1)" || _rc=$?
+assert_eq "$_rc" "1" "archive_clean_wait: 상한 뒤에도 남은 추적 변경은 멈춤"
+assert_eq "$(( SECONDS - _cw_t0 < 3 ))" "1" "archive_clean_wait: 간격이 상한보다 길어도 상한을 넘겨 기다리지 않음"
+assert_eq "$(printf '%s\n' "$_out" | tail -n 1 | cut -d' ' -f1-3)" "archive: worktree dirty" "archive_clean_wait: 멈출 때 마지막 줄이 worktree dirty 요약 (발행 큐 실패 사유)"
+
 echo "== source-fr metadata (promote-source-fr-sync) =="
 SRC_T3="rd-workflow-workspace/backlog/items/2026-01-01-baz.md"
 metadata_write "fr/bar" "bar" "/path"
@@ -4223,6 +4248,74 @@ git -C "$DG_D/a" branch fr/dg-s
 dg_rc=0; dg_o="$( ( source "$SCRIPT_DIR/_dup_guard.sh"; dup_local_inprogress "$DG_D/a" 2026-11-01-dg-fr ) 2>&1 )" || dg_rc=$?
 [[ "$dg_rc" -eq 1 && "$dg_o" == *"단계: /fr do 줄기 dg-s"* ]] \
   && pass "T11d (나) 로컬 fr/dg-s 가 있으면 진행 중" || fail "T11d (나): rc=$dg_rc $dg_o"
+
+# T15 — rebase 된 자기 착수 표시는 자기 것이다(promote-rebase-duplicate-publish-block spec D1·D2)
+# dg_git240 — git 2.40 이상(merge-tree --merge-base)이면 0. 미만이면 rebase 인식을 하지 않는 것이 설계다(spec 결정).
+dg_git240() {
+  local v ma mi
+  v="$(git --version 2>/dev/null | awk '{print $3}')"; ma="${v%%.*}"; mi="${v#*.}"; mi="${mi%%.*}"
+  [[ "$ma" =~ ^[0-9]+$ && "$mi" =~ ^[0-9]+$ ]] && (( ma > 2 || (ma == 2 && mi >= 40) ))
+}
+dg_new
+dg_promote "$DG_D/a" --short-title dg-rb --size small --source-fr "$DG_FR"
+dg_wt="$DG_D/a/.worktrees/dg-rb"
+dg_s="$(dg_remote_oid "$DG_D" refs/heads/fr/dg-rb)"
+printf 'w\n' > "$dg_wt/dg-work.txt"; git -C "$dg_wt" add -A && git -C "$dg_wt" commit -q -m "feat: 구현"
+git -C "$DG_D/b" pull -q --no-tags origin main
+printf 'm\n' > "$DG_D/b/dg-main.txt"; git -C "$DG_D/b" add -A && git -C "$DG_D/b" commit -q -m "다른 작업 발행" && git -C "$DG_D/b" push -q origin main
+git -C "$DG_D/a" pull -q --no-tags origin main
+git -C "$dg_wt" rebase -q main
+dg_sp="$(git -C "$dg_wt" rev-parse HEAD~1)"
+[[ -n "$dg_s" && "$dg_sp" != "$dg_s" && "$(git -C "$dg_wt" log -1 --format=%s "$dg_sp")" == "$(git -C "$dg_wt" log -1 --format=%s "$dg_s")" ]] \
+  && pass "T15 전제: 원격 착수 표시는 rebase 전 착수 커밋" || fail "T15 전제: s=$dg_s sp=$dg_sp"
+dg_r="$( ( source "$SCRIPT_DIR/_dup_guard.sh"; dup_start_commit "$DG_D/a" dg-rb ) 2>/dev/null )"
+[[ "$dg_r" == "$dg_sp" ]] && pass "T15 dup_start_commit 이 rebase 된 착수 커밋을 낸다" || fail "T15 dup_start_commit=$dg_r 기대 $dg_sp"
+if dg_git240; then
+  for dg_ph in publish start; do
+    if [[ "$dg_ph" == publish ]]; then dg_root="$dg_wt"; else dg_root="$DG_D/a"; fi
+    dg_r="$( ( source "$SCRIPT_DIR/_dup_guard.sh"; rc=0
+      dup_scan "$dg_root" dg-rb 2026-11-01-dg-fr "$dg_ph" >/dev/null 2>&1 || rc=$?
+      printf '%s %s %s' "$rc" "$DUP_REMOTE_SLUG_OWN" "$DUP_REMOTE_SLUG_REBASED" ) )"
+    [[ "$dg_r" == "0 1 $dg_sp" ]] && pass "T15 $dg_ph: rebase 된 자기 착수 표시는 자기 것, 짝은 rebase 된 착수 커밋" \
+      || fail "T15 $dg_ph: rc·own·rebased=$dg_r (기대 0 1 $dg_sp)"
+  done
+else
+  printf 'env-skip: test_lifecycle T15 rebase 인식 — git 2.40 미만(merge-tree --merge-base 없음)\n' >&2
+fi
+
+# T15b — 원격 fr 에 로컬 커밋의 rebase 전 모습이 아닌 커밋이 있으면 rebase 뒤에도 다른 이력이다(spec D1)
+#   메타데이터가 같아도 내용(더한 파일·공백·줄 위치)이 다르면 교체하지 않는다 — 교체하면 그 수정이 원격에서 사라진다.
+dg_new
+dg_promote "$DG_D/a" --short-title dg-rc --size small --source-fr "$DG_FR"
+dg_wt="$DG_D/a/.worktrees/dg-rc"
+dg_s="$(dg_remote_oid "$DG_D" refs/heads/fr/dg-rc)"
+git -C "$DG_D/b" fetch -q origin fr/dg-rc && git -C "$DG_D/b" checkout -q -b fr/dg-rc FETCH_HEAD
+printf 'x\n' > "$DG_D/b/dg-cont.txt"; git -C "$DG_D/b" add -A && git -C "$DG_D/b" commit -q -m "feat: 이어 감" && git -C "$DG_D/b" push -q origin fr/dg-rc
+git -C "$DG_D/b" checkout -q main && git -C "$DG_D/b" pull -q --no-tags origin main
+printf 'm\n' > "$DG_D/b/dg-main.txt"; git -C "$DG_D/b" add -A && git -C "$DG_D/b" commit -q -m "다른 작업 발행" && git -C "$DG_D/b" push -q origin main
+git -C "$DG_D/a" pull -q --no-tags origin main
+git -C "$dg_wt" rebase -q main
+dg_scan_rc() {
+  ( source "$SCRIPT_DIR/_dup_guard.sh"; rc=0
+    o="$(dup_scan "$dg_wt" dg-rc 2026-11-01-dg-fr publish 2>/dev/null)" || rc=$?
+    printf '%s %s' "$rc" "${o%%$'\t'*}" )
+}
+dg_r="$(dg_scan_rc)"; [[ "$dg_r" == "1 claimed" ]] && pass "T15b 다른 clone 이 이어 올린 커밋 → claimed" || fail "T15b 이어 감: $dg_r"
+# dg_replace <설명> <셸 식> — b 에서 착수 커밋 S 와 부모·작성자·작성 시각·메시지가 같고 내용만 다른 커밋으로 원격 fr 을 바꾼다
+#   (--amend --no-edit 과 같은 모양). 내용이 S 와 같으면 전제 붕괴로 FAIL.
+dg_replace() {
+  git -C "$DG_D/b" checkout -q --detach "${dg_s}^"
+  git -C "$DG_D/b" checkout -q "$dg_s" -- .
+  ( cd "$DG_D/b" && eval "$2" )
+  git -C "$DG_D/b" add -A && git -C "$DG_D/b" commit -q -C "$dg_s"
+  if git -C "$DG_D/b" diff --quiet "$dg_s" HEAD; then fail "T15b 전제($1): 내용이 착수 커밋과 같다"; fi
+  git -C "$DG_D/b" push -q -f origin HEAD:refs/heads/fr/dg-rc
+  dg_r="$(dg_scan_rc)"; [[ "$dg_r" == "1 claimed" ]] && pass "T15b $1 → claimed" || fail "T15b $1: $dg_r"
+}
+dg_ts_rel="rd-workflow-workspace/.lifecycle/task-state"
+dg_replace "파일을 더한 amend" "printf 'o\\n' > dg-other.txt"
+dg_replace "더한 줄의 공백만 고친 amend" "awk '{ if (\$0 == \"short-title=dg-rc\") print \$0 \" \"; else print }' $dg_ts_rel > ts.n && mv ts.n $dg_ts_rel"
+dg_replace "더한 줄의 위치만 옮긴 커밋" "awk '\$0 == \"short-title=dg-rc\" { h = \$0; next } { print } END { print h }' $dg_ts_rel > ts.n && mv ts.n $dg_ts_rel"
 
 # T8 — rollback: 원격 착수 표시 삭제(자기 커밋일 때만)와 좁힌 「이미 archive 됨」 검사
 dg_new

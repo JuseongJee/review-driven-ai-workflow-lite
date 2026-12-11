@@ -263,12 +263,15 @@ gen_turn "$TMP/d4.txt" 002
 ! grep -q 'Host \* 순서' "$TMP/d4.txt"; chk $? "범위 밖: base-commit 이 없으면 다른 세션의 줄은 제외"
 rm -rf "$TMP/REQUEST.md" "$TMP/rd-workflow-workspace" "$TMP"/20261120_* "$TMP/.git"
 
-echo "=== 기준 문서 크기 상한 (4096 B) ==="
+echo "=== 기준 문서 크기 상한 (diff_review.md 6144 B, 나머지 4096 B) ==="
 # 기준 문서가 커지면 최신 Author 턴이 조용히 디스크 읽기로 밀려나는데 다른 곳에는 이를 잡는 장치가 없다.
+# diff_review.md 는 모든 프로젝트 공통 점검(검증 숫자·기존 유틸 우회·제외 경로·메모 상한)을 담아 상한이 더 크다.
+# 예산 24,000 B = 인라인 자료 p90 11,315 B + 머리글 약 600 B + 기준 문서 6,144 B + 프로젝트 리뷰 표준 약 5,900 B.
 CRIT_DIR="${script_dir}/../docs/prompts/review"
 for f in diff_review.md spec_review.md project_context_review.md; do
+  cap=4096; [ "$f" = diff_review.md ] && cap=6144
   sz="$(wc -c < "$CRIT_DIR/$f" | tr -d ' ')"
-  [ "$sz" -le 4096 ]; chk $? "criteria-size $f (${sz} B <= 4096)"
+  [ "$sz" -le "$cap" ]; chk $? "criteria-size $f (${sz} B <= ${cap})"
 done
 
 echo

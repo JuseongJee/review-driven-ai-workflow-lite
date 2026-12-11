@@ -524,6 +524,482 @@ decided_out_of_scope() {
   return 0
 }
 
+# === 판정 턴 (review-judge-turn) ===
+# 정본: rd-workflow-workspace/specs/base/2026-12-11-1340-review-judge-turn-spec.md
+# 리뷰어 턴 뒤에 run_review_turn.sh 가 부른다. 판정 파일은 <세션>/judge/<NNN>_judge.md (turns/ 밖 — 턴 수·
+# 턴 한도·seal 대조가 세지 않는다), 기록은 <세션>/judge_runs.tsv 다.
+# judge_runs.tsv 열: turn round trigger candidate model id verdict category detail status epoch
+#   status: ok(유효 줄이 하나 이상) | fail | timeout | invalid. ok 가 아니면 id~detail 은 - 한 줄이다.
+# 이 함수들은 판정의 실패가 리뷰 턴을 실패시키지 않도록 값을 못 얻으면 빈 값을 낸다.
+
+# _judge_open_unresolved <session-dir> — CHECKPOINT Open Issues 에 미해결 항목이 있으면 rc 0
+_judge_open_unresolved() {
+  local cp="${1}/CHECKPOINT.md" common_dir awk_file verdict
+  [[ -f "$cp" ]] || return 1
+  common_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || return 1
+  awk_file="${common_dir}/hooks/_open_issues.awk"
+  [[ -f "$awk_file" ]] || return 1
+  verdict="$(awk -f "$awk_file" "$cp" 2>/dev/null)" || verdict=""
+  [[ "$verdict" == open-issues-unresolved:* ]]
+}
+
+# judge_open_ids <session-dir> — Open Issues 리스트 항목 머리의 식별자(F<숫자>·U<숫자>)를 나온 순서대로, 중복 없이
+judge_open_ids() {
+  local cp="${1}/CHECKPOINT.md"
+  [[ -f "$cp" ]] || return 0
+  awk '
+    /^## Open Issues/ { s = 1; next }
+    s && /^## / { exit }
+    !s { next }
+    /^[ \t]*([-*+]|[0-9]+[.)])[ \t]/ {
+      line = $0
+      sub(/^[ \t]*([-*+]|[0-9]+[.)])[ \t]+/, "", line)
+      sub(/^[*`_]+/, "", line)
+      if (match(line, /^[FU][0-9]+/)) {
+        id = substr(line, RSTART, RLENGTH)
+        if (!(id in seen)) { seen[id] = 1; print id }
+      }
+    }' "$cp" 2>/dev/null || true
+}
+
+# judge_round <turns-dir> — 리뷰어 턴 수 (NNN_reviewer.md 와 옛 이름 NNN_codex.md)
+judge_round() {
+  local n=0 f
+  for f in "$1"/[0-9][0-9][0-9]_reviewer.md "$1"/[0-9][0-9][0-9]_codex.md; do
+    if [[ -f "$f" ]]; then n=$((n + 1)); fi
+  done
+  printf '%s' "$n"
+}
+
+# judge_last_ok_round <session-dir> — 마지막으로 성공한 정기 판정의 리뷰어 턴 수 (없으면 빈 값)
+judge_last_ok_round() {
+  local f="${1}/judge_runs.tsv"
+  [[ -f "$f" ]] || return 0
+  awk -F'\t' '$1 !~ /^#/ && $10 == "ok" && $3 ~ /^round/ && $2 ~ /^[0-9]+$/ { if ($2 + 0 > m) m = $2 + 0 }
+              END { if (m > 0) print m }' "$f" 2>/dev/null || true
+}
+
+# judge_oos_pending <session-dir> <식별자…> — 범위 밖 요청 조건이 걸린 식별자.
+# 그 식별자에 `- <식별자> — 범위 밖 요청` 줄이 있는 가장 나중 작성자 턴 T 를 찾고, T 뒤의 리뷰어 턴에서
+# 그 식별자를 다룬 성공한 판정 행이 없으면 낸다. 실패한 판정은 성공이 아니므로 다음 리뷰어 턴에 다시 걸린다.
+judge_oos_pending() {
+  local sd="$1"; shift
+  local runs="${sd}/judge_runs.tsv" id f n t hit done_n
+  for id in "$@"; do
+    t=""
+    for f in "$sd"/turns/[0-9][0-9][0-9]_author.md "$sd"/turns/[0-9][0-9][0-9]_claude.md; do
+      [[ -f "$f" ]] || continue
+      n="$(basename "$f")"; n="${n:0:3}"
+      # grep -q 는 첫 일치에서 끝나 pipefail 아래 앞 명령이 SIGPIPE 로 죽는다 — 끝까지 읽는 grep -c 를 쓴다.
+      hit="$(extract_section "$f" "Findings" | grep -c -E "^- ${id} — 범위 밖 요청" 2>/dev/null || true)"
+      if [[ "${hit:-0}" -gt 0 ]] && { [[ -z "$t" ]] || [[ "$((10#$n))" -gt "$((10#$t))" ]]; }; then t="$n"; fi
+    done
+    [[ -n "$t" ]] || continue
+    done_n=0
+    if [[ -f "$runs" ]]; then
+      done_n="$(awk -F'\t' -v id="$id" -v t="$((10#$t))" \
+        '$1 !~ /^#/ && $10 == "ok" && $6 == id && ($1 + 0) > t { c++ } END { print c + 0 }' "$runs" 2>/dev/null)" || done_n=0
+    fi
+    if [[ "${done_n:-0}" -eq 0 ]]; then printf '%s\n' "$id"; fi
+  done
+  return 0
+}
+
+# judge_decide <session-dir> — 판정을 부를지 정한다 (spec D1).
+#   → JUDGE_TRIGGER(빈 값|round|oos|round+oos)·JUDGE_TARGETS(공백 구분)·JUDGE_ROUND·JUDGE_SKIP_NOTE
+#   정기 조건: 리뷰어 턴 수가 4 이상이고 마지막으로 성공한 정기 판정에서 2턴 이상 지났거나 성공한 정기 판정이 없음.
+#   호출자가 리뷰어 턴 뒤 Status 가 awaiting-author 인 것을 먼저 확인한다.
+judge_decide() {
+  local sd="$1" ids last oos round_hit=0
+  JUDGE_TRIGGER=""; JUDGE_TARGETS=""; JUDGE_SKIP_NOTE=""
+  JUDGE_ROUND="$(judge_round "${sd}/turns")"
+  _judge_open_unresolved "$sd" || return 0
+  ids="$(judge_open_ids "$sd" | tr '\n' ' ')"; ids="${ids% }"
+  if [[ -z "$ids" ]]; then
+    JUDGE_SKIP_NOTE="판정 턴: CHECKPOINT Open Issues 의 항목에서 식별자(F<숫자>·U<숫자>)를 읽지 못해 판정을 건너뜁니다."
+    return 0
+  fi
+  last="$(judge_last_ok_round "$sd")"
+  if [[ "$JUDGE_ROUND" -ge 4 ]] && { [[ -z "$last" ]] || [[ $((JUDGE_ROUND - last)) -ge 2 ]]; }; then round_hit=1; fi
+  # shellcheck disable=SC2086
+  oos="$(judge_oos_pending "$sd" $ids | tr '\n' ' ')"; oos="${oos% }"
+  if [[ "$round_hit" -eq 1 && -n "$oos" ]]; then JUDGE_TRIGGER="round+oos"; JUDGE_TARGETS="$ids"
+  elif [[ "$round_hit" -eq 1 ]]; then JUDGE_TRIGGER="round"; JUDGE_TARGETS="$ids"
+  elif [[ -n "$oos" ]]; then JUDGE_TRIGGER="oos"; JUDGE_TARGETS="$oos"
+  fi
+  return 0
+}
+
+# judge_pick_candidate <session-dir> <사용 가능한 후보 줄들> → JUDGE_CANDIDATE (spec D6)
+#   이 세션에서 가장 최근에 성공한 판정의 후보가 사용 가능한 후보에 있으면 그것을 쓰고, 아니면 하나를 무작위로 뽑는다.
+judge_pick_candidate() {
+  local runs="${1}/judge_runs.tsv" avail="${2:-}" pinned="" n i line
+  JUDGE_CANDIDATE=""
+  [[ -n "$avail" ]] || return 0
+  if [[ -f "$runs" ]]; then
+    pinned="$(awk -F'\t' '$1 !~ /^#/ && $10 == "ok" { c = $4 } END { if (c != "") print c }' "$runs" 2>/dev/null)" || pinned=""
+  fi
+  if [[ -n "$pinned" ]]; then
+    while IFS= read -r line; do
+      if [[ "$line" == "$pinned" ]]; then JUDGE_CANDIDATE="$pinned"; return 0; fi
+    done <<<"$avail"
+    echo "⚠️  판정 턴: 이 세션에서 쓰던 후보(${pinned})를 지금은 쓸 수 없어 후보를 다시 뽑습니다." >&2
+  fi
+  n="$(printf '%s\n' "$avail" | grep -c . || true)"
+  [[ "${n:-0}" -gt 0 ]] || return 0
+  i=$(( RANDOM % n + 1 ))
+  JUDGE_CANDIDATE="$(printf '%s\n' "$avail" | sed -n "${i}p")"
+  return 0
+}
+
+# judge_latest_verdicts <session-dir> — 식별자별 최신 유효 판정: <id>\t<verdict>\t<category>\t<detail>\t<turn>
+judge_latest_verdicts() {
+  local runs="${1}/judge_runs.tsv"
+  [[ -f "$runs" ]] || return 0
+  awk -F'\t' '
+    $1 !~ /^#/ && $10 == "ok" && $6 != "-" && $7 != "판정 없음" {
+      if (!($6 in row)) order[++n] = $6
+      row[$6] = $6 "\t" $7 "\t" $8 "\t" $9 "\t" $1
+    }
+    END { for (i = 1; i <= n; i++) print row[order[i]] }' "$runs" 2>/dev/null || true
+}
+
+# judge_parse <판정 파일> <대상…> — 판정 파일의 `## Verdicts` 절을 읽는다 (spec D3).
+#   대상마다 <id>\t<verdict>\t<category>\t<detail> 한 줄. 유효 줄이 없는 대상은 <id>\t판정 없음\t-\t- 와 stderr 사유.
+#   유효: 판정·범주 이름이 정해진 글자와 같고, 근거 칸이 있고, 알려진 한계는 넘길 수 있는 범주(검증 공백·드문 조건·
+#   근거 부족)와 조건 칸, 걷어냄은 장치 칸이 있다. 유효 줄이 하나도 없으면 rc 1.
+judge_parse() {
+  local file="$1"; shift
+  [[ -f "$file" ]] || return 1
+  awk -v targets="$*" '
+    BEGIN {
+      n = split(targets, T, " ")
+      for (i = 1; i <= n; i++) want[T[i]] = 1
+      m = split("기본 경로|데이터 손실·보안|요청·AC 이탈|검증 공백|드문 조건|근거 부족", C, "|"); for (i = 1; i <= m; i++) CATS[C[i]] = 1
+      m = split("검증 공백|드문 조건|근거 부족", C, "|"); for (i = 1; i <= m; i++) PASS[C[i]] = 1
+      ns = split(" — | – | - ", SEP, "|")
+    }
+    function trim(s) { gsub(/^[ \t]+|[ \t\r]+$/, "", s); return s }
+    /^## Verdicts[ \t\r]*$/ { s = 1; next }
+    s && /^## / { s = 0 }
+    !s { next }
+    /^[ \t]*- / {
+      line = $0; sub(/^[ \t]*- /, "", line)
+      np = split(line, P, / \| /)
+      head = P[1]; gsub(/[*`]/, "", head)
+      k = 0
+      for (i = 1; i <= ns && k == 0; i++) { k = index(head, SEP[i]); if (k > 0) sl = length(SEP[i]) }
+      if (k == 0) next
+      id = trim(substr(head, 1, k - 1)); v = trim(substr(head, k + sl))
+      if (!(id in want) || (id in good)) next
+      cat = ""; cond = ""; dev = ""; why = ""
+      for (j = 2; j <= np; j++) {
+        c = index(P[j], ":"); if (c == 0) continue
+        name = trim(substr(P[j], 1, c - 1)); val = trim(substr(P[j], c + 1))
+        if (name == "범주") cat = val
+        else if (name == "조건") cond = val
+        else if (name == "장치") dev = val
+        else if (name == "근거") why = val
+      }
+      r = ""
+      if (v != "지금 고침" && v != "알려진 한계" && v != "걷어냄") r = "판정 이름이 올바르지 않음: " v
+      else if (!(cat in CATS)) r = "범주 이름이 올바르지 않음: " cat
+      else if (why == "") r = "근거 칸이 없음"
+      else if (v == "알려진 한계" && !(cat in PASS)) r = "범주 " cat " 은 알려진 한계로 넘기지 못함"
+      else if (v == "알려진 한계" && cond == "") r = "알려진 한계에 조건 칸이 없음"
+      else if (v == "걷어냄" && dev == "") r = "걷어냄에 장치 칸이 없음"
+      if (r != "") { bad[id] = r; next }
+      d = "-"
+      if (v == "알려진 한계") d = cond; else if (v == "걷어냄") d = dev
+      gsub(/[\t\r]+/, " ", d)
+      good[id] = v "\t" cat "\t" d
+    }
+    END {
+      ok = 0
+      for (i = 1; i <= n; i++) {
+        id = T[i]
+        if (id in good) { print id "\t" good[id]; ok++ }
+        else {
+          print id "\t판정 없음\t-\t-"
+          print "⚠️  판정 턴: " id " 은 판정 없음으로 둡니다 — " ((id in bad) ? bad[id] : "판정 줄이 없음") > "/dev/stderr"
+        }
+      }
+      exit (ok > 0 ? 0 : 1)
+    }' "$file"
+}
+
+# append_judge_run <session-dir> <turn> <round> <trigger> <candidate> <model> <status> [<judge_parse 출력>]
+#   rc 1 = 쓰기 실패. ok 가 아니면 식별자 칸이 - 인 한 줄을 쓴다.
+append_judge_run() {
+  local sd="$1" turn="$2" round="$3" trigger="$4" cand="$5" model="${6:-unknown}" status="$7" parsed="${8:-}"
+  local f="${sd}/judge_runs.tsv" epoch id v c d
+  epoch="$(date +%s 2>/dev/null)" || epoch=""
+  [[ "$epoch" =~ ^[0-9]+$ ]] || epoch=0
+  {
+    if [[ ! -s "$f" ]]; then
+      printf '# turn\tround\ttrigger\tcandidate\tmodel\tid\tverdict\tcategory\tdetail\tstatus\tepoch\n'
+    elif [[ -n "$(tail -c 1 "$f")" ]]; then
+      printf '\n'
+    fi
+    if [[ "$status" == "ok" && -n "$parsed" ]]; then
+      while IFS=$'\t' read -r id v c d; do
+        [[ -n "$id" ]] || continue
+        printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+          "$turn" "$round" "$trigger" "$cand" "$model" "$id" "$v" "${c:--}" "${d:--}" "$status" "$epoch"
+      done <<<"$parsed"
+    else
+      printf '%s\t%s\t%s\t%s\t%s\t-\t-\t-\t-\t%s\t%s\n' "$turn" "$round" "$trigger" "$cand" "$model" "$status" "$epoch"
+    fi
+  } 2>/dev/null >> "$f" || return 1
+  return 0
+}
+
+# build_judge_prompt <출력 파일> <세션 상대 경로> <리뷰어 턴 번호> <trigger> <대상…> — 판정 지시문 (spec D2~D5·D7·D12)
+#   판정 도구는 파일을 쓰지 못한다(읽기 전용 실행). 마지막 답이 판정 파일이 된다.
+build_judge_prompt() {
+  local out="$1" sd_rel="$2" turn="$3" trigger="$4"; shift 4
+  local targets="$*" root="${PROJECT_ROOT:-.}" sd reason lang
+  sd="${root}/${sd_rel}"
+  lang="$(get_review_response_language)"
+  case "$trigger" in
+    round)     reason="the Reviewer has now written ${JUDGE_ROUND:-several} turns in this session and objections are still open (periodic judgement of every open objection)" ;;
+    oos)       reason='the Author asked to move the target(s) out of scope ("범위 밖 요청") and the Reviewer did not accept' ;;
+    *)         reason="the Reviewer has now written ${JUDGE_ROUND:-several} turns with objections still open, and the Author asked to move an objection out of scope (\"범위 밖 요청\") which the Reviewer did not accept" ;;
+  esac
+
+  # 기록 파일: SESSION·CHECKPOINT·최신 리뷰어 턴·직전 작성자 턴. 인라인 상한을 넘으면 경로만 적는다.
+  local rev_rel="" auth_rel="" f n best=""
+  for f in "${sd}/turns/${turn}_reviewer.md" "${sd}/turns/${turn}_codex.md"; do
+    if [[ -f "$f" ]]; then rev_rel="${sd_rel}/turns/$(basename "$f")"; break; fi
+  done
+  for f in "$sd"/turns/[0-9][0-9][0-9]_author.md "$sd"/turns/[0-9][0-9][0-9]_claude.md; do
+    [[ -f "$f" ]] || continue
+    n="$(basename "$f")"; n="${n:0:3}"
+    if [[ "$((10#$n))" -lt "$((10#$turn))" ]] && { [[ -z "$best" ]] || [[ "$((10#$n))" -gt "$((10#${best:0:3}))" ]]; }; then best="$(basename "$f")"; fi
+  done
+  [[ -n "$best" ]] && auth_rel="${sd_rel}/turns/${best}"
+
+  local blocks="" inlined="" from_disk="" acc=0 rel abs block sz
+  for rel in "${sd_rel}/SESSION.md" "${sd_rel}/CHECKPOINT.md" "$rev_rel" "$auth_rel"; do
+    [[ -n "$rel" ]] || continue
+    abs="${root}/${rel}"
+    [[ -f "$abs" ]] || continue
+    if grep -c -E '^===== (BEGIN|END) ' "$abs" >/dev/null 2>&1; then from_disk+="- ${rel}"$'\n'; continue; fi
+    block="$(_rp_render_block data "$rel" "$abs")"
+    sz="$(printf '%s' "$block" | wc -c | tr -d '[:space:]')"
+    if [[ $((acc + sz)) -gt ${REVIEW_PROMPT_INLINE_MAX_BYTES} ]]; then from_disk+="- ${rel}"$'\n'; continue; fi
+    acc=$((acc + sz)); blocks+="${block}"$'\n\n'; inlined+="- ${rel}"$'\n'
+  done
+
+  local earlier="" jid jv jc jd jt
+  while IFS=$'\t' read -r jid jv jc jd jt; do
+    [[ -n "$jid" ]] || continue
+    earlier+="- ${jid} — ${jv} | 범주: ${jc} | 조건/장치: ${jd} | judge turn ${jt} (${sd_rel}/judge/${jt}_judge.md)"$'\n'
+  done <<<"$(judge_latest_verdicts "$sd")"
+  [[ -n "$earlier" ]] || earlier="- (none)"$'\n'
+
+  {
+    printf 'You are the JUDGE of a file-based review session. You are neither the Author nor the Reviewer, and you have no stake in either side. The Reviewer just finished turn %s and objections remain open. For each objection listed under TARGETS, decide how the session should proceed.\n' "$turn"
+    printf 'You do not fix anything, you do not re-review the target, and you cannot write files. Your final answer is the only output; the calling script saves it as the judge file.\n\n'
+    printf 'Why you were called: %s.\n' "$reason"
+    printf 'TARGETS: %s\n\n' "$targets"
+    cat <<'JUDGE_EOF'
+Choose exactly one verdict per target:
+- "지금 고침": the objection has to be fixed in this task. An objection that one contained fix will close is always "지금 고침".
+- "알려진 한계": the problem is real but occurs only under uncommon conditions (a rare environment, unusual timing, input the tool itself never produces) and fixing it in this task costs more than it protects — or the objection is not backed by evidence (see the evidence rule). The Author does not fix it. The Reviewer moves it to a "범위 밖:" line and the user is asked at the end of the task whether to register a follow-up.
+- "걷어냄": the objections keep coming because of a mechanism (a guard, cache, lock, state machine, retry, extra mode, defensive layer, special case) that the Author added or keeps defending, and each fix opens the next hole. The Author removes that mechanism or replaces it with a simpler, deterministic design.
+
+Give each target exactly one category:
+- "기본 경로": a defect people hit in the normal way of using this task's result.
+- "데이터 손실·보안": data loss or a security problem that occurs regardless of environment.
+- "요청·AC 이탈": a deviation from the request, the acceptance criteria or the spec.
+- "검증 공백": the tests do not catch the mistake.
+- "드문 조건": occurs only in an uncommon environment, timing or input. Data loss that occurs only under such a condition belongs here.
+- "근거 부족": the record has no reproduction output for the objection and the cited code alone does not show the wrong behaviour (the objection is only an inference that it could happen).
+
+Rules:
+- Evidence rule: an uncertain objection becomes "지금 고침" only after you confirm it. Read the cited code and the reproduction in the record yourself. If the wrong behaviour is confirmed, judge the objection as usual. If it is not confirmed, the verdict is "알려진 한계" with category "근거 부족".
+- "알려진 한계" is valid only with category "검증 공백", "드문 조건" or "근거 부족". A confirmed defect in "기본 경로", "데이터 손실·보안" or "요청·AC 이탈" is never "알려진 한계"; the script discards such a line.
+- An "알려진 한계" line must fill "조건:". For "드문 조건" and "검증 공백", write the condition under which the problem occurs; if the Reviewer reproduced the objection on what looks like the default path, write what that reproduction depends on. For "근거 부족", write what you checked and which evidence is missing. The Reviewer uses this field to decide whether to accept your verdict.
+- A "걷어냄" line must fill "장치:" with the mechanism to remove and what replaces it.
+- Every line must fill "근거:" with one or two sentences.
+- If an objection can only be settled by changing the requirement or the scope, do not move it out. Leave that target without a verdict line and say so in Reasoning; the Author takes that choice to the user.
+- Human decisions rank above yours: a "결정: 사람" line in the REQUEST, a user decision recorded in SESSION and an override closure apply even when you would decide otherwise. Do not judge against them.
+- Look at the trajectory, not only the latest turn: is each Author fix closing the objection, or producing the next one? Are the Reviewer's new cases the same root cause, or unrelated?
+- Decide from the record. You may read the repository only to check a claim made in the record (the cited code, a reproduction). Do not look for new problems.
+- EARLIER VERDICTS lists what a judge turn already decided in this session. If an objection is still open after "지금 고침", ask why the fix did not close it. If the Reviewer kept an objection open after "알려진 한계", read the evidence the Reviewer gave for that.
+
+Answer format — your final answer must be this document and nothing else (no code fence, no text before or after). The verdict names, category names, field names and headings are fixed strings; copy them exactly. One line per target, in the order of TARGETS. Do not put the sequence " | " inside a field value.
+
+JUDGE_EOF
+    printf '# Judge %s\n\n' "$turn"
+    cat <<'JUDGE_EOF'
+## Verdicts
+- F3 — 알려진 한계 | 범주: 드문 조건 | 조건: <condition> | 근거: <one or two sentences>
+- F5 — 지금 고침 | 범주: 검증 공백 | 근거: <one or two sentences>
+- F7 — 걷어냄 | 범주: 기본 경로 | 장치: <mechanism to remove and its replacement> | 근거: <one or two sentences>
+
+## Reasoning
+<free text>
+
+(The three lines above only show the three shapes. Write lines for the TARGETS of this call.)
+
+JUDGE_EOF
+    printf 'Response language: write the field values and Reasoning in %s. Keep code, file paths, commands and the fixed strings in their original form.\n\n' "$lang"
+    printf 'EARLIER VERDICTS (latest per objection):\n%s\n' "$earlier"
+    printf 'The record:\n'
+    printf -- '- Session directory: %s (turn files are in %s/turns/ as NNN_author.md and NNN_reviewer.md; read earlier turns when the trajectory matters)\n' "$sd_rel" "$sd_rel"
+    printf -- '- Task REQUEST (acceptance criteria, constraints, human decisions): %s\n' "${REVIEW_REQUEST_FILE:-REQUEST.md}"
+    if [[ -n "$inlined" ]]; then printf 'Inlined below — do not read these again:\n%s' "$inlined"; fi
+    if [[ -n "$from_disk" ]]; then printf 'Not inlined — read these from disk:\n%s' "$from_disk"; fi
+    if [[ -n "$blocks" ]]; then printf '\n%s' "$blocks"; fi
+  } > "$out"
+}
+
+# === 판정 턴 과정 표시 — herdr pane (judge-turn-herdr-pane) ===
+# 판정 턴이 도는 동안 판정 도구의 출력을 herdr pane 으로 옆에 보입니다. **표시 전용입니다** — 띄우기·닫기가
+# 실패해도 경고 한 줄만 내고 판정은 그대로 돌며, 판정 결과·기록·종료 코드는 바뀌지 않습니다.
+# 뜨지 않는 조건(지금처럼 돎): herdr pane 밖(HERDR_ENV·HERDR_PANE_ID 없음), herdr 명령 없음,
+# 무인 실행(CLAUDE_CODE_ENTRYPOINT=sdk-* — claude -p 계열. light_stream.sh 와 같은 판별), RD_JUDGE_PANE=0.
+# pane 안의 뷰어는 판정을 돌린 프로세스가 끝나면 스스로 끝나고, exec 로 띄웠으므로 그때 pane 도 닫힙니다
+# (2026-12-11 실측: pane run "exec sleep 3" 뒤 pane_not_found). 그래서 강제 종료돼도 pane 이 남지 않습니다.
+JUDGE_PANE_ID=""
+JUDGE_PANE_SKIP=""
+
+judge_pane_wanted() {
+  [[ "${RD_JUDGE_PANE:-}" != "0" ]] || return 1
+  [[ -n "${HERDR_ENV:-}" && -n "${HERDR_PANE_ID:-}" ]] || return 1
+  case "${CLAUDE_CODE_ENTRYPOINT:-}" in sdk-*) return 1 ;; esac
+  command -v herdr >/dev/null 2>&1
+}
+
+# _jp_herdr <출력 파일> <herdr 인자…> — herdr 를 상한(RD_JUDGE_PANE_TIMEOUT 초, 기본 5) 안에서 부릅니다.
+# timeout 명령이 없는 머신이 있어 백그라운드 + 폴링으로 끊습니다. rc 124 = 시간 초과.
+# wait 대신 폴링으로 기다리므로 그 사이 들어온 신호는 호출자의 trap 이 기록만 하고 흐름은 이어집니다.
+_jp_herdr() {
+  local out="$1" secs="${RD_JUDGE_PANE_TIMEOUT:-5}" pid i=0
+  shift
+  [[ "$secs" =~ ^[0-9]+$ && "$secs" -ge 1 ]] || secs=5
+  herdr "$@" >"$out" 2>/dev/null &
+  pid=$!
+  while kill -0 "$pid" 2>/dev/null; do
+    if (( i >= secs * 10 )); then
+      kill -9 "$pid" 2>/dev/null
+      wait "$pid" 2>/dev/null
+      return 124
+    fi
+    sleep 0.1
+    i=$((i + 1))
+  done
+  wait "$pid"
+}
+
+# judge_pane_open <세션 경로> <도구> <머리 줄> — 띄우면 JUDGE_PANE_ID 를 채웁니다. 어댑터를 띄우기 직전에 부릅니다.
+# 지금 세션 폴더에 있는 같은 도구의 임시 로그를 제외 목록(JUDGE_PANE_SKIP)에 적어, 뷰어가 이번 실행의 로그만 고르게 합니다.
+judge_pane_open() {
+  JUDGE_PANE_ID=""
+  JUDGE_PANE_SKIP=""
+  judge_pane_wanted || return 0
+  local sd="$1" tool="$2" title="$3" out pane f self cmd
+  self="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")" || return 0
+  out="$(mktemp "${TMPDIR:-/tmp}/rd-judge-pane.XXXXXX")" || return 0
+  JUDGE_PANE_SKIP="$(mktemp "${TMPDIR:-/tmp}/rd-judge-pane-skip.XXXXXX")" || { JUDGE_PANE_SKIP=""; rm -f "$out"; return 0; }
+  for f in "$sd/.${tool}_output."*; do
+    if [[ -e "$f" || -L "$f" ]]; then printf '%s\n' "$f"; fi
+  done > "$JUDGE_PANE_SKIP"
+  if ! _jp_herdr "$out" pane split "$HERDR_PANE_ID" --direction right --no-focus --cwd "${PROJECT_ROOT:-$PWD}"; then
+    echo "판정 턴: herdr pane 을 띄우지 못해 과정 표시 없이 진행합니다." >&2
+    rm -f "$out" "$JUDGE_PANE_SKIP"; JUDGE_PANE_SKIP=""
+    return 0
+  fi
+  pane="$(grep -o '"pane_id":"[^"]*"' "$out" 2>/dev/null | head -1 | sed -E 's/.*"pane_id":"([^"]*)".*/\1/')"
+  if [[ -z "$pane" ]]; then
+    echo "판정 턴: herdr 응답에서 pane id 를 읽지 못해 과정 표시 없이 진행합니다." >&2
+    rm -f "$out" "$JUDGE_PANE_SKIP"; JUDGE_PANE_SKIP=""
+    return 0
+  fi
+  # 인용은 C 로캘에서 한다. UTF-8 로캘의 %q 는 한글의 일부 바이트만 $'\NNN' 으로 바꿔 깨진 UTF-8 줄을 만든다
+  # (bash 로는 풀리지만 읽기 어렵다). C 로캘이면 비 ASCII 바이트를 모두 $'\NNN' 으로 써서 순수 ASCII 명령이 된다.
+  # shellcheck disable=SC2016
+  cmd="$(export LC_ALL=C; printf 'exec bash -c %q judge-pane ' 'source "$1" && judge_pane_view "${@:2}"'; printf '%q ' "$self" "$sd" "$tool" "$JUDGE_PANE_SKIP" "$$" "$title")"
+  if ! _jp_herdr "$out" pane run "$pane" "$cmd"; then
+    echo "판정 턴: herdr pane 에서 과정 표시를 시작하지 못했습니다. 띄운 pane 을 닫고 표시 없이 진행합니다." >&2
+    _jp_herdr /dev/null pane close "$pane" || true
+    rm -f "$out" "$JUDGE_PANE_SKIP"; JUDGE_PANE_SKIP=""
+    return 0
+  fi
+  rm -f "$out"
+  JUDGE_PANE_ID="$pane"
+  echo "판정 턴: 과정을 옆 herdr pane 에 보입니다(판정이 끝나면 닫힘, 끄기: RD_JUDGE_PANE=0)." >&2
+  return 0
+}
+
+# judge_pane_close — judge_pane_open 이 띄운 pane 을 닫습니다. 띄우지 않았으면 아무것도 하지 않습니다.
+judge_pane_close() {
+  if [[ -n "${JUDGE_PANE_ID:-}" ]]; then
+    if ! _jp_herdr /dev/null pane close "$JUDGE_PANE_ID"; then
+      echo "판정 턴: 과정 표시 pane 을 닫지 못했습니다 — 이 실행이 끝나면 저절로 닫힙니다." >&2
+    fi
+  fi
+  if [[ -n "${JUDGE_PANE_SKIP:-}" ]]; then rm -f "$JUDGE_PANE_SKIP"; fi
+  JUDGE_PANE_ID=""
+  JUDGE_PANE_SKIP=""
+  return 0
+}
+
+# claude stream-json 한 줄을 사람이 읽을 줄로 바꾸는 jq 식. JSON 이 아닌 줄은 그대로 냅니다.
+_JP_CLAUDE_JQ='. as $raw | try (fromjson |
+  if .type == "assistant" then
+    (.message.content[]? |
+      if .type == "text" then "· " + .text
+      elif .type == "thinking" then ((.thinking // "") | if . == "" then empty else "(생각) " + (gsub("\n"; " ") | .[0:300]) end)
+      elif .type == "tool_use" then "→ " + (.name // "?") + " " + ((.input.file_path // .input.pattern // .input.path // .input.command // "") | tostring)
+      else empty end)
+  elif .type == "system" and .subtype == "init" then "시작 — 모델 " + (.model // "?")
+  elif .type == "result" then "끝 — " + (.subtype // "?") + (if .duration_ms then " (" + ((.duration_ms / 1000) | floor | tostring) + "초)" else "" end)
+  else empty end) catch $raw'
+
+# judge_pane_view <세션 경로> <도구> <제외 목록 파일> <감시 pid> <머리 줄> — pane 안에서 도는 뷰어.
+# 이번 실행의 어댑터 로그(.<도구>_output.XXXXXX, 제외 목록에 없는 것)가 생기기를 기다렸다가 따라 읽습니다.
+# 감시 pid(판정을 돌린 run_review_turn.sh)가 끝나면 돌아옵니다.
+judge_pane_view() {
+  set +e +u
+  local sd="$1" tool="$2" skip="$3" owner="$4" title="$5" log="" f line="" part="" out fmt=raw
+  printf '\033[H\033[2J'
+  printf '%s\n' "$title" "이 pane 은 판정이 끝나면 저절로 닫힙니다." ""
+  while [[ -z "$log" ]]; do
+    kill -0 "$owner" 2>/dev/null || return 0
+    for f in "$sd/.${tool}_output."*; do
+      [[ -f "$f" && ! -L "$f" ]] || continue
+      [[ "$f" == *.log ]] && continue
+      grep -qxF -- "$f" "$skip" 2>/dev/null && continue
+      log="$f"
+      break
+    done
+    [[ -n "$log" ]] || sleep 0.3
+  done
+  exec 3<"$log" || return 0
+  if [[ "$tool" == claude ]] && command -v jq >/dev/null 2>&1; then fmt=claude; fi
+  while :; do
+    if IFS= read -r line <&3; then
+      line="${part}${line}"
+      part=""
+      if [[ "$fmt" == claude ]]; then
+        out="$(printf '%s\n' "$line" | jq -R -r "$_JP_CLAUDE_JQ" 2>/dev/null)"
+        [[ -n "$out" ]] && printf '%s\n' "$out"
+      else
+        printf '%s\n' "$line"
+      fi
+    else
+      part+="$line"
+      kill -0 "$owner" 2>/dev/null || break
+      sleep 0.3
+    fi
+  done
+  exec 3<&-
+  return 0
+}
+
 # 리뷰 프롬프트 생성
 # 문구를 고칠 때 두 함정이 있습니다.
 # - 본문 heredoc 은 따옴표 없는 `<<EOF` 라 변수와 명령 치환이 전개됩니다. 문구에 넣는 백틱은 `\`` 로
@@ -569,6 +1045,27 @@ build_review_prompt() {
   local _rp_decided=""
   _rp_decided="$(decided_out_of_scope "${PROJECT_ROOT:-.}/${session_dir_rel}" \
     "${PROJECT_ROOT:-.}/${REVIEW_REQUEST_FILE:-REQUEST.md}" 2>/dev/null | sed 's/^/- /')" || _rp_decided=""
+
+  # 판정 턴(review-judge-turn): 이 세션에 유효한 판정이 있으면 지적별 최신 판정을 싣는다. 판정 파일 본문은
+  # 싣지 않고 줄마다 조건·장치와 그 판정이 든 파일 경로를 적는다.
+  local _rp_judge_lines="" _rp_judge_scope_line="" _rp_judge_decided_line=""
+  local _jid _jv _jc _jd _jt
+  while IFS=$'\t' read -r _jid _jv _jc _jd _jt; do
+    [[ -n "$_jid" ]] || continue
+    case "$_jv" in
+      "알려진 한계") _rp_judge_lines+="- ${_jid} — ${_jv} | 범주: ${_jc} | 조건: ${_jd} | ${session_dir_rel}/judge/${_jt}_judge.md"$'\n' ;;
+      "걷어냄")     _rp_judge_lines+="- ${_jid} — ${_jv} | 범주: ${_jc} | 장치: ${_jd} | ${session_dir_rel}/judge/${_jt}_judge.md"$'\n' ;;
+      *)            _rp_judge_lines+="- ${_jid} — ${_jv} | 범주: ${_jc} | ${session_dir_rel}/judge/${_jt}_judge.md"$'\n' ;;
+    esac
+  done <<<"$(judge_latest_verdicts "${PROJECT_ROOT:-.}/${session_dir_rel}" 2>/dev/null || true)"
+  if [[ -n "$_rp_judge_lines" ]]; then
+    _rp_judge_scope_line='- Exception: an "알려진 한계" verdict in the JUDGE VERDICTS block moves that objection out of scope even when it falls under (2)-(4). Follow the rules of that block.
+'
+  fi
+  if [[ "$_rp_decided" == *"결정: 판정 턴"* ]]; then
+    _rp_judge_decided_line='- A line marked "결정: 판정 턴 NNN" was moved out by a judge turn (neither the Author nor the Reviewer). Raise it again only with evidence that the problem occurs without the condition written on that line, with the missing evidence when the line says the objection lacked evidence, or with evidence of a default-path defect, environment-independent data loss or security problem, or request/AC deviation that the judge did not address. Cite the evidence.
+'
+  fi
 
   # 기록 커밋 뒤에는 루트 REQUEST.md 가 빈 템플릿입니다. 리뷰어가 그 파일을 보고 완료 기준이 없다고
   # 판단하지 않도록, 보관본을 쓸 때만 그 경로를 완료 기준 출처로 알립니다.
@@ -718,7 +1215,18 @@ ALREADY DECIDED OUT OF SCOPE (by a person or by an earlier reviewer turn of this
 ${_rp_decided}
 - Do not raise these again, as an objection or as a 메모 line, when the fact and the impact are the same.
 - Exception: if new evidence shows data loss, a security problem, a deviation from the request/AC/spec, a verification gap, or a defect on the task's default usage path, raise it as an objection.
-${_rp_decided_contact}
+${_rp_judge_decided_line}${_rp_decided_contact}
+EOF
+    fi
+    if [[ -n "$_rp_judge_lines" ]]; then
+      cat <<EOF
+JUDGE VERDICTS (decided by a judge turn that is neither the Author nor the Reviewer; latest verdict per objection, followed by the judge file that holds its reasoning):
+${_rp_judge_lines}- "알려진 한계": remove that objection from Open Issues and write it at the end of Summary as one line: "범위 밖: <location> — <content> — <the condition the judge wrote> (결정: 판정 턴 NNN)", where NNN is the number in the judge file name. This verdict ranks above the SCOPE RULES sentence that categories (2)-(4) are never moved out: data loss that occurs only under the stated condition, and a verification gap, are moved out by it.
+- You may keep such an objection open only in three cases: (a) evidence, already in the record or new, shows the problem occurs without the condition the judge wrote; (b) the judge wrote category "근거 부족" and you give the missing evidence (reproduction output, or a code citation that shows the wrong behaviour); (c) you have evidence of a default-path defect, environment-independent data loss or security problem, or request/AC deviation that the verdict did not address. In each case cite the evidence (turn number or reproduction) and say which part of the verdict it contradicts. Naming a different category without such evidence is not a reason to keep it open.
+- "걷어냄": check that the Author removed the named mechanism. Do not ask to bring a removed mechanism back. Judge defects of the new design by the usual threshold.
+- "지금 고침": verify the fix as usual.
+- A human decision (a "결정: 사람" line in the REQUEST, a user decision recorded in SESSION) overrides a verdict that conflicts with it.
+
 EOF
     fi
     # 범위 규칙: 모든 Reviewer 턴에 넣는다. 드문 환경 지적은 종결을 막지 않고 「범위 밖:」 줄로 남겨
@@ -734,7 +1242,8 @@ SCOPE RULES (every reviewer turn):
 - Judge whether each problem occurs in the way people normally use this. Wrong results or inconvenience that occur only in uncommon environments, and requests to add defensive procedures, are not objections. Write each one at the end of Summary as one line: "범위 밖: <location> — <content> — <condition where it occurs>". If you cannot decide whether an environment is uncommon, treat it as uncommon and write the condition. Categories (2)-(4) are never moved out as uncommon environments.
 ${_rp_contact_line}- The Author does not fix "범위 밖:" items in this task. They are listed for the user at the end of the task.
 - If an open objection from an earlier turn falls out of scope by this rule (including when the Author shows it occurs only in an uncommon environment and you accept that), remove it from Open Issues and write it as a "범위 밖:" line. Do not ask the user.
-- If only non-blocking points remain (record or format notes, pre-existing defects outside the scope, uncommon environments), close the review with no objections in this turn. If any objection in (1)-(4) remains, keep it open until the Author fixes it or refutes it with evidence you accept.
+- If the Author marked an objection "범위 밖 요청" and you do not accept it, keep it open and write why.
+${_rp_judge_scope_line}- If only non-blocking points remain (record or format notes, pre-existing defects outside the scope, uncommon environments), close the review with no objections in this turn. If any objection in (1)-(4) remains, keep it open until the Author fixes it or refutes it with evidence you accept.
 
 EOF
     cat <<EOF

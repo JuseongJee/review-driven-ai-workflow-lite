@@ -456,8 +456,38 @@ if git rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1; then
 fi
 
 # Step 0 — clean state (unless --force-dirty)
+# 다른 세션이 기본 체크아웃에 잠깐 남기는 중간 상태(/fr add 의 캡처·상세 파일, 인덱스 행)로 발행이 실패하지 않게 한다
+# (FR archive-clean-check-transient-untracked). 판정은 archive_clean_wait(_lifecycle_common.sh) 가 한다:
+#   - 미추적 파일은 이번 발행이 쓰는 경로와 겹치면 멈추고, 겹치지 않으면 경고만 낸다. 정리 커밋은 경로를 지정하므로
+#     미추적 파일이 커밋에 섞이지 않는다.
+#   - 추적 파일 변경은 3초 간격으로 RD_ARCHIVE_CLEAN_WAIT_MAX 초(기본 60) 다시 보고, 남으면 멈춘다. dry-run 은 기다리지 않는다.
+# 보호 경로 = 정리 커밋 경로(Step 4 의 git add 대상) + 팀 PR 기록(Step 4 가 지운다) + Step 4 가 고정 경로로 쓰고 옮기는 임시 파일
+#   (CURRENT_TASK.md.baseline.tmp — 같은 이름의 미추적 파일이 있으면 덮어써 없앤다) + 병합이 들여오는 경로(병합 전일 때만).
+# 병합 경로를 판정하지 못하면 `*`(모든 미추적 파일이 겹침)를 넣어 발행하지 않는 쪽으로 둔다.
+_archive_clean_protected() {
+  lifecycle_metadata_paths
+  printf '%s\n' "$RD_TEAM_PR_RECORD" "CURRENT_TASK.md.baseline.tmp"
+  [[ "$BRANCH_MODE" == "fr" ]] || return 0
+  git rev-parse --verify -q "refs/heads/${FR_BRANCH}^{commit}" >/dev/null 2>&1 || return 0
+  git merge-base --is-ancestor "$FR_BRANCH" HEAD 2>/dev/null && return 0
+  local mb paths
+  if mb="$(git merge-base HEAD "$FR_BRANCH" 2>/dev/null)" \
+     && paths="$(git -c core.quotepath=false diff --name-only --no-renames "$mb" "$FR_BRANCH" 2>/dev/null)"; then
+    [[ -z "$paths" ]] || printf '%s\n' "$paths"
+  else
+    printf '*\n'
+  fi
+}
 if [[ "$FORCE_DIRTY" -eq 0 ]]; then
-  ensure_worktree_clean || { printf 'archive: worktree dirty — git status 확인 후 commit/stash 후 재실행\n' >&2; exit 1; }
+  _clean_max="${RD_ARCHIVE_CLEAN_WAIT_MAX:-60}"
+  case "$_clean_max" in
+    ''|*[!0-9]*|[0-9][0-9][0-9][0-9][0-9]*)
+      printf 'archive: 경고 — RD_ARCHIVE_CLEAN_WAIT_MAX 값이 올바르지 않아 60초를 씁니다 (받은 값: %s)\n' "$_clean_max" >&2
+      _clean_max=60 ;;
+    *) _clean_max=$((10#$_clean_max)) ;;
+  esac
+  [[ "$DRY_RUN" -eq 0 ]] || _clean_max=0
+  archive_clean_wait "$(_archive_clean_protected)" "$_clean_max" 3 || exit 1
 elif ! ensure_worktree_clean; then
   printf 'archive: WARNING — dirty state 로 진행 (--force-dirty 는 이 clean 검사만 넘깁니다)\n' >&2
 fi
@@ -1095,24 +1125,33 @@ archive_team_publish_gate "$_tpg_tip" || exit 1
 # 중복 발행 확인 (FR archive-direct-dup-recheck) — 게이트 다음, 병합 전. 판정은 rd publish request 와 같다(_dup_guard.sh dup_scan publish).
 #   다른 곳에서 발행(published)·같은 slug 의 다른 이력(claimed)은 멈추고, 다른 slug 의 같은 FR 착수(claimed-fr)는 경고만, 원격 조사 실패는
 #   경고 뒤 계속한다. 원격 모드가 아니면(--no-remote 포함) 돌지 않는다. 큐 경유 실행은 request 가 이미 확인했으므로 건너뛴다.
+#   다만 request 가 원격 조사에 실패해 요청 파일에 dup-unverified(사유)를 남긴 요청은 큐 경유여도 여기서 다시 확인합니다
+#   (FR publish-request-remote-dup-check-timeout spec D4). 다시 시도는 하지 않고 직접 실행과 같은 한 번 확인입니다.
 # _archive_via_queue — 이 archive 가 발행 큐(publish_queue.sh _exec)가 띄운 것이면 rc 0.
+#   rc 0 일 때 그 요청 파일의 dup-unverified 값을 _ARCHIVE_Q_DUP_UNVERIFIED 에 둡니다(없으면 빈 값).
 #   큐는 archive 로 exec 하기 직전 요청 파일에 state=running 과 archive-pgid(그 프로세스 그룹)를 기록한다. 재실행 자식도 같은 그룹이다.
 #   ps·요청 파일을 읽지 못하면 직접 실행으로 본다(확인을 한 번 더 돌 뿐 발행을 잘못 통과시키지 않는다).
 _archive_via_queue() {
   local d f pg st apg
+  _ARCHIVE_Q_DUP_UNVERIFIED=""
   d="$(tasks_shared_dir 2>/dev/null)" || return 1
   f="$d/publish-queue/${SLUG}.req"
   [[ -f "$f" ]] || return 1
   st="$(awk 'index($0,"state=")==1{sub(/^[^=]*=/,""); print; exit}' "$f" 2>/dev/null)" || return 1
   apg="$(awk 'index($0,"archive-pgid=")==1{sub(/^[^=]*=/,""); print; exit}' "$f" 2>/dev/null)" || return 1
   pg="$(ps -o pgid= -p $$ 2>/dev/null | tr -d ' ')" || return 1
-  [[ "$st" == running && -n "$pg" && "$apg" == "$pg" ]]
+  [[ "$st" == running && -n "$pg" && "$apg" == "$pg" ]] || return 1
+  _ARCHIVE_Q_DUP_UNVERIFIED="$(awk 'index($0,"dup-unverified=")==1{sub(/^[^=]*=/,""); print; exit}' "$f" 2>/dev/null)" || _ARCHIVE_Q_DUP_UNVERIFIED=""
+  return 0
 }
 # _archive_dup_gate — rc 0 계속 / 1 멈춤(안내는 stderr).
 _archive_dup_gate() {
   local base stems found rc=0 errf why kind msg pub="" cl="" frl="" audit_dir
   [[ "$REMOTE_MODE" == "remote" ]] || return 0
-  if _archive_via_queue; then return 0; fi
+  if _archive_via_queue; then
+    [[ -n "$_ARCHIVE_Q_DUP_UNVERIFIED" ]] || return 0
+    printf 'archive: 발행 요청 때 원격 중복 확인을 하지 못했습니다(%s) — 지금 다시 확인합니다.\n' "$_ARCHIVE_Q_DUP_UNVERIFIED" >&2
+  fi
   source "$SCRIPT_DIR/_dup_guard.sh"
   if [[ "$BRANCH_MODE" == "fr" ]]; then base="$FR_BRANCH"; else base="HEAD"; fi
   base="$(git rev-parse --verify -q "${base}^{commit}" 2>/dev/null)" || base=""
@@ -2122,6 +2161,7 @@ if metadata_exists || [[ "$BRANCH_MODE" == "no-fr" ]]; then
   # 실패 처리는 즉시 중단이다. cleanup_add 는 쓰지 않는다 — 정의가 이 지점보다 뒤(186행)라
   #   호출하면 command not found 다. core 실패 전달 방식은 111-118행 선례를 따른다.
   _ct_path="$CURRENT_WT/CURRENT_TASK.md"
+  # 이 임시 경로를 바꾸면 Step 0 의 _archive_clean_protected 도 같이 바꾼다 — 같은 이름의 미추적 파일을 Step 0 이 막아야 덮어쓰지 않는다.
   _ct_tmp="${_ct_path}.baseline.tmp"
   if ! emit_current_task_baseline > "$_ct_tmp" 2>/dev/null; then
     rm -f "$_ct_tmp"

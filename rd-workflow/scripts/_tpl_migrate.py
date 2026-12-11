@@ -1,4 +1,4 @@
-"""migrate 하위 명령 — 마이그레이션 M000~M020 (spec 4.6).
+"""migrate 하위 명령 — 마이그레이션 M000~M021 (spec 4.6).
 
 `migrate pre|post|<Mxxx> [--decide '<제목>=adopt|keep|defer']...`
 항목마다 첫 줄 `<Mxxx><TAB><APPLIED|NOOP|ASK|NOTICE|FAIL><TAB><한 줄 요약>`, 그 아래 세부 줄은 두 칸 들여씁니다.
@@ -626,6 +626,56 @@ def _m017_detect(ctx: Ctx) -> list:
     return [Result("M017", "NOOP", "batch manifest 없음", [])]
 
 
+M021_KEY = "auto_completion_report"
+M021_LINE = re.compile(r"^\s*[-*]?\s*`?" + M021_KEY + r"`?\s*:\s*(.*)$")
+
+
+def _m021_workflow_value(path: str) -> tuple:
+    """workflow.json 의 auto_completion_report 상태를 (값 또는 None, 사람이 읽을 설명) 으로 돌려준다. 파일은 읽기만 한다."""
+    if not os.path.exists(path):
+        return None, "파일 없음"
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return None, "읽을 수 없음"
+    if not isinstance(data, dict):
+        return None, "읽을 수 없음"
+    if M021_KEY not in data:
+        return None, "키 없음"
+    return data[M021_KEY], json.dumps(data[M021_KEY], ensure_ascii=False)
+
+
+def _m021(ctx: Ctx) -> list:
+    """PROJECT_CONTEXT.md 에만 남은 auto_completion_report 를 알린다. 규칙은 이제 workflow.json 에서만 읽는다.
+
+    PROJECT_CONTEXT.md 는 프로젝트 소유이고 workflow.json 은 심링크·사용자 서식일 수 있어 어느 파일도 쓰지 않는다."""
+    try:
+        with open(ctx.p("PROJECT_CONTEXT.md"), encoding="utf-8", errors="replace") as f:
+            lines = f.read().split("\n")
+    except OSError:
+        return [Result("M021", "NOOP", "해당 없음 (PROJECT_CONTEXT.md 없음)", [])]
+    value = None
+    for line in lines:
+        m = M021_LINE.match(line)
+        if m:
+            value = m.group(1).strip().strip("`'\"").strip().lower()
+            break
+    if value is None:
+        return [Result("M021", "NOOP", "PROJECT_CONTEXT.md 에 auto_completion_report 줄 없음", [])]
+    wf_value, wf_desc = _m021_workflow_value(ctx.p("rd-workflow/config/workflow.json"))
+    if value == "true" and wf_value is not True:
+        return [Result("M021", "ASK", "PROJECT_CONTEXT.md 의 auto_completion_report: true 를 더 읽지 않습니다 — workflow.json 으로 옮기십시오", [
+            "옮기지 않으면 작업 마감 때 완료 보고서를 자동으로 쓰지 않고 쓸지 묻습니다",
+            "rd-workflow/config/workflow.json 에 \"auto_completion_report\": true 를 넣습니다 (지금: %s)" % wf_desc,
+            "PROJECT_CONTEXT.md 의 auto_completion_report 줄을 지웁니다 (## Workflow Settings 절에 그 줄만 있으면 절째)",
+        ])]
+    applied = wf_desc if wf_value is not None else ("%s → false" % wf_desc if wf_desc != "읽을 수 없음" else wf_desc)
+    return [Result("M021", "NOTICE", "PROJECT_CONTEXT.md 의 auto_completion_report 줄은 더 읽지 않습니다 — 지워도 됩니다", [
+        "적용 값: workflow.json 의 auto_completion_report (%s)" % applied,
+    ])]
+
+
 def _m013(ctx: Ctx) -> list:
     # 조건: clone 에 .claude/rules/rd-workflow/ 가 있고 프로젝트에 CLAUDE.md 가 있을 때. 아니면 NOOP.
     if not (os.path.isdir(ctx.c(".claude/rules/rd-workflow")) and os.path.isfile(ctx.p("CLAUDE.md"))):
@@ -698,10 +748,11 @@ REGISTRY: dict = {
     "M018": _entry("notice", "post", "2026-11-16", notice=_N018),
     "M019": _entry("notice", "post", "2026-11-21", notice=_N019),
     "M020": _entry("mixed", "post", "2026-12-02", detect=_m020_detect, notice=_N020),
+    "M021": _entry("ask", "post", None, detect=_m021),
 }
 
 PRE_ORDER = ["M000", "M001", "M002", "M005", "M008", "M003", "M015", "M009"]
-POST_DETECT = ["M004", "M013", "M011", "M014", "M017", "M020"]
+POST_DETECT = ["M004", "M013", "M011", "M014", "M017", "M020", "M021"]
 POST_NOTICE = ["M006", "M007", "M010", "M011", "M012", "M016", "M017", "M018", "M019", "M020"]
 
 

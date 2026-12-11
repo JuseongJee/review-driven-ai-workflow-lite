@@ -42,14 +42,14 @@
 
    **실패해도 발행을 계속합니다.** `fr-done` 이 exit 1(실패 1건 이상)이어도 이 기록 커밋과 이어지는 4번 발행을 중단하지 않습니다. 대신:
    - `fr-done` 의 표준출력(FR 별 items/인덱스 결과 + `처리 N / 건너뜀 M / 실패 K` 요약 + 실패 목록)을 completion report 의 **「FR 정리 결과」 절**에 그대로 옮깁니다.
-   - `PROJECT_CONTEXT.md` 의 `auto_completion_report` 가 꺼진 프로젝트는 같은 내용을 **아카이브된 REQUEST 사본**(`request-archive/YYYY-MM-DD-HHMM-*.md`) 말미에 적습니다.
+   - `rd-workflow/config/workflow.json` 의 `auto_completion_report` 가 꺼진(`false`·키 없음) 프로젝트는 같은 내용을 **아카이브된 REQUEST 사본**(`request-archive/YYYY-MM-DD-HHMM-*.md`) 말미에 적습니다.
    - 최종 사용자 보고는 **발행 결과**(`archive.sh` 의 merge/tag/push 성공 여부)와 **FR 정리 결과**(`fr-done` 성공/실패)를 **두 줄로 분리**해 보고합니다 — 섞어서 한 줄로 보고하지 않습니다.
 
    **재시도**: 발행 후 task-state 는 초기화되므로 `fr-done` 을 인자 없이 다시 부를 수 없습니다. 미완료 FR 목록은 **아카이브된 REQUEST 사본의 `## Source FR`** 과 completion report(또는 REQUEST 사본 말미)의 「FR 정리 결과」 절에 남아 있습니다 — 거기서 경로를 회수해 다음처럼 다시 부릅니다:
    ```bash
    bash rd-workflow/scripts/rd task fr-done <path>...
    ```
-4. 작업 worktree 에서 발행합니다 — 승인 경로에 따라 `rd publish run` 또는 `bash rd-workflow/scripts/lifecycle/archive.sh` 를 씁니다(`AUTONOMY.md` 「종결 마커(seal)와 발행 승인」). 발행은 merge + tag + push + branch/worktree 정리를 일괄 처리합니다. 실행 위치와 정리는 `WORKFLOW.md` 「REQUEST 아카이브」 절을 따릅니다. (`archive.sh` 자체는 FR 정리에 관여하지 않습니다 — 위 3번에서 이미 끝나 있어야 합니다.)
+4. 작업 worktree 에서 발행합니다 — 승인 경로에 따라 `rd publish run` 또는 `bash rd-workflow/scripts/lifecycle/archive.sh` 를 씁니다(`PUBLISH.md`). 발행은 merge + tag + push + branch/worktree 정리를 일괄 처리합니다. 실행 위치와 정리는 `WORKFLOW.md` 「REQUEST 아카이브」 절을 따릅니다. (`archive.sh` 자체는 FR 정리에 관여하지 않습니다 — 위 3번에서 이미 끝나 있어야 합니다.)
 
 즉, **사용자가 수동으로 REQUEST archive 를 진행할 때**:
 - 리뷰 종결 직후 seal → `아카이브 보류` 전이 순으로 준비합니다. 이 둘은 커밋 **앞**입니다 — 게이트가 워킹트리의 task-state 를 읽으므로 전이는 즉시 반영되고, 보류 상태에서만 archive 기록 커밋이 통과합니다.

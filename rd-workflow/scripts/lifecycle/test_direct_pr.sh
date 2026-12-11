@@ -486,7 +486,7 @@ t_pr_publish() {
   eq "t_pr_publish: 색인 pr-head == 정리 커밋" "$(in_repo dpr_index_get "$SLUG" pr-head)" "$cleanup"
   ok "t_pr_publish: 색인 pr-url" "https://github.com/acme/demo/pull/1" "$(in_repo dpr_index_get "$SLUG" pr-url)"
   ok "t_pr_publish: 다음 행동 안내" "rd pr check --task demo --apply" "$out"
-  # 묻지 않고 발행의 보고는 이 줄과 URL 줄을 옮깁니다(AUTONOMY.md 「묻는 대신 보고」). 없으면 보고할 근거가 빠집니다.
+  # 묻지 않고 발행의 보고는 이 줄과 URL 줄을 옮깁니다(PUBLISH.md 「묻는 대신 보고」). 없으면 보고할 근거가 빠집니다.
   ok "t_pr_publish: 원격 fr 브랜치 줄" "archive: 원격 fr 브랜치 push 완료 — origin/$FRB $(git -C "$R" rev-parse --short "$cleanup")" "$out"
   ok "t_pr_publish: PR 제목(FR 요약)" "데모 작업 요약" "$(cat "$FAKE/title" 2>/dev/null)"
 }

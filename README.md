@@ -10,6 +10,28 @@ REQUEST → 리뷰 → spec/plan → 실행 → 검증 → 최종 리뷰까지, 
 
 최근 세 발행에서 달라진 것입니다. 내 프로젝트의 `rd-workflow/VERSION` 보다 뒤의 절이 `/tpl update` 로 받을 변화입니다. 전체 이력은 [`rd-workflow/CHANGELOG.md`](rd-workflow/CHANGELOG.md) 에 있습니다.
 
+### 2026-12-11-210416
+
+- **`light` 작업을 새 줄기에서 할 수 있음**: `light` 로 판정되면 시작 전에 「여기서 진행 / 새 줄기」 를 한 번 묻습니다. 「새 줄기」 를 고르면 `rd light start` 가 `light/<slug>` worktree 와 새 탭을 띄우고, 원래 탭은 바로 다른 일을 받습니다. 새 탭은 리뷰·아카이브 없이 커밋 1개를 만들고 `rd light finish` 로 기본 브랜치에 반영·push 합니다. 끝난 줄기는 `rd task list` 가 정리합니다. 줄기 안에서 등급이 오르면 `rd light upgrade --to standard|full` 로 같은 탭에서 이어 갑니다. 자식 세션·autopilot·무인 실행·자동 기동이 없는 환경에서는 묻지 않습니다. git 2.40 이상이 필요합니다.
+
+- **리뷰가 길어지면 판정 턴이 남은 이의를 정함**: `run_review_turn.sh` 가 리뷰어 4회째부터 이의가 남아 있으면(그 뒤 2턴마다), 또는 작성자가 `- F2 — 범위 밖 요청. 근거: <생기는 조건>` 으로 답한 이의를 리뷰어가 열어 두면, 리뷰어 턴 뒤에 판정을 한 번 더 부릅니다. 판정은 이의마다 `지금 고침`·`알려진 한계`·`걷어냄` 중 하나이고, 작성자는 그 판정을 따르며 `알려진 한계` 는 다음 리뷰어가 `범위 밖:` 줄로 옮깁니다. 화면에 `judge:`·`judge verdict:` 줄이 나오고 세션 폴더에 `judge/`·`judge_runs.tsv` 가 생깁니다(턴 수에는 들어가지 않음). 판정은 읽기 전용으로 돌고, 실패해도 리뷰를 멈추지 않습니다. 기본은 켜짐·후보 Claude 하나이며 `rd-workflow/config/models.json` 의 `judge` 칸으로 끄거나(`"enabled": false`) 후보를 여럿 적습니다. herdr pane 안에서 돌리면 판정 과정을 옆 pane 에 보입니다(끄기: `RD_JUDGE_PANE=0`). 판정 결과는 `bash rd-workflow/scripts/rd review judge-stats [<디렉터리>...]` 로 모아 봅니다.
+- **`/review-config` 로 판정 턴 설정 (full)**: 상태 출력에 판정 턴 블록이 붙고, 「판정 턴 꺼줘」「판정 후보를 claude opus 로 바꿔줘」 같은 요청과 `/review-config setup` 이 `models.json` 의 `judge` 칸을 고칩니다.
+- **final diff review 공통 검토 기준**: 리뷰어가 PR 본문·테스트가 말하는 표본 수·실행 횟수를 실제 실행과 대조하고, 저장소에 있는 유틸을 두고 새로 짠 코드를 `제거:` 줄로 알리며, 워크플로 기록(`rd-workflow-workspace/` 의 `handoffs/`·`.lifecycle/`·`reports/`·`backlog/`)·lock 파일·빌드 산출물에는 지적하지 않고, `메모:` 줄은 턴마다 3줄까지만 씁니다.
+- **새 설치의 리뷰어 Codex 모델이 `gpt-6.1-sol`**: `models.json.example` 을 복사해 새로 설치한 프로젝트는 리뷰어 Codex 모델로 `gpt-6.1-sol` 을 씁니다. 이미 `models.json` 이 있는 프로젝트는 그대로입니다.
+- **작업 세션 모델을 AI 가 정하고 시작 보고에 적음**: 작업을 띄울 때 모델을 묻지 않고 정하며, 시작 보고(대화형 `/fr do` 는 착수 보고 표)에 모델과 이유를 적습니다. 사용자가 지정하면 그것이, 하나씩 띄울 때 `models.json` 의 `session.claude.model` 이 있으면 그 설정이 우선합니다.
+- **완료 보고 자동 작성 설정이 `workflow.json` 하나로**: `rd-workflow/config/workflow.json` 의 `auto_completion_report` 만 읽습니다(없으면 `false` — 마감 때 물음). `PROJECT_CONTEXT.md` 의 `## Workflow Settings` 값은 더 읽지 않습니다. `/tpl update` 가 옛 값이 남은 프로젝트에 `M021 ASK`(옮길 곳)나 `M021 NOTICE` 를 냅니다. 파일은 바꾸지 않습니다.
+- **promote 줄기 감시를 공유 데몬이 맡음**: promote 로 줄기를 띄우면 「감시: 공유 데몬에 등록했습니다」 가 나오고 호출 세션은 감시를 따로 걸지 않습니다. 사건이 생기면 `[rd-watch] …` 글이 호출 세션에 와서 새 턴이 시작됩니다. `~/.claude/settings.json` 에 `"crossSessionInbound": "accept"` 가 있어야 등록되고, 없으면 사유와 함께 옛 감시를 씁니다. 상태는 `rd watch status` 로 봅니다. 발행 결과 줄 끝에 `[요청 <seq>]` 가 붙습니다.
+- **발행을 마친 작업 탭을 감시가 정리함**: `rd publish watch` 를 쓰는 호출 세션에서는 발행을 마친 herdr 작업 탭이 입력 대기가 되는 대로 닫히고 worktree·로컬 브랜치가 정리됩니다(`rd task list` 와 같은 조건). 감시 출력에 `탭 정리 <slug>:` 줄이 나옵니다. 공유 데몬을 쓰는 호출 세션은 성공 줄을 받으면 `rd publish tidy <slug>` 를 실행합니다.
+- **발행 큐가 쌓여도 빠름, 끝난 요청은 보관 폴더로**: 요청 파일이 쌓여도 `rd publish next`·`watch`·`rd task list`·세션 시작 확인이 몇 초 안(보관본이 수천 건이어도 감시 훑기는 1초 안)에 끝납니다. 끝난 요청은 한 시간 뒤 `<git-common-dir>/rd-workflow/publish-queue/done/<slug>/<번호>.req` 로 옮기고 지우지 않습니다(7일 뒤 삭제 없어짐). `rd publish status` 목록의 「성공」 줄은 끝난 뒤 한 시간까지만 나옵니다. 같은 결과는 한 번만 알립니다.
+- **읽을 수 없는 요청 파일이 있으면 발행 허가를 멈춤**: `rd publish next` 가 큐에서 읽을 수 없는 요청 파일을 만나면 뒤 요청을 허가하지 않고 rc 3 과 고칠 경로를 냅니다.
+- **원격 중복 확인 시간 초과를 다시 시도함**: `rd publish request` 의 원격 중복 확인이 시간 상한에 걸리면 한 번 다시 시도하고, 끝내 못 하면 경고 뒤 요청을 받습니다. 그 요청을 허가할 때 경고가 붙고, 발행 때 `archive.sh` 가 다시 확인해 다른 구현이 있으면 발행하지 않습니다.
+- **rebase 한 작업의 발행 요청을 받음**: 작업 worktree 를 rebase 한 뒤 `rd publish request` 가 「같은 작업의 다른 구현」 으로 거절하지 않고 원격 `fr/<slug>` 착수 표시를 rebase 된 커밋으로 바꾼 뒤 요청을 받습니다(`착수 표시 갱신:` 줄). 다른 clone 이 올린 커밋이 원격에 있으면 지금처럼 거절합니다.
+- **무관한 미추적 파일이 발행을 막지 않음**: 기본 체크아웃에 발행과 무관한 미추적 파일이 있으면 경고와 목록만 내고 발행합니다. fr 브랜치가 들여오는 경로와 겹치면 멈춥니다. 커밋하지 않은 추적 파일 변경은 최대 60초 다시 확인한 뒤 남으면 멈춥니다(`RD_ARCHIVE_CLEAN_WAIT_MAX`, `0` 이면 기다리지 않음).
+- **커밋 게이트가 이어 붙인 명령에 안내를 붙임**: 커밋 앞에 다른 단계를 `&&`·`;` 로 이어 붙인 명령이 막히면, 판정이 실행 전 상태로 났으니 앞 단계를 먼저 따로 실행하라는 두 줄이 붙습니다. 차단·통과 결과는 같습니다.
+- **`/fr groom` 이 권장 판정을 바로 반영함**: 판정 권장표를 보인 뒤 권장대로 반영하고, 답에 따라 판정·범위가 달라지는 행만 묻습니다. 표 전체를 확인받으려면 `--ask` 를 붙입니다. 요약표에 「자동 반영 / 사용자 답」 과 되돌리는 방법이 나옵니다.
+- **`/fr do` 줄기의 질문은 줄기 탭에서만**: 원격 변경이 필요한 발행 충돌과 사용자가 직접 실행할 명령 부탁도 줄기가 자기 탭에서 묻습니다. 선택 창이 답 없이 닫히면 대화 글로 바꾸지 않고 다시 띄웁니다. 호출 세션은 질문을 옮겨 묻지 않고 「`<s>` 탭에서 답을 기다립니다」 만 알리며, 권한 창은 「`<s>` 탭에서 권한 승인을 기다립니다 — <도구 이름>」 으로 알립니다. 줄기가 다른 저장소에 띄운 탭은 결과를 확인한 뒤 줄기가 닫습니다(닫지 못하면 마감 보고에 이유).
+- **워크플로 문서를 상황 색인으로 나눔**: `WORKFLOW.md`·`AUTONOMY.md` 머리에 「상황 색인」 이 생기고, 발행 규칙은 `PUBLISH.md`, 실행 모드 판정은 `EXECUTION_MODE.md`, promote 는 `PROMOTE.md`, light 체크리스트는 `LIGHT.md`, 팀 PR·직접 PR 발행은 `TEAM_PR.md` 로 옮겼습니다(모두 `rd-workflow/docs/flows/`). 규칙 내용은 그대로입니다.
+
 ### 2026-12-05-150417
 
 - **자동 로드 규칙이 3개로 줄어듦 — 갱신 때 사람이 지울 파일 있음**: `.claude/rules/rd-workflow/` 의 자동 로드 규칙이 `core.md`·`task-tracking.md`·`efficiency.md` 셋이 됩니다(6개 10,604자 → 3개 9,647자). 빠진 `judgment.md`·`writing-style.md`·`commit.md` 는 갱신 확인 화면에 삭제 후보로 나옵니다. 템플릿 사본 그대로면 지우고, 프로젝트가 고친 파일이면 `.claude/rules/rd-workflow/` 밖으로 옮겨 원문을 보존합니다. 프로젝트 `CLAUDE.md` 의 「rd-workflow 규칙」 목차는 프로젝트 소유라 갱신이 바꾸지 않으므로, 남은 세 줄은 사람이 지웁니다.
@@ -33,20 +55,6 @@ REQUEST → 리뷰 → spec/plan → 실행 → 검증 → 최종 리뷰까지, 
 - **`self_test.sh publish` 그룹**: 발행 경로 시험이 `publish` 그룹으로 나뉘어 `self_test.sh lifecycle` 이 약 24분에서 약 8분으로 줄었습니다. `archive.sh`·`promote.sh`·`_submodule_common.sh`·팀 PR·직접 PR 스크립트를 고쳤으면 `lifecycle publish` 를 함께 고릅니다(`core.md` 「워크플로 인프라 검증」 에도 적었습니다).
 - **FR 인덱스를 읽는 명령의 오판 정리**: 행 끝 `|` 를 생략한 행이 있어도 `/fr do`·autopilot·`fr_relations.sh` 의 고르기가 멈추지 않습니다. 우선순위는 `P0` < `P1` < … < `P10` < `-` 처럼 숫자 순입니다. 같은 선행을 두 번 적어도 한 번만 보입니다. `/fr do` 의 줄기 묶기는 related files 의 함수 이름을 경로로 보지 않습니다. `rd task fr-done` 은 칸 정렬을 확인할 수 없는 행을 바꾸지 않고 실패로 알립니다.
 - **고부하에서 섞이던 `setpgid` 오류 줄이 사라짐**: archive·발행 큐·promote·`rd pr` 출력에 가끔 섞이던 `child setpgid … Operation not permitted` 줄이 나오지 않습니다. 시간 상한에 걸린 프로세스 그룹도 바로 정리됩니다.
-
-### 2026-12-03-045046
-
-- **`publish_approval: auto` — 묻지 않고 발행**: `rd-workflow/config/workflow.json` 의 `publish_approval` 에 셋째 값 `auto` 가 생겼습니다. 프로젝트가 발행을 미리 승인해 두는 값입니다. 호출 세션이 없는 작업(직접 연 세션, 기본 체크아웃에서 한 작업, 호출 세션 소실)도 `rd publish request`(대기 중 소실이면 `rd publish wait`)가 종료 코드 12 와 발행 전 예고(발행 방식·merge·미push 커밋 수)를 내고, 세션이 묻지 않고 `archive.sh --auto-publish` 를 실행한 뒤 실제 결과를 보고합니다. 호출 세션이 있는 작업은 지금처럼 큐를 거칩니다. `rd pr open` 의 `pr` 반영도 묻지 않습니다(`push` 반영은 그대로 사용자 승인). `auto` 는 기본 브랜치에 커밋해 push 해야 인정되고(작업 브랜치에서만 켜면 경고 뒤 기본 브랜치 값), 이의를 덮은 종결·검증 안 된 마커·리뷰가 보지 않은 미push 커밋·다른 발행 진행 중·우회 옵션이 있으면 「자동 발행하지 않습니다 — <사유>」 와 함께 지금처럼 묻습니다. `archive.sh --auto-publish` 는 발행 락 안에서 같은 자격을 다시 보고, 기본 브랜치 push 는 확인한 원격 끝을 lease 로 겁니다. 기본값(`caller`)과 `user` 의 동작은 그대로입니다. 켜는 줄: `"publish_approval": "auto"`.
-- **`archive.sh` 가 기본 브랜치 push 결과를 한 줄로 냄**: 원격 모드의 기본 브랜치 push 가 성공하면 `archive: push 완료 — origin/<기본 브랜치> <이전>..<새> (커밋 N개)` 를 냅니다. git 이 보고한 실제 변경으로 세고, 이미 같으면 「올린 커밋 0개」 입니다. 태그 push 전에 나오므로 태그만 실패해도 남습니다.
-- **결함 보고 파일 커밋이 봉인을 막지 않음**: `rd-workflow-workspace/reports/workflow-defects/` 가 워크플로 기록 경로가 됐습니다. 검증 증거를 남긴 뒤 결함 보고 파일을 커밋해도 `rd review seal` 이 「검증 증거가 현재 트리와 다릅니다」 로 거부하지 않아 검증을 다시 돌리지 않습니다. `아카이브 보류` 에서 결함 보고만 담은 커밋도 커밋 게이트가 받습니다. 템플릿을 갱신하기 전에 봉인한 작업은 발행 때 옛 목록으로 한 번 더 대조해 받아 주고 경고 한 줄을 냅니다.
-- **설계 문답 skill `brainstorming` 이 템플릿에 들어옴**: 무엇을 왜 만드는지가 덜 정해진 요청에서 열린 질문으로 의도를 끌어내고, 접근 방식을 사용자와 견줘 고른 뒤 설계를 씁니다. `request-to-reviewed-plan` 이 `full` spec 을 쓰기 전에 이 조건일 때만 부르고, 설계는 그 절차의 spec 이 됩니다(문서를 두 벌 만들지 않습니다). 사용자가 이름으로 불러도 됩니다. 자율 진행(`/autopilot`, `/fr do` 줄기)에서는 부르지 않습니다. 원본은 https://github.com/obra/superpowers 의 `skills/brainstorming`(v7.0.2, MIT License)이고 `LICENSE` 를 함께 둡니다. 화면 목업 보조(브라우저에 목업을 띄우는 기능)는 넣지 않았습니다. 고친 곳은 `SKILL.md` 끝 출처 주석에 있습니다. `/tpl update` 의 skill 재설치가 새 skill 을 프로젝트(`.claude/skills/`)에 설치합니다. 계정(`~/.claude/skills/`)에 같은 이름의 `brainstorming` 이 있으면 Claude Code 는 계정 사본을 보이고 템플릿 사본은 가려집니다. skill 목록에 보이는 설명문이 「Run a design Q&A …」로 시작하면 템플릿 사본입니다. 템플릿 사본을 쓰려면 계정 사본을 지우거나 이름을 바꿉니다.
-- **`/fr do` 설계 문답 회차의 묻는 방식**: 줄기가 결정 가지를 하나씩 따라가며 묻고, 앞 결정에 달린 결정은 앞 답을 받은 뒤에 묻습니다. 질문마다 추천 답과 이유를 붙이고, 코드·git 기록·문서로 답할 수 있는 것은 묻지 않습니다. 인계 문구가 특정 계정 규칙의 제목을 인용하지 않습니다.
-- **seal 이 수렴한 리뷰 세션을 `closed` 로 닫음**: `rd review seal` 이 마커를 쓴 뒤 그 세션과, 같은 작업의 수렴한 세션(`awaiting-user` + Open Issues `- 없음`)을 `closed`(Closure Reason `reviewer-no-objection`)로 닫고 닫은 `SESSION.md` 경로를 알립니다. 그 파일을 seal 뒤 기록 커밋에 함께 넣습니다. 같은 작업의 세션은 같은 fr 브랜치에서 만든 세션과, 기본 체크아웃에서 만들어 promote 가 옮긴 기획 세션(`fr-branch: null` — promote 와 같은 귀속 기준: spec/plan 리뷰는 폴더 이름의 작업 slug, request-review 는 `short-title`)입니다. 미해결 이의가 남은 세션은 그대로입니다. 그래서 마감한 작업의 세션이 쌓이지 않고, `/tpl update` 0단계가 진행 중 작업이 없는데도 「열린 review 세션」 으로 멈추지 않습니다. seal 뒤(기록 커밋·main 병합 뒤)의 재확인은 `--reopen` 이 아니라 새 세션(`prepare_review_pipeline.sh diff --base <review-head-oid>`)으로 합니다. 갱신 전에 쌓인 `awaiting-user` 세션은 그대로 남습니다.
-- **`verify_record.sh` 가 커밋된 증거 파일을 지우지 않음**: 검증 전에 증거를 지우지 않고 무효 표시(`exit-code=pending`)로 덮어씁니다. 검증이 실패하면 `exit-code=<종료 코드>` 로 남아 seal 이 받지 않습니다. 증거를 커밋한 뒤에도 git 추적 파일 목록으로 작업 트리를 복사하는 검증 명령이 그대로 돕니다.
-- **소비 프로젝트의 self_test 고정 FAIL 두 건이 사라짐**: archive·발행 테스트가 프로젝트 루트 `.gitignore` 대신 템플릿 `.gitignore` 사본(`rd-workflow/scripts/fixtures/template.gitignore`)을 씁니다. 프로젝트가 `.gitignore` 에 줄을 더해도(예: `rd-workflow-workspace/handoffs/`) 테스트가 깨지지 않습니다. 템플릿 개발 저장소의 self_test 도 worktree archive·submodule 발행 테스트를 그런 프로젝트 모양(루트 `.gitignore` 가 `rd-workflow-workspace/handoffs/` 를 무시)의 임시 호스트에서 돌려, 테스트가 다시 호스트 `.gitignore` 를 읽으면 개발 단계에서 FAIL 합니다. 템플릿 개발 저장소 전용 mktemp 가드 스텝 셋은 소비 프로젝트에서 `dev repo 아님` 으로 건너뜁니다.
-- **`/tpl update` 가 `미전파` 파일을 새로 만들지 않음**: 프로젝트에 `README.md` 같은 `미전파` 경로가 없어도 템플릿 사본을 넣지 않습니다(전에는 배포 저장소 소개문이 프로젝트 루트에 생겼습니다).
-- **M009 가 옛 요청서 인덱스에서 멈추지 않음**: `FUTURE_REQUESTS.md` 에 「## 파일 분리」 절이 없으면 배포본 절을 옮겨 넣습니다. 배포본 형태(「이 파일」 행에 `blocked` 서술)가 이미 있으면 서술을 더하지 않아 두 번 들어가지 않습니다.
-- **새 `CLAUDE.md` 목차 절의 끝 문장**: 「이 파일의 `## 프로젝트 규칙` 절(없으면 만든다)에 대체할 규칙을 이름으로 적는다」 로 바뀌었습니다. M013 이 목차 절을 붙인 프로젝트에 `## 프로젝트 규칙` 절이 없어도 문장이 맞습니다. 이미 목차 절이 있는 프로젝트의 문장은 바꾸지 않습니다.
 
 ## 전제 조건
 

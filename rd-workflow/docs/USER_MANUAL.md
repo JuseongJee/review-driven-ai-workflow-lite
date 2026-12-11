@@ -226,7 +226,7 @@ bash rd-workflow/scripts/typecheck.sh
 - `intake_source`: 입력 소스 유형
 - `fr_github`: GitHub Issues 연동 여부
 - `default_execution_mode`: 기본 실행 모드. **기본값은 `"semi-auto"`** 이며 파일이나 키가 없어도 `semi-auto` 로 판정합니다. 단계마다 확인받는 종전 동작으로 되돌리려면 이 키에 `"manual"` 을 적습니다. 값을 판정할 수 없으면 `manual` 로 떨어지며 경고가 표시되고, 세션 지시가 이 값보다 우선합니다.
-- `publish_approval`: 리뷰·봉인을 마친 작업의 발행 승인 주체입니다. `"caller"`(기본 — 호출 세션이 있으면 호출 세션이 허가, 없으면 사용자에게 물음), `"user"`(언제나 물음), `"auto"`(프로젝트가 발행을 미리 승인 — 호출 세션이 없어도 묻지 않고 `archive.sh --auto-publish` 로 발행하고 결과를 보고)입니다. `auto` 는 기본 브랜치에 커밋해 push 해야 인정되고, 이의를 덮은 종결·검증 안 된 마커·리뷰가 보지 않은 미push 커밋·우회 옵션이 있으면 지금처럼 묻습니다. 정본은 `rd-workflow/docs/flows/AUTONOMY.md` 「종결 마커(seal)와 발행 승인」 입니다.
+- `publish_approval`: 리뷰·봉인을 마친 작업의 발행 승인 주체입니다. `"caller"`(기본 — 호출 세션이 있으면 호출 세션이 허가, 없으면 사용자에게 물음), `"user"`(언제나 물음), `"auto"`(프로젝트가 발행을 미리 승인 — 호출 세션이 없어도 묻지 않고 `archive.sh --auto-publish` 로 발행하고 결과를 보고)입니다. `auto` 는 기본 브랜치에 커밋해 push 해야 인정되고, 이의를 덮은 종결·검증 안 된 마커·리뷰가 보지 않은 미push 커밋·우회 옵션이 있으면 지금처럼 묻습니다. 정본은 `rd-workflow/docs/flows/PUBLISH.md` 입니다.
 
 이 파일은 배포본에 실체로 포함되어 있으므로 **직접 편집합니다.** example 파일을 무조건 복사하면 배포한 기본값과 적어 둔 설정이 덮이므로, 복사는 **경로가 없을 때만** 합니다. `.example` 에서 최초 1회 만드는 것은 배포본에 실체가 없는 설정(예: `review-tools.json`·`models.json`)에 해당합니다.
 
@@ -257,7 +257,7 @@ bash rd-workflow/scripts/typecheck.sh
 - `subagent.claude.model`: 구현 subagent 를 띄울 때 Agent 도구 `model` 인자로 넘기는 Claude 모델. 별칭(`opus`·`sonnet`·`haiku`·`fable`)이나 `default` 를 씁니다. 예시 파일의 값은 `null` 입니다.
 - `subagent.claude.effort`: 구현 subagent 의 Claude effort(`low`·`medium`·`high`·`xhigh`·`max`·`default`). 예시 파일의 값은 `null` 입니다.
 
-세션 칸이 비어 있으면 작업 세션은 부모 세션의 모델과 effort 를 따라갑니다. 예전 설치에서 남은 `rd-workflow/config/model-strategy.json` 의 `session_model` 은 읽지 않습니다(promote 가 `models.json` 으로 옮기라고 경고합니다). 바꾸려면 위 칸을 고칩니다. 한 번만 바꾸려면 환경 변수 `RD_SESSION_MODEL`·`RD_SESSION_EFFORT` 를 씁니다. 값을 넘기지 않으려면 `default` 를 적습니다.
+모델 칸이 비어 있으면 작업을 띄우는 AI 세션이 작업마다 모델을 정합니다. 설계가 열려 있고 틀리면 다시 만드는 비용이 큰 작업만 `fable`, 나머지는 `opus` 입니다(기준: `rd-workflow/docs/flows/PROMOTE.md` 「작업 세션 모델 기준」). effort 칸이 비어 있거나 promote 를 직접 실행해 값을 넘기지 않으면 부모 세션을 따라갑니다. 예전 설치에서 남은 `rd-workflow/config/model-strategy.json` 의 `session_model` 은 읽지 않습니다(promote 가 `models.json` 으로 옮기라고 경고합니다). 바꾸려면 위 칸을 고칩니다. 한 번만 바꾸려면 환경 변수 `RD_SESSION_MODEL`·`RD_SESSION_EFFORT` 를 씁니다. 값을 넘기지 않으려면 `default` 를 적습니다.
 
 구현 subagent 칸이 비어 있으면 모델은 `sonnet` 이고 effort 는 넘기지 않습니다. 옛 키 `model-strategy.json` 의 `subagent` 는 읽지 않습니다(남아 있으면 옮기라고 경고합니다). 지금 값과 출처는 `bash rd-workflow/scripts/model_select.sh show subagent` 로 확인합니다.
 

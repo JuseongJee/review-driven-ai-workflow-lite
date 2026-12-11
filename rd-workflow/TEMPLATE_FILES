@@ -64,7 +64,12 @@ rd-workflow/docs/AI_DOC_MAP.md
 rd-workflow/docs/PR_TEMPLATE.md
 rd-workflow/docs/USER_MANUAL.md
 rd-workflow/docs/flows/AUTONOMY.md
+rd-workflow/docs/flows/EXECUTION_MODE.md
 rd-workflow/docs/flows/FILE_BASED_REVIEW_PIPELINE.md
+rd-workflow/docs/flows/LIGHT.md
+rd-workflow/docs/flows/PROMOTE.md
+rd-workflow/docs/flows/PUBLISH.md
+rd-workflow/docs/flows/TEAM_PR.md
 rd-workflow/docs/flows/WORKFLOW.md
 rd-workflow/docs/guides/mutation-check.md
 rd-workflow/docs/guides/plan-parallel-phases.md
@@ -163,6 +168,7 @@ rd-workflow/scripts/hooks/test_subagent_dispatch_display.sh
 rd-workflow/scripts/init_review_pipeline.sh
 rd-workflow/scripts/install_claude_skills.sh
 rd-workflow/scripts/issue_queue.sh
+rd-workflow/scripts/judge_runs_report.sh
 rd-workflow/scripts/lifecycle/README.md
 rd-workflow/scripts/lifecycle/_direct_pr_common.sh
 rd-workflow/scripts/lifecycle/_dup_guard.sh
@@ -173,6 +179,7 @@ rd-workflow/scripts/lifecycle/_team_publish_common.sh
 rd-workflow/scripts/lifecycle/archive.sh
 rd-workflow/scripts/lifecycle/cleanup_pending.sh
 rd-workflow/scripts/lifecycle/direct_pr.sh
+rd-workflow/scripts/lifecycle/light_stream.sh
 rd-workflow/scripts/lifecycle/merge_fr_index.sh
 rd-workflow/scripts/lifecycle/promote.sh
 rd-workflow/scripts/lifecycle/promote_rollback.sh
@@ -188,6 +195,7 @@ rd-workflow/scripts/lifecycle/test_archive_worktree.sh
 rd-workflow/scripts/lifecycle/test_direct_pr.sh
 rd-workflow/scripts/lifecycle/test_integration.sh
 rd-workflow/scripts/lifecycle/test_lifecycle.sh
+rd-workflow/scripts/lifecycle/test_light_stream.sh
 rd-workflow/scripts/lifecycle/test_merge_fr_index.sh
 rd-workflow/scripts/lifecycle/test_promote_autopilot.sh
 rd-workflow/scripts/lifecycle/test_publish_action.sh
@@ -266,12 +274,14 @@ rd-workflow/scripts/test_fr_related_history.sh
 rd-workflow/scripts/test_fr_relations.sh
 rd-workflow/scripts/test_install_claude_skills.sh
 rd-workflow/scripts/test_issue_queue.sh
+rd-workflow/scripts/test_judge_runs_report.sh
 rd-workflow/scripts/test_ralph_drain.sh
 rd-workflow/scripts/test_resume_candidates.sh
 rd-workflow/scripts/test_review_adapter_parity.sh
 rd-workflow/scripts/test_review_base_resolution.sh
 rd-workflow/scripts/test_review_effort_override.sh
 rd-workflow/scripts/test_review_findings_check.sh
+rd-workflow/scripts/test_review_judge_turn.sh
 rd-workflow/scripts/test_review_metrics.sh
 rd-workflow/scripts/test_review_prompt_inline.sh
 rd-workflow/scripts/test_review_turn_handoff.sh
@@ -293,3 +303,7 @@ rd-workflow/scripts/test_verify_record.sh
 rd-workflow/scripts/test_watchdog_portability.sh
 rd-workflow/scripts/typecheck.sh
 rd-workflow/scripts/verify_record.sh
+rd-workflow/scripts/watchd/scan.sh
+rd-workflow/scripts/watchd/session_env.sh
+rd-workflow/scripts/watchd/test_watchd.sh
+rd-workflow/scripts/watchd/watchd.py

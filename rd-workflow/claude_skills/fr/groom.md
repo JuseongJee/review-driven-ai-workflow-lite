@@ -4,7 +4,7 @@ groom 절차의 정본은 `fr-groom` skill(`rd-workflow/claude_skills/fr-groom/S
 
 ### 절차
 
-1. Skill 도구로 `fr-groom` 을 부릅니다. 인자는 `/fr groom` 뒤의 slug 들을 그대로 넘깁니다(없으면 비웁니다). `/fr do` 에서 왔으면 `do.md` 가 정한 slug 들을 넘깁니다.
+1. Skill 도구로 `fr-groom` 을 부릅니다. 인자는 `/fr groom` 뒤의 것(`--ask`, slug 들)을 그대로 넘깁니다(없으면 비웁니다). `/fr do` 에서 왔으면 `do.md` 가 정한 slug 들만 넘깁니다(`--ask` 없이).
 2. Skill 도구 호출이 성공하면 `fr-groom` 의 절차를 따르기 전에 아래 한 줄을 보입니다. 모델이 Skill 도구로 skill 을 부르면 frontmatter 의 `effort` 만 걸리고 `model` 은 걸리지 않기 때문입니다(`fr-groom` 「모델·effort」 절).
    - 사용자가 `/fr groom` 을 입력한 경우: 「groom 은 effort 를 높여 돌립니다. 모델까지 올리려면 이 턴을 멈추고 `/fr-groom <같은 인자>` 를 직접 입력하십시오.」
    - `/fr do` 의 groom 경로인 경우: 「groom 은 effort 를 높여 돌립니다. 이번 회차는 세션 모델로 이어 갑니다. 다음부터 모델까지 올리려면 `/fr do` 전에 `/fr-groom <slug들>` 을 직접 입력하고 결과를 커밋하십시오.」 이번 회차를 멈추라고 안내하지 않습니다. 멈추면 `do.md` 의 groom 결과 커밋과 착수가 끊깁니다.

@@ -779,6 +779,37 @@ check "작업 worktree 에서 갱신 → 발행 순서 세부 줄" "$(printf '%s
 check "작업 worktree 에서 갱신 → 그 worktree 를 rd-turns-carry 이유로 잠금" \
   "$(git -C "$C7_DIR/V3" worktree list --porcelain | awk -v p="worktree $(cd "$C7_DIR/V3wt" && pwd -P)" '$0 == p { f = 1; next } /^worktree / { f = 0 } f && index($0, "locked rd-turns-carry:") == 1 { n++ } END { print n + 0 }')" "1"
 
+# M021: PROJECT_CONTEXT.md 에만 남은 auto_completion_report 를 감지만 한다(MIGRATIONS.md M021). 대상 두 파일은 바꾸지 않는다.
+#   없으면 새는 실수: 옮길 프로젝트를 놓침(A·B) / workflow.json 이 있으면 값과 무관하게 NOTICE(B) / 이미 옮긴 프로젝트에 매번 ASK(C) /
+#   줄 없는 프로젝트에 소음(D) / 두 파일을 다시 씀(A~C 바이트 비교).
+c7_m21() { # c7_m21 <이름> <PROJECT_CONTEXT 본문> [workflow.json 본문]
+  c7_proj "$1" 2026-12-05-150417
+  printf '%s\n' "$2" > "$C7_DIR/$1/PROJECT_CONTEXT.md"
+  if [[ -n "${3:-}" ]]; then mkdir -p "$C7_DIR/$1/rd-workflow/config"; printf '%s\n' "$3" > "$C7_DIR/$1/rd-workflow/config/workflow.json"; fi
+  M21_PC="$(shasum -a 256 "$C7_DIR/$1/PROJECT_CONTEXT.md" | cut -d' ' -f1)"
+  M21_WF="$( [[ -f "$C7_DIR/$1/rd-workflow/config/workflow.json" ]] && shasum -a 256 "$C7_DIR/$1/rd-workflow/config/workflow.json" | cut -d' ' -f1 || echo none)"
+  tpl_run "$C7_DIR/$1" "$C7R_CLONE" migrate post
+}
+c7_m21_same() { # 실행 전후 대상 두 파일이 같은지
+  local wf; wf="$( [[ -f "$C7_DIR/$1/rd-workflow/config/workflow.json" ]] && shasum -a 256 "$C7_DIR/$1/rd-workflow/config/workflow.json" | cut -d' ' -f1 || echo none)"
+  [[ "$(shasum -a 256 "$C7_DIR/$1/PROJECT_CONTEXT.md" | cut -d' ' -f1)" == "$M21_PC" && "$wf" == "$M21_WF" ]] && echo same || echo changed
+}
+M21_PCTXT=$'# Project Context\n\n## Workflow Settings\n- auto_completion_report: true\n\n## Avoid\n- x'
+c7_m21 M21A "$M21_PCTXT"
+check "M021 A: true·workflow.json 없음 → ASK" "$(c7_has "M021${TAB}ASK")" "1"
+check "M021 A: 지금 상태 = 파일 없음" "$(printf '%s\n' "$TPL_OUT" | grep -c '(지금: 파일 없음)')" "1"
+check "M021 A: 대상 파일 불변(workflow.json 안 만듦)" "$(c7_m21_same M21A)" "same"
+c7_m21 M21B "$M21_PCTXT" $'{\n  "auto_completion_report": false,\n  "default_branch": "main"\n}'
+check "M021 B: true·workflow.json false → ASK" "$(c7_has "M021${TAB}ASK")" "1"
+check "M021 B: 지금 상태 = false" "$(printf '%s\n' "$TPL_OUT" | grep -c '(지금: false)')" "1"
+check "M021 B: 대상 파일 불변" "$(c7_m21_same M21B)" "same"
+c7_m21 M21C "$M21_PCTXT" $'{\n  "auto_completion_report": true,\n  "default_branch": "main"\n}'
+check "M021 C: 이미 옮김 → ASK 없음" "$(c7_has "M021${TAB}ASK")" "0"
+check "M021 C: 이미 옮김 → NOTICE" "$(c7_has "M021${TAB}NOTICE")" "1"
+check "M021 C: 대상 파일 불변" "$(c7_m21_same M21C)" "same"
+c7_m21 M21D $'# Project Context\n\n## Avoid\n- x'
+check "M021 D: 줄 없음 → ASK·NOTICE 없음" "$(( $(c7_has "M021${TAB}ASK") + $(c7_has "M021${TAB}NOTICE") ))" "0"
+
 mkdir -p "$C7_DIR/S1/ai"; git -C "$C7_DIR/S1" init -q
 tpl_run "$C7_DIR/S1" "$C7_CLONE" migrate pre
 check "ai/ 프로젝트 migrate pre → exit 3" "$TPL_RC" "3"

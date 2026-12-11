@@ -93,6 +93,27 @@ _session_launch_host_by_ancestry() {
   return 0
 }
 
+# 내가 rd 가 Orca 로 띄운 자식 세션인지 판정한다(rc 0 자식 / 1 아님). Orca 는 기동 세션에 env 를 못 넘기므로
+# 내 정체 값(터미널 handle, 채팅 structured-agent-session-<id>)이 색인 행의 launch-tab 과 같고 그 행의
+# launch-backend 가 orca 인지 본다. 색인은 git common dir 공유라 같은 저장소의 모든 worktree 가 본다.
+# 호출 전에 _tasks_index.sh 를 source 해 두어야 합니다(tasks_index_get·tasks_index_all_slugs).
+# promote.sh 와 watchd/session_env.sh 가 함께 씁니다.
+session_is_orca_child() {
+  local ids="" slug tab be
+  [[ -n "${ORCA_TERMINAL_HANDLE:-}" ]] && ids="${ORCA_TERMINAL_HANDLE}"
+  [[ -n "${ORCA_AGENT_SESSION_ID:-}" ]] && ids="${ids} structured-agent-session-${ORCA_AGENT_SESSION_ID}"
+  [[ -n "$ids" ]] || return 1
+  while IFS= read -r slug; do
+    [[ -n "$slug" ]] || continue
+    be="$(tasks_index_get "$slug" launch-backend)" || continue
+    [[ "$be" == "orca" ]] || continue
+    tab="$(tasks_index_get "$slug" launch-tab)" || continue
+    [[ -n "$tab" ]] || continue
+    case " $ids " in *" $tab "*) return 0 ;; esac
+  done < <(tasks_index_all_slugs)
+  return 1
+}
+
 # 그 백엔드를 이 셸에서 실제로 호출할 수 있는지 (rc 0/1). herdr·hc·orca 외의 값은 쓸 수 없음입니다.
 session_backend_usable() {  # <backend>
   case "${1-}" in
@@ -338,6 +359,11 @@ session_handoff_text() {  # <slug> <req> <worktree-path> [<handoff-file>] [<auto
   if [[ "${5:-}" == "autopilot" ]]; then
     _autopilot="autopilot: 이 작업은 autopilot 으로 진행합니다. 작업 선택(§1)은 호출 세션이 마쳤습니다. rd-workflow/claude_skills/autopilot/SKILL.md 의 '## Autonomy Override' 와 '## Execution Rules' §2 이후를 읽고 따르십시오. 멈출 때(blocked·awaiting-user·사용자 인계)와 archive.sh 호출 직전에 bash rd-workflow/scripts/autopilot_driver.sh end 를 실행하십시오."$'\n'
   fi
+  # light 줄기(브랜치 light/<slug>)에는 REQUEST 가 없다. 절차와 마감 명령을 대신 알린다. 기동과 재전달이 같은 문구를 얻도록 브랜치로 가린다.
+  if [[ "$(git -C "$3" symbolic-ref -q --short HEAD 2>/dev/null)" == light/* ]]; then
+    printf '%s작업(FR): %s\nWorktree: %s\n%s이 작업은 light 줄기입니다. 여기서 할지 새 줄기에서 할지 다시 묻지 마십시오. rd-workflow/docs/flows/LIGHT.md 의 「light 줄기 체크리스트」 를 따라 이 worktree 에서 진행하고 bash rd-workflow/scripts/rd light finish 로 마감해 주십시오.' "$_overview" "$1" "$3" "$_decision"
+    return 0
+  fi
   printf '%s작업(FR): %s\nREQUEST: %s\nWorktree: %s\n%s%s이 작업을 이어서 진행해 주십시오.' "$_overview" "$1" "$2" "$3" "$_decision" "$_autopilot"
 }
 
@@ -427,6 +453,13 @@ session_handoff_autopilot() {  # <worktree-path>
   [[ -f "$drv" ]] || return 0
   if bash "$drv" check >/dev/null 2>&1; then printf 'autopilot\n'; fi
   return 0
+}
+
+# 작업의 브랜치 이름 — 색인 fr-branch, 없으면 fr/<slug>. light 줄기는 light/<slug> 다.
+_session_branch_label() {  # <slug>
+  local b=""
+  if declare -F tasks_index_get >/dev/null 2>&1; then b="$(tasks_index_get "$1" fr-branch 2>/dev/null)" || b=""; fi
+  printf '%s\n' "${b:-fr/$1}"
 }
 
 # 인계 파일(확정 결정 기록)의 경로 — 유도 로직은 여기 한 곳에만 둡니다.
@@ -1186,7 +1219,7 @@ _session_handoff_deliver_orca() {  # <slug> <worktree-path> [<launch-tab> [<laun
     (( deadline - SECONDS > 1 )) || break
     sleep 1
   done
-  printf '첫 메시지가 아직 처리되지 않았습니다. Orca 사이드바의 fr/%s 아래 에이전트에서 확인 창을 승인하면 claude 가 인계문을 스스로 처리합니다. 문구를 붙여 넣지 마십시오. 승인 뒤 bash rd-workflow/scripts/rd task resolve-launch %s 를 실행하십시오.\n' "$slug" "$slug" >&2
+  printf '첫 메시지가 아직 처리되지 않았습니다. Orca 사이드바의 %s 아래 에이전트에서 확인 창을 승인하면 claude 가 인계문을 스스로 처리합니다. 문구를 붙여 넣지 마십시오. 승인 뒤 bash rd-workflow/scripts/rd task resolve-launch %s 를 실행하십시오.\n' "$(_session_branch_label "$slug")" "$slug" >&2
   return 2
 }
 
@@ -1264,7 +1297,7 @@ _session_launch_orca() {  # <worktree-path> <slug> <request-path> <model> [<effo
     { printf 'launch-tab=%s\n' "$handle"; [[ -n "$pane" ]] && printf 'launch-pane=%s\n' "$pane"; } > "$RD_LAUNCH_META_FILE" 2>/dev/null || true
   fi
   if [[ "$prompt" != journaled && "$prompt" != handed-to-terminal ]]; then
-    printf '세션은 떴지만 인계 도착을 확인하지 못했습니다 — Orca 사이드바의 fr/%s 아래 에이전트에 인계 문구가 있는지 먼저 확인하고, 없을 때만 아래 문구를 붙여 넣으십시오.\n' "$slug" >&2
+    printf '세션은 떴지만 인계 도착을 확인하지 못했습니다 — Orca 사이드바의 %s 아래 에이전트에 인계 문구가 있는지 먼저 확인하고, 없을 때만 아래 문구를 붙여 넣으십시오.\n' "$(_session_branch_label "$slug")" >&2
     printf '%s\n' "$handoff" >&2
     printf '확인·인계: bash rd-workflow/scripts/rd task resolve-launch %s\n' "$slug" >&2
     printf 'unknown\n'; return 0
@@ -2102,7 +2135,7 @@ session_tab_close_if_ended() {  # <slug>
   tab="$(tasks_index_get "$slug" launch-tab 2>/dev/null || true)"
   if [[ "$backend" == orca ]]; then
     # 채팅은 CLI 로 닫을 수 없고 터미널만 닫으면 화면 종류에 따라 동작이 갈린다(spec D7). " — " 앞까지만 목록에 보인다.
-    printf 'Orca 사이드바의 fr/%s 아래 에이전트는 직접 닫아 주십시오(채팅은 CLI 로 닫을 수 없습니다)\n' "$slug"; return 1
+    printf 'Orca 사이드바의 %s 아래 에이전트는 직접 닫아 주십시오(채팅은 CLI 로 닫을 수 없습니다)\n' "$(_session_branch_label "$slug")"; return 1
   fi
   if [[ "$backend" != herdr ]]; then
     printf '백엔드가 herdr 가 아님 — 탭을 닫지 않음\n'; return 1
@@ -2206,4 +2239,26 @@ session_caller_alive() {  # <backend> <id>
       return 1 ;;
     *) rm -f "$out"; return 2 ;;
   esac
+}
+
+# 내가 rd 가 Orca 로 띄운 자식 세션인지 판정한다(rc 0 자식 / 1 아님). Orca 는 기동 세션에 env 를 못 넘기므로
+# 내 정체 값(터미널 handle, 채팅 structured-agent-session-<id>)이 색인 행의 launch-tab 과 같고 그 행의
+# launch-backend 가 orca 인지 본다. 색인은 git common dir 공유라 같은 저장소의 모든 worktree 가 본다.
+# 작업 색인과 light 줄기 기록을 모두 본다. 호출부(promote.sh·light_stream.sh)는 _tasks_index.sh 를 source 해 둔다.
+session_is_orca_child() {
+  local ids="" slug tab be TASKS_INDEX_NAME
+  [[ -n "${ORCA_TERMINAL_HANDLE:-}" ]] && ids="${ORCA_TERMINAL_HANDLE}"
+  [[ -n "${ORCA_AGENT_SESSION_ID:-}" ]] && ids="${ids} structured-agent-session-${ORCA_AGENT_SESSION_ID}"
+  [[ -n "$ids" ]] || return 1
+  for TASKS_INDEX_NAME in tasks.local light.local; do
+    while IFS= read -r slug; do
+      [[ -n "$slug" ]] || continue
+      be="$(tasks_index_get "$slug" launch-backend)" || continue
+      [[ "$be" == "orca" ]] || continue
+      tab="$(tasks_index_get "$slug" launch-tab)" || continue
+      [[ -n "$tab" ]] || continue
+      case " $ids " in *" $tab "*) return 0 ;; esac
+    done < <(tasks_index_all_slugs)
+  done
+  return 1
 }

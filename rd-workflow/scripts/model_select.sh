@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# model_select.sh — 단계(리뷰어·무인 세션·작업 세션·subagent)별 모델·effort 를 models.json 하나에서 읽는다.
+# model_select.sh — 단계(리뷰어·무인 세션·작업 세션·subagent·판정 턴)별 모델·effort 를 models.json 하나에서 읽는다.
 #
 # source 용 함수(접두 ms_)와 CLI 를 함께 둔다. CLI 는 이 파일을 직접 실행할 때만 돈다.
-#   bash model_select.sh show [review [<리뷰 종류>] | headless [--model <값>] [--effort <값>] | session | subagent]
+#   bash model_select.sh show [review [<리뷰 종류>] | headless [--model <값>] [--effort <값>] | session | subagent | judge]
 #
 # 칸마다 models.json 의 그 칸을 쓰고, 없으면 그 단계의 기본값이다. 예외: 작업 세션의 RD_SESSION_*,
 # 무인 세션의 플래그(ralph_drain.sh), 작업 세션 상속(session_launch.sh).
@@ -114,6 +114,7 @@ ms_convert_effort() {
 
 # ------------------------------------------------------------
 # models.json 읽기 (경로당 jq 한 번, 같은 경로는 다시 읽지 않음). MS_ROWS: <칸>\tok|invalid\t<값> / ?type\t<리뷰 종류> / !bad\t<절> / !corrupt / !nojq
+#   판정 칸(judge): judge.enabled\tok\ttrue|false / ?jc\t<tool>\t<model>\t<effort>(후보 하나, 빈 칸은 -) / ?jc-empty(빈 배열)
 # ------------------------------------------------------------
 ms_load() {
   local path="$1" out rc=0
@@ -128,6 +129,7 @@ ms_load() {
       else [$n, "invalid", ($v | if type == "string" then . else tojson end)] end;
     def sec($n; $v; f): if $v == null then empty elif ($v | type) != "object" then ["!bad", $n] else ($v | f) end;
     def claude2($s): sec("\($s).claude"; .claude; leaf("\($s).claude.model"; .model), leaf("\($s).claude.effort"; .effort));
+    def jcell: if . == null then "-" elif type == "string" and . != "" then . else tojson end;
     if length != 1 or (.[0] | type) != "object" then ["!corrupt"]
     else .[0] | (
       sec("review"; .review;
@@ -138,7 +140,22 @@ ms_load() {
             to_entries[] | .key as $k | ["?type", $k],
               sec("review.codex.review_types.\($k)"; .value; leaf("review.codex.review_types.\($k).effort"; .effort)))),
         claude2("review")),
-      (("headless", "session", "subagent") as $s | sec($s; .[$s]; claude2($s))) )
+      (("headless", "session", "subagent") as $s | sec($s; .[$s]; claude2($s))),
+      ( .judge as $j
+        | if $j == null then empty
+          elif ($j | type) != "object" then ["!bad", "judge"]
+          else
+            ( if $j.enabled == null then empty
+              elif ($j.enabled | type) == "boolean" then ["judge.enabled", "ok", ($j.enabled | tostring)]
+              else ["judge.enabled", "invalid", ($j.enabled | tojson)] end ),
+            ( if $j.candidates == null then empty
+              elif ($j.candidates | type) != "array" then ["!bad", "judge.candidates"]
+              elif ($j.candidates | length) == 0 then ["?jc-empty"]
+              else $j.candidates[]
+                | if type != "object" then ["?jc", "!", "!", "!"]
+                  else ["?jc", (.tool | jcell), (.model | jcell), (.effort | jcell)] end
+              end )
+          end ) )
     end | @tsv' "$path" 2>/dev/null)" || rc=$?
   [[ $rc -eq 0 ]] || out="!corrupt"
   MS_ROWS="$out"; _MS_LOADED_ROWS="$out"
@@ -394,8 +411,103 @@ ms_resolve_subagent() {
 }
 
 # ------------------------------------------------------------
+# 판정 턴 — ms_judge_candidates. models.json 의 judge 칸을 읽는다.
+#   → MS_JUDGE_ENABLED(1|0)·MS_JUDGE_SOURCE(file:<경로>#judge|builtin)·MS_JUDGE_CANDS(줄마다 <tool>:<model>:<effort>, 빈 칸은 -)
+#   칸이 없거나 파일을 읽지 못하면 켬·내장 후보(claude, 모델·effort 미전달). 항상 rc 0.
+# ------------------------------------------------------------
+_MS_JUDGE_BUILTIN="claude:-:-"
+ms_judge_candidates() {
+  local a b c d cands="" seen=0 empty=0 n=0 ok
+  MS_JUDGE_ENABLED=1; MS_JUDGE_SOURCE="builtin"; MS_JUDGE_CANDS="$_MS_JUDGE_BUILTIN"
+  ms_load "$(ms_models_path)"
+  case "$MS_ROWS" in "!nojq"|"!corrupt"|"") return 0 ;; esac
+  while IFS=$'\t' read -r a b c d; do
+    case "$a" in
+      "!bad")
+        if [[ "$b" == "judge" || "$b" == "judge.candidates" ]]; then
+          seen=1
+          echo "⚠️  ${MS_ROWS_PATH} 의 ${b} 형식이 올바르지 않습니다(judge 는 객체, candidates 는 배열) — 판정 턴은 내장 후보로 켭니다." >&2
+        fi ;;
+      "judge.enabled")
+        seen=1
+        if [[ "$b" == "ok" && "$c" == "false" ]]; then MS_JUDGE_ENABLED=0
+        elif [[ "$b" != "ok" ]]; then
+          echo "⚠️  ${MS_ROWS_PATH} 의 judge.enabled 값이 올바르지 않습니다: ${c} — true·false 만 받습니다. 켠 것으로 봅니다." >&2
+        fi ;;
+      "?jc-empty") seen=1; empty=1 ;;
+      "?jc")
+        seen=1; n=$((n + 1)); ok=1
+        case "$b" in claude|codex) ;; *) ok=0 ;; esac
+        if [[ "$ok" == 1 && "$c" != "-" && "$(ms_classify "$b" model "$c")" == "invalid" ]]; then ok=0; fi
+        if [[ "$ok" == 1 && "$d" != "-" && "$(ms_classify "$b" effort "$d")" == "invalid" ]]; then ok=0; fi
+        if [[ "$ok" == 1 ]]; then cands+="${b}:${c}:${d}"$'\n'
+        else
+          echo "⚠️  ${MS_ROWS_PATH} 의 judge.candidates ${n}번째 후보가 올바르지 않습니다: tool=${b} model=${c} effort=${d} — tool 은 claude·codex, model·effort 는 리뷰어 칸과 같은 값만 받습니다. 이 후보를 뺍니다." >&2
+        fi ;;
+    esac
+  done <<<"$MS_ROWS"
+  [[ "$seen" == 1 ]] && MS_JUDGE_SOURCE="file:${MS_ROWS_PATH}#judge"
+  if [[ "$MS_JUDGE_ENABLED" == 0 || "$empty" == 1 ]]; then MS_JUDGE_ENABLED=0; MS_JUDGE_CANDS=""; return 0; fi
+  if [[ -n "$cands" ]]; then MS_JUDGE_CANDS="${cands%$'\n'}"
+  elif [[ "$n" -gt 0 ]]; then
+    echo "⚠️  ${MS_ROWS_PATH} 의 judge.candidates 에 쓸 수 있는 후보가 없어 내장 후보(claude)를 씁니다." >&2
+  fi
+  return 0
+}
+
+# ms_resolve_judge <claude|codex> <model|-> <effort|-> → MS_MODEL_VALUE·MS_EFFORT_VALUE (어댑터에 넘길 값. 빈 값이면 넘기지 않음)
+#   Codex 계열 이름을 모델 목록에서 찾지 못하면 rc 1 이다. 그 후보는 쓸 수 없고, 다른 모델로 대신 실행하지 않는다.
+#   (ms_codex_resolve_family 의 「모델을 지정하지 않고 실행합니다」 경고는 판정에 맞지 않아 버린다. 알림은 부르는 쪽이 낸다.)
+ms_resolve_judge() {
+  local tool="$1" model="${2:--}" effort="${3:--}" levels="" target
+  MS_MODEL_VALUE=""; MS_EFFORT_VALUE=""
+  if [[ "$model" != "-" ]]; then
+    case "$(ms_classify "$tool" model "$model")" in
+      default) ;;
+      family)  MS_MODEL_VALUE="$(ms_codex_resolve_family "$model" 2>/dev/null)" || { MS_MODEL_VALUE=""; return 1; } ;;
+      invalid) return 1 ;;
+      *)       MS_MODEL_VALUE="$model" ;;
+    esac
+  fi
+  if [[ "$effort" != "-" && "$effort" != "default" ]]; then
+    if [[ "$tool" == "codex" ]]; then
+      target="${MS_MODEL_VALUE:-$(ms_codex_config_model)}"
+      [[ -n "$target" ]] && levels="$(ms_codex_levels "$target")"
+    fi
+    MS_EFFORT_VALUE="$(ms_convert_effort "$tool" "$effort" "$levels")"
+  fi
+  return 0
+}
+
+# ------------------------------------------------------------
 # CLI — show
 # ------------------------------------------------------------
+_ms_show_judge() {
+  local tool model effort n=0 src mshown eshown note
+  ms_load "$(ms_models_path)"
+  case "$MS_ROWS" in "!nojq"|"!corrupt") _ms_section_warn judge "판정 턴은 내장 후보로 켭니다." || true ;; esac
+  ms_judge_candidates
+  src="$MS_JUDGE_SOURCE"; [[ "$src" == "builtin" ]] && src="내장 기본값"
+  if [[ "$MS_JUDGE_ENABLED" != 1 ]]; then printf '판정 턴: 끔 (%s)\n' "$src"; return 0; fi
+  printf '판정 턴: 켬 (%s)\n' "$src"
+  while IFS=: read -r tool model effort; do
+    [[ -n "$tool" ]] || continue
+    n=$((n + 1)); note=""
+    if ms_resolve_judge "$tool" "$model" "$effort"; then
+      if [[ -z "$MS_MODEL_VALUE" ]]; then mshown="CLI 기본값"
+      elif [[ "$MS_MODEL_VALUE" == "$model" ]]; then mshown="$model"
+      else mshown="${model} → ${MS_MODEL_VALUE}"; fi
+      if [[ -z "$MS_EFFORT_VALUE" ]]; then eshown="미전달"
+      elif [[ "$MS_EFFORT_VALUE" == "$effort" ]]; then eshown="$effort"
+      else eshown="${effort} → ${MS_EFFORT_VALUE}"; fi
+    else
+      mshown="$model"; eshown="$effort"; [[ "$effort" == "-" || "$effort" == "default" ]] && eshown="미전달"
+      note=" (사용할 수 없음: Codex 모델 목록에 이 계열이 없음)"
+    fi
+    printf '  후보 %d: %s / 모델 %s / effort %s%s\n' "$n" "$tool" "$mshown" "$eshown" "$note"
+  done <<<"$MS_JUDGE_CANDS"
+}
+
 _ms_show_review() {
   local rt="${1:-}" t lpath raw shown cls levels cm
   ms_load "$(ms_models_path)"
@@ -454,7 +566,7 @@ _ms_show_session() {
 _ms_usage() {
   cat >&2 <<'EOF'
 사용법:
-  bash rd-workflow/scripts/model_select.sh show [review [<리뷰 종류>] | headless [--model <값>] [--effort <값>] | session | subagent]
+  bash rd-workflow/scripts/model_select.sh show [review [<리뷰 종류>] | headless [--model <값>] [--effort <값>] | session | subagent | judge]
 설정은 rd-workflow/config/models.json 을 직접 고칩니다.
 EOF
   return 1
@@ -466,6 +578,7 @@ _ms_cli_show() {
   case "$what" in
     review)  [[ $# -le 1 ]] || { _ms_usage; return 1; }; _ms_show_review "${1:-}" ;;
     session) [[ $# -eq 0 ]] || { _ms_usage; return 1; }; _ms_show_session ;;
+    judge)   [[ $# -eq 0 ]] || { _ms_usage; return 1; }; _ms_show_judge ;;
     subagent)
       [[ $# -eq 0 ]] || { _ms_usage; return 1; }
       ms_resolve_subagent
@@ -485,7 +598,8 @@ _ms_cli_show() {
       echo "[리뷰]"; _ms_show_review
       echo "[무인 세션]"; ms_resolve_headless; printf '%s\n' "$MS_HL_LINE"
       echo "[작업 세션]"; _ms_show_session
-      echo "[subagent]"; ms_resolve_subagent; printf '%s\n' "$MS_SA_LINE" ;;
+      echo "[subagent]"; ms_resolve_subagent; printf '%s\n' "$MS_SA_LINE"
+      echo "[판정 턴]"; _ms_show_judge ;;
     *) _ms_usage ;;
   esac
 }

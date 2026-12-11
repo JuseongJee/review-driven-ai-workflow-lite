@@ -231,6 +231,23 @@ run_scenario 16 "같은 차단 상태의 일반 커밋 → 차단 유지" \
   '`'"$ITEM"'`' "$ITEM" "idea" 2 "done/dropped 필요" \
   "git commit -m x"
 
+# --- 커밋 앞에 이어 붙인 단계가 있을 때의 안내 (archive-gate-chained-command-precheck) ---
+# hook 은 명령 전체를 실행 전에 판정하므로 `앞 단계 && git commit` 의 앞 단계는 반영되지 않는다.
+# 없으면 새는 실수: CH1 — 안내 호출이 빠져 세션이 거부 사유를 해석하느라 시간을 쓴다.
+# CH2 — 안내가 명령 전체(커밋 메시지 포함)를 보거나 늘 나와, 커밋만 있는 명령에 엉뚱한 해결책을 안내한다.
+# 비용: hook 실행 2회, 1초 미만.
+run_scenario CH1 "fr-done && git commit 차단 → 이어 붙인 단계 안내" \
+  '`'"$ITEM"'`' "$ITEM" "idea" 2 "앞 단계를 먼저 따로 실행" \
+  "bash rd-workflow/scripts/rd task fr-done && git commit -m rec"
+_c2_fx="$(make_fixture '`'"$ITEM"'`' "$ITEM" "idea")" && _current_fixture="$_c2_fx" \
+  && run_hook "$_c2_fx" "git commit -m 'a && b; c'"
+case "$_hook_last_exit|$_hook_last_err" in
+  *"앞 단계를 먼저 따로 실행"*) echo "[FAIL] scenario CH2: 커밋만 있는 명령(메시지 안 &&·;)에 이어 붙인 단계 안내가 나옴" >&2; FAIL=$((FAIL + 1)) ;;
+  "2|"*"done/dropped 필요"*) echo "[PASS] scenario CH2: 커밋만 있는 명령(메시지 안 &&·;) 차단 → 이어 붙인 단계 안내 없음"; PASS=$((PASS + 1)) ;;
+  *) echo "[FAIL] scenario CH2: expected exit=2 + 차단 안내, actual=$_hook_last_exit err=[${_hook_last_err}]" >&2; FAIL=$((FAIL + 1)) ;;
+esac
+cleanup_fixture
+
 # --- 앞당긴 검사의 상위집합 (JSON 직렬화된 쪼갠 표기의 커밋도 차단) ---
 # 없으면 새는 실수: 앞당긴 검사를 좁게 고쳐 쪼갠 표기의 커밋이 조용히 통과하는 것.
 # cmd 인자는 JSON 문자열 안에 그대로 들어가므로 이스케이프된 형태로 넘긴다.

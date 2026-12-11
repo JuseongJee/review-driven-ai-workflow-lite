@@ -231,6 +231,48 @@ fi
 
 compact_hint_emit "$hook_input" "$status" "$(state_read_field short-title)" "$project_root"
 
+# --- 감시 데몬 자동 등록 (stream-watch-shared-daemon D8) ---
+# 기본 체크아웃에서 열린 세션이고, 알릴 남은 일이 있을 때만 `rd watch register` 를 시한(RD_WATCHD_HOOK_TIMEOUT, 기본 3초)으로 부른다.
+# 출력 계약: 종료 코드 0·3·6 은 무출력, 7 은 register 가 낸 안내 줄, 4·5 는 옛 감시 안내.
+# 시한 초과는 실패로 단정하지 않는다 — 등록이 뒤에서 끝날 수 있으므로 확인 방법과 옛 감시 안내를 함께 낸다.
+# RD_WATCHD_DISABLE=1 이거나 이 저장소에 데몬 파일이 없으면 시도하지 않는다(지금과 같은 출력).
+_ss_orca_launching() {
+  local s
+  [[ -n "${ORCA_TERMINAL_HANDLE:-}${ORCA_AGENT_SESSION_ID:-}" ]] || return 1
+  while IFS= read -r s; do
+    [[ -n "$s" ]] || continue
+    [[ "$(tasks_index_get "$s" launch-backend 2>/dev/null)" == orca ]] || continue
+    [[ "$(tasks_index_get "$s" launch 2>/dev/null)" == launching ]] && return 0
+  done < <(tasks_index_all_slugs 2>/dev/null)
+  return 1
+}
+_ss_watch_register() {
+  local sd="${project_root}/rd-workflow/scripts" gd cd_ out rc=0 tmp reason to="${RD_WATCHD_HOOK_TIMEOUT:-3}"
+  case "$to" in ''|*[!0-9]*|0) to=3 ;; esac
+  [[ "${RD_WATCHD_DISABLE:-}" == 1 ]] && return 0
+  [[ -f "${sd}/rd" && -f "${sd}/watchd/watchd.py" && -f "${sd}/watchd/scan.sh" ]] || return 0
+  gd="$(git -C "$project_root" rev-parse --absolute-git-dir 2>/dev/null)" || return 0
+  cd_="$(git -C "$project_root" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || return 0
+  [[ "$(cd "$gd" 2>/dev/null && pwd -P)" == "$(cd "$cd_" 2>/dev/null && pwd -P)" ]] || return 0
+  ( cd "$project_root" && bash "${sd}/watchd/scan.sh" --pending >/dev/null 2>&1 ) || return 0
+  ! _ss_orca_launching || return 0
+  tmp="$(mktemp "${TMPDIR:-/tmp}/rd-ss-watch.XXXXXX")" || return 0
+  ( cd "$project_root" && _session_launch_run_with_timeout "$to" "$tmp" bash "${sd}/rd" watch register ) || rc=$?
+  out="$(cat "$tmp" 2>/dev/null)" || out=""
+  rm -f "$tmp"
+  case "$rc" in
+    0|3|6) ;;
+    7) [[ -z "$out" ]] || printf '%s\n' "$out" ;;
+    124)
+      echo "감시: 공유 데몬 등록이 ${to}초 안에 끝나지 않았습니다 — 잠시 뒤 bash rd-workflow/scripts/rd watch status 로 이 세션이 등록됐는지 확인하고, 보이지 않으면 bash rd-workflow/scripts/rd publish watch 를 백그라운드로 실행하십시오" ;;
+    *)
+      reason="${out%%$'\n'*}"; reason="${reason#감시: }"; [[ -n "$reason" ]] || reason="종료 코드 ${rc}"
+      echo "감시: 공유 데몬에 등록하지 못했습니다 (${reason}) — 줄기의 사건을 받으려면 bash rd-workflow/scripts/rd publish watch 를 백그라운드로 실행하십시오" ;;
+  esac
+  return 0
+}
+_ss_watch_register || true
+
 # --- diff-review 누락 경고 (Layer 2) ---
 
 if ! is_autopilot_active; then

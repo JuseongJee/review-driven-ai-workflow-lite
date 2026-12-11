@@ -3,6 +3,8 @@
 #   promote 가 띄운 작업 세션이 파일 큐로 발행 허가를 받아 한 번에 하나씩 발행한다.
 #   큐 위치: <git-common-dir>/rd-workflow/publish-queue/ (추적하지 않음)
 #     <slug>.req  요청 파일(key=value 줄)   ACTIVE  허가 슬롯(slug 한 줄)   .lock/  큐 락(mkdir)
+#     done/       끝난 요청의 보관본(<slug>/<번호>.req) — 지우지 않는다(잘못된 발행을 나중에 조사할 수 있게 남긴다).
+#                 끝난(done) 요청은 감시가 알릴 수 있게 끝난 뒤 한 시간 큐 폴더에 두고, 그 뒤 옮겨 큐를 훑는 반복문에서 뺀다.
 #     WATCH       호출 세션 감시의 생존 표시(who·at 줄. 감시가 도는 동안 갱신)
 #   이 스크립트는 herdr agent prompt · herdr pane send-text · hc send 를 부르지 않는다.
 #   Spec: rd-workflow-workspace/specs/changes/2026-11-04-0917-publish-queue-tab-close-change-spec.md
@@ -11,7 +13,9 @@
 #           5 호출 세션의 감시 없음(wait — 요청은 큐에 그대로), 10 사용자 승인 대상, 11 호출 세션 소실,
 #           12 묻지 않고 발행(publish_approval=auto — 다음 행동은 archive.sh --auto-publish)
 #
-# 환경 변수: RD_PQ_POLL(폴링 간격 초, 기본 2), RD_PQ_LOCK_TRIES(락 재시도 횟수, 기본 50),
+# scan·scan-commit 종료 코드: scan 0 남은 일 있음 / 3 없음 / 1 상태 판정 불가 / 6 묶음 폴더 쓰기 실패, scan-commit 0 / 1
+#   큐 폴더의 watchd-since·watchd-seen: 공유 감시 데몬이 보관본을 전달하는 기준 시각과 전달·제외한 보관본 목록(scan·scan-commit)
+# 환경 변수: RD_WATCHD_DISABLE(1 이면 request·cancel·approve·run 뒤 감시 데몬 찌르기 생략), RD_PQ_POLL(폴링 간격 초, 기본 2), RD_PQ_LOCK_TRIES(락 재시도 횟수, 기본 50),
 #           RD_PQ_CALLER_CHECK(wait 의 호출 세션 생존 확인 간격 초, 기본 60),
 #           RD_PQ_WATCH_STALE(감시 생존 표시가 낡았다고 보는 초, 기본 300)
 #
@@ -46,12 +50,17 @@ pq_approval_mode() {
 # ---------------------------------------------------------------- 저장소 · 락 (D3)
 
 # 큐 디렉터리 절대 경로 (없으면 만든다).
+#   _pq_dir_fill 은 그 경로를 현재 셸의 _PQ_DIR_VAL 에 채운다. 공유 위치는 _tasks_shared_dir_fill 의 캐시를 쓰고 폴더가
+#   없을 때만 mkdir 하므로, 서브셸도 외부 프로세스도 만들지 않는다 — 요청 파일마다 부르는 경로(pq_get·_pq_state_of)라서다.
+_PQ_DIR_VAL=""
+_pq_dir_fill() {
+  _tasks_shared_dir_fill || { _PQ_DIR_VAL=""; return 1; }
+  _PQ_DIR_VAL="$_TASKS_SD_VAL/publish-queue"
+  [[ -d "$_PQ_DIR_VAL" ]] || mkdir -p "$_PQ_DIR_VAL" || { _PQ_DIR_VAL=""; return 1; }
+}
 pq_dir() {
-  local d
-  d="$(tasks_shared_dir)" || return 1
-  d="$d/publish-queue"
-  mkdir -p "$d" || return 1
-  printf '%s\n' "$d"
+  _pq_dir_fill || return 1
+  printf '%s\n' "$_PQ_DIR_VAL"
 }
 
 _pq_pid_alive() {
@@ -139,28 +148,48 @@ _pq_slug_ok() {
   return 0
 }
 
-_pq_req_path() { printf '%s/%s.req\n' "$(pq_dir)" "$1"; }
+_pq_req_path() { _pq_dir_fill || return 1; printf '%s/%s.req\n' "$_PQ_DIR_VAL" "$1"; }
+
+# 읽을 요청 파일 경로를 _PQ_REQ_FILE 에 채운다. 큐 폴더에 없으면 보관본(done/<slug>/ 의 가장 최근 파일)을 찾는다.
+#   보관한 끝난 요청도 status <slug>·run·wait·cancel 이 지금처럼 「성공」 으로 읽게 하려는 것이다(「요청 없음 —
+#   먼저 request」 로 읽으면 이미 끝난 발행을 다시 요청하게 된다). 모두 없으면 rc 1.
+_pq_req_file() {  # <slug>
+  local a
+  _pq_dir_fill || return 1
+  _PQ_REQ_FILE="$_PQ_DIR_VAL/$1.req"
+  # 이 변경 전 코드의 감시가 남긴 조각(_pq_is_stray)은 요청이 아니다 — 보관본을 읽는다(다음 정리가 조각을 옮긴다).
+  if [[ -f "$_PQ_REQ_FILE" ]]; then
+    _pq_file_fields "$_PQ_REQ_FILE" && _pq_is_stray "$1" || return 0
+  fi
+  # 보관본 이름은 보관한 순서의 번호라 글롭 순서의 마지막이 가장 최근이다(_pq_archive_file).
+  _PQ_REQ_FILE=""
+  for a in "$_PQ_DIR_VAL/done/$1"/*.req; do [[ -f "$a" ]] && _PQ_REQ_FILE="$a"; done
+  [[ -n "$_PQ_REQ_FILE" ]]
+}
 
 # 요청 파일의 키 값. 파일 없음 rc 1.
 pq_get() {
-  local f
-  f="$(_pq_req_path "$1")" || return 1
-  [[ -f "$f" ]] || return 1
-  awk -v k="$2" 'index($0, k "=") == 1 { sub(/^[^=]*=/, ""); print; exit }' "$f"
+  _pq_req_file "$1" || return 1
+  awk -v k="$2" 'index($0, k "=") == 1 { sub(/^[^=]*=/, ""); print; exit }' "$_PQ_REQ_FILE"
 }
 
-# 요청 파일에 k=v 를 키 단위로 병합한다 (mktemp + mv). updated-at 은 자동 갱신.
+# 요청 파일에 k=v 를 키 단위로 병합한다 (mktemp + mv). updated-at 은 자동 갱신. state=done 을 쓰면 끝난 시각(done-at)도 쓴다
+#   — 끝난 요청을 보관하는 시점은 그 뒤의 기록(감시의 notified 등)과 상관없이 끝난 시각으로 센다(_pq_done_age_base).
+#   쓰는 곳은 언제나 큐 폴더다. 보관본(done/)은 고치지 않는다 — 같은 slug 를 다시 요청하면 새 요청 파일을 만들고 지난 결과는
+#   보관본으로 남는다.
 pq_set() {
-  local slug="$1" f tmp pair k v now
+  local slug="$1" f tmp pair k v now da=""
   shift
-  f="$(_pq_req_path "$slug")" || return 1
-  tmp="$(mktemp "$(pq_dir)/.req.XXXXXX")" || return 1
+  _pq_dir_fill || return 1
+  f="$_PQ_DIR_VAL/$slug.req"
+  tmp="$(mktemp "$_PQ_DIR_VAL/.req.XXXXXX")" || return 1
   now="$(date +%s)"
   {
     [[ -f "$f" ]] && cat "$f"
     :
   } >"$tmp"
-  for pair in "slug=$slug" "$@" "updated-at=$now"; do
+  for pair in "$@"; do [[ "$pair" == state=done ]] && da="done-at=$now"; done
+  for pair in "slug=$slug" "$@" ${da:+"$da"} "updated-at=$now"; do
     k="${pair%%=*}"
     v="${pair#*=}"
     v="${v//$'\n'/ }"
@@ -168,6 +197,123 @@ pq_set() {
     printf '%s=%s\n' "$k" "$v" >>"$tmp"
   done
   mv "$tmp" "$f"
+}
+
+# 끝난 요청 파일을 보관한다(done/<slug>/<번호>.req). 지우지 않는다 — 잘못된 발행을 나중에 조사할 수 있게 남긴다.
+#   번호는 그 slug 폴더의 마지막 번호 다음(10자리)이라 글롭 순서가 보관한 순서다. 있는 이름은 덮어쓰지 않는다.
+#   요청 seq 로 이름을 짓지 않는 것은 seq 가 큐 폴더의 요청만 보고 정해져, 앞 요청이 보관된 뒤 같은 slug 를 같은 초에
+#   다시 요청하면 같은 값이 나올 수 있어서다. 큐 락 안에서 부른다. 옮기지 못하면 rc 1(파일은 그 자리에 남는다).
+_pq_archive_file() {  # <file> <slug>
+  local f="$1" dd a last="" n=0 name
+  _pq_dir_fill || return 1
+  dd="$_PQ_DIR_VAL/done/$2"
+  [[ -d "$dd" ]] || mkdir -p "$dd" 2>/dev/null || return 1
+  for a in "$dd"/*.req; do [[ -f "$a" ]] && last="${a##*/}"; done
+  last="${last%.req}"
+  case "$last" in ''|*[!0-9]*) ;; *) n=$((10#$last)) ;; esac
+  while :; do
+    n=$((n+1))
+    printf -v name '%010d' "$n"
+    [[ -e "$dd/$name.req" ]] || break
+  done
+  mv "$f" "$dd/$name.req" 2>/dev/null
+}
+
+# 파일 하나의 state·seq·notified·updated-at·done-at 값(각 키가 처음 나온 줄의 값, pq_get 과 같음)을 _PQ_FS·_PQ_FQ·_PQ_FN·
+#   _PQ_FU·_PQ_FD 에, state 줄이 있었는지를 _PQ_FHS(1/0)에 채운다. 프로세스를 만들지 않는다(bash 내장 read).
+#   읽지 못하면(사이에 사라진 파일) rc 1.
+_pq_file_fields() {  # <file>
+  local line hs=0 hq=0 hn=0 hu=0 hd=0
+  _PQ_FS=""; _PQ_FQ=""; _PQ_FN=""; _PQ_FU=""; _PQ_FD=""; _PQ_FHS=0
+  # 읽기 실패만 그룹을 실패로 끝낸다 — 본문의 마지막 명령은 언제나 0 이다.
+  { while IFS= read -r line || [[ -n "$line" ]]; do
+      case "$line" in
+        state=*) [[ "$hs" == 1 ]] || { _PQ_FS="${line#state=}"; hs=1; _PQ_FHS=1; } ;;
+        seq=*) [[ "$hq" == 1 ]] || { _PQ_FQ="${line#seq=}"; hq=1; } ;;
+        notified=*) [[ "$hn" == 1 ]] || { _PQ_FN="${line#notified=}"; hn=1; } ;;
+        updated-at=*) [[ "$hu" == 1 ]] || { _PQ_FU="${line#updated-at=}"; hu=1; } ;;
+        done-at=*) [[ "$hd" == 1 ]] || { _PQ_FD="${line#done-at=}"; hd=1; } ;;
+      esac
+    done <"$1"; } 2>/dev/null
+}
+
+# 감시가 읽은 결과를 이 감시가 알릴지 큐 락 안에서 정한다. 큐 폴더의 요청 파일이 읽은 요청 그대로(같은 state·seq)이고
+#   아직 그 상태를 알리지 않았을 때만 notified 를 기록하고 rc 0 — 감시가 둘 겹쳐도, 읽은 뒤 요청이 바뀌거나 보관돼도
+#   한 번만 알리고, 없는 요청 파일을 새로 만들지 않는다. 알린 done 도 바로 옮기지 않는다(_pq_prune_done 이 옮긴다).
+#   끝난 지 _PQ_DONE_KEEP 이 지난 done 은 알리지 않는다 — 감시가 없던 사이에 끝난 지난 결과다. 정리가 락을 얻지 못했거나
+#   보관 경로가 막혀 아직 큐 폴더에 있어도 그대로 두고 다음 정리가 옮긴다. 시각은 락을 쥔 뒤 여기서 읽는다(락을 기다리는
+#   사이에 한 시간이 지나도 알리지 않게).
+_pq_claim_result() {  # <slug> <state> <seq>
+  local f now
+  _pq_dir_fill || return 1
+  f="$_PQ_DIR_VAL/$1.req"
+  _pq_file_fields "$f" || return 1
+  [[ "$_PQ_FS" == "$2" && "$_PQ_FQ" == "$3" && "$_PQ_FN" != "$2" ]] || return 1
+  if [[ "$2" == done ]]; then
+    now="$(date +%s)" || return 1
+    _pq_done_age_base "$_PQ_FD" "$_PQ_FU"
+    (( now - _PQ_DONE_AT >= _PQ_DONE_KEEP )) && return 1
+  fi
+  # done-at 이 없는 done(이 변경 전에 끝난 요청)은 지금 updated-at 이 끝난 시각이다 — notified 기록이 그 값을 바꾸기 전에 남긴다.
+  if [[ "$2" == done && -z "$_PQ_FD" && -n "$_PQ_FU" ]]; then
+    pq_set "$1" "notified=$2" "done-at=$_PQ_FU"
+  else
+    pq_set "$1" "notified=$2"
+  fi
+}
+
+# 끝난 요청을 큐 폴더에 두는 시간(초). 그동안 감시(이 변경 전 코드로 도는 감시 포함)가 결과를 알릴 수 있다 — 알리기 전에
+#   옮기면 큐 폴더 바로 아래만 보는 감시가 결과를 놓치고, 그 감시가 읽은 뒤 옮겨지면 notified 를 쓰며 state 없는 파일을
+#   만든다. 돌고 있는 감시는 몇 초 안에 알리므로 넉넉히 둔다. 지나면 알렸든 아니든 옮긴다 — /fr do 의 감시처럼 결과를
+#   알리지 않는 흐름에서도 쌓이지 않게.
+_PQ_DONE_KEEP=3600
+
+# 끝난 시각을 _PQ_DONE_AT 에 채운다 — done-at, 없으면(이 변경 전에 끝난 요청) updated-at, 숫자가 아니면 0.
+#   인자는 _pq_file_fields 가 채운 값 두 개(done-at, updated-at).
+_pq_done_age_base() {  # <done-at> <updated-at>
+  _PQ_DONE_AT="$1"
+  [[ -n "$_PQ_DONE_AT" ]] || _PQ_DONE_AT="$2"
+  case "$_PQ_DONE_AT" in ''|*[!0-9]*) _PQ_DONE_AT=0 ;; esac
+}
+
+# 끝난 지 _PQ_DONE_KEEP 이 지난 done 요청 파일을 보관 폴더로 옮긴다. 큐 락 안에서 부르고, 큐 폴더의 요청 파일이 읽은
+#   요청 그대로(state=done·같은 seq)이고 끝난 시각(done-at)이 그만큼 지났을 때만 옮긴다 — 읽은 뒤 같은 slug 가
+#   다시 요청됐으면 그 파일은 다른 요청이다. 옮기면 rc 0.
+_pq_keep_done() {  # <slug> <seq> <지금 epoch>
+  local f
+  _pq_dir_fill || return 1
+  f="$_PQ_DIR_VAL/$1.req"
+  _pq_file_fields "$f" || return 1
+  [[ "$_PQ_FS" == done && "$_PQ_FQ" == "$2" ]] || return 1
+  _pq_done_age_base "$_PQ_FD" "$_PQ_FU"
+  (( $3 - _PQ_DONE_AT >= _PQ_DONE_KEEP )) || return 1
+  _pq_archive_file "$f" "$1"
+}
+
+# 이 변경 전 코드로 도는 감시가 남긴 조각인지. 그 감시는 읽은 상태를 락 안에서 다시 확인하지 않고 notified 를 쓰므로,
+#   읽은 직후 그 요청이 보관되면 state 줄 없이 slug·notified·updated-at 만 있는 파일을 큐 폴더에 새로 만든다. 그 파일이
+#   남으면 next 가 손상으로 보고 모든 허가를 막는다. state 줄이 없고 notified 가 있으며 그 slug 의 보관본이 있으면 조각으로
+#   본다(rc 0). _pq_file_fields 를 부른 직후 그 값으로 판정한다.
+_pq_is_stray() {  # <slug>
+  local a
+  [[ "$_PQ_FHS" == 0 && -n "$_PQ_FN" ]] || return 1
+  for a in "$_PQ_DIR_VAL/done/$1"/*.req; do [[ -f "$a" ]] && return 0; done
+  return 1
+}
+
+# 조각을 그 slug 의 보관 폴더로 옮긴다(<번호>.stray — 요청 보관본(*.req)으로 읽히지 않게). 지우지 않는다. 큐 락 안에서 부른다.
+_pq_park_stray() {  # <slug>
+  local f n=1 name
+  _pq_dir_fill || return 1
+  f="$_PQ_DIR_VAL/$1.req"
+  _pq_file_fields "$f" || return 1
+  _pq_is_stray "$1" || return 1
+  while :; do
+    printf -v name '%010d.stray' "$n"
+    [[ -e "$_PQ_DIR_VAL/done/$1/$name" ]] || break
+    n=$((n+1))
+  done
+  mv "$f" "$_PQ_DIR_VAL/done/$1/$name" 2>/dev/null
 }
 
 # ---------------------------------------------------------------- 슬롯 (D3)
@@ -358,8 +504,8 @@ _pq_current_slug() {
 # 요청 한 건의 상태 판정. stdout 상태. 파일 없음 rc 1, 손상 rc 3(사유는 stderr).
 _pq_state_of() {
   local f st
-  f="$(_pq_req_path "$1")" || return 1
-  [[ -f "$f" ]] || return 1
+  _pq_req_file "$1" || return 1
+  f="$_PQ_REQ_FILE"
   st="$(pq_get "$1" state)"
   if [[ -z "$st" ]]; then
     printf '요청 파일 %s 의 state 가 비었습니다 — 판정 불가. 파일을 직접 고치거나 삭제하십시오\n' "$f" >&2
@@ -370,6 +516,31 @@ _pq_state_of() {
     return 3
   fi
   printf '%s\n' "$st"
+}
+
+# 큐 폴더의 요청 파일을 모두 한 번씩 읽는다. 프로세스를 만들지 않는다(bash 내장 read) — 끝난 요청이 쌓여도 큐를 훑는
+#   비용이 요청 파일 수만큼의 프로세스 생성으로 늘지 않게 하려는 것이다. 큐를 훑는 반복문은 모두 이 함수를 쓴다.
+#   결과: _PQ_RN(건수)과, 같은 순번끼리 한 요청인 배열 _PQ_RSLUG _PQ_RSTATE _PQ_RSEQ _PQ_RNOTIFIED _PQ_RUPD _PQ_RDONE
+#   _PQ_RHS(state 줄이 있었는지 1/0). 순서는 글롭 순서다.
+#   키 값은 그 키가 처음 나온 줄의 값이다(pq_get 과 같음). 글롭과 읽기 사이에 사라진 파일은 빠진다.
+#   읽지 못했는데 파일이 남아 있으면(읽기 권한 없음 등) 결과 배열에서 빼고 그 경로를 _PQ_RUNREAD 에 담는다 — 순서를 정하는
+#   호출부(next)가 순번을 모르는 요청을 건너뛰고 뒤 요청을 고르지 않게 하려는 것이다.
+#   상태 값은 검사하지 않는다 — 손상(빈 값·허용 밖 값) 판정은 호출부가 _pq_state_valid 로 한다(_pq_state_of 와 같은 기준).
+_PQ_RN=0
+_pq_scan_reqs() {  # <큐 폴더>
+  local f n=0
+  _PQ_RN=0; _PQ_RSLUG=(); _PQ_RSTATE=(); _PQ_RSEQ=(); _PQ_RNOTIFIED=(); _PQ_RUPD=(); _PQ_RDONE=(); _PQ_RHS=(); _PQ_RUNREAD=()
+  for f in "$1"/*.req; do
+    [[ -f "$f" ]] || continue
+    if ! _pq_file_fields "$f"; then
+      [[ -e "$f" ]] && _PQ_RUNREAD+=("$f")
+      continue
+    fi
+    f="${f##*/}"
+    _PQ_RSLUG[n]="${f%.req}"; _PQ_RSTATE[n]="$_PQ_FS"; _PQ_RSEQ[n]="$_PQ_FQ"; _PQ_RNOTIFIED[n]="$_PQ_FN"; _PQ_RUPD[n]="$_PQ_FU"; _PQ_RDONE[n]="$_PQ_FD"; _PQ_RHS[n]="$_PQ_FHS"
+    n=$((n+1))
+  done
+  _PQ_RN=$n
 }
 
 # ACTIVE 슬롯 점검. 슬롯이 없으면 rc 0 + 빈 stdout, 정상이면 rc 0 + slug,
@@ -391,13 +562,40 @@ _pq_slot_check() {
   return 3
 }
 
-# 7일 지난 done 요청 파일 정리.
-_pq_prune_done() {
-  local d f
-  d="$(pq_dir)" || return 0
-  find "$d" -maxdepth 1 -name '*.req' -mtime +7 -print0 2>/dev/null | while IFS= read -r -d '' f; do
-    grep -q '^state=done$' "$f" 2>/dev/null && rm -f "$f"
+# 큐 폴더에서 끝난 지 _PQ_DONE_KEEP 이 지난 done 요청을 보관 폴더(done/)로 옮긴다. 지우지 않는다. 이 변경 전 코드의 감시가
+#   남긴 조각(_pq_is_stray)도 그 slug 의 보관 폴더로 옮긴다. status·request·next·watch 가 부른다. 시각은 옮길 후보를 고를 때
+#   한 번만 읽고(date), 옮길 것이 있을 때만 큐 락을 한 번 잡아 모두 옮긴다. 큐 락을 쥐고 부르면 held 를 준다.
+_pq_prune_done() {  # [held]
+  local i now got=0 stray=0
+  _pq_dir_fill || return 0
+  _pq_scan_reqs "$_PQ_DIR_VAL"
+  i=0
+  while (( i < _PQ_RN )); do
+    [[ "${_PQ_RSTATE[i]}" == done ]] && got=1
+    [[ "${_PQ_RHS[i]}" == 0 && -n "${_PQ_RNOTIFIED[i]}" ]] && stray=1
+    i=$((i+1))
   done
+  [[ "$got" -eq 1 || "$stray" -eq 1 ]] || return 0
+  if [[ "$got" -eq 1 ]]; then
+    now="$(date +%s)" || return 0
+    got=0; i=0
+    while (( i < _PQ_RN )); do
+      if [[ "${_PQ_RSTATE[i]}" == done ]]; then
+        _pq_done_age_base "${_PQ_RDONE[i]}" "${_PQ_RUPD[i]}"
+        (( now - _PQ_DONE_AT >= _PQ_DONE_KEEP )) && { got=1; break; }
+      fi
+      i=$((i+1))
+    done
+  fi
+  [[ "$got" -eq 1 || "$stray" -eq 1 ]] || return 0
+  if [[ "${1:-}" != held ]]; then pq_lock || return 0; fi
+  i=0
+  while (( i < _PQ_RN )); do
+    if [[ "$got" -eq 1 && "${_PQ_RSTATE[i]}" == done ]]; then _pq_keep_done "${_PQ_RSLUG[i]}" "${_PQ_RSEQ[i]}" "$now" || :; fi
+    if [[ "$stray" -eq 1 && "${_PQ_RHS[i]}" == 0 && -n "${_PQ_RNOTIFIED[i]}" ]]; then _pq_park_stray "${_PQ_RSLUG[i]}" || :; fi
+    i=$((i+1))
+  done
+  [[ "${1:-}" == held ]] || pq_unlock
   return 0
 }
 
@@ -456,7 +654,7 @@ _pq_wait_reason() {  # <slug>
 }
 
 pq_cmd_status() {
-  local slug="${1:-}" d f rc=0 r
+  local slug="${1:-}" d rc=0 r i
   d="$(pq_dir)" || return 1
   _pq_prune_done
   if [[ -n "$slug" ]]; then
@@ -464,12 +662,20 @@ pq_cmd_status() {
     _pq_status_line "$slug" || rc=$?
     return "$rc"
   fi
-  local lines="" s
-  for f in "$d"/*.req; do
-    [[ -f "$f" ]] || continue
-    s="$(basename "$f" .req)"
-    r="$(awk 'index($0,"seq=")==1{sub(/^[^=]*=/,""); print; exit}' "$f")"
-    lines="${lines}${r:-0} ${s}"$'\n'
+  local lines="" s now=""
+  _pq_scan_reqs "$d"
+  i=0
+  while (( i < _PQ_RN )); do
+    # 끝난 지 _PQ_DONE_KEEP 이 지난 done 은 보관을 기다리는 것이라(정리가 락을 얻지 못했거나 보관 경로가 막힘) 목록에
+    #   내지 않는다 — status <slug> 로는 보인다.
+    if [[ "${_PQ_RSTATE[i]}" == done ]]; then
+      [[ -n "$now" ]] || now="$(date +%s)" || now=0
+      _pq_done_age_base "${_PQ_RDONE[i]}" "${_PQ_RUPD[i]}"
+      if (( now - _PQ_DONE_AT >= _PQ_DONE_KEEP )); then i=$((i+1)); continue; fi
+    fi
+    r="${_PQ_RSEQ[i]}"
+    lines="${lines}${r:-0} ${_PQ_RSLUG[i]}"$'\n'
+    i=$((i+1))
   done
   if [[ -n "$lines" ]]; then
     while read -r _ s; do
@@ -771,21 +977,34 @@ _pq_bypass_args() {  # <slug>
 
 # 요청 파일을 새로 쓴다. 같은 slug 의 이전 실행 흔적(run-*·result-*)은 비운다. 큐 락 안에서 부른다.
 _pq_write_request() {  # <slug> <state> <reason> <backend> <caller-id> <fr-branch> <head>
-  local slug="$1" state="$2" reason="$3" now maxseq=0 f s seq
+  local slug="$1" state="$2" reason="$3" now maxseq=0 s seq i a last
   now="$(date +%s)"
-  for f in "$(pq_dir)"/*.req; do
-    [[ -f "$f" ]] || continue
-    s="$(awk 'index($0,"seq=")==1{sub(/^[^=]*=/,""); print; exit}' "$f")"
+  _PQ_RN=0
+  _pq_dir_fill && _pq_scan_reqs "$_PQ_DIR_VAL"
+  i=0
+  while (( i < _PQ_RN )); do
+    s="${_PQ_RSEQ[i]}"
+    i=$((i+1))
     case "$s" in ''|*[!0-9]*) continue ;; esac
     (( s > maxseq )) && maxseq="$s"
   done
+  # 같은 slug 의 가장 최근 보관본 번호도 본다 — 끝난 요청을 보관한 뒤 같은 초에 다시 요청하면 큐 폴더만 보고는 앞 번호가
+  #   다시 나와, slug·번호로 결과를 가리는 감시 데몬과 호출 세션이 두 요청을 같은 것으로 읽는다. 보관 순서가 번호 순서라
+  #   마지막 보관본 하나만 읽는다.
+  last=""
+  for a in "$_PQ_DIR_VAL/done/$slug"/*.req; do [[ -f "$a" ]] && last="$a"; done
+  if [[ -n "$last" ]] && _pq_file_fields "$last"; then
+    s="$_PQ_FQ"
+    case "$s" in ''|*[!0-9]*) ;; *) (( s > maxseq )) && maxseq="$s" ;; esac
+  fi
   seq=$(( now * 1000 ))
   (( seq <= maxseq )) && seq=$(( maxseq + 1 ))
   pq_set "$slug" "state=$state" "notified=" "seq=$seq" "requested-at=$now" \
     "worktree=${project_root:-$PWD}" "fr-branch=$6" "head=$7" \
     "caller-backend=$4" "caller-id=$5" "reason=$reason" \
     "bypass-gitlink=$PQ_BP_GITLINK" "bypass-review=$PQ_BP_REVIEW" "bypass-basis=$PQ_BP_BASIS" \
-    "run-pid=" "run-token=" "archive-pgid=" "result-main=" "result-tag=" "watch-warned="
+    "run-pid=" "run-token=" "archive-pgid=" "result-main=" "result-tag=" "watch-warned=" \
+    "dup-unverified=${_PQ_DUP_UNVERIFIED:-}"
 }
 
 # ---------------------------------------------------------------- request (D5)
@@ -820,24 +1039,80 @@ pq_watch_snapshot() {
 _pq_watch_warning_text() {
   local since
   if [[ -n "$_PQ_WS_AGE" ]]; then since="마지막 생존 표시 $(( _PQ_WS_AGE / 60 ))분 전"; else since="생존 표시 없음"; fi
-  printf '경고: 호출 세션의 감시가 없습니다 (%s) — 호출 세션이 이 발행 요청을 모를 수 있습니다. 사용자에게 알리십시오: 호출 세션에서 rd publish watch 또는 /fr do 감시를 다시 띄워야 허가가 납니다\n' "$since"
+  printf '경고: 호출 세션의 감시가 없습니다 (%s) — 호출 세션이 이 발행 요청을 모를 수 있습니다. 사용자에게 알리십시오: 호출 세션에서 rd watch register 로 공유 데몬에 등록하거나 rd publish watch 또는 /fr do 감시를 다시 띄워야 허가가 납니다\n' "$since"
+}
+
+# _pq_dup_follow_rebase <slug> — dup_scan 이 원격 fr/<slug> 를 rebase 전 자기 착수로 판정했으면(DUP_REMOTE_SLUG_REBASED)
+#   그 끝을 rebase 된 커밋으로 lease 교체한다(spec 2026-12-11-1630-promote-rebase-duplicate-publish-block D3).
+#   그대로 두면 직접 발행의 원격 fr 정리(archive.sh Step 9)와 PR 발행의 fr push 가 「조상 아님」 으로 막힌다.
+#   rc 0 계속(교체함·해당 없음·교체 실패 경고) / rc 1 거절(확인 뒤 원격이 바뀌어 lease 거부, 출력은 stdout).
+_pq_dup_follow_rebase() {
+  local slug="$1" root="${project_root:-$PWD}" new="$DUP_REMOTE_SLUG_REBASED" old="$DUP_REMOTE_SLUG_OID" prc=0 why
+  [[ -n "$new" && -n "$old" ]] || return 0
+  why="$(dup_claim_push "$root" "$slug" "$new" "$old" 2>&1 >/dev/null)" || prc=$?
+  case "$prc" in
+    0)
+      printf '착수 표시 갱신: 원격 fr/%s 의 rebase 전 커밋(%s)을 같은 작업의 rebase 된 커밋(%s)으로 바꿨습니다\n' "$slug" "${old:0:7}" "${new:0:7}" ;;
+    1)
+      printf '요청할 수 없습니다 — 원격 fr/%s 가 확인 뒤 바뀌었습니다(확인한 끝 %s)\n' "$slug" "${old:0:7}"
+      printf '다음 행동: 같은 명령을 다시 실행하면 원격을 다시 확인합니다. 확인: git ls-remote origin refs/heads/fr/%s\n' "$slug"
+      return 1 ;;
+    *)
+      printf '경고: 원격 착수 표시를 rebase 된 커밋으로 바꾸지 못했습니다(%s) — 확인 없이 요청합니다. 발행 끝의 원격 fr 정리가 남거나 PR 발행의 fr push 가 거부될 수 있습니다. 같은 명령을 다시 실행하면 다시 시도합니다\n' "$why"
+      dup_timeout_hint "$why" ;;
+  esac
+  return 0
+}
+
+# _pq_dup_unverified_warn <사유> — 원격 중복 확인을 끝내 하지 못한 채 요청을 이어 갈 때 사유를 _PQ_DUP_UNVERIFIED 에 두고
+#   경고합니다. _pq_write_request 가 이 값을 요청 파일 dup-unverified 로 남기고, 큐 경유 archive.sh 가 그 요청을 발행 때
+#   다시 확인합니다(FR publish-request-remote-dup-check-timeout spec D2·D4). 빈 값은 「확인함」 으로 읽히므로 사유가 비면 채웁니다.
+_pq_dup_unverified_warn() {
+  _PQ_DUP_UNVERIFIED="${1:-사유를 읽지 못함}"
+  printf '경고: 원격 중복 확인을 하지 못했습니다(%s) — 확인 없이 요청합니다. 발행 때 archive.sh 가 다시 확인합니다\n' "$_PQ_DUP_UNVERIFIED"
+}
+
+# _pq_dup_unverified_note <slug> — 허가·승인한 요청이 원격 중복 확인을 하지 못한 채 들어왔으면 경고 한 줄을 냅니다(spec D3).
+_pq_dup_unverified_note() {
+  local v
+  v="$(pq_get "$1" dup-unverified 2>/dev/null)" || v=""
+  [[ -n "$v" ]] && printf '경고: 원격 중복 확인을 하지 못한 요청입니다(%s) — 발행 때 archive.sh 가 다시 확인합니다\n' "$v"
+  return 0
 }
 
 # 발행 요청 전 중복 확인(spec D5). rc 0 계속(발견 없음·경고만·조사 실패) / rc 1 거절(출력은 stdout).
+#   조사가 시간 상한에 걸리면 한 번 다시 시도합니다. 일시적인 원격 지연이 원인이기 때문입니다(평소 2~3초인 ls-remote 가
+#   30초를 넘긴 사례). 그 밖의 조사 실패(인증·주소 오류 등)는 다시 해도 같아 다시 시도하지 않습니다.
+#   끝내 확인하지 못하면 _pq_dup_unverified_warn 이 사유를 남깁니다(FR publish-request-remote-dup-check-timeout spec D1·D2).
 _pq_dup_check() {
-  local slug="$1" root="${project_root:-$PWD}" stems found rc=0 kind msg pub="" cl="" fr="" errf why
+  local slug="$1" root="${project_root:-$PWD}" stems found rc=0 kind msg pub="" cl="" fr="" errf outf why
+  _PQ_DUP_UNVERIFIED=""
   [[ "$(detect_remote_mode 2>/dev/null)" == remote ]] || return 0
   stems="$(dup_stems_from_source_fr "$(state_read_field source-fr 2>/dev/null)")"
-  errf="$(mktemp "${TMPDIR:-/tmp}/rd-pq-dup.XXXXXX")" || { printf '경고: 임시 파일을 만들지 못해 원격 중복 확인을 하지 못했습니다 — 확인 없이 요청합니다\n'; return 0; }
-  found="$(dup_scan "$root" "$slug" "$stems" publish 2>"$errf")" || rc=$?
+  errf="$(mktemp "${TMPDIR:-/tmp}/rd-pq-dup.XXXXXX")" || { _pq_dup_unverified_warn '임시 파일을 만들지 못함'; return 0; }
+  outf="$(mktemp "${TMPDIR:-/tmp}/rd-pq-dupo.XXXXXX")" || { rm -f "$errf"; _pq_dup_unverified_warn '임시 파일을 만들지 못함'; return 0; }
+  # 같은 셸에서 부른다 — 명령 치환으로 부르면 dup_scan 이 남긴 전역(DUP_REMOTE_SLUG_REBASED 등)이 서브셸에 갇힌다.
+  dup_scan "$root" "$slug" "$stems" publish >"$outf" 2>"$errf" || rc=$?
   why="$(head -1 "$errf" 2>/dev/null)"
-  rm -f "$errf"
+  # 시간 초과 판정은 dup_timeout_hint 와 같은 문구 기준입니다(ls-remote·객체 받기 fetch 둘 다). dup_scan 은 부를 때마다
+  #   전역과 출력을 새로 쓰므로 두 번째 결과로 아래 판정을 그대로 합니다.
+  if [[ "$rc" -eq 3 && "$why" == *"초 안에 끝나지 않았습니다"* ]]; then
+    printf '원격 중복 확인이 시간 상한에 걸려 한 번 다시 시도합니다(%s)\n' "$why"
+    rc=0
+    dup_scan "$root" "$slug" "$stems" publish >"$outf" 2>"$errf" || rc=$?
+    why="$(head -1 "$errf" 2>/dev/null)"
+  fi
+  found="$(cat "$outf" 2>/dev/null)"
+  rm -f "$errf" "$outf"
   if [[ "$rc" -eq 3 ]]; then
-    printf '경고: 원격 중복 확인을 하지 못했습니다(%s) — 확인 없이 요청합니다\n' "$why"
+    _pq_dup_unverified_warn "$why"
     dup_timeout_hint "$why"
     return 0
   fi
-  [[ "$rc" -eq 1 ]] || return 0
+  if [[ "$rc" -ne 1 ]]; then
+    _pq_dup_follow_rebase "$slug" || return 1
+    return 0
+  fi
   while IFS=$'\t' read -r kind msg; do
     [[ -n "$kind" ]] || continue
     case "$kind" in
@@ -857,6 +1132,7 @@ EOF3
     [[ -n "$cl" ]] && printf '같은 이름의 원격 브랜치가 다른 이력입니다 — 확인: git ls-remote origin refs/heads/fr/%s\n' "$slug"
     return 1
   fi
+  _pq_dup_follow_rebase "$slug" || return 1
   printf '경고: 다른 clone 에서 같은 FR 이 진행 중입니다 — 먼저 발행하는 쪽이 이기고, 늦은 쪽은 발행 요청 때 멈춥니다:\n%s' "$fr"
   return 0
 }
@@ -928,10 +1204,13 @@ _pq_stored_bypass() {
 }
 
 pq_cmd_request() {
-  local slug mode backend cid launch st dirty def head frb conflicts rc lost=0 cur p bp wm="" nocaller=0 why autowhy=""
+  local slug mode backend cid launch st dirty def head frb conflicts rc lost=0 cur p bp wm="" nocaller=0 why autowhy="" keepfail=0
   _pq_parse_bypass "$@" || return 2
   slug="$(_pq_current_slug)" || { printf 'slug 를 정할 수 없습니다 — 작업 worktree 에서 실행하십시오\n' >&2; return 2; }
   _pq_slug_ok "$slug" || { printf '올바르지 않은 slug: %s\n' "$slug" >&2; return 2; }
+  # 큐 폴더의 끝난 지 오래된 요청은 어느 경로로 끝나든(사용자 승인·묻지 않고 발행·거절 포함) 먼저 옮긴다.
+  #   큐를 쓰지 않는 저장소에 빈 큐 폴더를 만들지 않도록 폴더가 있을 때만 부른다.
+  if _tasks_shared_dir_fill && [[ -d "$_TASKS_SD_VAL/publish-queue" ]]; then _pq_prune_done; fi
   # 같은 작업의 다른 구현 확인(원격 모드만). 사용자 승인 경로(rc 10)보다 앞에 두어 거절 사유를 먼저 보이게 한다.
   _pq_dup_check "$slug" || return 1
   mode="$(pq_approval_mode)"
@@ -1014,9 +1293,24 @@ EOF2
   esac
 
   pq_lock || { printf '큐 락 획득 실패 — 잠시 뒤 다시 시도하십시오\n' >&2; return 1; }
-  _pq_prune_done
+  _pq_dir_fill || { pq_unlock; return 1; }
+  # 같은 slug 의 끝난 요청이 큐 폴더에 있으면 새 요청을 쓰기 전에 보관한다(알리지 않았어도 — 전에도 다시 요청하면 덮어써
+  #   알리지 않았다). 이 변경 전 코드의 감시가 처음 정리 뒤에 남긴 조각(_pq_is_stray)도 여기서 옮긴다. 옮기지 못하면 지난
+  #   기록을 덮어쓰지 않도록 요청을 받지 않는다. 현재 요청은 큐 폴더의 것만 본다.
+  if _pq_file_fields "$_PQ_DIR_VAL/$slug.req"; then
+    if [[ "$_PQ_FS" == done ]]; then
+      _pq_archive_file "$_PQ_DIR_VAL/$slug.req" "$slug" || keepfail=1
+    elif _pq_is_stray "$slug"; then
+      _pq_park_stray "$slug" || keepfail=1
+    fi
+    if [[ "$keepfail" -eq 1 ]]; then
+      pq_unlock
+      printf '요청하지 않았습니다 — 같은 slug 의 지난 기록(%s)을 보관 폴더(%s)로 옮기지 못했습니다. 쓰기 권한을 확인한 뒤 다시 요청하십시오\n' "$_PQ_DIR_VAL/$slug.req" "$_PQ_DIR_VAL/done/$slug" >&2
+      return 1
+    fi
+  fi
   rc=0
-  cur="$(_pq_state_of "$slug")" || rc=$?
+  if [[ -f "$_PQ_DIR_VAL/$slug.req" ]]; then cur="$(_pq_state_of "$slug")" || rc=$?; else rc=1; fi
   if [[ "$rc" -eq 3 ]]; then pq_unlock; return 3; fi
   if [[ "$rc" -eq 0 ]]; then
     case "$cur" in
@@ -1062,7 +1356,7 @@ EOF2
 # ---------------------------------------------------------------- next (D6)
 
 pq_cmd_next() {
-  local main common slot best="" bestseq="" f s seq st rc corrupt=0 d bp
+  local main common slot best="" bestseq="" s seq st rc corrupt=0 d bp i why
   main="$(_pq_main_checkout)" || { printf '기본 체크아웃을 찾을 수 없습니다 — 판정 불가\n' >&2; return 3; }
   common="$(_pq_common_dir)"
   if [[ -f "$common/MERGE_HEAD" ]]; then
@@ -1075,6 +1369,8 @@ pq_cmd_next() {
   fi
   d="$(pq_dir)" || return 1
   pq_lock || { printf '큐 락 획득 실패 — 잠시 뒤 다시 시도하십시오\n' >&2; return 1; }
+  # 오래된 done 과 이 변경 전 코드의 감시가 남긴 조각을 먼저 옮긴다 — 조각이 손상으로 읽혀 허가를 막지 않게.
+  _pq_prune_done held
   if [[ -f "$d/ACTIVE" ]]; then
     rc=0
     slot="$(_pq_slot_check)" || rc=$?
@@ -1092,20 +1388,29 @@ pq_cmd_next() {
     fi
     return 1
   fi
-  for f in "$d"/*.req; do
-    [[ -f "$f" ]] || continue
-    s="$(basename "$f" .req)"
-    rc=0
-    st="$(_pq_state_of "$s" 2>/dev/null)" || rc=$?
-    if [[ "$rc" -eq 3 ]]; then corrupt=1; _pq_state_of "$s" >/dev/null; continue; fi
+  _pq_scan_reqs "$d"
+  i=0
+  while (( i < _PQ_RN )); do
+    s="${_PQ_RSLUG[i]}"; st="${_PQ_RSTATE[i]}"; seq="${_PQ_RSEQ[i]}"
+    i=$((i+1))
+    # 손상 판정은 _pq_state_of 와 같은 기준이다. 사유 문구(stderr)는 그 함수가 낸다.
+    if ! _pq_state_valid "$st"; then corrupt=1; _pq_state_of "$s" >/dev/null; continue; fi
     [[ "$st" == requested ]] || continue
-    seq="$(pq_get "$s" seq)"
     case "$seq" in ''|*[!0-9]*) seq=0 ;; esac
     if [[ -z "$best" ]] || (( seq < bestseq )); then best="$s"; bestseq="$seq"; fi
   done
-  if [[ "$corrupt" -eq 1 ]]; then
+  # 읽지 못한 요청 파일은 순번을 알 수 없다 — 건너뛰고 뒤 요청을 허가하면 발행 순서가 알림 없이 바뀌므로 손상과 같이 멈춘다.
+  i=0
+  while (( i < ${#_PQ_RUNREAD[@]} )); do
+    printf '요청 파일 %s 의 내용을 읽을 수 없습니다 — 판정 불가. 읽기 권한을 고치거나 파일을 삭제하십시오\n' "${_PQ_RUNREAD[i]}" >&2
+    i=$((i+1))
+  done
+  if [[ "$corrupt" -eq 1 || "$i" -gt 0 ]]; then
     pq_unlock
-    printf '허가하지 않습니다 — 손상된 요청 파일이 있어 순서를 보장할 수 없습니다 (판정 불가). 위 파일을 직접 고치거나 삭제하십시오\n'
+    if [[ "$corrupt" -eq 1 && "$i" -gt 0 ]]; then why="손상되었거나 읽을 수 없는"
+    elif [[ "$i" -gt 0 ]]; then why="읽을 수 없는"
+    else why="손상된"; fi
+    printf '허가하지 않습니다 — %s 요청 파일이 있어 순서를 보장할 수 없습니다 (판정 불가). 위 파일을 직접 고치거나 삭제하십시오\n' "$why"
     return 3
   fi
   if [[ -z "$best" ]]; then
@@ -1118,6 +1423,7 @@ pq_cmd_next() {
   pq_unlock
   bp="$(_pq_bypass_text "$best")"
   printf '허가했습니다: %s%s\n' "$best" "${bp:+ — $bp}"
+  _pq_dup_unverified_note "$best"
   return 0
 }
 
@@ -1151,6 +1457,7 @@ pq_cmd_approve() {
   printf '승인했습니다: %s — rd publish run 을 실행하십시오\n' "$slug"
   bp="$(_pq_bypass_text "$slug")"
   [[ -n "$bp" ]] && printf '%s\n' "$bp"
+  _pq_dup_unverified_note "$slug"
   return 0
 }
 
@@ -1236,7 +1543,7 @@ pq_cmd_run() {
   esac
   from="$st"
   token="$(date +%s)-$$-$RANDOM"
-  pq_set "$slug" state=running "run-pid=$$" "run-token=$token" "archive-pgid=" "run-from=$from" reason=
+  pq_set "$slug" state=running "run-pid=$$" "run-token=$token" "archive-pgid=" "run-from=$from" reason= notified=
   pq_unlock
 
   why="$(_pq_reverify "$slug" "$from" "$(pq_get "$slug" head)")" || {
@@ -1592,28 +1899,36 @@ pq_cmd_wait() {
 # 호출 세션용 사건 수집. stdout 에 사건 줄, 결과 사건은 큐 락 안에서 notified 기록.
 # rc 0 사건 있음 / 1 없음.
 _pq_watch_scan() {
-  local d f s st n got=0 slot nreq=0 first="" rc reason bp
+  local d s st n sq got=0 slot nreq=0 first="" reason bp i action c1 tidy
   d="$(pq_dir)" || return 1
-  for f in "$d"/*.req; do
-    [[ -f "$f" ]] || continue
-    s="$(basename "$f" .req)"
-    rc=0
-    st="$(_pq_state_of "$s" 2>/dev/null)" || rc=$?
-    [[ "$rc" -eq 0 ]] || continue
+  # 오래된 done 은 알리지 않고 먼저 옮긴다(_PQ_DONE_KEEP) — 감시가 없던 사이에 끝난 지난 결과를 새삼 알리지 않는다.
+  _pq_prune_done
+  _pq_scan_reqs "$d"
+  i=0
+  while (( i < _PQ_RN )); do
+    s="${_PQ_RSLUG[i]}"; st="${_PQ_RSTATE[i]}"; n="${_PQ_RNOTIFIED[i]}"; sq="${_PQ_RSEQ[i]}"
+    i=$((i+1))
+    _pq_state_valid "$st" || continue
     case "$st" in
       done|partial|failed|user-approval)
-        n="$(pq_get "$s" notified)"
         if [[ "$n" != "$st" ]]; then
+          # 사유·다음 행동·우회 안내를 읽기 전과 큐 락 안에서 요청 파일 체크섬을 비교한다 — 같은 번호 안에서도 재시도로
+          #   사유가 바뀌므로, 바뀌었으면 지난 문구를 내지 않고 알림도 확정하지 않는다(다음 감시·훑기가 새 사유로 낸다).
+          c1="$(cksum <"$d/$s.req" 2>/dev/null)" || continue
           reason="$(_pq_reason "$s")"
-          if pq_lock; then
-            pq_set "$s" "notified=$st"
-            pq_unlock
-          fi
-          printf '발행 결과 %s: %s%s → %s\n' "$s" "$(pq_label "$st")" "${reason:+ ($reason)}" "$(_pq_next_action "$s" "$st")"
-          if [[ "$st" == user-approval ]]; then
-            bp="$(_pq_bypass_text "$s")"
-            [[ -n "$bp" ]] && printf '  %s\n' "$bp"
-          fi
+          bp=""; [[ "$st" == user-approval ]] && bp="$(_pq_bypass_text "$s")"
+          # 이 감시가 알릴지는 큐 락 안에서 다시 확인해 정한다 — 다른 감시가 먼저 알렸거나 읽은 뒤 요청이 바뀌었으면
+          #   알리지 않는다(_pq_claim_result).
+          action="$(_pq_next_action "$s" "$st")"
+          # 발행을 마친 herdr 작업은 알림을 확정하는 같은 락 안에서 탭 정리 대기(tidy)에 올린다 — 아래 「탭 정리」 절.
+          tidy=0; [[ "$st" == done ]] && _pq_tidy_eligible "$s" && tidy=1
+          pq_lock || continue
+          if [[ "$(cksum <"$d/$s.req" 2>/dev/null)" != "$c1" ]] || ! _pq_claim_result "$s" "$st" "$sq"; then pq_unlock; continue; fi
+          [[ "$tidy" -eq 1 ]] && { _pq_tidy_add "$s" || tidy=0; }
+          pq_unlock
+          printf '발행 결과 %s: %s%s → %s\n' "$s" "$(pq_label "$st")" "${reason:+ ($reason)}" "$action"
+          [[ -n "$bp" ]] && printf '  %s\n' "$bp"
+          [[ "$tidy" -eq 1 ]] && printf '  탭 정리: 작업 세션이 입력 대기가 되면 다시 띄운 감시가 rd task list --close-tab-only %s 를 부릅니다\n' "$s"
           got=1
         fi ;;
       requested) nreq=$((nreq+1)); [[ -n "$first" ]] || first="$s" ;;
@@ -1621,10 +1936,13 @@ _pq_watch_scan() {
   done
   slot="$(pq_slot_get)"
   if [[ -z "$slot" && "$nreq" -gt 0 ]]; then
-    for f in "$d"/*.req; do
-      [[ -f "$f" ]] || continue
-      s="$(basename "$f" .req)"
-      [[ "$(_pq_state_of "$s" 2>/dev/null)" == requested ]] && { bp="$(_pq_bypass_text "$s")"; printf '발행 요청 %s%s — rd publish next 로 허가\n' "$s" "${bp:+ — $bp}"; }
+    # 첫 반복 뒤에 허가된 요청을 안내하지 않도록 지금 상태를 다시 읽는다.
+    _pq_scan_reqs "$d"
+    i=0
+    while (( i < _PQ_RN )); do
+      s="${_PQ_RSLUG[i]}"; st="${_PQ_RSTATE[i]}"
+      i=$((i+1))
+      [[ "$st" == requested ]] && { bp="$(_pq_bypass_text "$s")"; printf '발행 요청 %s%s — rd publish next 로 허가\n' "$s" "${bp:+ — $bp}"; }
     done
     got=1
   fi
@@ -1632,16 +1950,25 @@ _pq_watch_scan() {
 }
 
 # 시한은 --timeout 을 줄 때만 있다. 없으면 사건이 있을 때만 끝난다.
+#   탭 정리 대기(tidy)는 RD_PQ_TIDY_POLL 초(기본 10)마다 본다. 정리를 부른 결과도 사건이다.
 pq_cmd_watch() {
-  local timeout poll start
+  local timeout poll start tpoll tnext=0
   timeout="$(_pq_timeout_arg '' "$@")" || { printf '사용법: rd publish watch [--timeout 초]\n' >&2; return 2; }
   poll="$(_pq_num "${RD_PQ_POLL:-}" 2)"
+  tpoll="$(_pq_int "${RD_PQ_TIDY_POLL:-}" 10)"
   start=$SECONDS
   while :; do
     pq_beat watch || :
     if _pq_watch_scan; then
       printf '처리한 뒤 rd publish watch 를 다시 백그라운드로 실행하십시오\n'
       return 0
+    fi
+    if (( SECONDS >= tnext )); then
+      tnext=$((SECONDS + tpoll))
+      if _pq_tidy_pass; then
+        printf '처리한 뒤 rd publish watch 를 다시 백그라운드로 실행하십시오\n'
+        return 0
+      fi
     fi
     if [[ -n "$timeout" ]] && (( SECONDS - start >= timeout )); then
       printf '변화 없음 — 다시 대기\n'
@@ -1651,26 +1978,489 @@ pq_cmd_watch() {
   done
 }
 
+# ---------------------------------------------------------------- 탭 정리 (publish-watch-close-finished-tab)
+#   발행을 마친 작업의 탭·worktree·로컬 브랜치는 기본 체크아웃의 rd task list 가 지연 정리한다(tasks_list.sh). 감시가
+#   발행 결과 「성공」 을 알린 작업을 큐 폴더의 tidy 파일(<slug><TAB><올린 시각> 한 줄씩)에 올리고, 그 뒤의 감시 반복이
+#   작업 탭의 세션이 입력 대기가 된 때 기본 체크아웃의 rd task list --close-tab-only <slug> 를 한 번 부른다. 탭을 닫을지는
+#   session_tab_close_if_ended 의 정리 규칙(pane 하나, 모두 입력 대기, 입력창이 빔)이 그대로 정한다. 공유 감시 데몬을 쓰는
+#   호출 세션은 rd publish tidy <slug> 로 같은 정리를 부른다(PUBLISH.md 「호출 세션의 몫」).
+#   herdr 탭을 기록한 작업만 올린다 — 그 밖의 백엔드는 세션 상태를 볼 수 없어 지금처럼 사람·호출 세션의 rd task list 가 정리한다.
+
+# 정수 초 값 검증. 비었거나 정수가 아니면 기본값.
+_pq_int() {  # <값> <기본>
+  case "$1" in ''|*[!0-9]*) printf '%s\n' "$2" ;; *) printf '%s\n' "$1" ;; esac
+}
+
+# 탭 정리 대상인지: 색인에 herdr 탭이 기록돼 있으면 rc 0.
+_pq_tidy_eligible() {  # <slug>
+  [[ "$(tasks_index_get "$1" launch-backend 2>/dev/null)" == herdr && -n "$(tasks_index_get "$1" launch-tab 2>/dev/null)" ]]
+}
+
+# tidy 파일에 그 작업의 줄이 있는지. <slug> 가 비면 아무 줄이나. rc 0 있음 / 1 없음.
+_pq_tidy_has() {  # [<slug>]
+  _pq_dir_fill || return 1
+  [[ -s "$_PQ_DIR_VAL/tidy" ]] || return 1
+  awk -F'\t' -v s="${1:-}" '$1 != "" && (s == "" || ($1 "") == (s "")) {found=1} END {exit !found}' "$_PQ_DIR_VAL/tidy" 2>/dev/null
+}
+
+# tidy 파일에 올린다. 이미 있으면 그대로 둔다(처음 올린 시각이 기다림 상한의 기준이다). 호출부가 큐 락을 쥔다.
+_pq_tidy_add() {  # <slug>
+  local now
+  _pq_tidy_has "$1" && return 0
+  now="$(date +%s)" || return 1
+  { printf '%s\t%s\n' "$1" "$now" >>"$_PQ_DIR_VAL/tidy"; } 2>/dev/null
+}
+
+# tidy 파일에서 그 작업의 줄을 집는다(지운다). 큐 락 안에서 지우므로 감시 여럿이 같은 작업의 정리를 두 번 부르지 않는다.
+#   rc 0 집음 / 1 이미 없음(다른 감시가 집음)·락·쓰기 실패
+_pq_tidy_take() {  # <slug>
+  local f rc=1
+  pq_lock || return 1
+  if _pq_tidy_has "$1"; then
+    f="$_PQ_DIR_VAL/tidy"
+    awk -F'\t' -v s="$1" '($1 "") != (s "")' "$f" >"$f.$$" 2>/dev/null && mv -f "$f.$$" "$f" && rc=0
+    rm -f "$f.$$"
+  fi
+  pq_unlock
+  return "$rc"
+}
+
+# 작업 탭의 세션이 아직 입력 대기가 아닌지. 입력 대기(idle·done)가 아닌 에이전트(작업 중 working, 승인·질문 창 blocked,
+#   판정할 수 없는 unknown·빈 상태)가 하나라도 있거나 에이전트 목록을 읽지 못하면 rc 0(다음 반복에 다시 본다). 모두 입력
+#   대기이거나 그 탭에 에이전트가 없으면 rc 1 — 닫을지는 정리 규칙이 정한다. herdr 명령이 없으면 기다려도 달라지지 않으므로 rc 1.
+_pq_tidy_busy() {  # <slug>
+  local tab f line busy=1
+  command -v herdr >/dev/null 2>&1 || return 1
+  tab="$(tasks_index_get "$1" launch-tab 2>/dev/null)"
+  [[ -n "$tab" ]] || return 1
+  f="$(mktemp)" || return 0
+  if ! _session_launch_tab_states_query "$tab" "$f"; then rm -f "$f"; return 0; fi
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    case "${line%%$'\t'*}" in idle|done) ;; *) busy=0 ;; esac
+  done < <(tail -n +2 "$f")
+  rm -f "$f"
+  return "$busy"
+}
+
+# 기본 체크아웃에서 rd task list --close-tab-only <slug> 를 부른다. stdout 에 출력 전부, rc 는 그 명령의 종료 코드.
+_pq_tidy_tasks_list() {  # <slug>
+  local main
+  main="$(_pq_main_checkout)" || { printf '기본 체크아웃을 찾을 수 없습니다\n'; return 1; }
+  [[ -f "$main/rd-workflow/scripts/rd" ]] || { printf '기본 체크아웃에 rd-workflow/scripts/rd 가 없습니다: %s\n' "$main"; return 1; }
+  (cd "$main" && unset TASK_STATE_PATH && project_root="$main" bash rd-workflow/scripts/rd task list --close-tab-only "$1" </dev/null 2>&1)
+}
+
+# 정리를 부르고 그 작업의 줄(탭 닫음·정리됨·정리 보류·정리 부분 실패)만 낸다. <기다린 초> 를 주면 기다림 상한이 지나
+#   그때 상태로 부른 것이다.
+_pq_tidy_report() {  # <slug> [<기다린 초>]
+  local out rc=0 lines
+  out="$(_pq_tidy_tasks_list "$1")" || rc=$?
+  if [[ -n "${2:-}" ]]; then
+    printf '탭 정리 %s (세션이 %s초 안에 입력 대기가 되지 않아 지금 상태로 정리):\n' "$1" "$2"
+  else
+    printf '탭 정리 %s:\n' "$1"
+  fi
+  # 접두 비교는 문자열로 한다 — slug 의 . 을 정규식으로 읽거나, 이름이 앞부분만 같은 다른 작업의 줄을 고르지 않게.
+  lines="$(printf '%s\n' "$out" | awk -v s="$1" '
+    { sub(/^[ \t]+/, "") }
+    {
+      n = split("탭 닫음|정리됨|정리 보류|정리 부분 실패", p, "|")
+      for (i = 1; i <= n; i++) {
+        h = p[i] ": " s
+        if (index($0, h) == 1 && (length($0) == length(h) || substr($0, length(h) + 1, 1) == " ")) { print; next }
+      }
+    }')"
+  [[ -n "$lines" ]] && printf '%s\n' "$lines" | sed 's/^/  /'
+  if [[ "$rc" -ne 0 ]]; then
+    printf '  rd task list 실패 (종료 코드 %s): %s — 기본 체크아웃에서 rd task list 를 다시 실행하십시오\n' "$rc" "$(printf '%s\n' "$out" | awk 'NF{l=$0} END{print l}')"
+  elif [[ -z "$lines" ]]; then
+    printf '  이 작업의 정리 줄이 없습니다 — 기본 체크아웃에서 rd task list 로 상태를 확인하십시오\n'
+  fi
+  return 0
+}
+
+# tidy 파일을 한 번 훑는다. <slug> 를 주면 그 작업만 본다. 정리를 부른 작업이 있으면 rc 0(출력 있음), 없으면 1.
+#   색인에서 빠진 작업은 다른 정리(rd task list·/fr do 마감)가 이미 끝낸 것이므로 출력 없이 지운다.
+#   기다림 상한(RD_PQ_TIDY_WAIT 초, 기본 1800)이 지나면 세션 상태와 상관없이 한 번 부르고 지운다(보류 사유가 나온다).
+_pq_tidy_pass() {  # [<slug>]
+  local now lim s t got=0 n=0 i=0 ss=() ts=()
+  _pq_tidy_has "${1:-}" || return 1
+  now="$(date +%s)" || return 1
+  lim="$(_pq_int "${RD_PQ_TIDY_WAIT:-}" 1800)"
+  # 줄을 먼저 다 읽는다 — 아래에서 집기가 파일을 바꾸고 정리가 자식 프로세스를 띄우므로 파일을 열어 둔 채 돌지 않는다.
+  while IFS=$'\t' read -r s t || [[ -n "$s" ]]; do ss[n]="$s"; ts[n]="$t"; n=$((n+1)); done <"$_PQ_DIR_VAL/tidy"
+  while (( i < n )); do
+    s="${ss[i]}"; t="${ts[i]}"; i=$((i+1))
+    _pq_slug_ok "$s" || continue
+    [[ -z "${1:-}" || "$s" == "$1" ]] || continue
+    case "$t" in ''|*[!0-9]*) t="$now" ;; esac
+    if [[ -z "$(tasks_index_get "$s" slug 2>/dev/null)" ]]; then _pq_tidy_take "$s" || :; continue; fi
+    if (( now - t < lim )); then
+      _pq_tidy_busy "$s" && continue
+      _pq_tidy_take "$s" || continue
+      _pq_tidy_report "$s"
+    else
+      _pq_tidy_take "$s" || continue
+      _pq_tidy_report "$s" "$lim"
+    fi
+    got=1
+  done
+  [[ "$got" -eq 1 ]]
+}
+
+# rd publish tidy [<slug>] [--timeout 초] — 공유 감시 데몬을 쓰는 호출 세션이 발행 결과 「성공」 줄을 처리할 때 부른다.
+#   <slug> 를 주면 그 작업을 tidy 파일에 올리고, 감시와 같은 판정으로 기다렸다가 정리를 한 번 부른다. herdr 탭을 기록하지
+#   않은 작업은 세션 상태를 볼 수 없으므로 기다리지 않고 바로 부른다. <slug> 가 없으면 tidy 파일에 남은 작업을 모두 처리한다.
+#   rc 0 끝남 / 4 --timeout 초과(남은 작업은 tidy 파일에 그대로) / 2 사용 오류 / 1 큐 락 실패
+pq_cmd_tidy() {
+  local slug="" timeout="" tsleep start any=0 use='사용법: rd publish tidy [<slug>] [--timeout 초]'
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --timeout) shift; timeout="${1:-}"; case "$timeout" in ''|*[!0-9]*) printf '%s\n' "$use" >&2; return 2 ;; esac ;;
+      -*) printf '%s\n' "$use" >&2; return 2 ;;
+      *) [[ -z "$slug" ]] || { printf '%s\n' "$use" >&2; return 2; }; slug="$1" ;;
+    esac
+    shift
+  done
+  tsleep="$(_pq_int "${RD_PQ_TIDY_POLL:-}" 10)"
+  [[ "$tsleep" -gt 0 ]] || tsleep="$(_pq_num "${RD_PQ_POLL:-}" 2)"
+  if [[ -n "$slug" ]]; then
+    _pq_slug_ok "$slug" || { printf '올바르지 않은 slug: %s\n' "$slug" >&2; return 2; }
+    if [[ -z "$(tasks_index_get "$slug" slug 2>/dev/null)" ]]; then
+      printf '탭 정리 %s: 작업 색인에 없습니다 — 이미 정리됐습니다\n' "$slug"
+      return 0
+    fi
+    if ! _pq_tidy_eligible "$slug"; then
+      _pq_tidy_report "$slug"
+      return 0
+    fi
+    pq_lock || { printf '큐 락 획득 실패 — 잠시 뒤 다시 시도하십시오\n' >&2; return 1; }
+    _pq_tidy_add "$slug" || { pq_unlock; printf '탭 정리 대기에 올리지 못했습니다: %s\n' "$slug" >&2; return 1; }
+    pq_unlock
+  fi
+  start=$SECONDS
+  while :; do
+    _pq_tidy_pass "$slug" && any=1
+    _pq_tidy_has "$slug" || break
+    if [[ -n "$timeout" ]] && (( SECONDS - start >= timeout )); then
+      printf '탭 정리 대기 시간 초과 (%s초) — 세션이 아직 작업 중입니다. rd publish tidy %s 를 다시 실행하십시오\n' "$timeout" "$slug"
+      return 4
+    fi
+    sleep "$tsleep"
+  done
+  if [[ -n "$slug" && "$any" -eq 0 ]]; then
+    printf '탭 정리 %s: 다른 감시가 이 작업의 정리를 먼저 불렀습니다 — 결과는 그 감시의 출력에 있습니다\n' "$slug"
+  fi
+  return 0
+}
+
+# ---------------------------------------------------------------- scan (공유 감시 데몬용 발행 결과 수집, spec D5)
+#   큐 폴더의 결과는 감시(_pq_watch_scan)와 같은 기준으로 고른다 — _pq_scan_reqs 로 읽고, 확정은 _pq_claim_result 로 한다.
+#   끝난 지 _PQ_DONE_KEEP 이 지나 보관 폴더(done/<slug>/<번호>.req)로 옮긴 done 가운데 아직 알리지 않은 것도 전달한다
+#   (사용자 결정 2026-12-10: 호출 세션이 한 시간 넘게 없어도 다음 세션이 받게). 보관본은 고치지 않으므로, 전달했거나
+#   전달할 것이 아니라고 본 보관본은 큐 폴더의 watchd-seen(<slug>/<번호>.req 한 줄씩)에 남긴다. 데몬이 이 저장소를 처음
+#   훑은 시각(watchd-since)보다 먼저 끝난 보관본은 전달하지 않는다 — 데몬을 쓰기 전의 지난 결과가 한꺼번에 오지 않게.
+
+_PQ_UNSEEN=(); _PQ_UNSEEN_N=0
+# 보관본 가운데 watchd-seen 에 없는 것의 상대 경로(<slug>/<번호>.req)를 글롭 순서로 _PQ_UNSEEN(건수 _PQ_UNSEEN_N)에 채운다.
+#   watchd-seen 과의 대조는 awk 한 번(줄 전체가 같을 때만 같은 것)으로 한다 — 보관본마다 기록 전체를 한 문자열로 훑으면
+#   보관본과 기록이 함께 쌓일수록 비용이 제곱으로 늘었다(5,000건에 scan --check 약 8초, 데몬의 훑기 약 17초).
+#   watchd-seen 이 없거나 읽지 못하면 모두 기록에 없는 것으로 본다. 경로는 ENVIRON 으로 넘긴다(_pq_blocking_registration
+#   과 같은 이유). 대조하지 못하면(awk 실패) rc 1 — 기록에 없는 보관본을 본 것으로 넘기지 않는다.
+_pq_unseen_archives() {  # <큐 폴더>
+  local d="$1" a n=0 out nf=0 rels
+  rels=(); _PQ_UNSEEN=(); _PQ_UNSEEN_N=0
+  for a in "$d"/done/*/*.req; do
+    [[ -f "$a" ]] || continue
+    rels[n]="${a#"$d"/done/}"; n=$((n+1))
+  done
+  [[ "$n" -gt 0 ]] || return 0
+  out="$(printf '%s\n' "${rels[@]}" | PQ_SEEN="$d/watchd-seen" awk '
+    BEGIN { f = ENVIRON["PQ_SEEN"]; while ((getline l < f) > 0) s[l] = 1 }
+    !($0 in s)')" || return 1
+  [[ -n "$out" ]] || return 0
+  # 줄 단위로 나눈다. 글롭 확장은 잠시 끄고(set -f) 원래 상태로 돌린다.
+  case "$-" in *f*) nf=1 ;; esac
+  set -f
+  local IFS=$'\n'
+  _PQ_UNSEEN=($out)
+  [[ "$nf" -eq 1 ]] || set +f
+  _PQ_UNSEEN_N=${#_PQ_UNSEEN[@]}
+}
+
+# 알리지 않은 보관본을 하나씩 부른다: <콜백> <slug> <보관 파일 이름> <구분>. 구분은 deliver(전달할 결과) 또는
+#   seen(전달하지 않을 것 — 알린 것·done 이 아닌 것·watchd-since 전에 끝난 것). watchd-seen 에 있는 것은 부르지 않는다.
+#   watchd-since 가 없으면(데몬이 이 저장소를 훑은 적 없음) 아무것도 부르지 않는다. 콜백이 실패하면 그 rc, 기록과
+#   대조하지 못하면 rc 1.
+_pq_archive_each() {  # <큐 폴더> <콜백>
+  local d="$1" since="" i rel slug
+  [[ -f "$d/watchd-since" ]] || return 0
+  { IFS= read -r since <"$d/watchd-since"; } 2>/dev/null
+  case "$since" in ''|*[!0-9]*) return 0 ;; esac
+  _pq_unseen_archives "$d" || return 1
+  i=0
+  while (( i < _PQ_UNSEEN_N )); do
+    rel="${_PQ_UNSEEN[i]}"; i=$((i+1))
+    slug="${rel%%/*}"
+    _pq_file_fields "$d/done/$rel" || continue
+    _pq_done_age_base "$_PQ_FD" "$_PQ_FU"
+    if [[ "$_PQ_FS" == done && "$_PQ_FN" != done ]] && (( _PQ_DONE_AT >= since )); then
+      "$2" "$slug" "${rel#*/}" deliver || return $?
+    else
+      "$2" "$slug" "${rel#*/}" seen || return $?
+    fi
+  done
+  return 0
+}
+
+_pq_archive_any_cb() { [[ "$3" == deliver ]] && _PQ_ARCH_ANY=1; return 0; }
+
+# 남은 일 판정: 큐 폴더에 done·cancelled 가 아닌 요청, 알리지 않은 done(보관 대기 포함), 알리지 않은 보관본이 있으면
+#   rc 0, 없으면 3, 판정 불가 1. 읽기 전용 — 공유 폴더를 만드는 _tasks_shared_dir_fill 대신 경로만 센다.
+#   옛 감시가 남긴 조각(state 줄 없이 notified 만 있는 파일)은 판정 불가로 보지 않고 건너뛴다.
+_pq_scan_pending() {
+  local d i
+  [[ -n "${_TASKS_SD_COMMON:-}" ]] || return 3
+  d="$_TASKS_SD_COMMON/rd-workflow/publish-queue"
+  [[ -d "$d" ]] || return 3
+  _pq_scan_reqs "$d"
+  i=0
+  while (( i < _PQ_RN )); do
+    if ! _pq_state_valid "${_PQ_RSTATE[i]}"; then
+      [[ "${_PQ_RHS[i]}" == 0 && -n "${_PQ_RNOTIFIED[i]}" ]] || return 1
+      i=$((i+1)); continue
+    fi
+    case "${_PQ_RSTATE[i]}" in
+      cancelled) ;;
+      done) [[ "${_PQ_RNOTIFIED[i]}" == done ]] || return 0 ;;
+      *) return 0 ;;
+    esac
+    i=$((i+1))
+  done
+  _PQ_ARCH_ANY=0
+  _pq_archive_each "$d" _pq_archive_any_cb || return 1
+  [[ "$_PQ_ARCH_ANY" -eq 1 ]] && return 0
+  return 3
+}
+
+# 묶음 폴더에 결과 한 건을 쓴다: lines 먼저(줄이 있을 때), queue 나중. 실패하면 6.
+_pq_stage_put() {  # <묶음 폴더> <줄> <열쇠>
+  if [[ -n "$2" ]]; then { printf '%s\n' "$2" >>"$1/lines"; } 2>/dev/null || return 6; fi
+  if [[ "${RD_WATCH_SCAN_RO_QUEUE:-}" == 1 ]]; then : >>"$1/queue" 2>/dev/null; chmod a-w "$1/queue" 2>/dev/null; fi
+  { printf '%s\n' "$3" >>"$1/queue"; } 2>/dev/null || return 6
+}
+
+_pq_stage_has() {  # <묶음 폴더> <열쇠>
+  [[ -f "$1/queue" ]] && grep -qxF -- "$2" "$1/queue" 2>/dev/null
+}
+
+_PQ_STAGE=""
+_pq_archive_stage_cb() {  # <slug> <파일 이름> <구분>
+  local key line reason
+  if [[ "$3" == seen ]]; then
+    key="@seen $1/$2"
+    _pq_stage_has "$_PQ_STAGE" "$key" && return 0
+    _pq_stage_put "$_PQ_STAGE" "" "$key"
+    return $?
+  fi
+  key="@archive $1/$2"
+  _pq_stage_has "$_PQ_STAGE" "$key" && return 0
+  # 보관 전에 같은 요청을 이 묶음에 담았으면(같은 slug·seq 의 done) 한 줄만 낸다 — 보관본은 표시만 한다.
+  if [[ -f "$_PQ_STAGE/queue" ]] && grep -q "^$1 ${_PQ_FQ:-0} done " "$_PQ_STAGE/queue" 2>/dev/null; then
+    _pq_stage_put "$_PQ_STAGE" "" "@seen $1/$2"
+    return $?
+  fi
+  # 안내는 보관본 자체에서 만든다 — 같은 slug 를 다시 요청했으면 rd publish status <slug> 는 새 요청을 보이므로 쓰지 않는다.
+  reason="$(awk 'index($0,"reason=")==1{sub(/^reason=/,""); print; exit}' "$_PQ_DIR_VAL/done/$1/$2" 2>/dev/null)"
+  line="$(printf '발행 결과 %s: %s%s → 끝난 지 한 시간이 지나 보관된 결과입니다(보관본 %s) [요청 %s]' "$1" "$(pq_label done)" "${reason:+ ($reason)}" "$_PQ_DIR_VAL/done/$1/$2" "${_PQ_FQ:-?}")"
+  _pq_stage_put "$_PQ_STAGE" "$line" "$key"
+}
+
+# scan --stage-dir <폴더> | scan --check
+#   전달할 결과를 묶음 폴더의 lines(전달할 줄)와 queue(확정용 열쇠)에 덧붙인다. 큐 폴더 결과의 열쇠는
+#   "<slug> <seq> <상태> <요청 파일 체크섬>", 보관본은 "@archive <slug>/<번호>.req"(전달)와 "@seen <slug>/<번호>.req"(전달하지 않고 표시만)다.
+#   notified·watchd-seen 은 쓰지 않는다(scan-commit 이 쓴다). 처음 훑을 때 watchd-since 를 만든다. stdout 에는 아무것도 내지 않는다.
+#   rc 0 남은 일 있음 / 3 없음 / 1 상태 판정 불가 / 2 사용 오류 / 6 묶음 폴더 쓰기 실패
+pq_cmd_scan() {
+  local stage="" check=0 d i s st n sq da ua key line bp reason now rc c1 c2
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --stage-dir) [[ $# -ge 2 ]] || { printf '사용법: scan --stage-dir <폴더> | scan --check\n' >&2; return 2; }; stage="$2"; shift 2 ;;
+      --check) check=1; shift ;;
+      *) printf '사용법: scan --stage-dir <폴더> | scan --check\n' >&2; return 2 ;;
+    esac
+  done
+  if [[ "$check" -eq 1 ]]; then
+    _pq_scan_pending
+    return $?
+  fi
+  [[ -n "$stage" && -d "$stage" ]] || { printf '묶음 폴더가 없습니다: %s\n' "$stage" >&2; return 2; }
+  _pq_dir_fill || return 1
+  d="$_PQ_DIR_VAL"
+  now="$(date +%s)" || return 1
+  if [[ ! -f "$d/watchd-since" ]]; then { printf '%s\n' "$now" >"$d/watchd-since"; } 2>/dev/null || return 1; fi
+  # 오래된 done 은 먼저 보관한다 — 그 결과는 아래 보관본 경로로 전달한다.
+  _pq_prune_done
+  _pq_scan_reqs "$d"
+  # 판정 불가 요청이 하나라도 있으면 아무것도 쓰기 전에 1 로 끝난다(건너뛰지 않음). 옛 감시가 남긴 조각은 판정 불가가 아니다.
+  i=0
+  while (( i < _PQ_RN )); do
+    if ! _pq_state_valid "${_PQ_RSTATE[i]}" && ! [[ "${_PQ_RHS[i]}" == 0 && -n "${_PQ_RNOTIFIED[i]}" ]]; then
+      _pq_state_of "${_PQ_RSLUG[i]}" >/dev/null
+      return 1
+    fi
+    i=$((i+1))
+  done
+  i=0
+  while (( i < _PQ_RN )); do
+    s="${_PQ_RSLUG[i]}"; st="${_PQ_RSTATE[i]}"; n="${_PQ_RNOTIFIED[i]}"; sq="${_PQ_RSEQ[i]}"
+    da="${_PQ_RDONE[i]}"; ua="${_PQ_RUPD[i]}"
+    i=$((i+1))
+    case "$st" in done|partial|failed|user-approval) ;; *) continue ;; esac
+    [[ "$n" != "$st" ]] || continue
+    # 보관을 기다리는 오래된 done 은 여기서 알리지 않는다(_pq_claim_result 가 거절한다) — 보관된 뒤 보관본으로 전달한다.
+    if [[ "$st" == done ]]; then
+      _pq_done_age_base "$da" "$ua"
+      (( now - _PQ_DONE_AT >= _PQ_DONE_KEEP )) && continue
+    fi
+    # 요청 파일 내용의 체크섬을 줄을 만들기 전과 뒤에 비교한다 — 같은 번호 안에서도 상태·사유가 바뀌므로(승인, 부분 완료
+    #   재시도 뒤 다시 실패) 번호만으로는 같은 결과인지 알 수 없다. 처음 체크섬을 잡은 뒤 상태·번호가 반복문이 읽은 값
+    #   그대로인지 보고, 끝 체크섬이 같으면 그 사이의 읽기(사유·다음 행동·우회 안내)는 모두 같은 내용에서 나온 것이다.
+    c1="$(cksum <"$d/$s.req" 2>/dev/null)" || continue
+    _pq_file_fields "$d/$s.req" && [[ "$_PQ_FS" == "$st" && "$_PQ_FQ" == "$sq" && "$_PQ_FN" != "$st" ]] || continue
+    key="$s ${sq:-0} $st ${c1// /_}"
+    _pq_stage_has "$stage" "$key" && continue
+    reason="$(_pq_reason "$s")"
+    line="$(printf '발행 결과 %s: %s%s → %s [요청 %s]' "$s" "$(pq_label "$st")" "${reason:+ ($reason)}" "$(_pq_next_action "$s" "$st")" "${sq:-0}")"
+    if [[ "$st" == user-approval ]]; then
+      bp="$(_pq_bypass_text "$s")"
+      [[ -n "$bp" ]] && line="$line"$'\n'"  $bp"
+    fi
+    # 그사이 요청이 바뀌었으면(같은 slug 재요청, 같은 요청의 상태·사유 변경) 다른 내용이 섞였으므로 이 줄은 버린다 —
+    #   다음 훑기가 바뀐 내용으로 다시 고른다. 재요청이 보관한 앞선 결과는 아래 보관본 경로가 보관본 자체의 값으로 낸다.
+    c2="$(cksum <"$d/$s.req" 2>/dev/null)" || continue
+    [[ "$c1" == "$c2" ]] || continue
+    _pq_stage_put "$stage" "$line" "$key" || return 6
+  done
+  _PQ_STAGE="$stage"
+  # 콜백의 실패는 묶음 폴더 쓰기 실패(6), 기록과 대조하지 못한 것은 상태 판정 불가(1)다.
+  rc=0; _pq_archive_each "$d" _pq_archive_stage_cb || rc=$?
+  [[ "$rc" -eq 0 ]] || return "$rc"
+  _pq_scan_pending
+}
+
+# 전달한 결과를 _pq_claim_result 가 받지 않았을 때(큐 락 안). 훑기와 확정 사이에 한 시간이 지나 거절됐으면 나이와
+#   상관없이 notified 를 기록하고, 그사이 보관됐으면 같은 seq 의 보관본을 watchd-seen 에 남긴다 — 이미 전달했으므로 다시
+#   내지 않게. 다른 감시가 먼저 알렸거나 요청이 바뀌었으면 아무것도 하지 않는다. 쓰기 실패만 rc 1.
+_pq_commit_late() {  # <slug> <state> <seq>
+  local f a rel
+  f="$_PQ_DIR_VAL/$1.req"
+  # 큐 폴더의 요청이 훑은 그 요청(같은 seq)일 때만 거기에 기록한다. 같은 slug 의 새 요청이면 그 notified 는 건드리지 않고
+  #   아래에서 훑은 요청의 보관본을 찾는다.
+  if _pq_file_fields "$f" && [[ "$_PQ_FQ" == "$3" ]]; then
+    [[ "$_PQ_FS" == "$2" && "$_PQ_FN" != "$2" ]] || return 0
+    if [[ -z "$_PQ_FD" && -n "$_PQ_FU" && "$2" == done ]]; then
+      pq_set "$1" "notified=$2" "done-at=$_PQ_FU" || return 1
+    else
+      pq_set "$1" "notified=$2" || return 1
+    fi
+    return 0
+  fi
+  [[ "$2" == done ]] || return 0
+  for a in "$_PQ_DIR_VAL/done/$1"/*.req; do
+    [[ -f "$a" ]] || continue
+    _pq_file_fields "$a" || continue
+    [[ "$_PQ_FS" == done && "$_PQ_FQ" == "$3" ]] || continue
+    rel="$1/${a##*/}"
+    { printf '%s\n' "$rel" >>"$_PQ_DIR_VAL/watchd-seen"; } 2>/dev/null || return 1
+  done
+  return 0
+}
+
+# scan-commit --stage-dir <폴더>: 그 폴더의 queue 를 큐 락 안에서 확정하고, 끝나면 queue 를 지운다.
+#   큐 폴더 결과는 _pq_claim_result(읽은 요청 그대로이고 아직 알리지 않았을 때만 notified 기록)로, 보관본 열쇠는
+#   watchd-seen 에 덧붙여 확정한다. rc 0 / 1 실패(queue 는 남김) / 2 사용 오류
+pq_cmd_scan_commit() {
+  local stage="" a b c rc=0
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --stage-dir) [[ $# -ge 2 ]] || { printf '사용법: scan-commit --stage-dir <폴더>\n' >&2; return 2; }; stage="$2"; shift 2 ;;
+      *) printf '사용법: scan-commit --stage-dir <폴더>\n' >&2; return 2 ;;
+    esac
+  done
+  [[ -n "$stage" && -d "$stage" ]] || { printf '묶음 폴더가 없습니다: %s\n' "$stage" >&2; return 2; }
+  [[ -f "$stage/queue" ]] || return 0
+  _pq_dir_fill || return 1
+  pq_lock || { printf '큐 락 획득 실패 — 잠시 뒤 다시 시도하십시오\n' >&2; return 1; }
+  while read -r a b c k; do
+    case "$a" in
+      @archive|@seen)
+        [[ -n "$b" ]] || continue
+        { printf '%s\n' "$b" >>"$_PQ_DIR_VAL/watchd-seen"; } 2>/dev/null || rc=1 ;;
+      *)
+        [[ -n "$a" && -n "$c" ]] || continue
+        _pq_slug_ok "$a" || continue
+        # 다른 감시가 먼저 알렸거나 요청이 바뀌었으면 기록하지 않는다 — 그 결과는 이미 알렸거나 낡은 것이다.
+        # 전달한 내용(체크섬 k)과 지금 내용이 같을 때만 그 결과를 알린 것으로 기록한다. 같은 요청이 그사이 바뀌었으면
+        #   기록하지 않는다 — 바뀐 결과는 다음 훑기가 낸다. 파일이 없거나 같은 slug 의 새 요청이면 보관본을 확정한다.
+        if [[ "$(cksum <"$_PQ_DIR_VAL/$a.req" 2>/dev/null | tr ' ' _)" == "$k" && -n "$k" ]]; then
+          _pq_claim_result "$a" "$c" "$b" || _pq_commit_late "$a" "$c" "$b" || rc=1
+        elif _pq_file_fields "$_PQ_DIR_VAL/$a.req" && [[ "$_PQ_FQ" == "$b" ]]; then
+          :
+        else
+          _pq_commit_late "$a" "$c" "$b" || rc=1
+        fi ;;
+    esac
+  done <"$stage/queue"
+  pq_unlock
+  [[ "$rc" -eq 0 ]] || return 1
+  rm -f "$stage/queue" || return 1
+  return 0
+}
+
+# ---------------------------------------------------------------- 찌르기 (spec D5)
+
+# 큐 상태를 바꾼 뒤 공유 감시 데몬을 찌른다. 백그라운드, 시한 2초, 출력 버림, 실패는 무시 — 호출 명령의 종료 코드와 출력은 그대로다.
+#   RD_WATCHD_DISABLE=1 이면 부르지 않는다. watchd.py 파일이 없으면 부르지 않는다.
+_pq_poke() {
+  [[ "${RD_WATCHD_DISABLE:-}" == 1 ]] && return 0
+  local py="$_PQ_SELF_DIR/../watchd/watchd.py"
+  [[ -f "$py" ]] || return 0
+  (
+    cd "${project_root:-$PWD}" 2>/dev/null || exit 0
+    python3 -I "$py" poke </dev/null >/dev/null 2>&1 &
+    p=$!
+    i=0
+    while (( i < 20 )) && kill -0 "$p" 2>/dev/null; do sleep 0.1; i=$((i+1)); done
+    kill "$p" 2>/dev/null
+    exit 0
+  ) </dev/null >/dev/null 2>&1 &
+  return 0
+}
+
 # ---------------------------------------------------------------- 디스패치
 
 _pq_usage() {
-  printf '사용법: rd publish <request|wait|next|approve|run|watch|status|cancel|recover> [인자]\n  request [--allow-gitlink-drop <사유>] [--force-skip-review-check <사유>] --basis <근거>\n  request·wait 종료 코드 12: 묻지 않고 발행(publish_approval=auto) — archive.sh --auto-publish\n' >&2
+  printf '사용법: rd publish <request|wait|next|approve|run|watch|tidy|status|cancel|recover|scan|scan-commit> [인자]\n  tidy [<slug>] [--timeout 초]: 발행을 마친 작업 탭의 세션이 입력 대기가 되면 rd task list --close-tab-only <slug>\n  request [--allow-gitlink-drop <사유>] [--force-skip-review-check <사유>] --basis <근거>\n  request·wait 종료 코드 12: 묻지 않고 발행(publish_approval=auto) — archive.sh --auto-publish\n' >&2
 }
 
 main() {
-  local sub="${1:-}"
+  local sub="${1:-}" rc=0
   [[ $# -gt 0 ]] && shift
   case "$sub" in
     status) pq_cmd_status "$@" ;;
-    cancel) pq_cmd_cancel "$@" ;;
-    request) pq_cmd_request "$@" ;;
+    cancel) pq_cmd_cancel "$@"; rc=$?; _pq_poke; return "$rc" ;;
+    request) pq_cmd_request "$@"; rc=$?; _pq_poke; return "$rc" ;;
     next) pq_cmd_next "$@" ;;
-    approve) pq_cmd_approve "$@" ;;
-    run) pq_cmd_run "$@" ;;
+    approve) pq_cmd_approve "$@"; rc=$?; _pq_poke; return "$rc" ;;
+    run) pq_cmd_run "$@"; rc=$?; _pq_poke; return "$rc" ;;
+    scan) pq_cmd_scan "$@" ;;
+    scan-commit) pq_cmd_scan_commit "$@" ;;
     _exec) pq_cmd_exec "$@" ;;
     recover) pq_cmd_recover "$@" ;;
     wait) pq_cmd_wait "$@" ;;
     watch) pq_cmd_watch "$@" ;;
+    tidy) pq_cmd_tidy "$@" ;;
     _beat) pq_beat "$@" ;;
     ''|-h|--help) _pq_usage; return 2 ;;
     *) printf '알 수 없는 하위 명령: %s\n' "$sub" >&2; _pq_usage; return 2 ;;

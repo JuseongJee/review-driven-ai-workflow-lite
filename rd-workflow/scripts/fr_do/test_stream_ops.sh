@@ -22,7 +22,8 @@ case "$1 $2" in
     echo . >> "$d/calls"
     [ -f "$d/status.$3" ] || exit 1
     pn="p$3"; [ -f "$d/pane.$3" ] && pn="$(cat "$d/pane.$3")"
-    printf '{"result":{"agent":{"agent_status":"%s","pane_id":"%s","tab_id":"t-%s"}}}\n' "$(cat "$d/status.$3")" "$pn" "$3"
+    sq=""; [ -f "$d/seq.$3" ] && sq=",\"state_change_seq\":$(cat "$d/seq.$3")"
+    printf '{"result":{"agent":{"agent_status":"%s","pane_id":"%s","tab_id":"t-%s"%s}}}\n' "$(cat "$d/status.$3")" "$pn" "$3" "$sq"
     ;;
   "pane read")
     n=$(( $(cat "$d/n.$3" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$d/n.$3"
@@ -164,6 +165,14 @@ watch_blocked_once() {
   watch_run "$o"; wait_for "$o" "STREAM s1 idle"; settle 1
   echo blocked > "$WD/status.s1"; wait_for "$o" "STREAM s1 blocked"; settle 2; watch_stop
   count_is "$n" "$o" "STREAM s1 idle" 1; count_is "$n" "$o" "STREAM s1 blocked" 1
+}
+# blocked 가 이어져도 state_change_seq 가 바뀌면(답한 뒤 권한 창이 새로 뜸) 다시 알리고, 그대로면 다시 알리지 않습니다.
+watch_blocked_seq_change() {
+  local n=watch_blocked_seq_change; local o="$T/$n.out"; watch_start $n
+  printf 's1\t\n' > "$WS/active.tsv"; echo blocked > "$WD/status.s1"; echo 5 > "$WD/seq.s1"
+  watch_run "$o"; wait_for "$o" "STREAM s1 blocked"; settle 2
+  echo 7 > "$WD/seq.s1"; wait_for "$o" "STREAM s1 blocked" 2; settle 2; watch_stop
+  count_is "$n" "$o" "STREAM s1 blocked" 2
 }
 watch_two_streams_both_seen() {
   local n=watch_two_streams_both_seen; local o="$T/$n.out"; watch_start $n
@@ -323,6 +332,75 @@ watch_stale_then_relaunch_reports() {
   git -C "$WR" branch -D -q fr/s1; settle 3
   git -C "$WR" branch fr/s1; wait_for "$o" "STREAM s1 idle" 2; watch_stop
   count_is "$n" "$o" "STREAM s1 idle" 2
+}
+
+# --- watch --once / --commit (묶음 폴더) -----------------------------------
+# once_start <이름> — watch_start 와 같고, 묶음 폴더 경로를 만드는 nstage 를 씁니다. 판정은 묶음 폴더의 lines·watch/ 로 봅니다.
+once_start() { watch_start "$1"; }
+nstage() { rm -rf "$T/$1.stage.$2"; mkdir -p "$T/$1.stage.$2"; echo "$T/$1.stage.$2"; }
+once_run() { bash "$WR/rd-workflow/scripts/fr_do/watch.sh" --once --stage-dir "$1" > "$1.stdout" 2>&1; echo $? > "$1.rc"; }
+commit_run() { bash "$WR/rd-workflow/scripts/fr_do/watch.sh" --commit --stage-dir "$1" > "$1.cstdout" 2>&1; echo $? > "$1.crc"; }
+# 실제 기록(watch-state/·watch-seen.tsv·watch-ctx/)이 하나도 없는지 확인합니다.
+real_untouched() { # <이름> <상태 폴더>
+  [ ! -e "$2/watch-state" ] && [ ! -e "$2/watch-seen.tsv" ] && [ -z "$(ls "$2/watch-ctx" 2>/dev/null)" ] && P "$1 (실제 기록 불변)" || F "$1" "실제 기록이 바뀜 — $(ls -A "$2" | tr '\n' '|')"
+}
+once_setup_all() { # 줄기 idle + 보고 + 컨텍스트 87% + 큐 줄
+  local n="$1"
+  printf 's1\t\n' > "$WS/active.tsv"; echo idle > "$WD/status.s1"; ctx_screen "87% 120k/200k"
+  echo q1 > "$WS/reports/s1-question.md"
+  printf '#!/bin/bash\ncat "%s"\n' "$T/$n.q" > "$T/$n.q.sh"; printf 's1  요청됨  -  → 허가\n' > "$T/$n.q"
+  export RD_FR_DO_QUEUE_CMD="bash $T/$n.q.sh"
+}
+# --once 는 stdout 에 아무것도 내지 않고 실제 기록을 고치지 않으며 생존 표시를 남기지 않습니다. --commit 뒤 새 묶음으로 다시 --once 하면 줄을 더하지 않습니다.
+once_commit_then_fresh() {
+  local n=once_commit_then_fresh a b; once_start $n; once_setup_all $n
+  a="$(nstage $n a)"; once_run "$a"
+  same "$n" "rc" "$(cat "$a.rc")" 0; same "$n" "stdout 비어 있음" "$(cat "$a.stdout")" ""
+  has "$n" "$a/lines" "STREAM s1 idle"; has "$n" "$a/lines" "CTX s1 87% idle @"; has "$n" "$a/lines" "REPORT $WS/reports/s1-question.md"; has "$n" "$a/lines" "QUEUE s1  요청됨"
+  real_untouched "$n" "$WS"
+  [ ! -e "$WR/.git/rd-workflow/publish-queue/WATCH" ] && P "$n (생존 표시 없음)" || F "$n" "--once 가 생존 표시를 남김"
+  commit_run "$a"; same "$n" "commit rc" "$(cat "$a.crc")" 0
+  [ -f "$WS/watch-state/prev.s1" ] && [ -f "$WS/watch-ctx/s1.1" ] && grep -q 's1-question.md' "$WS/watch-seen.tsv" && P "$n (commit 이 실제 기록에 반영)" || F "$n" "commit 반영 없음 — $(ls -A "$WS" | tr '\n' '|')"
+  [ ! -e "$a/watch" ] && P "$n (commit 뒤 watch/ 지움)" || F "$n" "watch/ 가 남음"
+  b="$(nstage $n b)"; once_run "$b"; same "$n" "새 묶음 rc" "$(cat "$b.rc")" 0
+  same "$n" "새 묶음 lines" "$(cat "$b/lines")" ""
+}
+# --commit 없이 같은 묶음으로 다시 --once 하면 같은 줄을 두 번 더하지 않습니다(STREAM·REPORT·CTX·QUEUE 각각).
+once_same_stage_no_dup() {
+  local n=once_same_stage_no_dup a; once_start $n; once_setup_all $n
+  a="$(nstage $n a)"; once_run "$a"; once_run "$a"; once_run "$a"
+  count_is "$n" "$a/lines" "STREAM s1 idle" 1; count_is "$n" "$a/lines" "CTX s1" 1
+  count_is "$n" "$a/lines" "REPORT $WS/reports/s1-question.md" 1; count_is "$n" "$a/lines" "QUEUE s1" 1
+  real_untouched "$n" "$WS"
+}
+# --commit 없이 blocked → working 으로 바뀌고 다시 --once 해도 앞의 STREAM blocked 줄이 lines 에 남습니다. 상태가 바뀌면 줄을 더합니다.
+once_blocked_then_working_keeps_line() {
+  local n=once_blocked_then_working_keeps_line a; once_start $n
+  printf 's1\t\n' > "$WS/active.tsv"; echo blocked > "$WD/status.s1"
+  a="$(nstage $n a)"; once_run "$a"; has "$n" "$a/lines" "STREAM s1 blocked"
+  echo working > "$WD/status.s1"; once_run "$a"; has "$n" "$a/lines" "STREAM s1 blocked"; count_is "$n" "$a/lines" "STREAM s1" 1
+  echo idle > "$WD/status.s1"; once_run "$a"; has "$n" "$a/lines" "STREAM s1 idle"; count_is "$n" "$a/lines" "STREAM s1" 2
+}
+# 대기 사유가 사라지면 QUEUE 줄을 다시 더합니다. 큐 조회가 실패하면 종료 코드 4, 실패 줄은 lines 에 남고 생존 표시는 없습니다.
+once_queue_reason_and_fail() {
+  local n=once_queue_reason_and_fail a; once_start $n
+  printf '#!/bin/bash\ncat "%s"\n' "$T/$n.q" > "$T/$n.q.sh"; export RD_FR_DO_QUEUE_CMD="bash $T/$n.q.sh"
+  a="$(nstage $n a)"
+  printf 's1  요청됨  (대기 사유: 미커밋 변경)  -  → 정리\n' > "$T/$n.q"; once_run "$a"
+  printf 's1  요청됨  -  → 호출 세션이 허가\n' > "$T/$n.q"; once_run "$a"
+  count_is "$n" "$a/lines" "QUEUE s1" 2; has "$n" "$a/lines" "대기 사유: 미커밋 변경"
+  export RD_FR_DO_QUEUE_CMD='echo "큐 깨짐" >&2; exit 3'; once_run "$a"
+  same "$n" "큐 실패 rc" "$(cat "$a.rc")" 4; same "$n" "stdout 비어 있음" "$(cat "$a.stdout")" ""
+  has "$n" "$a/lines" "QUEUE 조회 실패 (rc=3): 큐 깨짐"
+  [ ! -e "$WR/.git/rd-workflow/publish-queue/WATCH" ] && P "$n (생존 표시 없음)" || F "$n" "생존 표시가 있음"
+}
+# 받은 묶음 폴더에 쓸 수 없으면 실패 코드로 끝나고 실제 기록은 바뀌지 않습니다.
+once_unwritable_stage_fails() {
+  local n=once_unwritable_stage_fails a; once_start $n; once_setup_all $n
+  [ "$(id -u)" = 0 ] && { P "$n (root 라 쓰기 금지가 막지 못해 건너뜀)"; return; }
+  a="$(nstage $n a)"; chmod a-w "$a"; once_run "$a"; chmod u+w "$a"
+  [ "$(cat "$a.rc")" != 0 ] && P "$n (실패 코드 $(cat "$a.rc"))" || F "$n" "rc 0"
+  real_untouched "$n" "$WS"
 }
 
 # --- close ----------------------------------------------------------------
@@ -526,8 +604,21 @@ handoff_design_qa() {
     has "$n" "$st/waves/w-$q/handoff-s1.md" "$st/reports/s1-question.md"
     has "$n" "$st/waves/w-$q/handoff-s1.md" "첫 줄은 「사용자 직접 답변 — 호출 세션은 답하지 않음」"
     has "$n" "$st/waves/w-$q/handoff-s1.md" "첫 줄을 「사용자 직접 답변 — 답변 완료」 으로 바꾸고"
+    # 빠지면 줄기가 답 없이 닫힌 선택 창을 「쓸 수 없음」 으로 읽고 대화 글로 바꿔 물어, 탭이 blocked 가 아니라 done 으로 보입니다.
+    has "$n" "$st/waves/w-$q/handoff-s1.md" "선택 창이 답 없이 닫히면 대화 글로 바꾸지 않고 같은 질문으로 선택 창을 다시 띄웁니다. 답을 받을 때까지 되풀이합니다."
+    has "$n" "$st/waves/w-$q/handoff-s1.md" "해결에 원격 변경(원격 브랜치 강제 push·삭제)이 필요한 발행 충돌, 훅·권한 설정이 막아 사용자가 직접 실행해야 하는 명령의 부탁"
+    has "$n" "$st/waves/w-$q/handoff-s1.md" "호출 세션이 사용자 없이 정할 수 있는 질문(다른 줄기 소유 파일 수정, 원격 변경 없이 풀리는 발행 충돌, 되돌리기 쉬운 선택)"
   done
   grep -qF "## 설계 문답" "$st/waves/w-off/handoff-s1.md" && F "$n" "design_qa 없는 회차에 설계 문답 절이 붙음" || P "$n 미선택 회차에는 절 없음"
+}
+
+report_reask_rule() {
+  # 옛 인계로 띄운 줄기에는 handoff.py 가 만든 규칙이 없어, 호출 세션이 do.md 「감시 이벤트 처리」 REPORT 행의 절차 문장을 보냅니다.
+  # 그 문장에서 다시 띄우기 규칙이 빠지거나 대화 글 예외에 닫힘이 다시 들어가면 그 줄기의 질문이 done 으로 끝납니다.
+  local n=report_reask_rule; local o="$T/$n.row"
+  grep -F '| `REPORT …/<s>-question.md` |' "$SRC/../claude_skills/fr/do.md" > "$o" || { F "$n" "do.md 의 REPORT 행을 찾지 못함: $SRC/../claude_skills/fr/do.md"; return; }
+  has "$n" "$o" "선택 창이 답 없이 닫히면 대화 글로 바꾸지 않고 같은 질문으로 다시 띄움"
+  has "$n" "$o" "도구가 없거나 사용자가 창을 거부하면 결정값을 적은 대화 글"
 }
 
 handoff_bad_slug_rejected() {
@@ -790,8 +881,8 @@ compact_recheck_line_gone() {
 }
 
 CASES="grant_not_archive_hold grant_dirty_main_hold grant_dirty_state_dir_hint grant_merging_main_hold grant_conflict_hold grant_mergetree_error_holds grant_no_branch_skips_merge grant_auto_only_ok
-watch_blocked_once watch_two_streams_both_seen watch_report_once watch_report_across_restart watch_idle_again_after_working watch_ctx_threshold watch_ctx_working watch_queue_change watch_queue_ignores_action_path watch_long_slug_agent_name watch_beats_queue watch_queue_fail_no_beat watch_queue_recover_reemits watch_stale_row_skipped watch_stale_then_relaunch_reports
-close_not_closed_keeps_row close_closed_removes_row close_numeric_slug_string_compare close_stale_branch_back_keeps_tab close_stale_branch_back_during_pull close_stale_never_closes_tab close_passes_task_list_tab_note close_passes_tab_only_through_rd close_waits_then_lists close_wait_timeout close_no_wait_when_idle close_wait_zero handoff_generate_paths handoff_design_qa handoff_bad_slug_rejected handoff_launch_session_env handoff_bad_session_value_rejected handoff_wave_reserved handoff_launch_verdict handoff_launch_dup_lines handoff_claim_state handoff_active_row
+watch_blocked_once watch_blocked_seq_change watch_two_streams_both_seen watch_report_once watch_report_across_restart watch_idle_again_after_working watch_ctx_threshold watch_ctx_working watch_queue_change watch_queue_ignores_action_path watch_long_slug_agent_name watch_beats_queue watch_queue_fail_no_beat watch_queue_recover_reemits watch_stale_row_skipped watch_stale_then_relaunch_reports once_commit_then_fresh once_same_stage_no_dup once_blocked_then_working_keeps_line once_queue_reason_and_fail once_unwritable_stage_fails
+close_not_closed_keeps_row close_closed_removes_row close_numeric_slug_string_compare close_stale_branch_back_keeps_tab close_stale_branch_back_during_pull close_stale_never_closes_tab close_passes_task_list_tab_note close_passes_tab_only_through_rd close_waits_then_lists close_wait_timeout close_no_wait_when_idle close_wait_zero handoff_generate_paths handoff_design_qa report_reask_rule handoff_bad_slug_rejected handoff_launch_session_env handoff_bad_session_value_rejected handoff_wave_reserved handoff_launch_verdict handoff_launch_dup_lines handoff_claim_state handoff_active_row
 compact_sent compact_status_below_input compact_no_status_after_input compact_below_limit compact_typing_waits compact_working compact_unreadable compact_typing_from_start compact_no_input_line_from_start compact_blocked_from_start compact_recheck_typing compact_missing_input_line compact_recheck_read_fail compact_recheck_status_gone compact_recheck_below_limit compact_recheck_line_gone"
 # 환경변수(FAKE_DIR 등)가 섞이지 않게 케이스마다 서브셸로 병렬 실행합니다.
 for c in $CASES; do ( "$c" ) > "$T/log.$c" 2>&1 & PIDS="$PIDS $!"; done

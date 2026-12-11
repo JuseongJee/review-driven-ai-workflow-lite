@@ -21,6 +21,10 @@
 #
 # `project_root` 가 없을 때의 동작은 예전과 같다(`$PWD`) — 이 파일을 단독으로 source 해
 # 쓰는 호출부(테스트·일회성 조회)가 그대로 동작한다.
+# 색인 파일 이름. light 줄기(light_stream.sh)는 `local TASKS_INDEX_NAME=light.local` 로 같은 함수를 자기 기록 파일에 쓴다.
+#   기본 색인에 light 행을 넣지 않는 이유: 행이나 파일이 있기만 해도 task_resolve_target 의 대상 선택이 달라진다.
+#   환경에서 상속된 값이 기존 명령의 대상을 바꾸지 않도록 source 때마다 초기화한다.
+TASKS_INDEX_NAME=tasks.local
 _TASKS_SD_KEY="${_TASKS_SD_KEY:-}"; _TASKS_SD_COMMON="${_TASKS_SD_COMMON:-}"; _TASKS_SD_VAL="${_TASKS_SD_VAL:-}"
 _tasks_sd_key() {
   local r="${project_root:-$PWD}"
@@ -42,7 +46,7 @@ _tasks_shared_dir_fill() {
   _TASKS_SD_VAL="$cd_/rd-workflow"
 }
 tasks_shared_dir() { _tasks_shared_dir_fill || return 1; printf '%s\n' "$_TASKS_SD_VAL"; }
-tasks_index_path() { _tasks_shared_dir_fill || :; printf '%s/tasks.local\n' "$_TASKS_SD_VAL"; }
+tasks_index_path() { _tasks_shared_dir_fill || :; printf '%s/%s\n' "$_TASKS_SD_VAL" "$TASKS_INDEX_NAME"; }
 # source 시점 선계산 — 조용히, mkdir 없이 common dir 만 채운다.
 if [[ -z "$_TASKS_SD_COMMON" ]]; then
   _tasks_sd_key
@@ -91,7 +95,7 @@ tasks_index_upsert() {
   done
 
   local path tmp
-  _tasks_shared_dir_fill || :; path="$_TASKS_SD_VAL/tasks.local"; [[ -f "$path" ]] || printf 'schema=1\n' > "$path" || return 1
+  _tasks_shared_dir_fill || :; path="$_TASKS_SD_VAL/$TASKS_INDEX_NAME"; [[ -f "$path" ]] || printf 'schema=1\n' > "$path" || return 1
   tmp="$(mktemp "${path}.XXXXXX")" || return 1
 
   local found=0 line
@@ -145,7 +149,7 @@ tasks_index_remove() {
   [[ -n "${slug:-}" ]] || return 1
 
   local path
-  _tasks_shared_dir_fill || :; path="$_TASKS_SD_VAL/tasks.local"; [[ -f "$path" ]] || printf 'schema=1\n' > "$path" || return 1
+  _tasks_shared_dir_fill || :; path="$_TASKS_SD_VAL/$TASKS_INDEX_NAME"; [[ -f "$path" ]] || printf 'schema=1\n' > "$path" || return 1
 
   local tmp line
   tmp="$(mktemp "${path}.XXXXXX")" || return 1
@@ -161,7 +165,7 @@ tasks_index_remove() {
 tasks_index_get() {
   local slug="$1" key="$2"
   local path
-  _tasks_shared_dir_fill || :; path="$_TASKS_SD_VAL/tasks.local"
+  _tasks_shared_dir_fill || :; path="$_TASKS_SD_VAL/$TASKS_INDEX_NAME"
   [[ -f "$path" ]] || { printf ''; return 1; }
 
   local line
@@ -189,7 +193,7 @@ tasks_index_get() {
 # 색인의 모든 행(정리 대기 포함)의 slug. 표시·정리 판정용.
 tasks_index_all_slugs() {
   local path
-  _tasks_shared_dir_fill || :; path="$_TASKS_SD_VAL/tasks.local"
+  _tasks_shared_dir_fill || :; path="$_TASKS_SD_VAL/$TASKS_INDEX_NAME"
   [[ -f "$path" ]] || return 0
 
   local line rest
@@ -207,7 +211,7 @@ tasks_index_all_slugs() {
 # 세지 않는다 — 세면 task_resolve_target 의 「여러 건」 판정이 오판한다.
 tasks_index_slugs() {
   local path
-  _tasks_shared_dir_fill || :; path="$_TASKS_SD_VAL/tasks.local"
+  _tasks_shared_dir_fill || :; path="$_TASKS_SD_VAL/$TASKS_INDEX_NAME"
   [[ -f "$path" ]] || return 0
 
   local line rest

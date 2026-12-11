@@ -56,7 +56,7 @@ OUTCOME_FILE="${RD_AUTOPILOT_OUTCOME_FILE:-rd-workflow-workspace/.autopilot-outc
 
 # outcome 경로를 **호출자 기준 절대경로로 고정**한다. 이 wrapper 는 자신의 CWD 에서 파일을
 # 비우고 같은 자리에서 읽는데, 자식 세션은 promote 가 만든 작업 worktree 로 이동해 이어간다
-# (WORKFLOW.md 「이어서 진행할 때는 대상 worktree 로 먼저 이동합니다」). 상대경로를 그대로
+# (PROMOTE.md 「이어서 진행할 때는 대상 worktree 로 먼저 이동합니다」). 상대경로를 그대로
 # 넘기면 자식은 worktree 안의 다른 파일에 쓰고, wrapper 는 빈 파일을 읽어 완주를 exit 40
 # (harness-error) 으로 오판한다. resume·blocked 의 중단 이유도 부모에 닿지 않는다.
 case "$OUTCOME_FILE" in

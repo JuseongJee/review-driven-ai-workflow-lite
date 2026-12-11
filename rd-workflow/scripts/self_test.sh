@@ -51,10 +51,15 @@ fi
 _SELFTEST_OWN_CXD="$(mktemp -d -t rd-codex-iso.XXXXXX 2>/dev/null)" || _SELFTEST_OWN_CXD=""  # mktemp-scan: custom-handler
 if [ -n "$_SELFTEST_OWN_CXD" ] && [ -d "$_SELFTEST_OWN_CXD" ]; then
   export CODEX_HOME="${_SELFTEST_OWN_CXD}/codex" XDG_STATE_HOME="${_SELFTEST_OWN_CXD}/state"
+  export RD_WATCHD_HOME="${_SELFTEST_OWN_CXD}/watchd"
 else
   _SELFTEST_OWN_CXD=""
   export CODEX_HOME="/dev/null/codex" XDG_STATE_HOME="/dev/null/state"
+  export RD_WATCHD_HOME="/dev/null/watchd"
 fi
+# 감시 공유 데몬: 시험이 실제 사용자 데몬을 띄우거나 찌르지 않게 끈다. 데몬을 시험하는 watchd/test_watchd.sh 만
+# 자기 안에서 이 값을 풀고 자기 임시 홈을 쓴다.
+export RD_WATCHD_DISABLE=1
 # run_step 의 stderr 감시 디렉터리 — 첫 실제 실행 스텝에서 한 번만 만들고 종료 때 지웁니다.
 # `set -u` 하에서 trap 이 참조하므로 등록 전에 정의합니다.
 _SELFTEST_WDIR=""
@@ -929,6 +934,24 @@ EOF
 }
 
 
+# 데몬 경로의 발행 결과 중복 판정은 PUBLISH.md 「호출 세션의 몫」 한 곳이 정본이고, /fr do·autopilot 절차는 그곳을 가리킨다.
+#   판정이 slug·번호·상태로 되돌아가면 같은 요청을 재시도해 다른 이유로 다시 멈춘 결과를 호출 세션이 버린다.
+publish_result_dedupe_rule_check() {
+  local rc=0 base f
+  for base in "${SCRIPT_DIR}/.." "${SCRIPT_DIR}/../../_ROOT_FILES/rd-workflow"; do
+    [[ -f "$base/docs/flows/PUBLISH.md" ]] || continue
+    f="$base/docs/flows/PUBLISH.md"
+    grep -q 'slug·요청 번호·상태·사유가 모두 같은 줄은 처음 한 번만' "$f" || { echo "  $f: 사유를 포함한 중복 판정 없음" >&2; rc=1; }
+    grep -q '나중 줄이 지금 결과' "$f" || { echo "  $f: 같은 번호·상태의 여러 줄 처리 없음" >&2; rc=1; }
+    for f in "$base/claude_skills/fr/do.md" "$base/claude_skills/autopilot/SKILL.md"; do
+      [[ -f "$f" ]] || continue
+      grep -q '「호출 세션의 몫」 의 중복 판정' "$f" || { echo "  $f: PUBLISH.md 중복 판정 참조 없음" >&2; rc=1; }
+      ! grep -q '요청 번호·상태가 모두 같' "$f" || { echo "  $f: 사유를 뺀 옛 중복 판정이 남음" >&2; rc=1; }
+    done
+  done
+  return $rc
+}
+
 autopilot_skill_lifecycle_check() {
   # 배포 사본은 필수, _ROOT_FILES 정본은 설치본에 없는 것이 정상이라 선택이다.
   # 둘 다 선택으로 두면 배포 사본이 통째로 사라져도 0건 검사로 통과한다
@@ -944,6 +967,8 @@ autopilot_skill_lifecycle_check() {
     # 발행 짝: 자동 기동한 호출 세션은 감시를 띄우고(§3), 작업 세션은 큐에 요청한다(§6).
     # 한쪽이 빠지면 요청이 큐에 남은 채 아무도 허가하지 않는다.
     grep -q 'rd publish watch` 를 백그라운드로 실행한다' "$skill" || { echo "  $skill: §3 호출 세션 발행 감시 지시 없음" >&2; rc=1; }
+    # 데몬 등록 성공 때는 옛 감시를 걸지 않는다는 지시가 같은 항목(한 줄) 안에 함께 있어야 한다.
+    grep '감시: 공유 데몬에 등록했습니다' "$skill" | grep -q '감시를 따로 걸지 않는다' || { echo "  $skill: 데몬 등록 성공 때 옛 감시를 걸지 않는 지시 없음" >&2; rc=1; }
     grep -q 'rd publish request` 를 실행한다' "$skill" || { echo "  $skill: §6 발행 요청 지시 없음" >&2; rc=1; }
 
     # 승격 명령 계약은 별도 스크립트가 판정한다 — 인라인이면 테스트가 그 로직을
@@ -1980,6 +2005,8 @@ run_step review consumer "reasoning effort override (test_review_effort_override
 run_step review consumer "리뷰 턴 계측 계약 (test_review_metrics.sh)" bash "${SCRIPT_DIR}/test_review_metrics.sh"
 run_step review consumer "리뷰 턴 신호·보존 안내 (test_review_turn_signal.sh)" bash "${SCRIPT_DIR}/test_review_turn_signal.sh"
 run_step review consumer "Author 턴 뒤 상태 자동 전환 (test_review_turn_handoff.sh)" bash "${SCRIPT_DIR}/test_review_turn_handoff.sh"
+run_step review consumer "리뷰 판정 턴 (test_review_judge_turn.sh)" bash "${SCRIPT_DIR}/test_review_judge_turn.sh"
+run_step review consumer "판정 기록 집계 (test_judge_runs_report.sh)" bash "${SCRIPT_DIR}/test_judge_runs_report.sh"
 run_step review consumer "어댑터 프롬프트 parity (test_review_adapter_parity.sh)" bash "${SCRIPT_DIR}/test_review_adapter_parity.sh"
 run_step review consumer "diff review base 판정·seal 계약 (test_review_base_resolution.sh)" bash "${SCRIPT_DIR}/test_review_base_resolution.sh"
 run_step review consumer "submodule 리뷰 입력·내용 해시 (test_submodule_review.sh)" bash "${SCRIPT_DIR}/test_submodule_review.sh"
@@ -2016,6 +2043,7 @@ run_step lifecycle consumer "세션 기동 단위 테스트 (test_session_launch
 run_step lifecycle consumer "promote autopilot 표식 테스트 (test_promote_autopilot.sh)" bash "${SCRIPT_DIR}/lifecycle/test_promote_autopilot.sh"
 run_step lifecycle consumer "작업 목록 단위 테스트 (test_tasks_list.sh)" bash "${SCRIPT_DIR}/lifecycle/test_tasks_list.sh"
 run_step lifecycle consumer "발행 큐 단위 테스트 (test_publish_queue.sh)" bash "${SCRIPT_DIR}/lifecycle/test_publish_queue.sh"
+run_step lifecycle consumer "감시 데몬 테스트 (watchd/test_watchd.sh)" bash "${SCRIPT_DIR}/watchd/test_watchd.sh"
 run_step lifecycle consumer "발행 큐 다음 행동 배선 (test_publish_action.sh)" bash "${SCRIPT_DIR}/lifecycle/test_publish_action.sh"
 run_step publish consumer "worktree archive 테스트 (test_archive_worktree.sh)" _selftest_run_in_consumer_layout lifecycle/test_archive_worktree.sh
 run_step publish consumer "팀 저장소 PR 반영 공용 함수 테스트 (test_team_publish_common.sh)" bash "${SCRIPT_DIR}/lifecycle/test_team_publish_common.sh"
@@ -2029,6 +2057,7 @@ run_step lifecycle consumer "FR 등록 helper 격리 테스트 (test_fr_register
 run_step lifecycle consumer "미병합 브랜치 backlog 대조 (test_fr_backlog_scan.sh)" bash "${SCRIPT_DIR}/test_fr_backlog_scan.sh"
 run_step lifecycle consumer "인덱스 행 집합 병합 (test_merge_fr_index.sh)" bash "${SCRIPT_DIR}/lifecycle/test_merge_fr_index.sh"
 run_step lifecycle consumer "시작 계약 preflight (test_start_preflight.sh)" bash "${SCRIPT_DIR}/lifecycle/test_start_preflight.sh"
+run_step lifecycle consumer "light 줄기 시작·마감·상향·정리 (test_light_stream.sh)" bash "${SCRIPT_DIR}/lifecycle/test_light_stream.sh"
 run_step lifecycle consumer "lifecycle 통합 테스트 (test_integration.sh)" bash "${SCRIPT_DIR}/lifecycle/test_integration.sh"
 run_step review consumer "review 대기 계약 테스트 (test_review_wait.sh)" bash "${SCRIPT_DIR}/test_review_wait.sh"
 run_step review consumer "watchdog 계약·이식성 probe (test_watchdog_portability.sh)" bash "${SCRIPT_DIR}/test_watchdog_portability.sh"
@@ -2077,6 +2106,7 @@ run_step always consumer "mktemp 가드 대조 — 설치본 snippet" mktemp_gua
 run_step always dev-only "mktemp 가드 대조 — 정본 snippet" mktemp_guard_scan_canon_snippet
 run_step always dev-only "mktemp 스캐너 판정 표본" mktemp_scan_sample_check
 run_step skills dev-only "autopilot SKILL lifecycle 정합 (promote/rollback 일원화)" autopilot_skill_lifecycle_check
+run_step skills dev-only "발행 결과 중복 판정 정본 (PUBLISH.md 호출 세션의 몫)" publish_result_dedupe_rule_check
 run_step skills dev-only "무인 진입 계약 정합 (autopilot_headless_entry_check)" autopilot_headless_entry_check
 run_step skills consumer "skill 호출 권한 판정표 (설치본)" skill_invocation_authority_check
 run_step skills dev-only "skill 호출 권한 판정표 (정본)" skill_invocation_canon_check

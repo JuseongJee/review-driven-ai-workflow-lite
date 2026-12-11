@@ -449,7 +449,7 @@ _tp_do_pr() {
     printf '  복구 (둘 중 하나, 사람이 정합니다):\n'
     printf '    가) PR 의 대상을 설정에 맞추기: gh pr edit %s --base %s 뒤 rd pr open 을 다시 실행\n' "$url" "$base"
     printf '    나) 실제 대상 브랜치가 맞다면 설정을 그쪽으로 바꾸기: rd-workflow/config/workflow.json 의 team_publish.base (또는 submodules.%s.base) 를 %s 로 고침\n' "$p" "$open_base"
-    printf '       seal 뒤 설정을 바꾸는 절차는 rd-workflow/docs/flows/WORKFLOW.md 「PR 검토 중 — 팀 저장소 반영」 절의 「seal 과 설정」 항목을 따릅니다.\n'
+    printf '       seal 뒤 설정을 바꾸는 절차는 rd-workflow/docs/flows/TEAM_PR.md 「PR 검토 중 — 팀 저장소 반영」 절의 「seal 과 설정」 항목을 따릅니다.\n'
     T_RESULT[$i]="멈춤 — 열린 PR 의 대상 브랜치(${open_base})가 설정(${base})과 다릅니다 (${url})"
     rm -f "$errf"; return 1
   fi

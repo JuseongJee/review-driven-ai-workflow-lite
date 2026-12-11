@@ -11,7 +11,7 @@
 
 ## Intake 규칙
 
-새 작업 요청이 오면 등급을 판정한다. `light`·`standard` 는 FR 등록 없이 바로 진행하고, `full` 은 시작 보고 블록을 낸 뒤 FR 에 등록하고(`/fr add` 절차) "FR 등록: **{title}** — {summary}. 다음 단계를 지정해주세요."를 출력한 뒤 지시를 기다린다. 이미 등록된 FR 을 착수할 때 `light`·`standard` 로 판정되면 그 등급 절차로 진행하고 마감에서 FR 을 done 처리한다. `/fr take` 로 만든 FR 은 `full` 이어도 지시를 기다리지 않는다(`rd-workflow/claude_skills/fr/take.md`).
+새 작업 요청이 오면 등급을 판정한다. `light`·`standard` 는 FR 등록 없이 바로 진행하고(`light` 는 시작 전에 `rd light check` 가 `ask` 이면 여기서 할지 새 줄기에서 할지 한 번 묻는다. 요청에 「여기서」「새 줄기로」 같은 답이 이미 있으면 묻지 않고 그 답을 따른다 — `rd-workflow/docs/flows/LIGHT.md` 「light 등급 체크리스트」 0항), `full` 은 시작 보고 블록을 낸 뒤 FR 에 등록하고(`/fr add` 절차) "FR 등록: **{title}** — {summary}. 다음 단계를 지정해주세요."를 출력한 뒤 지시를 기다린다. 이미 등록된 FR 을 착수할 때 `light`·`standard` 로 판정되면 그 등급 절차로 진행하고 마감에서 FR 을 done 처리한다. `/fr take` 로 만든 FR 은 `full` 이어도 지시를 기다리지 않는다(`rd-workflow/claude_skills/fr/take.md`).
 
 진행 중(`CURRENT_TASK.md` Status ≠ `대기 중`)에 들어온 독립 요청은 **FR 로 등록**한다. **동시 착수 여부는 사용자가 정하며 AI 가 임의로 동시 착수하지 않는다.** 지시가 있으면 별도 worktree 로 착수하고, 없으면 "FR 등록: **{title}**. 현재 작업 완료 후 진행하거나, 지금 별도 worktree 로 동시에 진행할 수 있습니다." 를 알린 뒤 현재 작업으로 복귀한다.
 
@@ -27,7 +27,7 @@ worktree 는 promote 가 만든 것(task-state `worktree-path`)을 쓴다. 구�
 - subagent 로 나눌 때 dispatch 순서(순차 의존은 순차, phase 안은 병렬)는 `rd-workflow/docs/guides/plan-parallel-phases.md` 를 따르고, 사용자가 방식을 지정하면 그쪽을 따른다.
 - subagent dispatch prompt에 `rd-workflow/docs/guides/subagent-git-safety.md`의 git 안전 문구를 포함한다 (공유 워킹트리 브랜치 전환 금지).
 
-실행 모드(`manual`·`semi-auto`(기본)·`/autopilot`)의 기본값 판정과 중단 조건은 `rd-workflow/docs/flows/AUTONOMY.md` 가 정본이며 세션 지시가 우선한다.
+실행 모드(`manual`·`semi-auto`(기본)·`/autopilot`)의 기본값 판정은 `rd-workflow/docs/flows/EXECUTION_MODE.md`, 중단 조건은 `rd-workflow/docs/flows/AUTONOMY.md` 가 정본이며 세션 지시가 우선한다.
 
 ## 핵심 절차
 
@@ -39,9 +39,9 @@ worktree 는 promote 가 만든 것(task-state `worktree-path`)을 쓴다. 구�
 
 - `REQUEST.md`를 `rd-workflow-workspace/backlog/request-archive/YYYY-MM-DD-HHMM-${SHORT_TITLE}.md`로 복사한 뒤 초기 템플릿 상태로 비운다. 기록 커밋과 발행 순서는 `WORKFLOW.md` 「REQUEST 아카이브」 절을 따르고, `CURRENT_TASK.md` 미러는 `archive.sh` 가 되돌린다.
 - `Source FR`이 `-`가 아니면 기록 커밋 단계에서 `bash rd-workflow/scripts/rd task fr-done`을 호출한다. 폐기로 닫는 FR 은 그 전에 `/fr status <slug> dropped` 로 닫는다(`fr-done` 은 dropped 를 보존한다). `fr-done`이 실패해도 발행은 계속하고 출력을 completion report 의 「FR 정리 결과」 절로 옮긴다(재시도·인덱스 정리는 `fr/archive.md`).
-- `PROJECT_CONTEXT.md`의 `auto_completion_report: true`면 자동으로, 아니면 물은 뒤 `rd-workflow-workspace/reports/completions/YYYY-MM-DD-HHMM-작업명.md`에 report를 쓴다. 첫 절 `## 사용자에게 달라진 것` 은 `## PR 본문` 절을 담은 가장 최근 final diff review Author 턴의 `User-visible Changes` 를 옮기고, 마지막 절 `## 정리 후보` 에는 final-diff-review 가 넘긴 후보를 목록으로 적는다(없으면 `없음`). AI 는 후보를 FR 로 등록하지 않는다.
+- `rd-workflow/config/workflow.json` 의 `auto_completion_report` 가 `true` 면 자동으로(파일·키가 없으면 `false`), 아니면 물은 뒤 `rd-workflow-workspace/reports/completions/YYYY-MM-DD-HHMM-작업명.md`에 report를 쓴다. 첫 절 `## 사용자에게 달라진 것` 은 `## PR 본문` 절을 담은 가장 최근 final diff review Author 턴의 `User-visible Changes` 를 옮기고, 마지막 절 `## 정리 후보` 에는 final-diff-review 가 넘긴 후보를 목록으로 적는다(없으면 `없음`). AI 는 후보를 FR 로 등록하지 않는다.
 - **완전 마감 후 `/clear` 안내 (필수)**: 아카이브 완료 + 산출물 손실 없음 확인(remote-mode는 push까지, local-only는 commit·merge까지) 후 마지막 응답에 `/clear` 가능 여부를 한 줄 명시한다. 같은 응답에서 `범위 밖:` 목록의 FR 등록 여부를 묻는다(「Review 규칙」). 사용자가 FR 등록을 요청하면 등록을 먼저 처리한다. promote 가 띄운 작업 tab 의 세션은 마지막 응답에 worktree·로컬 브랜치·tab 정리와 `rd task list` 를 적지 않는다. 그 정리는 tab 을 띄운 호출 세션의 `rd task list` 몫이므로 정리 잔여 줄은 호출 세션에 넘기는 보고에만 적는다. `rd task list` 가 tab 을 닫지 못했다고 알리면 그 명령을 실행한 세션이 사용자에게 직접 닫아 달라고 안내한다.
-- **발행 승인**: 승인 주체(`publish_approval`)와 큐 경유 발행(`rd publish request·wait·run`), 호출 세션의 `rd publish watch`·`next` 는 `rd-workflow/docs/flows/AUTONOMY.md` 「종결 마커(seal)와 발행 승인」 절을 따른다.
+- **발행 승인**: 승인 주체(`publish_approval`)와 큐 경유 발행(`rd publish request·wait·run`), 호출 세션의 `rd publish watch`·`next` 는 `rd-workflow/docs/flows/PUBLISH.md` 를 따른다(머리의 상황 색인으로 필요한 절을 찾는다).
 
 ## 절대 규칙 (모든 skill에 공통 적용)
 
@@ -57,6 +57,7 @@ worktree 는 promote 가 만든 것(task-state `worktree-path`)을 쓴다. 구�
 - 턴 한도(`REVIEW_TURN_LIMIT`, 기본 20)는 리뷰가 끝없이 도는 것을 막는 장치이고, 리뷰를 빨리 끝내는 수단이 아니다. `awaiting-user` 는 요구사항·범위가 바뀌는 선택과 턴 한도 도달 둘뿐이다(연장: `FILE_BASED_REVIEW_PIPELINE.md` 「턴 한도 도달」).
 - 종결을 막는 이의는 둘뿐이다: 제품·워크플로 스크립트의 동작 결함(요청·AC·spec 과 다른 동작 포함), 그리고 테스트가 실제 실수를 잡지 못하는 경우. `CURRENT_TASK.md` 정합, 변이 표·PR 본문·완료 보고·REQUEST 의 형식, 범위 밖의 기존 결함은 참고 줄로만 적는다. 정본은 `FILE_BASED_REVIEW_PIPELINE.md` 「턴 규칙」 이다.
 - 드문 환경에서만 생기는 문제는 첫 Reviewer 턴부터 `범위 밖:` 줄로 적고 Author 는 고치지 않는다(기준: `FILE_BASED_REVIEW_PIPELINE.md` 「범위 규칙」). FR 등록 여부는 발행 뒤 마감 응답에서 한 번에 묻는다.
+- Author 는 「수용 / 반박 / 보류」 외에 드문 환경이라고 보는 지적을 `범위 밖 요청` 으로 응답할 수 있다. 리뷰가 길어지거나 범위 밖 요청이 열려 있으면 `run_review_turn.sh` 가 판정 턴을 불러 남은 이의를 `지금 고침`·`알려진 한계`·`걷어냄` 으로 정하고, Author 는 그 판정을 따른다(정본: `FILE_BASED_REVIEW_PIPELINE.md` 「판정 턴」).
 - **autopilot·반자율 모드에서는** `rd-workflow/docs/flows/AUTONOMY.md`의 자율 실행 규칙이 이 섹션보다 우선한다.
 - 세션 종료 시 `rd-workflow-workspace/reports/reviews/`에 쟁점과 결론을 요약한 report를 쓴다.
 - plan의 `mechanical` task는 task별 리뷰를 생략하고, spec/plan review는 같은 phase task의 파일 비중첩을 필수 확인한다 (`rd-workflow/docs/guides/plan-parallel-phases.md`).

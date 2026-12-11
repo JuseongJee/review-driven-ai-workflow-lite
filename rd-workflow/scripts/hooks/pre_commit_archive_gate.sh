@@ -27,6 +27,24 @@ cmd="$(extract_json_field "command")"
 roots="$(commit_target_roots "$cmd" "archive_gate")" || commit_scan_off_exit "$?"
 [[ -z "$roots" ]] && exit 0
 
+# chained_command_notice — 명령에서 커밋 앞에 다른 단계가 이어져 있으면, 이 판정이 그 단계를
+# 실행하기 전 상태로 이뤄졌음을 알린다 (FR archive-gate-chained-command-precheck).
+# hook 은 Bash 명령 전체가 실행되기 전에 한 번 돈다. 그래서 `rd task set-status … && git commit` 이나
+# `prepare_review_pipeline.sh … && git commit` 의 앞 단계(상태 전이·리뷰 세션 생성·fr-done)는 판정에
+# 반영되지 않는다. 앞 단계 뒤 상태를 흉내 내 판정하지 않는 것이 결정이다 — 앞 단계가 실패하거나
+# 흉내 낼 수 없는 단계(세션 생성)가 있어 통과 구멍이 생긴다. 판정은 그대로 두고 안내만 덧붙인다.
+# 첫 `commit` 앞부분만 본다 — 커밋 메시지 안의 `;`·`&&` 에는 붙지 않게 하기 위해서다.
+# `cd x && git commit` 처럼 상태와 무관한 앞 단계에도 붙지만 안내 두 줄이 더 나올 뿐이다.
+chained_command_notice() {
+  local pre="${cmd%%commit*}"
+  case "$pre" in
+    *'&&'*|*';'*|*'|'*|*$'\n'*) ;;
+    *) return 0 ;;
+  esac
+  echo "[guard] 이 판정은 명령을 실행하기 전의 상태(Status·리뷰 세션·Source FR)로 했습니다. 커밋 앞에 &&·; 등으로 이어 붙인 단계(상태 전이·리뷰 세션 생성·fr-done 등)는 아직 반영되지 않았습니다." >&2
+  echo "[guard] 앞 단계를 먼저 따로 실행한 뒤 커밋을 다시 실행하세요." >&2
+}
+
 
 _judge_root() {
 # --- 이 게이트의 실제 적용 범위 (spec §2.5.3, 리뷰 F2 — 정직한 기술) ---
@@ -92,6 +110,7 @@ if ! source_fr_list="$(source_fr_resolve_list "$raw_source_fr_list" "$project_ro
   echo "[guard] 위 Source FR 항목을 해석할 수 없어 아카이브 커밋을 막습니다." >&2
   echo "[guard] REQUEST.md 의 ## Source FR 을 다음 형식으로 고치세요:" >&2
   echo "[guard]   rd-workflow-workspace/backlog/items/<파일>.md" >&2
+  chained_command_notice
   gate_root_notice --cd-hint
   # reason: Source FR 항목을 canonical path 로 해석할 수 없어 아카이브 커밋을 막은 분기.
   guard_deny "pre_commit_archive_gate.unresolved-source-fr"
@@ -99,8 +118,8 @@ fi
 [[ -z "$source_fr_list" ]] && return 0
 
 # --- 리뷰 종결 뒤 작업이 다시 열린 Status (구현 중·검증 중) ---
-# 정규 아카이브 기록 커밋은 seal 직후 `아카이브 보류` 에서만 일어난다 (WORKFLOW.md 「아카이브
-# 보류」 절의 순서). `구현 중`·`검증 중` 의 커밋은 아카이브 커밋이 아니므로 Source FR 미완료
+# 정규 아카이브 기록 커밋은 seal 직후 `아카이브 보류` 에서만 일어난다 (PUBLISH.md 「`아카이브
+# 보류` — 리뷰 종결과 발행 사이」 절의 순서). `구현 중`·`검증 중` 의 커밋은 아카이브 커밋이 아니므로 Source FR 미완료
 # 판정으로 막지 않는다 — 외부 검증 대기 중 작업물 보존과 리뷰 후 재작업을 위해서다.
 # 허용은 두 값의 **명시적 열거(정확 일치)** 다. 부정 비교를 쓰지 않으며, 그 밖의 값(빈 값·
 # 알 수 없는 값 포함)은 아무것도 하지 않고 아래 기존 판정으로 떨어진다 (fail-closed 유지).
@@ -131,6 +150,7 @@ if [[ "$(state_read_field "status")" == "PR 검토 중" ]]; then
     echo "[guard] 커밋 대상 변경이 기록 경로 안인지 판정할 수 없어 차단합니다." >&2
   fi
   echo "[guard] PR 검토 중에는 코드를 바꾸지 않습니다. 고치려면 bash rd-workflow/scripts/rd task set-status \"구현 중\"" >&2
+  chained_command_notice
   gate_root_notice --cd-hint
   # reason: PR 검토 중 상태에서 기록 경로 밖 변경(또는 판정 불가)을 커밋하려 해 막은 분기.
   guard_deny "pre_commit_archive_gate.pr-review-out-of-scope"
@@ -199,6 +219,7 @@ fr_status_lib="${script_dir}/../_fr_status.sh"
 if ! { [[ -r "$fr_status_lib" ]] && source "$fr_status_lib" 2>/dev/null; } || [[ -z "${FR_STATUS_AWK:-}" ]]; then
   echo "[guard] FR status 판정 파일을 읽지 못해 아카이브 커밋을 막습니다: ${fr_status_lib}" >&2
   echo "[guard] rd-workflow 배치가 불완전합니다 — rd-workflow/scripts/_fr_status.sh 가 있는지 확인하세요." >&2
+  chained_command_notice
   gate_root_notice --cd-hint
   # reason: FR status 판정 파일(_fr_status.sh)을 읽지 못해 아카이브 커밋을 막은 분기.
   guard_deny "pre_commit_archive_gate.fr-status-lib-missing"
@@ -240,6 +261,7 @@ if [[ -z "$incomplete" ]]; then
     return 0
   fi
   pending_out_of_scope_guidance
+  chained_command_notice
   gate_root_notice --cd-hint
   # reason: `아카이브 보류` 상태에서 기록 경로 밖의 변경을 커밋하려 한 분기.
   guard_deny "pre_commit_archive_gate.pending-out-of-scope"
@@ -278,6 +300,7 @@ elif [[ "$(state_read_field "status")" == "diff review 대기" ]]; then
 else
   echo "[guard] REQUEST 아카이브를 먼저 실행하세요." >&2
 fi
+chained_command_notice
 gate_root_notice --cd-hint
 # reason: diff review는 통과했지만 Source FR 중 done/dropped가 아닌 항목이 남은 분기.
 guard_deny "pre_commit_archive_gate.incomplete-source-fr"

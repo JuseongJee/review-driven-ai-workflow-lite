@@ -17,9 +17,6 @@
 - tone: (문체/톤 — 공식적, 캐주얼, 기술적 등)
 - constraints: (분량, 마감, 브랜드 가이드 등)
 
-## Workflow Settings
-- auto_completion_report: false
-
 ## Template Source
 - template_repo: (배포 repo URL, 예: https://github.com/user/repo)
 

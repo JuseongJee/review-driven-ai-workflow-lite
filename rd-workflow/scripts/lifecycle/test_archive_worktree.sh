@@ -1809,6 +1809,12 @@ grep -qF "| dda | [dup-publish] DD2 두 구현 유지 |" "$dd_audit" 2>/dev/null
 if dd_pg="$(ps -o pgid= -p $$ 2>/dev/null | tr -d ' ')" && [[ -n "$dd_pg" ]]; then
   dd_q="$(cd "$DDR" && bash -c 'source rd-workflow/scripts/lifecycle/_tasks_index.sh; tasks_shared_dir')/publish-queue"
   mkdir -p "$dd_q"
+  # 요청 때 원격 중복 확인을 하지 못한 요청(dup-unverified)은 큐 경유여도 다시 확인한다(FR publish-request-remote-dup-check-timeout D4).
+  #   ddb 의 FR 은 원격 main 에서 done 이므로 멈춘다. 이어지는 DD3 는 값 없는 요청 파일로 같은 작업을 발행한다.
+  printf 'state=running\narchive-pgid=%s\ndup-unverified=%s\n' "$dd_pg" '원격 조회가 30초 안에 끝나지 않았습니다(ls-remote)' > "$dd_q/ddb.req"
+  ap_archive "$DDR/.worktrees/ddb"
+  [[ "$ap_rc" -ne 0 && "$ap_out" == *"발행 요청 때 원격 중복 확인을 하지 못했습니다"*"지금 다시 확인합니다"* && "$ap_out" == *"같은 작업의 다른 구현이 있습니다"* ]] \
+    && pass "DD3b: 확인하지 못한 요청은 큐 경유여도 다시 확인해 멈춘다" || fail "DD3b: rc=$ap_rc — $ap_out"
   printf 'state=running\narchive-pgid=%s\n' "$dd_pg" > "$dd_q/ddb.req"
   ap_archive "$DDR/.worktrees/ddb"
   [[ "$ap_rc" -eq 0 && "$ap_out" != *"같은 작업의 다른 구현"* ]] \

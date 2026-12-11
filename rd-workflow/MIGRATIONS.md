@@ -330,9 +330,9 @@ bash rd-workflow/scripts/rd review seal --legacy-unverified "<사유>" <세션 �
 
 1. **기본 실행 모드가 `semi-auto` 가 됩니다.** `rd-workflow/config/workflow.json` 의 `default_execution_mode` 가 없거나 그 파일 자체가 없으면(= 선호를 표현한 적이 없는 상태) 종전의 `manual` 대신 `semi-auto` 로 판정합니다. 없어지는 것은 **단계 진입 대기 하나**입니다 — 착수 지시를 받은 뒤에는 단계마다 확인을 받지 않고 진행합니다.
    - **그대로인 것**: 리뷰 20턴 한도, self-review 차단(`self_review_policy=block`), 발행 승인(`archive.sh` 호출 직전 1회 질문). `REVIEW_TURN_LIMIT=50` 과 `RD_AUTOPILOT=1` 은 autopilot 전용이며 `semi-auto` 에는 붙지 않습니다.
-   - **판정 불가는 종전대로 `manual` + 경고**입니다 — 파싱 실패·최상위 non-object·비허용 값·`default_execution_mode` 키 중복·regular file 이 아닌 경로(디렉터리·dangling symlink·FIFO·socket)·읽기 실패·경로의 존재와 종류를 확인하지 못한 경우. 정본 규칙과 전체 목록은 `rd-workflow/docs/flows/AUTONOMY.md` 의 「모드 결정과 review 실행」 절입니다.
+   - **판정 불가는 종전대로 `manual` + 경고**입니다 — 파싱 실패·최상위 non-object·비허용 값·`default_execution_mode` 키 중복·regular file 이 아닌 경로(디렉터리·dangling symlink·FIFO·socket)·읽기 실패·경로의 존재와 종류를 확인하지 못한 경우. 정본 규칙과 전체 목록은 `rd-workflow/docs/flows/EXECUTION_MODE.md` 입니다.
    - Intake 규칙과 등급별 진입(`full` 의 FR 대기)은 모드와 무관하게 유지됩니다.
-2. **`rd task mode` 의 출력이 `manual` 에서 `non-autopilot` 으로 바뀝니다.** 이 명령은 처음부터 실행 모드 조회가 아니라 **`RD_AUTOPILOT=1` 여부 판정기**였고, 출력 어휘가 그 의미와 어긋나 기본 모드가 `semi-auto` 인 프로젝트에서 시작 보고와 서로 다른 값을 말하게 되므로 어휘를 실제 의미에 맞췄습니다. 출력은 `autopilot` | `non-autopilot` 이며, 판정 로직 자체는 바뀌지 않았습니다. **이 값을 파싱하던 스크립트·문서가 있으면 `manual` 비교를 `non-autopilot` 으로 고쳐야 합니다.** 실행 모드(`manual`/`semi-auto`)를 알고 싶다면 이 명령이 아니라 `AUTONOMY.md` 의 판정 규칙을 따릅니다.
+2. **`rd task mode` 의 출력이 `manual` 에서 `non-autopilot` 으로 바뀝니다.** 이 명령은 처음부터 실행 모드 조회가 아니라 **`RD_AUTOPILOT=1` 여부 판정기**였고, 출력 어휘가 그 의미와 어긋나 기본 모드가 `semi-auto` 인 프로젝트에서 시작 보고와 서로 다른 값을 말하게 되므로 어휘를 실제 의미에 맞췄습니다. 출력은 `autopilot` | `non-autopilot` 이며, 판정 로직 자체는 바뀌지 않았습니다. **이 값을 파싱하던 스크립트·문서가 있으면 `manual` 비교를 `non-autopilot` 으로 고쳐야 합니다.** 실행 모드(`manual`/`semi-auto`)를 알고 싶다면 이 명령이 아니라 `EXECUTION_MODE.md` 의 판정 규칙을 따릅니다.
 3. **동기화가 `rd-workflow/config/workflow.json` 을 배포합니다.** 동기화 5단계 복사에서 경로가 없으면 배포본(`{"default_execution_mode": "semi-auto"}`)이 새로 놓이고, 경로가 있으면(regular file 이든 symlink 이든) 내용도 경로 종류도 손대지 않습니다. 이 복사 단계는 사용자 설정 파일의 내용을 읽어 고치거나 키를 병합하지 않습니다.
    - **다만 전체 sync 가 이 파일을 한 바이트도 건드리지 않는다는 뜻은 아닙니다.** 이어지는 5.1 절이 같은 파일에 **`defect_report_upstream` 키 하나만** 씁니다 — 그 값이 비어 있을 때에 한하며, 이미 값이 있으면 쓰지 않습니다. `default_execution_mode` 를 포함한 다른 키와 경로 종류는 그때도 바뀌지 않으므로, 이 M012 가 약속하는 실행 모드 보존은 그대로입니다. 절차는 `rd-workflow/docs/guides/sync_template.md` 5.1 절입니다.
 
@@ -358,7 +358,7 @@ cat rd-workflow/config/workflow.json            # 내용과 default_execution_mo
 - **값이 `manual` 또는 `semi-auto` 로 적혀 있다면** — 그 값이 그대로 쓰입니다. 아무 조치도 필요하지 않습니다.
 - **위 어디에도 해당하지 않는다면**(JSON 이 깨졌거나, 값이 허용 범위 밖이거나, 경로가 regular file 이 아니거나, 읽거나 확인할 수 없다면) — 판정 불가로 `manual` + 경고가 납니다. 경고에 적힌 원인·경로·복구 방법을 따라 고칩니다.
 
-판정 규칙의 전체 표와 경고 문구의 최소 정보는 `rd-workflow/docs/flows/AUTONOMY.md` 가 정본입니다.
+판정 규칙의 전체 표와 경고 문구의 최소 정보는 `rd-workflow/docs/flows/EXECUTION_MODE.md` 가 정본입니다.
 
 ## M013: CLAUDE.md 프로젝트 소유 전환 · rules 분리
 
@@ -578,3 +578,17 @@ git commit -m "chore: 리뷰 턴 파일 추적 해제"
 - **되돌리기**: 이 커밋을 `git revert` 하면 다시 추적합니다. revert 는 로컬 턴 파일을 커밋된 내용으로 덮어쓰므로, 먼저 `turns/` 폴더들을 저장소 밖에 복사해 두고 revert 뒤 `diff -r` 로 비교해 달라진 파일을 되돌려 놓습니다.
 
 **사용자가 할 일**: 없습니다. 추적 해제는 선택입니다.
+
+## M021: 완료 보고서 자동 생성 설정을 `workflow.json` 에서만 읽음
+
+**처리**: 판단(감지) (`migrate post`). 파일을 바꾸지 않습니다. `PROJECT_CONTEXT.md` 에 `auto_completion_report: true` 가 있고 `rd-workflow/config/workflow.json` 의 값이 `true` 가 아니면 `ASK` 를 냅니다. 줄은 있으나 옮길 필요가 없으면 `NOTICE` 를 냅니다. 줄이 없으면 `NOOP` 입니다.
+
+**조건**: 프로젝트 `PROJECT_CONTEXT.md` 에 `auto_completion_report: <값>` 줄(목록 기호·백틱 허용)이 있을 때.
+
+**동작 변화**: 규칙 `core.md` 「REQUEST 아카이브」 와 `/fr archive` 절차가 완료 보고서 자동 생성 여부를 `rd-workflow/config/workflow.json` 의 `auto_completion_report` 에서만 읽습니다. 파일·키가 없으면 `false` 이고, 마감 때 보고서를 쓸지 묻습니다. 예전 규칙은 `PROJECT_CONTEXT.md` 의 `## Workflow Settings` 에서 읽었습니다. lite 판 `PROJECT_CONTEXT.md` 템플릿에서도 이 절을 뺐습니다.
+
+**사용자가 할 일**:
+- `ASK` 이면 `rd-workflow/config/workflow.json` 에 `"auto_completion_report": true` 를 넣고, `PROJECT_CONTEXT.md` 의 그 줄을 지웁니다(`## Workflow Settings` 절에 그 줄만 있으면 절째). 세부 줄의 「지금:」 이 지금 `workflow.json` 의 상태입니다.
+- `NOTICE` 이면 `PROJECT_CONTEXT.md` 의 그 줄을 지워도 됩니다. 세부 줄의 「적용 값」 이 앞으로 쓰이는 값입니다. 예전에 `PROJECT_CONTEXT.md` 에 `false` 를 두고 `workflow.json` 에 `true` 를 두었다면 이제 보고서를 자동으로 씁니다.
+
+**보존 범위**: `PROJECT_CONTEXT.md` 는 프로젝트 소유이고 `workflow.json` 은 심링크이거나 사용자 서식일 수 있어 스크립트가 두 파일 모두 쓰지 않습니다.

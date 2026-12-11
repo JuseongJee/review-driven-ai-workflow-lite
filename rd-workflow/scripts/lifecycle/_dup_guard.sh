@@ -22,6 +22,7 @@ DUP_REMOTE_SLUG_LEFTOVER=""
 DUP_DEF_OID=""
 DUP_FOUND_OIDS=""
 DUP_REMOTE_SLUG_OWN=""
+DUP_REMOTE_SLUG_REBASED=""
 DUP_DELETE_REMOTE_OID=""
 DUP_SCAN_ROOT=""
 # 발견 문장의 고정 머리 — dup_scan 의 printf 와 dup_stop_report 의 이름 파싱이 같은 값을 쓴다.
@@ -103,6 +104,57 @@ _dup_is_ancestor() {
   git -C "$root" merge-base --is-ancestor "$a" "$b" >/dev/null 2>&1
 }
 
+# _dup_rebased_match <root> <R> <로컬 끝> [<기준>] — 원격 끝 R 이 로컬 끝 쪽 커밋들의 rebase 전 모습인지 본다
+#   (spec 2026-12-11-1630-promote-rebase-duplicate-publish-block D1).
+#   1. 원격에만 있는 커밋(R ^로컬 끝 ^기준)마다 작성자·이메일·작성 시각·메시지가 같은 로컬 전용 커밋(로컬 끝 ^R ^기준)을
+#      하나 짝짓는다. 짝이 없거나 둘 이상이면 아니다.
+#   2. 짝 (C, L) 마다 C 를 L^ 위에 다시 적용한 트리(merge-tree --merge-base=C^ L^ C)가 L 의 트리와 같아야 한다.
+#      rebase 가 하는 3-way 병합과 같은 계산이라 충돌 없는 rebase 는 L 을 그대로 다시 만들고, C 에만 있는 내용
+#      (더한 파일·공백만 고친 줄·옮긴 줄 위치)이 있으면 트리가 달라지거나 충돌한다. 메타데이터만 보면
+#      --amend --no-edit 로 고친 남의 커밋을 같은 작업으로 보고 교체해 그 수정을 지운다.
+#   병합 커밋·부모 없는 커밋, merge-tree 실패(충돌·git 2.40 미만·객체 없음)는 아니다로 본다(판정을 바꾸지 않는다).
+#   같은 작업이면 R 과 짝인 로컬 커밋 OID 를 stdout, rc 0. 아니면 rc 1. ref 는 바꾸지 않는다(merge-tree 는 객체만 쓴다).
+_dup_rebased_match() {
+  local root="$1" r="$2" tip="$3" base="${4:-}" ro lo pairs c l t lt out=""
+  [[ -n "$r" && -n "$tip" ]] || return 1
+  ro="$(git -C "$root" log --date=raw --format='%x1eR%x1f%H%x1f%P%x1f%an%x1f%ae%x1f%ad%x1f%B' \
+    "$r" "^$tip" ${base:+"^$base"} 2>/dev/null)" || return 1
+  lo="$(git -C "$root" log --date=raw --format='%x1eL%x1f%H%x1f%P%x1f%an%x1f%ae%x1f%ad%x1f%B' \
+    "$tip" "^$r" ${base:+"^$base"} 2>/dev/null)" || return 1
+  # 기록 구분 \x1e, 칸 구분 \x1f — 쪽·OID·부모·작성자·이메일·작성 시각·메시지. 부모 칸에 공백이 있으면 병합 커밋이다.
+  pairs="$(printf '%s%s' "$ro" "$lo" | awk '
+    BEGIN { RS = "\036"; FS = "\037" }
+    NF >= 7 {
+      msg = $7
+      for (i = 8; i <= NF; i++) msg = msg FS $i
+      sub(/\n+$/, "", msg)
+      key = $4 FS $5 FS $6 FS msg
+      if ($1 == "L") { cnt[key]++; loid[key] = $2; lpar[key] = $3 }
+      else if ($1 == "R") { n++; rkey[n] = key; roid[n] = $2; rpar[n] = $3 }
+    }
+    END {
+      if (n == 0) exit 1
+      for (i = 1; i <= n; i++) {
+        k = rkey[i]
+        if (cnt[k] != 1) exit 1
+        if (rpar[i] == "" || index(rpar[i], " ") || lpar[k] == "" || index(lpar[k], " ")) exit 1
+        print roid[i], loid[k]
+      }
+    }')" || return 1
+  while read -r c l; do
+    [[ -n "$c" && -n "$l" ]] || return 1
+    t="$(git -C "$root" merge-tree --write-tree --merge-base="${c}^" "${l}^" "$c" 2>/dev/null)" || return 1
+    t="${t%%$'\n'*}"
+    lt="$(git -C "$root" rev-parse --verify -q "${l}^{tree}" 2>/dev/null)" || return 1
+    [[ -n "$t" && "$t" == "$lt" ]] || return 1
+    [[ "$c" == "$r" ]] && out="$l"
+  done <<DUP_EOF
+$pairs
+DUP_EOF
+  [[ -n "$out" ]] || return 1
+  printf '%s\n' "$out"
+}
+
 # _dup_fr_status <root> <oid> <stem> — 그 커밋의 FR 상세 status 첫 토큰. 파일이 없으면 빈 값.
 _dup_fr_status() {
   local root="$1" oid="$2" stem="$3" body
@@ -116,8 +168,13 @@ _dup_fr_status() {
 
 # _dup_task_source_fr <root> <커밋> — 그 커밋 task-state 의 source-fr 값. 없으면 빈 값.
 _dup_task_source_fr() {
+  _dup_task_field "$1" "$2" source-fr
+}
+
+# _dup_task_field <root> <커밋> <키> — 그 커밋 task-state 의 <키> 값. 없으면 빈 값.
+_dup_task_field() {
   git -C "$1" show "${2}:${_DUP_TASK_STATE}" 2>/dev/null \
-    | awk -F'=' '$1=="source-fr"{sub(/^[^=]+=/,""); print; exit}'
+    | awk -F'=' -v k="$3" '$1==k{sub(/^[^=]+=/,""); print; exit}'
 }
 
 # _dup_branch_stems <root> <R> <기준> — 원격 fr 브랜치의 Source FR stem 들(줄바꿈 구분).
@@ -196,11 +253,13 @@ DUP_EOF
 #   stdout: 발견마다 `<kind>\t<문장>` (kind = published | claimed | claimed-fr)
 #   rc 0 발견 없음 / 1 발견 있음 / 3 조사 실패(사유 한 줄 stderr)
 #   전역: DUP_REMOTE_SLUG_OID · DUP_REMOTE_SLUG_LEFTOVER · DUP_REMOTE_SLUG_OWN(원격 fr/<slug> 가 자기 것이면 1) ·
+#         DUP_REMOTE_SLUG_REBASED(원격 fr/<slug> 가 rebase 전 자기 커밋이면 짝인 로컬 커밋 OID) ·
 #         DUP_DEF_OID · DUP_FOUND_OIDS (`<x> <R>` 줄)
+#   전역을 쓰므로 명령 치환($(...))으로 부르면 호출자에게 남지 않는다 — 같은 셸에서 부르고 stdout 을 파일로 받는다.
 dup_scan() {
   local root="$1" slug="$2" stems="${3:-}" phase="${4:-start}" pub_base="${5:-}"
   local def lim errf out rc=0 oid ref x
-  DUP_REMOTE_SLUG_OID=""; DUP_REMOTE_SLUG_LEFTOVER=""; DUP_DEF_OID=""; DUP_FOUND_OIDS=""; DUP_REMOTE_SLUG_OWN=""
+  DUP_REMOTE_SLUG_OID=""; DUP_REMOTE_SLUG_LEFTOVER=""; DUP_DEF_OID=""; DUP_FOUND_OIDS=""; DUP_REMOTE_SLUG_OWN=""; DUP_REMOTE_SLUG_REBASED=""
   DUP_SCAN_ROOT="$root"
 
   def="$( project_root="$root"; get_default_branch 2>/dev/null )" || def=""
@@ -322,7 +381,7 @@ $tags
 EOF
 
   # claimed / claimed-fr
-  local own_start="" own_start_done="" own_tip="" leftover pr rstems kind ref_base author when fr_list ov
+  local own_start="" own_start_done="" own_tip="" leftover pr rstems kind ref_base author when fr_list ov rebased
   if [[ "$phase" == "publish" ]]; then
     own_tip="$base"
   else
@@ -355,6 +414,13 @@ EOF
       fi
       if _dup_is_ancestor "$root" "$own_start" "$oid"; then
         DUP_REMOTE_SLUG_OWN=1
+        continue
+      fi
+      # 로컬이 기본 브랜치 위로 rebase 해 R 이 로컬의 조상이 아니게 된 경우 — R 의 커밋이 모두 로컬 커밋의
+      #   rebase 전 모습이면 자기 것이다. 원격은 여기서 바꾸지 않고 발행 요청이 교체한다(spec D1·D3).
+      if [[ -n "$own_tip" ]] && rebased="$(_dup_rebased_match "$root" "$oid" "$own_tip" "$ref_base")"; then
+        DUP_REMOTE_SLUG_OWN=1
+        DUP_REMOTE_SLUG_REBASED="$rebased"
         continue
       fi
     fi
@@ -498,9 +564,10 @@ DUP_EOF
 
 # dup_start_commit <root> <slug> — 착수 커밋 OID 를 stdout 으로 낸다(spec D3).
 #   refs/heads/fr/<slug> 의 first-parent 이력에서 <base> 에 없는 첫 커밋. <base> 는 그 브랜치 task-state 의
-#   base-commit, 없거나 null 이면 로컬 기본 브랜치와의 merge-base. 못 구하면 rc 1.
+#   base-commit, 없거나 null 이면 로컬 기본 브랜치와의 merge-base. 그 첫 커밋의 task-state short-title 이 slug 가
+#   아니면(rebase 로 base-commit 이 낡음) short-title 이 slug 인 첫 task-state 커밋을 낸다. 못 구하면 rc 1.
 dup_start_commit() {
-  local root="$1" slug="$2" ref base def list first
+  local root="$1" slug="$2" ref base def list first c
   ref="refs/heads/fr/${slug}"
   git -C "$root" rev-parse --verify -q "$ref" >/dev/null 2>&1 || return 1
   base="$(git -C "$root" show "${ref}:${_DUP_TASK_STATE}" 2>/dev/null \
@@ -516,6 +583,16 @@ dup_start_commit() {
   list="$(git -C "$root" rev-list --first-parent --reverse "$ref" "^${base}" 2>/dev/null)" || return 1
   first="${list%%$'\n'*}"
   [[ -n "$first" ]] || return 1
+  # 착수 커밋은 promote 가 task-state 를 처음 쓴 커밋이다. base-commit 이 rebase 전 기준이면 첫 커밋이 기본 브랜치
+  #   커밋이므로, task-state 를 바꾼 커밋 가운데 short-title 이 이 slug 인 첫 커밋을 고른다(spec D2). 없으면 종전 값.
+  if [[ "$(_dup_task_field "$root" "$first" short-title)" != "$slug" ]]; then
+    while IFS= read -r c; do
+      [[ -n "$c" ]] || continue
+      if [[ "$(_dup_task_field "$root" "$c" short-title)" == "$slug" ]]; then first="$c"; break; fi
+    done <<DUP_EOF
+$(git -C "$root" log --first-parent --reverse --format=%H "$ref" "^${base}" -- "$_DUP_TASK_STATE" 2>/dev/null)
+DUP_EOF
+  fi
   printf '%s\n' "$first"
 }
 

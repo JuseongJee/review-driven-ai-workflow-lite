@@ -584,11 +584,13 @@ _tl_queue_summary() {
   (
     set +e +u
     source "$SCRIPT_DIR/publish_queue.sh" >/dev/null 2>&1 || exit 0
-    n=0
-    for f in "$(pq_dir)"/*.req; do
-      [[ -f "$f" ]] || continue
-      st="$(_pq_state_of "$(basename "$f" .req)" 2>/dev/null)" || continue
-      case "$st" in requested|user-approval) n=$((n+1)) ;; esac
+    # 요청 파일마다 프로세스를 만들지 않도록 큐를 한 번에 읽는다(_pq_scan_reqs). 손상된 상태 값은 세지 않는다.
+    _pq_dir_fill || exit 0
+    _pq_scan_reqs "$_PQ_DIR_VAL"
+    n=0; i=0
+    while (( i < _PQ_RN )); do
+      case "${_PQ_RSTATE[i]}" in requested|user-approval) n=$((n+1)) ;; esac
+      i=$((i+1))
     done
     (( n > 0 )) || exit 0
     active="$(pq_slot_get)"
@@ -777,6 +779,13 @@ _tl_issue_claims_report() {
   fi
 }
 
+# light 줄기 구역과 정리 — 기록 파일이 있을 때만 light_stream.sh 를 부른다. 실패해도 목록의 종료 코드는 바꾸지 않는다.
+_tl_light_section() {
+  _tasks_shared_dir_fill || return 0
+  [[ -f "$_TASKS_SD_VAL/light.local" ]] || return 0
+  bash "$SCRIPT_DIR/light_stream.sh" list ${TAB_ONLY:+--close-tab-only "$TAB_ONLY"} || echo "tasks_list: 경고 — light 줄기 목록을 만들지 못했습니다" >&2
+}
+
 # ---------------------------------------------------------------------------
 # 본문 출력
 # ---------------------------------------------------------------------------
@@ -922,9 +931,13 @@ done <<< "$SLUGS"
 if [[ "$ANY" -eq 0 ]]; then
   # 색인이 비어도 기본 체크아웃의 no-fr 작업이 PR 검토 중일 수 있다. 그 표가 있으면 진행 중 작업이 있는 것이다.
   PR_TABLE="$(_tl_pr_review_rows)"
-  if [[ -n "$PR_TABLE" ]]; then printf '%s\n' "${PR_TABLE#$'\n'}"; else printf '진행 중인 작업이 없습니다.\n'; fi
+  # light 줄기 구역을 먼저 만들어 둔다(정리도 여기서 한다). 남은 light 행이 있으면 「작업 없음」 안내를 내지 않는다.
+  LIGHT_OUT="$(_tl_light_section)"
+  if [[ -n "$PR_TABLE" ]]; then printf '%s\n' "${PR_TABLE#$'\n'}"
+  elif [[ "$LIGHT_OUT" != *$'\nlight 줄기\n'* ]]; then printf '진행 중인 작업이 없습니다.\n'; fi
   [[ -n "$PRUNED_NOTE" ]] && printf '%s\n' "$PRUNED_NOTE"
   [[ -n "$SWEEP_NOTES" ]] && printf '%s' "$SWEEP_NOTES"
+  [[ -z "$LIGHT_OUT" ]] || printf '%s\n' "$LIGHT_OUT"
   _tl_queue_summary
   _tl_issue_claims_report
   exit 0
@@ -950,5 +963,6 @@ if [[ -n "$SWEEP_NOTES" ]]; then
 fi
 
 _tl_pr_review_rows
+_tl_light_section
 _tl_queue_summary
 _tl_issue_claims_report

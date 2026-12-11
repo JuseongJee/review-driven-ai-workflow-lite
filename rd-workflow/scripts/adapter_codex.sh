@@ -4,6 +4,8 @@
 #           TOOL_BIN, PROJECT_ROOT,
 #           TOOL_MODEL  (선택 — 해석된 모델 slug. 빈 값이면 -m 을 붙이지 않음)
 #           TOOL_EFFORT (선택 — reasoning effort. 빈 값이면 전역 설정을 따름)
+#           TOOL_ANSWER_ONLY (선택 — 1 이면 「답만 받기」: codex 를 read-only sandbox 로 실행하고,
+#                             codex 의 마지막 답을 이 어댑터가 EXPECTED_TURN_FILE 에 쓴다. 판정 턴이 쓴다)
 #
 # 모델은 models.json 에서 고른 경우에만 -m 으로 넘기고,
 # 없으면 ~/.codex/config.toml 을 따른다. 부모(run_review_turn.sh)가 상속값을 지운 뒤
@@ -562,14 +564,22 @@ extra_args=()
 # 중복 지정이 무해하므로 overlay 감지 분기를 두지 않는다. 개방 범위는 이 디렉토리 하나다.
 session_real="$(cd "$session_dir" && pwd -P)"
 
+# 답만 받기(TOOL_ANSWER_ONLY=1): codex 가 어떤 파일도 쓰지 못하게 read-only sandbox 로 실행한다.
+# 판정 턴이 끝난 리뷰어 턴·SESSION·CHECKPOINT·작업 트리를 바꿀 수 없게 하기 위함이다.
+# 턴 파일은 아래에서 이 어댑터가 마지막 답으로 만든다.
+if [ "${TOOL_ANSWER_ONLY:-}" = "1" ]; then
+  sandbox_args=(--sandbox read-only)
+else
+  sandbox_args=(--sandbox workspace-write --add-dir "$session_real")
+fi
+
 # codex 를 자체 process group 리더로 띄운다 (set -m). cleanup 이 그룹 단위로 종료해
 # codex 가 남긴 자식까지 정리할 수 있게 하기 위함이며, pgid == codex_pid 를 ps 로 확인한
 # 뒤에만 그룹 종료하므로 무관한 그룹을 건드리지 않는다.
 set -m
 "$codex_bin" --ask-for-approval never exec \
   --cd "$PROJECT_ROOT" \
-  --sandbox workspace-write \
-  --add-dir "$session_real" \
+  "${sandbox_args[@]}" \
   --skip-git-repo-check \
   "${extra_args[@]+"${extra_args[@]}"}" \
   --output-last-message "$last_message_file" \
@@ -700,6 +710,13 @@ fi
 # **명령 치환·서브셸 안에서 부르지 않는다** — 그러면 cleanup_state·group_state 가 부모에 반영되지 않는다.
 # 이후 EXIT trap 의 cleanup 호출은 멱등 가드로 아무것도 하지 않는다.
 cleanup
+
+# --- 답만 받기: 마지막 답을 EXPECTED_TURN_FILE 에 쓴다 ---
+# codex 가 정상 종료했고 타임아웃이 아니며 마지막 답이 있을 때만 쓴다. 그 밖에는 파일을 만들지 않아
+# 아래의 기존 실패 경로(「턴 완료 전에 종료」·타임아웃)를 그대로 탄다. 내용은 fd 3 에서 읽어 둔 변수다.
+if [ "${TOOL_ANSWER_ONLY:-}" = "1" ] && [ "$codex_rc" -eq 0 ] && [ "$timed_out" -eq 0 ] && [ -n "$last_message" ]; then
+  printf '%s\n' "$last_message" > "$EXPECTED_TURN_FILE" || true
+fi
 
 # 세션이 재개 가능한 상태인지 **판별한다** (추정하지 않는다).
 # 판별 범위는 기계 판정 권위인 SESSION.md 의 두 필드 + 턴 파일 부재뿐이며,

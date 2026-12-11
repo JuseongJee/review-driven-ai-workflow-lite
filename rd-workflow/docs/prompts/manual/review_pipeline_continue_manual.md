@@ -1,6 +1,6 @@
 붙어 있는 세션 경로(예: `rd-workflow-workspace/handoffs/review_pipeline/YYYYMMDD_HHMMSS_세션명`)와 `rd-workflow/docs/flows/FILE_BASED_REVIEW_PIPELINE.md`를 읽고 파일 기반 review를 이어줘.
 
-수동으로 쓴 리뷰어 턴은 실행 기록을 남기지 않습니다. 수동으로만 리뷰한 final diff 세션은 `rd review seal` 이 거부하며, 발행은 `archive.sh --force-skip-review-check <사유>`(audit 기록)로 합니다.
+수동 리뷰에는 판정 턴이 없습니다(판정 턴은 `run_review_turn.sh` 가 Reviewer 턴 뒤에 부릅니다). 수동으로 쓴 리뷰어 턴은 실행 기록을 남기지 않습니다. 수동으로만 리뷰한 final diff 세션은 `rd review seal` 이 거부하며, 발행은 `archive.sh --force-skip-review-check <사유>`(audit 기록)로 합니다.
 
 절차:
 1. `SESSION.md`, `CHECKPOINT.md`, 최신 턴 파일 1개, 검토 대상을 읽는다. 이전 턴은 `turns/` 디렉토리에서 필요할 때만 참조한다
@@ -12,5 +12,4 @@
 7. 총 턴 수가 20에 도달하면 `awaiting-user`로 바꾸고 멈춘다
 
 Author 턴 수렴 규칙 (Author 만 적용한다):
-- 같은 세션의 연속된 Reviewer 턴 3개가 모두 같은 설계 축(동시성·상태 머신·시간 기반 억제·재실행 계약 등)을 지적하면, 세 번째 지적에 응답하는 Author 턴은 국소 guard 를 더하기 전에 구조를 단순화·직렬화·결정적 설계로 바꿀 수 있는지 먼저 검토하고 채택·기각 판단과 이유를 `Proposed Decision`에 적는다. 사이의 Reviewer 턴 하나라도 그 축을 지적하지 않으면 0부터 다시 센다
 - spec-plan 리뷰에서 합의를 반영할 때는 spec 과 plan 양쪽(요약부·표 포함)을 고치고 이전 설계의 서술이 남지 않았는지 확인한 뒤 턴을 쓴다

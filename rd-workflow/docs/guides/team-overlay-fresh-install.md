@@ -246,7 +246,7 @@ overlay에 기록된 소스 리비전이 **원격에서 접근 가능해야** �
 
 ### 8. 마감 — 팀 저장소 반영
 
-소스(submodule)에서 코드를 바꾼 작업은 마감 때 팀 저장소에 PR 로 올립니다. overlay 작업은 PR 이 merge 된 뒤에 끝납니다. 흐름의 정본은 [WORKFLOW.md 「`PR 검토 중` — 팀 저장소 반영」](../flows/WORKFLOW.md)입니다.
+소스(submodule)에서 코드를 바꾼 작업은 마감 때 팀 저장소에 PR 로 올립니다. overlay 작업은 PR 이 merge 된 뒤에 끝납니다. 흐름의 정본은 [TEAM_PR.md 「`PR 검토 중` — 팀 저장소 반영」](../flows/TEAM_PR.md)입니다.
 
 순서는 다음과 같습니다.
 
@@ -263,7 +263,7 @@ bash rd-workflow/scripts/rd pr check --apply      # 포인터를 merge 된 커�
 - `gh` 가 설치되고 소스 저장소의 호스트에 로그인돼 있어야 합니다(`gh auth status`). GitHub 저장소만 지원합니다.
 - `rd task list` 는 `PR 검토 중` 작업마다 submodule 별 PR 상태와 다음 행동을 보입니다.
 - 수정 요청이 오면 `rd task set-status "구현 중"` 으로 돌아가 고치고, 같은 리뷰 세션에서 재종결·재seal 한 뒤 `rd pr open` 을 다시 실행합니다. 새 PR 이 생기지 않고 열린 PR 의 본문이 갱신됩니다.
-- PR 이 merge 없이 닫히면 `rd pr check` 가 폐기·다시 열기·Issue 선점 풀기 선택지를 안내합니다(정본: WORKFLOW.md 「`PR 검토 중` — 팀 저장소 반영」의 닫힘 항목).
+- PR 이 merge 없이 닫히면 `rd pr check` 가 폐기·다시 열기·Issue 선점 풀기 선택지를 안내합니다(정본: TEAM_PR.md 「`PR 검토 중` — 팀 저장소 반영」의 닫힘 항목).
 - archive 는 반영 방식 `pr`·`push` 인 submodule 의 새 포인터가 팀 대상 브랜치에 들어 있어야 발행합니다. 팀 저장소 반영이 끝나지 않은 채 overlay 만 발행되는 일을 막습니다.
 
 반영 방식은 `rd-workflow/config/workflow.json` 의 `team_publish` 로 바꿉니다.

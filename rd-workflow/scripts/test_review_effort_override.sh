@@ -104,6 +104,12 @@ FKEOF
   chk $? "example-copy 예시 복사본의 review.codex.effort=high → 실행 줄 tool-default · models.json#review.codex.effort"
   grep -qxF 'model_reasoning_effort="high"' "$ex/args/args.codex" 2>/dev/null
   chk $? "example-copy 가짜 codex 가 effort high 를 받음"
+  # 예시의 review.codex.model(배포 고정값)이 허용값이라 버려지지 않고 -m 으로 넘어가는지 본다.
+  local exm
+  exm=$(jq -r '.review.codex.model' "$tree/rd-workflow/config/models.json.example")
+  [ -n "$exm" ] && [ "$exm" != null ] \
+    && [ "$(grep -A1 -xF -- '-m' "$ex/args/args.codex" 2>/dev/null | tail -n 1)" = "$exm" ]
+  chk $? "example-copy 가짜 codex 가 예시의 review.codex.model($exm)을 -m 으로 받음"
 }
 
 # ============================================================

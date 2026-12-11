@@ -655,7 +655,12 @@ EOF_DUPW
 }
 _promote_dup_own_line() {
   [[ "$DUP_REMOTE_SLUG_OWN" == 1 ]] || return 0
-  echo "promote: 착수 표시 — origin 의 fr/${SLUG} 에 이미 이 작업의 착수 표시가 있습니다(${DUP_REMOTE_SLUG_OID:0:7})."
+  if [[ -n "$DUP_REMOTE_SLUG_REBASED" ]]; then
+    # rebase 한 작업 — promote 는 원격을 바꾸지 않고 발행 요청이 교체한다(spec D4).
+    echo "promote: 착수 표시 — origin 의 fr/${SLUG} 에 이미 이 작업의 착수 표시가 있습니다(${DUP_REMOTE_SLUG_OID:0:7}). rebase 전 커밋이라 발행 요청(rd publish request)이 rebase 된 커밋(${DUP_REMOTE_SLUG_REBASED:0:7})으로 바꿉니다."
+  else
+    echo "promote: 착수 표시 — origin 의 fr/${SLUG} 에 이미 이 작업의 착수 표시가 있습니다(${DUP_REMOTE_SLUG_OID:0:7})."
+  fi
 }
 # _promote_claim_push — 착수 커밋을 원격 fr/<slug> 에 올리고 결과를 낸다. 반환 1 이면 호출부가 exit 1 한다.
 _promote_claim_push() {
@@ -1496,25 +1501,6 @@ if [[ -n "$HANDOFF_SRC" ]]; then
   _promote_write_handoff
 fi
 
-# 내가 rd 가 Orca 로 띄운 자식 세션인지 판정한다(rc 0 자식 / 1 아님). Orca 는 기동 세션에 env 를 못 넘기므로
-# 내 정체 값(터미널 handle, 채팅 structured-agent-session-<id>)이 색인 행의 launch-tab 과 같고 그 행의
-# launch-backend 가 orca 인지 본다. 색인은 git common dir 공유라 같은 저장소의 모든 worktree 가 본다.
-_promote_is_orca_child() {
-  local ids="" slug tab be
-  [[ -n "${ORCA_TERMINAL_HANDLE:-}" ]] && ids="${ORCA_TERMINAL_HANDLE}"
-  [[ -n "${ORCA_AGENT_SESSION_ID:-}" ]] && ids="${ids} structured-agent-session-${ORCA_AGENT_SESSION_ID}"
-  [[ -n "$ids" ]] || return 1
-  while IFS= read -r slug; do
-    [[ -n "$slug" ]] || continue
-    be="$(tasks_index_get "$slug" launch-backend)" || continue
-    [[ "$be" == "orca" ]] || continue
-    tab="$(tasks_index_get "$slug" launch-tab)" || continue
-    [[ -n "$tab" ]] || continue
-    case " $ids " in *" $tab "*) return 0 ;; esac
-  done < <(tasks_index_all_slugs)
-  return 1
-}
-
 LAUNCH_TOKEN=""
 if [[ -n "$_SKIP_LAUNCH_REASON" ]]; then
   echo "promote: ${_SKIP_LAUNCH_REASON} — 새로 기동하지 않습니다." >&2
@@ -1531,7 +1517,7 @@ else
   if [[ -n "${RD_CHILD_SESSION:-}" ]]; then _LAUNCH_BACKEND="none"
   else
     _LAUNCH_BACKEND="$(session_launch_backend)"
-    if [[ "$_LAUNCH_BACKEND" == "orca" ]] && _promote_is_orca_child; then _LAUNCH_BACKEND="none"; _CHILD_DETECTED=1; fi
+    if [[ "$_LAUNCH_BACKEND" == "orca" ]] && session_is_orca_child; then _LAUNCH_BACKEND="none"; _CHILD_DETECTED=1; fi
   fi
   # 호출 세션 식별(D2) — 백엔드가 herdr·hc·orca 일 때만 남긴다. 값이 비면 쓰지 않는다.
   #   자식 세션은 위에서 백엔드가 `none` 이 되므로 여기서 따로 거르지 않는다.
@@ -1646,7 +1632,18 @@ if [[ -n "$LAUNCH_TOKEN" ]]; then
     # 안내 문구만 고르는 호출이라 --approval 없이 작업 쪽 값만 본다(publish-auto-defect-record spec D1).
     _pa_mode="$(rd_publish_approval_mode "${project_root:-$PWD}" 2>/dev/null)" || _pa_mode=""
     if [[ "$_pa_mode" == "caller" || "$_pa_mode" == "auto" ]]; then
-      echo "promote: 호출 세션은 발행 요청을 받으려면 bash rd-workflow/scripts/rd publish watch 를 백그라운드로 실행해 두십시오"
+      # 공유 데몬 등록을 먼저 시도한다(stream-watch-shared-daemon D8). 0 이면 register 가 낸 줄만 내고
+      # 옛 안내는 내지 않는다. 0 이 아니면 register 가 낸 줄(있으면)과 옛 안내를 그대로 낸다.
+      # RD_WATCHD_DISABLE=1 이거나 이 저장소에 데몬 파일이 없으면 시도하지 않고 지금과 같은 출력을 낸다.
+      _wd_rc=1; _wd_out=""
+      if [[ "${RD_WATCHD_DISABLE:-}" != 1 && -f "$SCRIPT_DIR/../watchd/watchd.py" && -f "$SCRIPT_DIR/../rd" ]]; then
+        _wd_rc=0
+        _wd_out="$(cd "${project_root:-$PWD}" && bash "$SCRIPT_DIR/../rd" watch register --launcher 2>&1)" || _wd_rc=$?
+        [[ -z "$_wd_out" ]] || printf '%s\n' "$_wd_out"
+      fi
+      if [[ "$_wd_rc" -ne 0 ]]; then
+        echo "promote: 호출 세션은 발행 요청을 받으려면 bash rd-workflow/scripts/rd publish watch 를 백그라운드로 실행해 두십시오"
+      fi
     fi
   fi
   # D8 — 자동 기동이 없었으면(자동 기동을 지원하지 않는 환경·자식 세션) 사람이 세션을 손으로 연다.

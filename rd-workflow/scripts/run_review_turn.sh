@@ -45,6 +45,11 @@ usage() {
 --extend-turns <N>: 턴 한도에 도달한 세션의 한도를 N 턴 늘리고 Reviewer 턴을 이어 돌립니다. 한도에 도달하지 않은 세션과
   --override(종결) 에는 쓰지 않습니다.
 
+판정 턴: Reviewer 4회째부터 이의가 남거나 Author 의 「범위 밖 요청」 을 Reviewer 가 받아들이지 않으면, Reviewer 턴 뒤에
+  판정 턴이 자동으로 돕니다(옵션 없음). 끄려면 rd-workflow/config/models.json 에 "judge": {"enabled": false} 를 적습니다.
+  herdr pane 안에서 실행하면 판정이 도는 동안 그 과정을 옆 pane 에 보이고 판정이 끝나면 닫습니다(무인 실행·herdr 밖에서는
+  뜨지 않음). 보이지 않게 하려면 RD_JUDGE_PANE=0 을 붙여 실행합니다.
+
 예:
   bash rd-workflow/scripts/run_review_turn.sh rd-workflow-workspace/handoffs/review_pipeline/20260313_120000_1200-image-compression-spec-plan-review
   bash rd-workflow/scripts/run_review_turn.sh rd-workflow-workspace/handoffs/review_pipeline/20260313_120000_final-diff-review --reopen "기록 커밋에서 gitlink 가 바뀜"
@@ -1381,6 +1386,172 @@ rr_spawn_and_wait() {
   return "$rc"
 }
 
+# === 판정 턴 (review-judge-turn, spec D1·D6·D8·D10) ===
+# 리뷰어 턴이 끝나고 실행 기록까지 쓴 뒤에 부른다. 이 단계의 실패는 리뷰어 턴의 결과·세션 상태·종료 코드를
+# 바꾸지 않는다(신호 종료만 예외). 그래서 호출부는 `run_judge_step || true` 다 — 이 함수 안에서는 errexit 가
+# 꺼지므로 실패를 값으로 확인한다. 메인의 전역(session_dir, relative_session_dir, updated_status,
+# NEXT_TURN_NUMBER, prompt_file, metric_tokens)을 읽는다. 지시문은 리뷰어 지시문의 임시 파일을 다시 쓴다
+# (리뷰어 어댑터는 이미 끝났다).
+run_judge_step() {
+  [[ "${updated_status:-}" == "awaiting-author" ]] || return 0
+  ms_judge_candidates
+  [[ "$MS_JUDGE_ENABLED" -eq 1 ]] || return 0
+  judge_decide "$session_dir"
+  if [[ -z "$JUDGE_TRIGGER" ]]; then
+    if [[ -n "$JUDGE_SKIP_NOTE" ]]; then echo "$JUDGE_SKIP_NOTE" >&2; fi
+    return 0
+  fi
+
+  # 후보 가운데 지금 쓸 수 있는 것: 어댑터 파일, 바이너리, (Codex 계열 이름이면) 실제 모델 이름 해석
+  local line j_tool j_model j_effort j_bin avail=""
+  while IFS=: read -r j_tool j_model j_effort; do
+    [[ -n "$j_tool" ]] || continue
+    line="${j_tool}:${j_model}:${j_effort}"
+    if [[ ! -f "${script_dir}/adapter_${j_tool}.sh" ]]; then
+      echo "판정 턴: 후보 ${line} 를 뺍니다 — 어댑터가 없습니다(adapter_${j_tool}.sh)." >&2; continue
+    fi
+    j_bin="$(get_tool_config "$j_tool" "bin" "")"; j_bin="${j_bin:-$j_tool}"
+    if ! command -v "$j_bin" &>/dev/null; then
+      echo "판정 턴: 후보 ${line} 를 뺍니다 — 바이너리가 없습니다(${j_bin})." >&2; continue
+    fi
+    if ! ms_resolve_judge "$j_tool" "$j_model" "$j_effort"; then
+      echo "판정 턴: 후보 ${line} 를 뺍니다 — Codex 모델 목록에서 계열 '${j_model}' 을 찾지 못했습니다(다른 모델로 대신 실행하지 않습니다)." >&2; continue
+    fi
+    avail+="${line}"$'\n'
+  done <<<"$MS_JUDGE_CANDS"
+  avail="${avail%$'\n'}"
+  if [[ -z "$avail" ]]; then
+    echo "판정 턴: 쓸 수 있는 후보가 없어 판정을 건너뜁니다. 다음 리뷰어 턴 뒤 다시 시도합니다. (후보 확인: bash rd-workflow/scripts/model_select.sh show judge)" >&2
+    return 0
+  fi
+  judge_pick_candidate "$session_dir" "$avail"
+  [[ -n "$JUDGE_CANDIDATE" ]] || return 0
+  IFS=: read -r j_tool j_model j_effort <<<"$JUDGE_CANDIDATE"
+  ms_resolve_judge "$j_tool" "$j_model" "$j_effort" || return 0
+  local j_model_value="$MS_MODEL_VALUE" j_effort_value="$MS_EFFORT_VALUE"
+
+  local judge_dir="${session_dir}/judge" judge_file judge_rel reason_text
+  judge_file="${judge_dir}/${NEXT_TURN_NUMBER}_judge.md"
+  judge_rel="${relative_session_dir}/judge/${NEXT_TURN_NUMBER}_judge.md"
+  if ! mkdir -p "$judge_dir" 2>/dev/null; then
+    echo "판정 턴: ${relative_session_dir}/judge 폴더를 만들지 못해 판정을 건너뜁니다. 다음 리뷰어 턴 뒤 다시 시도합니다." >&2
+    return 0
+  fi
+  rm -f "$judge_file" 2>/dev/null || true
+  # shellcheck disable=SC2086
+  if ! build_judge_prompt "$prompt_file" "$relative_session_dir" "$NEXT_TURN_NUMBER" "$JUDGE_TRIGGER" $JUDGE_TARGETS; then
+    echo "판정 턴: 지시문을 만들지 못해 판정을 건너뜁니다. 다음 리뷰어 턴 뒤 다시 시도합니다." >&2
+    return 0
+  fi
+  case "$JUDGE_TRIGGER" in
+    round) reason_text="리뷰어 ${JUDGE_ROUND}회째" ;;
+    oos)   reason_text="범위 밖 요청" ;;
+    *)     reason_text="리뷰어 ${JUDGE_ROUND}회째 + 범위 밖 요청" ;;
+  esac
+  echo "--- 판정 턴: ${j_tool} (사유: ${reason_text}, 대상: ${JUDGE_TARGETS}) ---" >&2
+  echo "판정 도구: ${j_tool} / 모델 요청: ${j_model_value:-none} / effort 시도: ${j_effort_value:-none} (후보: ${JUDGE_CANDIDATE}, 읽기 전용 실행)" >&2
+
+  # 어댑터 실행 — 리뷰어 턴과 같은 환경에서 턴 파일·지시문·실행 방식만 바꾼다. TOOL_ANSWER_ONLY=1 은 판정 도구가
+  # 파일을 쓰지 못하게 하고 마지막 답을 어댑터가 판정 파일로 쓰게 한다(spec D7).
+  local j_env=(env -u TOOL_MODEL -u TOOL_EFFORT -u EFFORT_SOURCE
+    "SESSION_PATH=${session_dir}" "PROMPT_FILE=${prompt_file}" "EXPECTED_TURN_FILE=${judge_file}"
+    "TOOL_BIN=$(get_tool_config "$j_tool" "bin" "")" "PROJECT_ROOT=${project_root}"
+    "SELF_REVIEW_WARNING=false" "TOOL_ANSWER_ONLY=1")
+  if [[ -n "$j_model_value" ]]; then j_env+=("TOOL_MODEL=${j_model_value}"); fi
+  if [[ -n "$j_effort_value" ]]; then j_env+=("TOOL_EFFORT=${j_effort_value}"); fi
+  local j_start j_end j_rc=0 j_status="ok" j_stale=0
+  rm -f "${session_dir}/.review_wait_status" "${session_dir}/.codex_output.log" "${session_dir}/.claude_output.log" 2>/dev/null || true
+  if [[ -e "${session_dir}/.review_wait_status" || -L "${session_dir}/.review_wait_status" \
+        || -e "${session_dir}/.codex_output.log" || -L "${session_dir}/.codex_output.log" \
+        || -e "${session_dir}/.claude_output.log" || -L "${session_dir}/.claude_output.log" ]]; then
+    j_stale=1
+  fi
+  rr_init
+  # 판정 과정을 옆 herdr pane 에 보인다(표시 전용 — 실패해도 판정은 그대로, review_common.sh judge_pane_*).
+  # rr_init 뒤에 부르므로 herdr 를 기다리는 동안 온 신호는 기록되고 rr_spawn_and_wait 가 어댑터를 띄우지 않는다.
+  judge_pane_open "$session_dir" "$j_tool" "판정 턴 — ${j_tool} / 모델 ${j_model_value:-CLI 기본값} / 사유: ${reason_text} / 대상: ${JUDGE_TARGETS} (${relative_session_dir})"
+  j_start="$(date +%s 2>/dev/null)" || j_start=""
+  rr_spawn_and_wait "${j_env[@]}" bash "${script_dir}/adapter_${j_tool}.sh" || j_rc=$?
+  j_end="$(date +%s 2>/dev/null)" || j_end=""
+  judge_pane_close
+  if [[ "$j_rc" -gt 128 ]]; then
+    echo "판정이 중단됐습니다. 리뷰어 턴 ${NEXT_TURN_NUMBER} 은 완료돼 기록됐습니다(${relative_expected_turn_file}). 판정은 다음 리뷰어 턴 뒤 다시 시도합니다." >&2
+    exit "$j_rc"
+  fi
+  if [[ "$j_rc" -ne 0 ]]; then
+    j_status="fail"
+    if [[ "$j_rc" -eq 124 ]]; then j_status="timeout"; fi
+  fi
+
+  # 실제 모델·토큰 관측과 계측 행 (review_type 자리에 judge). 리뷰 비용 줄이 이 행을 더한다.
+  local j_obs_dir="$session_dir" j_obs j_actual_model j_tokens j_wall="unavailable"
+  if [[ "$j_stale" -eq 1 ]]; then j_obs_dir="-"; fi
+  j_obs="$(observe_actual "$j_tool" "$j_obs_dir" "-" 2>/dev/null)" || j_obs=""
+  [[ "$j_obs" == *$'\t'* ]] || j_obs=$'unknown\tunknown'
+  j_actual_model="${j_obs%%$'\t'*}"
+  j_tokens="$(observe_turn_tokens "$j_tool" "$j_obs_dir" 2>/dev/null)" || j_tokens="-"
+  if [[ "$j_start" =~ ^[0-9]+$ && "$j_end" =~ ^[0-9]+$ ]]; then
+    j_wall="$(( j_end - j_start ))s"
+    append_turn_metric "$NEXT_TURN_NUMBER" "judge" "$j_tool" "$j_effort_value" \
+      "$(wc -c < "$prompt_file" 2>/dev/null | tr -d ' ' || printf '-')" "-" "$j_start" "$j_end" "$j_status" "$j_actual_model" "$j_tokens" || true
+    if [[ "$METRIC_WRITE_OK" -ne 1 ]]; then
+      echo "⚠️  판정 턴 계측 기록 실패 — 이 판정은 turn_metrics.tsv 에 남지 않습니다 (리뷰 진행에는 영향 없음)" >&2
+    fi
+  fi
+  # 리뷰 비용 줄의 「이번 턴」 토큰에 이 판정을 더한다 (둘 다 숫자일 때만).
+  if [[ "${metric_tokens:-}" =~ ^[0-9]+$ && "$j_tokens" =~ ^[0-9]+$ ]]; then
+    metric_tokens=$(( metric_tokens + j_tokens ))
+  fi
+
+  # 판독과 기록
+  local parsed="" j_run_status="$j_status"
+  if [[ "$j_status" == "ok" ]]; then
+    if [[ ! -f "$judge_file" ]]; then
+      j_run_status="fail"
+    else
+      # shellcheck disable=SC2086
+      if parsed="$(judge_parse "$judge_file" $JUDGE_TARGETS)"; then j_run_status="ok"; else j_run_status="invalid"; parsed=""; fi
+    fi
+  fi
+  if ! append_judge_run "$session_dir" "$NEXT_TURN_NUMBER" "$JUDGE_ROUND" "$JUDGE_TRIGGER" "$JUDGE_CANDIDATE" "$j_actual_model" "$j_run_status" "$parsed"; then
+    echo "⚠️  판정 기록(judge_runs.tsv)을 쓰지 못했습니다 — 이 판정이 기록되지 않아 다음 판정에서 후보가 다시 뽑히거나 2턴 간격이 지켜지지 않을 수 있습니다." >&2
+  fi
+
+  # 끝 출력 (spec D10)
+  local id v c d
+  case "$j_run_status" in
+    ok)
+      echo "judge: ${j_tool} / ${j_actual_model} / ${j_wall}"
+      echo "judge file: ${judge_rel}"
+      while IFS=$'\t' read -r id v c d; do
+        [[ -n "$id" ]] || continue
+        if [[ "$v" == "판정 없음" ]]; then echo "judge verdict: ${id} 판정 없음"
+        else echo "judge verdict: ${id} ${v} (${c})"; fi
+      done <<<"$parsed"
+      {
+        echo "판정에 따라 다음 Author 턴에서 할 일:"
+        while IFS=$'\t' read -r id v c d; do
+          [[ -n "$id" ]] || continue
+          case "$v" in
+            "지금 고침")   echo "  ${id}: 고칩니다. 응답 줄은 평소와 같습니다(수용)." ;;
+            "알려진 한계") echo "  ${id}: 고치지 않습니다. 응답 줄에 「- ${id} — 판정(알려진 한계). 고치지 않음」 으로 적습니다." ;;
+            "걷어냄")     echo "  ${id}: 판정이 적은 장치를 걷어내거나 바꿉니다(${d}). 응답 줄에 「- ${id} — 판정(걷어냄). <걷어낸 것과 바꾼 것>」 으로 적습니다." ;;
+            *)            echo "  ${id}: 판정 없음 — 평소대로 고치거나 근거로 반박합니다." ;;
+          esac
+        done <<<"$parsed"
+        echo "  사람이 정한 것(REQUEST 의 「결정: 사람」 줄, --decision)이 판정과 어긋나면 사람의 결정을 따릅니다."
+      } >&2
+      ;;
+    invalid)
+      echo "⚠️  판정 턴: 판정 파일에 유효한 판정 줄이 없습니다(${judge_rel}). 리뷰어 턴 결과는 그대로입니다. 다음 리뷰어 턴 뒤 다시 시도합니다." >&2 ;;
+    timeout)
+      echo "⚠️  판정 턴: 판정 도구(${j_tool})가 시간 안에 끝나지 않았습니다. 리뷰어 턴 결과는 그대로입니다. 다음 리뷰어 턴 뒤 다시 시도합니다." >&2 ;;
+    *)
+      echo "⚠️  판정 턴: 판정 도구(${j_tool})가 실패했습니다(exit ${j_rc}). 리뷰어 턴 결과는 그대로입니다. 다음 리뷰어 턴 뒤 다시 시도합니다." >&2 ;;
+  esac
+  return 0
+}
+
 # --- 메인 ---
 # 테스트 seam: `source run_review_turn.sh` 로 호출되면 함수 정의만 로드하고 반환한다.
 # production 경로는 항상 `bash run_review_turn.sh <session>` 이므로 동작이 바뀌지 않는다.
@@ -1738,7 +1909,8 @@ for tool in $PRIORITY; do
   # ② 설정하지 않은 도구도 상속값을 받아 입력 환경에 따라 계약이 깨지며
   # ③ 부모 표시는 계산값을 보고하므로 표시와 실제가 어긋난다.
   resolve_review_selection "$tool" "$EXECUTION_PATH" "$REVIEW_TYPE"
-  adapter_env=(env -u TOOL_MODEL -u TOOL_EFFORT -u EFFORT_SOURCE)
+  # TOOL_ANSWER_ONLY 는 판정 턴만 쓴다. 호출자 환경에 남아 있어도 리뷰어 턴이 「답만 받기」 로 돌지 않게 지운다.
+  adapter_env=(env -u TOOL_MODEL -u TOOL_EFFORT -u EFFORT_SOURCE -u TOOL_ANSWER_ONLY)
   if [[ -n "$MODEL_VALUE" ]]; then
     adapter_env+=("TOOL_MODEL=${MODEL_VALUE}")
   fi
@@ -1991,6 +2163,9 @@ echo "status: ${updated_status}"
 echo "owner: ${updated_owner}"
 echo "turn time: ${metric_wall}"
 echo "effort override: $(compute_effort_status)"
+
+# --- 판정 턴 (review-judge-turn) — 리뷰 비용 줄보다 먼저 돈다. 그래야 그 줄이 이 판정의 시간·토큰을 포함한다 ---
+run_judge_step || true
 
 # --- 리뷰 비용·범위 밖 (review-loop-formal-closure) — 표시 전용, fail-open ---
 review_cost_line "$session_dir" "${metric_tokens:--}" >&2 2>/dev/null || true

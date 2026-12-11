@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # 병렬 줄기 감시. 상태가 바뀔 때만 한 줄씩 출력합니다(Monitor 이벤트용). bash 3.2 호환.
 #   STREAM <slug> <idle|done|blocked|gone>   세션 상태 변화
+#     blocked 는 두 관측이 모두 blocked 여도 그 사이 herdr 의 state_change_seq 가 바뀌었으면 다시 냅니다
+#     (질문 선택 창에 답한 직후 감시 주기 안에 권한 창이 새로 뜸). seq 를 주지 않는 herdr 에서는 상태 변화만 냅니다.
 #   CTX <slug> <N>% <idle|done|working> @<구간>       세션의 컨텍스트가 문턱(기본 85) 이상
 #   CTX <slug> <N>% <idle|done|working> 긴급 @<구간>  세션의 컨텍스트가 긴급 문턱(기본 100) 이상
 #     구간은 문턱을 넘은 때부터 문턱 아래로 내려갈 때까지이고, <구간> 은 그 시작 시각(epoch 초)입니다. 같은 구간의 두 줄은 같은 <구간> 을 씁니다.
@@ -18,7 +20,34 @@
 # env: RD_FR_DO_WATCH_INTERVAL(30) RD_FR_DO_CTX_LIMIT(85) RD_FR_DO_CTX_URGENT(100)
 #      RD_FR_DO_QUEUE_CMD(bash rd-workflow/scripts/lifecycle/publish_queue.sh status)
 #      RD_FR_DO_BEAT_CMD(bash rd-workflow/scripts/lifecycle/publish_queue.sh _beat fr-do)
-# 실행: bash rd-workflow/scripts/fr_do/watch.sh
+# 기억의 위치: 줄기 상태(prev.<slug>·rep.<slug>·seq.<slug>)와 큐(prevq·prevqe)는 루프 방식에서 프로세스 안(임시 폴더)에만 있고,
+#   --once 방식에서는 <상태 폴더>/watch-state/<키> 파일입니다. 보고 기록(watch-seen.tsv)과 컨텍스트 기록(watch-ctx/)은 두 방식이 같은 파일을 씁니다.
+# 한 번만 훑기(공유 데몬의 scan.sh 가 부름): 줄은 stdout 이 아니라 묶음 폴더에 쌓습니다.
+#   --once --stage-dir <묶음 폴더>    실제 기록을 고치지 않습니다. 실제 기록 위에 <묶음 폴더>/watch/ 를 덮어 읽어 판정하고,
+#                                     바뀔 기억은 <묶음 폴더>/watch/ 에(watch-state/<키>, watch-seen.tsv 에 덧붙일 줄, watch-ctx/<이름>.
+#                                     watch-ctx 의 빈 파일은 「기록 지움」), 낸 줄은 <묶음 폴더>/lines 에 덧붙입니다. stdout 에는 아무것도 내지 않고
+#                                     생존 표시(_beat)도 남기지 않습니다. 묶음 폴더에 쓰지 못하면 종료 코드 6, 큐 조회가 실패했으면 4(그 줄은 lines 에 남음).
+#                                     같은 묶음 폴더로 다시 부르면 앞 기억 위에서 이어 판정하므로 같은 줄을 두 번 더하지 않습니다.
+#                                     살아 있는 루프 감시가 CTX 담당이면 CTX 판단을 건너뛰고, 없으면 직접 판단합니다(담당 세대 파일은 만들지 않음).
+#   --commit --stage-dir <묶음 폴더>  <묶음 폴더>/watch/ 의 내용을 watch-state/·watch-seen.tsv·watch-ctx/ 에 파일마다 임시 파일 + mv 로 반영하고 watch/ 를 지웁니다.
+#   두 방식 모두 watch-stage/current 를 고치지 않습니다(공개와 정리는 scan.sh 의 몫).
+# 실행: bash rd-workflow/scripts/fr_do/watch.sh [--once --stage-dir <폴더> | --commit --stage-dir <폴더>]
+MODE=loop; SD=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --once) MODE=once ;;
+    --commit) MODE=commit ;;
+    --stage-dir) SD="${2:-}"; [[ $# -ge 2 ]] && shift ;;
+    *) echo "watch.sh: 알 수 없는 인자 $1" >&2; exit 2 ;;
+  esac
+  shift
+done
+ONCE=""; [[ "$MODE" == once ]] && ONCE=1
+if [[ "$MODE" != loop ]]; then
+  [[ -n "$SD" && -d "$SD" ]] || { echo "watch.sh: --stage-dir 로 받은 묶음 폴더가 없습니다" >&2; exit 2; }
+  SD="$(cd "$SD" && pwd)" || exit 2
+  SDW="$SD/watch"; SWS="$SDW/watch-state"; SCX="$SDW/watch-ctx"
+fi
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$HERE/_state.sh"
 ROOT="$(fr_do_main_root)" || exit 1
@@ -34,13 +63,27 @@ CTXD="$STATE/watch-ctx"
 # 담당 파일은 알림 기록과 다른 폴더에 둡니다. 같은 폴더면 slug 가 owner 인 줄기의 기록(owner.1·.2)과 이름이 겹칩니다(턴 024 F12).
 OWND="$STATE/watch-owner"
 OWNF="$OWND/owner"   # 세대 파일 이름 앞부분(owner.<세대>)
-mkdir -p "$REPORTS" "$CTXD" "$OWND"
+[[ "$MODE" == loop ]] && { mkdir -p "$REPORTS" "$CTXD" "$OWND" || exit 1; }
 # 키별 상태는 임시 디렉터리의 파일로 둡니다(bash 3.2 에는 연관 배열이 없음).
 ST="$(mktemp -d "${TMPDIR:-/tmp}/fr-do-watch.XXXXXX")" || exit 1
 trap 'rm -rf "$ST"; rm -f "$OWNF.tmp.$$" "$OWND/rec.tmp.$$"' EXIT
 trap 'exit 0' INT TERM
-get() { cat "$ST/$1" 2>/dev/null; }
-put() { printf '%s' "$2" > "$ST/$1"; }
+# --once 에서 seen.<이름> 은 프로세스 안 기억이고(시작할 때 실제·묶음 폴더의 watch-seen.tsv 로 채움), 나머지 키는 파일입니다(묶음 폴더 우선).
+# 묶음 폴더에 쓰지 못하면 --once 는 실패 코드 6 으로 끝납니다. 루프 방식은 지금처럼 쓰기 결과를 보지 않습니다.
+wfail() { [[ -n "$ONCE" ]] && exit 6; return 0; }
+get() {
+  if [[ -n "$ONCE" && "$1" != seen.* ]]; then
+    if [[ -f "$SWS/$1" ]]; then cat "$SWS/$1" 2>/dev/null; else cat "$STATE/watch-state/$1" 2>/dev/null; fi
+  else cat "$ST/$1" 2>/dev/null; fi
+}
+put() {
+  if [[ -n "$ONCE" && "$1" != seen.* ]]; then printf '%s' "$2" > "$SWS/$1" || wfail
+  else printf '%s' "$2" > "$ST/$1"; fi
+}
+# 사건 줄: 루프 방식은 stdout, --once 는 묶음 폴더의 lines 에 덧붙입니다.
+out() {
+  if [[ -n "$ONCE" ]]; then printf '%s\n' "$1" >> "$SD/lines" || exit 6; else echo "$1"; fi
+}
 # 컨텍스트 알림 기록은 상태 폴더에 둡니다. Monitor 만료로 감시를 다시 걸어도 같은 구간을 다시 알리지 않습니다.
 # 단계마다 파일 하나입니다: <slug>.1(문턱 알림)·<slug>.2(긴급 알림), 내용 "<구간> <pane> <출력>".
 # <출력> 은 기록을 만들 때 0 이고 그 줄을 낸 뒤 1 로 바꿉니다. 기록을 만든 뒤 줄을 내기 전에 감시가 끝나면 0 으로 남으므로,
@@ -48,9 +91,22 @@ put() { printf '%s' "$2" > "$ST/$1"; }
 # 호출 세션은 같은 구간 ID 의 처리 기록으로 그 줄을 알아봅니다(do.md).
 # 기록은 담당 감시 하나만 씁니다. 임시 파일에 다 쓴 뒤 mv 로 한 번에 바꾸므로, 쓰는 도중에 감시가 끝나도 기록이 빈 채로 남지 않습니다(턴 026 F14).
 # 임시 파일은 같은 상태 폴더 아래(watch-owner/)에 둡니다. 다른 파일 시스템이면 mv 가 한 번에 바뀌지 않습니다.
-cread() { cat "$CTXD/$1" 2>/dev/null; }
-cset() { printf '%s' "$2" > "$OWND/rec.tmp.$$" && mv -f "$OWND/rec.tmp.$$" "$CTXD/$1"; }
-cclear() { rm -f "$CTXD/$1.1" "$CTXD/$1.2"; }
+cread() {
+  if [[ -n "$ONCE" && -f "$SCX/$1" ]]; then cat "$SCX/$1" 2>/dev/null; else cat "$CTXD/$1" 2>/dev/null; fi
+}
+cset() {
+  if [[ -n "$ONCE" ]]; then printf '%s' "$2" > "$SCX/$1" || exit 6; return 0; fi
+  printf '%s' "$2" > "$OWND/rec.tmp.$$" && mv -f "$OWND/rec.tmp.$$" "$CTXD/$1"
+}
+# --once 의 기록 지움은 묶음 폴더에 빈 파일로 남깁니다(--commit 이 실제 기록을 지움). 지울 기록이 없으면 아무것도 쓰지 않습니다.
+cclear() {
+  local k
+  if [[ -n "$ONCE" ]]; then
+    for k in "$1.1" "$1.2"; do [[ -n "$(cread "$k")" ]] && { : > "$SCX/$k" || exit 6; }; done
+    return 0
+  fi
+  rm -f "$CTXD/$1.1" "$CTXD/$1.2"
+}
 # CTX 는 담당 감시 하나만 판단합니다. 감시마다 판단하면 기록을 읽고 쓰는 사이에 다른 감시가 끼어들어 같은 구간을 두 번 알리거나
 # 긴급 줄이 문턱 줄을 앞지릅니다(final diff review 턴 014~022). 담당은 가장 큰 세대 파일(watch-owner/owner.<세대>)에 PID 를 적은 감시입니다.
 # 담당이 살아 있는 동안에는 다른 감시가 더 큰 세대를 만들지 않으므로 담당이 바뀌지 않습니다.
@@ -102,26 +158,67 @@ for n in sorted(os.listdir(d)):
 # 알린 보고는 상태 폴더의 watch-seen.tsv("<이름><TAB><mtime>")에 남깁니다. 감시를 다시 걸면 이 기록과 비교하므로
 # 이미 알린 보고는 다시 알리지 않고, 감시가 꺼져 있던 동안(첫 기동 전·Monitor 재등록 사이) 쓰인 보고는 알립니다.
 SEEN="$STATE/watch-seen.tsv"
-if [[ -f "$SEEN" ]]; then
-  while IFS=$'\t' read -r n m; do
-    [[ -n "$n" ]] && put "seen.$n" "$m"
-  done < "$SEEN"
-fi
-prevq=""
-prevqe=""
-while true; do
-  own=""; ctx_owner && own=1
+SEEN_W="$SEEN"   # 새로 알린 보고를 덧붙이는 파일(--once 는 묶음 폴더의 것)
+[[ -n "$ONCE" ]] && SEEN_W="$SDW/watch-seen.tsv"
+for f in "$SEEN" "${ONCE:+$SDW/watch-seen.tsv}"; do
+  if [[ -n "$f" && -f "$f" ]]; then
+    while IFS=$'\t' read -r n m; do
+      [[ -n "$n" ]] && put "seen.$n" "$m"
+    done < "$f"
+  fi
+done
+QFAIL=0
+# --commit: 묶음 폴더의 watch/ 를 실제 기록에 반영하고 지웁니다. 파일마다 같은 폴더의 임시 파일 + mv 입니다.
+commit_stage() {
+  local w="$SDW" f n t d
+  [[ -d "$w" ]] || return 0
+  d="$STATE/watch-state"
+  if [[ -d "$w/watch-state" ]]; then
+    mkdir -p "$d" || return 1
+    for f in "$w/watch-state"/*; do
+      [[ -f "$f" ]] || continue; n="${f##*/}"; t="$d/.tmp.$$"
+      cp "$f" "$t" && mv -f "$t" "$d/$n" || { rm -f "$t"; return 1; }
+    done
+  fi
+  if [[ -s "$w/watch-seen.tsv" ]]; then
+    t="$STATE/.watch-seen.tmp.$$"
+    { [[ -f "$SEEN" ]] && cat "$SEEN"; cat "$w/watch-seen.tsv"; } > "$t" && mv -f "$t" "$SEEN" || { rm -f "$t"; return 1; }
+  fi
+  if [[ -d "$w/watch-ctx" ]]; then
+    mkdir -p "$CTXD" || return 1
+    for f in "$w/watch-ctx"/*; do
+      [[ -f "$f" ]] || continue; n="${f##*/}"
+      if [[ -s "$f" ]]; then
+        t="$CTXD/.tmp.$$"
+        cp "$f" "$t" && mv -f "$t" "$CTXD/$n" || { rm -f "$t"; return 1; }
+      else
+        rm -f "$CTXD/$n" || return 1
+      fi
+    done
+  fi
+  rm -rf "$w"
+}
+if [[ "$MODE" == commit ]]; then commit_stage; exit $?; fi
+scan_body() {
+  if [[ -n "$ONCE" ]]; then
+    # CTX 담당: 살아 있는 루프 감시가 담당이면 건너뜁니다. 담당 파일은 만들지도 고치지도 않습니다.
+    own=1; g="$(owner_gen)"
+    if [[ -n "$g" ]]; then o="$(cat "$OWNF.$g" 2>/dev/null)"; alive_watch "$o" && own=""; fi
+  else
+    own=""; ctx_owner && own=1
+  fi
   if [[ -f "$LIST" ]]; then
     while IFS=$'\t' read -r s _ <&3; do
       [[ -z "$s" ]] && continue
       # 로컬 브랜치 fr/<slug> 가 없다고 git 이 답한(rc 1) 줄은 끝난 줄기의 낡은 줄입니다(pick.sh·중복 착수 확인과 같은 기준).
       #   세션을 읽지 않고 건너뜁니다. 같은 slug 로 다시 뜨면 처음부터 알리도록 이전 상태 기억을 지웁니다. git 실패는 건너뛰지 않습니다.
       grc=0; git show-ref --verify --quiet "refs/heads/fr/$s" 2>/dev/null || grc=$?
-      if [[ "$grc" -eq 1 ]]; then put "prev.$s" ""; put "rep.$s" ""; continue; fi
+      if [[ "$grc" -eq 1 ]]; then put "prev.$s" ""; put "rep.$s" ""; put "seq.$s" ""; continue; fi
       # herdr 에이전트 이름은 slug 와 다를 수 있습니다(32자 초과면 잘림). 이벤트 줄은 slug 를 씁니다.
       info="$(herdr agent get "$(fr_do_agent_name "$s")" </dev/null 2>/dev/null)"
       st="$(printf '%s' "$info" | grep -o '"agent_status":"[a-z]*"' | head -1 | cut -d'"' -f4)"
       [[ -z "$st" ]] && st=gone
+      sq="$(printf '%s' "$info" | grep -o '"state_change_seq":[0-9]*' | head -1 | cut -d: -f2)"
       # working 중에도 읽습니다. subagent 를 오래 기다리는 턴은 working 이 이어지는 동안 문턱을 넘습니다(2026-11-22 107%).
       if [[ -n "$own" ]] && [[ "$st" == idle || "$st" == done || "$st" == working ]]; then
         pn="$(printf '%s' "$info" | grep -o '"pane_id":"[^"]*"' | cut -d'"' -f4)"
@@ -141,33 +238,37 @@ EOT
             bid="$(date +%s)"; bok=0; cset "$s.1" "$bid $pn 0"
           fi
           # 문턱 줄을 먼저 냅니다. 출력 표시가 0 이면 아직 내지 않은 줄이므로 같은 구간 ID 로 냅니다.
-          if [[ -n "$bid" && "$bok" == 0 ]]; then echo "CTX $s $pct% $st @$bid"; cset "$s.1" "$bid $pn 1"; fi
+          if [[ -n "$bid" && "$bok" == 0 ]]; then out "CTX $s $pct% $st @$bid"; cset "$s.1" "$bid $pn 1"; fi
           if [[ -n "$bid" ]]; then
             ubid=""; upn=""; uok=""; read -r ubid upn uok <<EOT
 $(cread "$s.2")
 EOT
             if [[ -z "$ubid" && "$pct" -ge "$CTX_URGENT" ]]; then ubid="$bid"; uok=0; cset "$s.2" "$bid $pn 0"; fi
-            if [[ -n "$ubid" && "$uok" == 0 ]]; then echo "CTX $s $pct% $st 긴급 @$ubid"; cset "$s.2" "$ubid $pn 1"; fi
+            if [[ -n "$ubid" && "$uok" == 0 ]]; then out "CTX $s $pct% $st 긴급 @$ubid"; cset "$s.2" "$ubid $pn 1"; fi
           fi
         fi
         [[ -n "$pct" && "$pct" -lt "$CTX_LIMIT" ]] && cclear "$s"
       fi
       if [[ "$(get "prev.$s")" != "$st" ]]; then
         case "$st" in
-          blocked|gone) echo "STREAM $s $st"; put "rep.$s" "$st" ;;
-          idle|done) [[ "$(get "rep.$s")" != rest ]] && echo "STREAM $s $st"; put "rep.$s" rest ;;
+          blocked|gone) out "STREAM $s $st"; put "rep.$s" "$st" ;;
+          idle|done) [[ "$(get "rep.$s")" != rest ]] && out "STREAM $s $st"; put "rep.$s" rest ;;
           # 다시 일하기 시작하면 휴지 표시를 지워, 일을 마치고 다시 멈출 때 알립니다(idle·done 사이 전환만 억제).
           *) put "rep.$s" "" ;;
         esac
         put "prev.$s" "$st"
+      elif [[ "$st" == blocked && -n "$sq" && -n "$(get "seq.$s")" && "$sq" != "$(get "seq.$s")" ]]; then
+        # blocked 가 이어지지만 그 사이 상태가 바뀌었다 돌아왔습니다. 떠 있는 창이 앞 창과 다를 수 있으므로 다시 알립니다.
+        out "STREAM $s blocked"
       fi
+      put "seq.$s" "$sq"
     done 3< "$LIST"
   fi
   mt="$(report_mtimes)"
   while IFS=$'\t' read -r n m; do
     [[ -n "$n" ]] || continue
     if [[ "$(get "seen.$n")" != "$m" ]]; then
-      echo "REPORT $REPORTS/$n"; put "seen.$n" "$m"; printf '%s\t%s\n' "$n" "$m" >> "$SEEN"
+      out "REPORT $REPORTS/$n"; put "seen.$n" "$m"; printf '%s\t%s\n' "$n" "$m" >> "$SEEN_W" || wfail
     fi
   done <<EOT
 $mt
@@ -175,20 +276,33 @@ EOT
   qraw="$(bash -c "$QUEUE_CMD" </dev/null 2>"$ST/qerr")"; qrc=$?
   if [[ "$qrc" -ne 0 ]]; then
     qe="QUEUE 조회 실패 (rc=$qrc): $(grep -m1 . "$ST/qerr" 2>/dev/null)"
-    [[ "$qe" != "$prevqe" ]] && echo "$qe"
-    prevqe="$qe"
+    [[ "$qe" != "$(get prevqe)" ]] && out "$qe"
+    put prevqe "$qe"
     # 회복하면 처리할 큐 줄을 다시 내도록 비웁니다(실패 전과 같은 내용이어도 회복 신호가 됩니다).
-    prevq=""
+    put prevq ""
+    QFAIL=4
   else
-    prevqe=""
-    bash -c "$BEAT_CMD" </dev/null >/dev/null 2>&1 || :
+    put prevqe ""
+    # --once 는 생존 표시를 남기지 않습니다(데몬이 전달 뒤에 남김).
+    [[ -z "$ONCE" ]] && { bash -c "$BEAT_CMD" </dev/null >/dev/null 2>&1 || :; }
     # 상태 단어는 「  → 」 앞(slug·상태·사유)에서만 찾습니다. 뒤의 다음 행동에는 작업 worktree 경로가 들어가므로,
     #   경로에 든 단어(…/승인-…, …/진행중/…)로 허가됨·부분 완료 줄이 걸리지 않게 합니다. 걸린 줄은 통째로 냅니다.
     q="$(printf '%s\n' "$qraw" | grep -v "성공  -  → 없음" | awk '{ h = $0; i = index(h, "  → "); if (i) h = substr(h, 1, i - 1) } h ~ /요청됨|실패|충돌|승인|진행/' || true)"
-    if [[ "$q" != "$prevq" && -n "$q" ]]; then
-      echo "QUEUE $(printf '%s' "$q" | tr '\n' ';')"
+    if [[ "$q" != "$(get prevq)" && -n "$q" ]]; then
+      out "QUEUE $(printf '%s' "$q" | tr '\n' ';')"
     fi
-    prevq="$q"
+    put prevq "$q"
   fi
+}
+if [[ -n "$ONCE" ]]; then
+  # 묶음 폴더에 쓸 수 있는지 먼저 확인합니다. 쓰지 못하면 실제 기록을 건드리기 전에 끝납니다.
+  mkdir -p "$SWS" "$SCX" || exit 6
+  for f in "$SD/.w.$$" "$SDW/.w.$$"; do : > "$f" && rm -f "$f" || exit 6; done
+  : >> "$SD/lines" || exit 6
+  scan_body
+  exit "$QFAIL"
+fi
+while true; do
+  scan_body
   sleep "${RD_FR_DO_WATCH_INTERVAL:-30}"
 done

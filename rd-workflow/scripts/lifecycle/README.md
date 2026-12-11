@@ -24,7 +24,9 @@ FR 작업의 git 라이프사이클 — branch 생성 → 작업 → main merge 
 | 함수 | 설명 |
 |------|------|
 | `detect_remote_mode` | `remote` / `local-only` 판정 (`RD_LIFECYCLE_NO_REMOTE` env로 강제 가능) |
-| `ensure_worktree_clean` | 현재 worktree dirty 여부 (return 0/1) |
+| `ensure_worktree_clean` | 현재 worktree dirty 여부 (return 0/1). `archive.sh --force-dirty` 의 경고 판정에만 씁니다 |
+| `archive_untracked_overlap <보호 경로> <미추적 경로>` | 보호 경로와 겹치는 미추적 경로를 냅니다(같은 경로, 한쪽이 다른 쪽의 상위 폴더, 인용된 경로. 보호 목록의 `*` 는 모두 겹침) |
+| `archive_clean_wait <보호 경로> <최대 초> <간격 초>` | `archive.sh` Step 0 의 기본 체크아웃 검사. 아래 「기본 체크아웃 검사」 |
 | `resolve_unique_ref <branch\|tag> <base>` | 충돌 시 `-N` suffix 자동 부여 |
 | `get_main_worktree_path` | 기본 브랜치 worktree 절대 경로 (없으면 return 1) |
 | `metadata_read_field` | `task-state` 파일(`TASK_STATE_PATH`) 필드 읽기 |
@@ -36,6 +38,14 @@ FR 작업의 git 라이프사이클 — branch 생성 → 작업 → main merge 
 | `registration_commit_shape <commit>` | FR 등록 커밋 형태 검증 — 통과 시 slug 출력 (helper 자기 검증·시작 계약 공용) |
 | `index_row_ncol` | stdin 한 줄의 인덱스 표 컬럼 수 (이스케이프되지 않은 `|` 기준 — `merge_fr_index.sh` 의 `xsplit()` 과 같은 계약) |
 | `classify_ahead_commits <local> <upstream>` | 시작 계약 4항 분류 — `ahead= behind= registration= decision=` |
+
+### `light_stream.sh`
+
+`light` 작업을 별도 worktree·세션(light 줄기)에서 하는 전용 경로입니다. `rd light <check|start|finish|upgrade>` 로 부릅니다. 절차는 `docs/flows/LIGHT.md` 「light 등급 체크리스트」 0항과 「light 줄기 체크리스트」 입니다.
+
+- 기록은 `<git common dir>/rd-workflow/light.local` 입니다. 작업 색인(`tasks.local`)과 파일을 나눠, 줄기가 있어도 `rd task set-status` 같은 대상 자동 선택이 달라지지 않습니다.
+- `finish` 는 줄기 worktree 를 rebase 하지 않고 `merge-tree`·`commit-tree` 로 기본 브랜치 위의 커밋 하나를 만들어 fast-forward 로 반영합니다.
+- `rd task list` 가 「light 줄기」 구역을 보이고, 반영과 push 가 끝난 줄기의 탭·worktree·브랜치를 정리합니다.
 
 ### `start_preflight.sh`
 
@@ -92,6 +102,7 @@ bash rd-workflow/scripts/lifecycle/promote.sh \
 - 착수하면 착수 커밋 하나를 원격 `fr/<slug>` 에 push 합니다(`--no-follow-tags`, upstream 설정 없음). 원격 기본 브랜치에 없는 로컬 기본 브랜치 커밋(`/fr add` 등록 커밋 등)이 함께 올라가면 출력에 개수를 적고, 원격에 기본 브랜치가 없으면 이력 전체가 올라갔다고 적습니다. 착수 뒤 구현 커밋과 로컬 태그는 올리지 않습니다. 발행 뒤 남은 같은 slug 원격 브랜치는 확인한 OID 의 lease 로 새 착수 커밋으로 바꿉니다.
 - 원격에 닿지 못하면 경고를 내고 로컬 착수를 계속합니다. 같은 promote 명령을 다시 실행하면 착수 표시를 다시 올립니다(`--dry-run` 은 예정 줄만 냅니다).
 - 원격 조사는 원격 추적 ref·`FETCH_HEAD`·태그 ref 를 바꾸지 않습니다. 원격 명령의 상한은 `RD_DUP_CHECK_TIMEOUT`(초, 기본 30)입니다. 로컬 전용 모드는 원격 확인과 착수 표시를 하지 않습니다.
+- 착수 표시를 올린 뒤 fr 브랜치를 기본 브랜치 위로 rebase 해도 자기 착수로 봅니다. 기준은 원격 `fr/<slug>` 에만 있는 커밋마다 작성자·이메일·작성 시각·메시지가 같은 로컬 커밋이 하나 있고, 원격 커밋을 그 로컬 커밋의 부모 위에 다시 적용(`git merge-tree --merge-base`, rebase 와 같은 3-way 병합)하면 같은 트리가 되는 것입니다. 다른 clone 이 이어 올리거나 `--amend --no-edit` 로 고친 커밋은 내용이 달라 지금처럼 다른 이력으로 봅니다. promote 는 원격을 바꾸지 않고, `rd publish request` 가 원격 `fr/<slug>` 를 rebase 된 커밋으로 lease 교체합니다(`착수 표시 갱신: …` 줄). 확인 뒤 원격이 바뀌어 lease 가 거부되면 요청을 거절하고, 그 밖의 push 실패는 경고하고 요청을 이어 갑니다. 작성 시각·메시지를 바꾼 rebase, 충돌을 풀며 내용이 바뀐 rebase, git 2.40 미만은 알아보지 못해 지금처럼 거절합니다.
 
 ### `archive.sh`
 
@@ -116,6 +127,12 @@ bash rd-workflow/scripts/lifecycle/archive.sh \
 **팀 저장소 반영 게이트:** fr·no-fr 발행 모두에 적용합니다. 판정하는 커밋(tip)은 fr 모드는 fr 브랜치, no-fr 모드는 Step 4 정리 커밋 전의 HEAD 입니다. no-fr 의 push 실패 뒤 재실행처럼 HEAD 가 이번 발행의 정리 커밋(또는 그 위의 `rd task set-title` 복구 커밋)이면 정리 전 커밋을 판정하므로 첫 실행과 같은 대상을 봅니다. 반영 방식 `pr`·`push` 인 submodule 의 새 포인터(tip 의 gitlink)가 팀 대상 브랜치(`origin/<base>`, `base` 가 비면 `origin/HEAD`)의 조상이거나 같아야 발행합니다. 반영 방식은 tip 에 커밋된 `rd-workflow/config/workflow.json` 으로 정합니다. tip 의 gitlink 가 모두 `manual` 이면 기준점 없이 통과합니다. 반영 대상은 기준점과 tip 의 gitlink 를 비교해 정합니다. 대상 경로는 기준점부터 리뷰한 끝까지 gitlink 가 바뀐 경로이고, 포인터 값은 tip 의 값입니다. 리뷰한 끝은 seal 마커의 `review-head`(seal 이 검증한 세션의 `review-head-oid`)이고, 이 줄이 없는 옛 마커는 `head` 입니다. 끝 정보가 없는 옛 마커와 마커가 없는 경우는 기준점부터 tip 까지 바뀐 경로가 대상입니다. 리뷰한 끝이 커밋이 아니거나 tip 의 조상이 아니면 기준점과 같은 원인 안내로 거부합니다. 기준점은 tip 커밋만 읽어 다음 순서로 정합니다: (1) tip 의 `review-session` 과 seal 마커가 있으면 마커의 `review-base`, 없으면 그 세션 `SESSION.md` 의 `review-base-oid` (2) fr 모드는 기본 브랜치와 tip 의 merge-base (3) task-state 의 `base-commit`. 기준점을 정하지 못하면 원인과 함께 거부하고 `rd task set-base <리뷰한 diff 의 기준 커밋>` 뒤 task-state 커밋, 또는 새 리뷰 세션을 안내합니다. 판정 전에 submodule 에서 팀 원격을 조회합니다(`git fetch origin <대상>`, 대상을 모르면 `git remote set-head origin --auto`). 조회마다 먼저 시작 줄 `archive: 팀 저장소 반영 확인 — <경로> 의 … 를 조회합니다 (…, 최대 <N>초)` 를 냅니다. 조회는 `RD_MERGE_FETCH_TIMEOUT` 초(기본 60)를 넘기면 중단합니다. 입력을 묻지 않도록 `GIT_TERMINAL_PROMPT=0` 으로 실행하고, 사용자 ssh 설정(`GIT_SSH_COMMAND`·`GIT_SSH`·`core.sshCommand`)이 없으면 `ssh -o BatchMode=yes` 를 씁니다. 조회 실패·시간 초과·판정 불가도 원인 한 줄과 함께 거부합니다. 거부하면 어느 submodule 인지와 다음 행동(`rd pr open`·`rd pr check --apply`), `manual` 설정 방법을 알립니다. `--allow-unpublished-submodule <사유>` 로 이 검사만 건너뛸 수 있고 사유는 audit 로그에 `[team-publish]` 로 남습니다. 발행 큐는 이 옵션을 받지 않습니다. submodule 판정 위치는 fr 모드는 fr 브랜치를 체크아웃한 worktree, no-fr 모드는 기본 체크아웃입니다. 그 submodule 이 초기화돼 있어야 합니다(없으면 원인과 `git submodule update --init <경로>` 를 알립니다).
 
 **락 대기:** 점유자가 `tasks-list-prune`(`rd task list` 의 지연 정리)이면 `RD_ARCHIVE_LOCK_WAIT_MAX` 초(기본 60, `0` 이면 대기 안 함) 안에서 기다립니다. 다른 점유자는 즉시 중단합니다.
+
+**기본 체크아웃 검사 (Step 0):** `--force-dirty` 가 없으면 발행 전에 기본 체크아웃을 봅니다. 다른 세션이 잠깐 남기는 중간 상태(`/fr add` 의 캡처·상세 파일과 인덱스 행)로 발행이 실패하지 않게 하려는 검사입니다.
+- 미추적 파일이 이번 발행이 쓰는 경로와 겹치면(같은 경로, 또는 한쪽이 다른 쪽의 상위 폴더) 기다리지 않고 그 경로를 보이고 멈춥니다. 발행이 쓰는 경로는 fr 브랜치가 병합 기준 이후 바꾼 경로(병합 전일 때), 정리 커밋 경로, 팀 PR 기록입니다. 병합 경로를 판정하지 못하면 미추적 파일을 모두 겹침으로 봅니다.
+- 겹치지 않는 미추적 파일만 있으면 경고와 목록을 내고 진행합니다. 정리 커밋은 경로를 지정하므로 이 파일들은 커밋되지 않고 그대로 남습니다.
+- 추적 파일 변경(수정·삭제·staged·submodule)은 3초 간격으로 `RD_ARCHIVE_CLEAN_WAIT_MAX` 초(기본 60, `0` 이면 대기 안 함) 다시 보고, 그래도 남으면 `archive: worktree dirty` 로 멈춥니다. `--dry-run` 은 기다리지 않습니다.
+- 멈출 때는 경로 목록을 먼저 내고 요약 줄을 마지막에 둡니다. 발행 큐는 archive 출력의 마지막 줄을 실패 사유로 기록합니다.
 
 **submodule gitlink 검사:** 병합 전과 병합 뒤에 `archive_gitlink_merge_check` 가 병합 커밋이 submodule 커밋을 빠뜨렸는지 봅니다. 병합이 한쪽 gitlink 만 골랐고 그 뒤 커밋도 빠진 커밋을 담지 않으면 `exit 1` 로 멈춥니다(`--dry-run` 은 검사하지 않습니다). 판정에 필요한 객체가 없으면 submodule 경로마다 한 번 `git fetch` 하며, 그래도 없으면 판정 불가로 멈춥니다. submodule 저장소가 squash·rebase 로 병합하면 내용이 이미 들어 있어도 막힙니다. 확인한 뒤 `--allow-gitlink-drop <사유>` 로 이 검사만 건너뛸 수 있고, 사유는 audit 로그에 `[gitlink:rc<1|2>]` 로 남습니다. 발행 큐(`rd publish run`)는 이 옵션을 넘기지 않으므로 `archive.sh` 를 직접 부릅니다.
 
@@ -142,7 +159,7 @@ final diff review 종결과 발행 사이에 `아카이브 보류` 상태가 들
 | 4 | seal 파일 + archive content commit | `pre_commit_archive_gate.sh` 가 「보류 상태 + 변경이 전부 기록 경로 안」이면 통과시킨다 |
 | 5 | `bash rd-workflow/scripts/lifecycle/archive.sh` | `archive_review_precheck` 가 마커를 strict 검증한 뒤 발행 |
 
-**팀 저장소 반영 단계(`team_publish.sh`):** 반영 방식 `pr` 인 submodule 이 있으면 4번 뒤 5번 앞에 `rd pr open` → Status `PR 검토 중` → `rd pr check --apply` → `아카이브 보류` 가 들어갑니다. `rd pr open [--dry-run] [--approved] [--approve-push]`, `rd pr check [--task <slug>] [--apply]`, `rd pr light-check [<base-ref>]` 입니다. 종료 코드는 성공 0, 실패 1, 사용법·판정 불가 2, `light-check` 상향 3, 사용자 승인 필요 10 입니다. PR 기록 `rd-workflow-workspace/.lifecycle/team-prs.tsv` 는 이 명령만 쓰고 archive 가 지웁니다. 정본은 `rd-workflow/docs/flows/WORKFLOW.md` 「`PR 검토 중` — 팀 저장소 반영」 절입니다.
+**팀 저장소 반영 단계(`team_publish.sh`):** 반영 방식 `pr` 인 submodule 이 있으면 4번 뒤 5번 앞에 `rd pr open` → Status `PR 검토 중` → `rd pr check --apply` → `아카이브 보류` 가 들어갑니다. `rd pr open [--dry-run] [--approved] [--approve-push]`, `rd pr check [--task <slug>] [--apply]`, `rd pr light-check [<base-ref>]` 입니다. 종료 코드는 성공 0, 실패 1, 사용법·판정 불가 2, `light-check` 상향 3, 사용자 승인 필요 10 입니다. PR 기록 `rd-workflow-workspace/.lifecycle/team-prs.tsv` 는 이 명령만 쓰고 archive 가 지웁니다. 정본은 `rd-workflow/docs/flows/TEAM_PR.md` 「`PR 검토 중` — 팀 저장소 반영」 절입니다.
 
 - **마커는 커밋되어야 효력이 생긴다.** precheck 는 워킹트리가 아니라 **판정 대상 commit**(fr 모드=fr tip, no-fr 모드=현재 `HEAD`)에서 마커·`review-session` 포인터·보호 트리 해시를 읽는다 (§3.3.1). 4번이 그래서 5번보다 앞에 있다.
 - 2·3번을 마친 직후 곧바로 5번을 부르는 **연속 실행은 종전과 동일하다.** `archive.sh` 의 호출 형태·인자·내부 순서는 이번 변경으로 바뀌지 않았다 (one-shot 보존).

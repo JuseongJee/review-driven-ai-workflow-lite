@@ -5,6 +5,8 @@
 #           TOOL_MODEL  (선택 — 빈 값이면 --model 을 붙이지 않음 = CLI 기본값)
 #           TOOL_EFFORT (선택 — 빈 값이면 --effort 를 붙이지 않음 = CLI 기본값)
 #           SELF_REVIEW_WARNING (default: true)
+#           TOOL_ANSWER_ONLY (선택 — 1 이면 「답만 받기」: claude 에 읽기 도구(Read·Glob·Grep)만 주고,
+#                             claude 의 마지막 답을 이 어댑터가 EXPECTED_TURN_FILE 에 쓴다. 판정 턴이 쓴다)
 #
 # codex 와 같은 대기 계약(review_wait.sh 공유)을 쓴다. codex 와 다른 것은 호출 형태
 # (stream-json 활동 신호)·표시 포맷터(claude_format_line)·last-message 부재 뿐이다.
@@ -456,10 +458,18 @@ model_args=()
 # `--include-partial-messages` 는 쓰지 않는다: 침묵은 3.90초로 줄지만 이벤트가 46배,
 # 로그가 19배(580KB/80초)로 늘고 heartbeat 의 마지막 줄이 토큰 델타 조각이 된다.
 # 미지원 CLI 를 만나도 **조용히 옛 형태로 되돌리지 않는다** — 진단이 숨는다.
+# 답만 받기(TOOL_ANSWER_ONLY=1): 쓰는 도구(Edit·Write·Bash)를 주지 않는다. 판정 턴이 끝난 리뷰어 턴·
+# SESSION·CHECKPOINT·작업 트리를 바꿀 수 없게 하기 위함이다. 턴 파일은 아래 ①-c 에서 이 어댑터가 만든다.
+answer_only=0
+tool_args=(--allowedTools "Edit,Write,Read,Glob,Grep,Bash")
+if [ "${TOOL_ANSWER_ONLY:-}" = "1" ]; then
+  answer_only=1
+  tool_args=(--tools "Read,Glob,Grep" --allowedTools "Read,Glob,Grep")
+fi
 set -m
 "$claude_bin" -p ${model_args[@]+"${model_args[@]}"} \
   --output-format stream-json --verbose \
-  --allowedTools "Edit,Write,Read,Glob,Grep,Bash" \
+  "${tool_args[@]}" \
   < "$PROMPT_FILE" > "$RW_LOG_PATH" 2>&1 4<&- 5<&- 6<&- 7>&- 8>&- 9>&- &
 claude_pid=$!
 set +m
@@ -515,6 +525,17 @@ else
   RW_OUTCOME="ok: claude 정상 종료 (exit 0)"
 fi
 
+# --- ①-c 답만 받기: 마지막 답을 EXPECTED_TURN_FILE 에 쓴다 ---
+# stream-json 의 마지막 `result` 이벤트가 최종 답이다. 위에서 읽어 둔 로그 끝(log_tail)에서 꺼낸다
+# (경로를 다시 열지 않는다). cleanup 이 결과를 확정할 때 이 파일의 존재를 보므로 cleanup 앞에서 쓴다.
+# jq 가 없거나 답을 꺼내지 못하면 파일을 만들지 않아 아래의 기존 「턴 파일 없음」 실패 경로를 탄다.
+if [ "$answer_only" -eq 1 ] && [ "$outcome_kind" = ok-pending ] && [ -n "$log_tail" ] && command -v jq >/dev/null 2>&1; then
+  answer_text="$( { printf '%s\n' "$log_tail" | jq -Rrn '[inputs | fromjson? | select(type == "object" and .type == "result" and .is_error != true) | .result | strings] | last // empty' 2>/dev/null || true; } )"
+  if [ -n "$answer_text" ]; then
+    printf '%s\n' "$answer_text" > "$EXPECTED_TURN_FILE" || true
+  fi
+fi
+
 # --- ② cleanup 명시 호출 — 최종화는 이 한 자리가 소유 ---
 # **명령 치환 안에서 부르지 않는다** — 서브셸에서 실행되면 부모의 cleanup_state 와
 # 결과 변수(log_final·group_state)가 갱신되지 않아 멱등성이 깨져 중복 발행이 난다.
@@ -563,8 +584,8 @@ if [[ ! -f "$EXPECTED_TURN_FILE" ]]; then
   exit 1
 fi
 
-# 셀프 리뷰 경고를 턴 파일 헤더에 삽입
-if [[ "${SELF_REVIEW_WARNING:-true}" == "true" ]]; then
+# 셀프 리뷰 경고를 턴 파일 헤더에 삽입 (답만 받기에서는 넣지 않는다 — 그 파일은 리뷰어 턴이 아니다)
+if [[ "$answer_only" -eq 0 && "${SELF_REVIEW_WARNING:-true}" == "true" ]]; then
   local_tmp="$(mktemp)" || { echo "adapter_claude: 임시 파일 생성 실패 (mktemp rc≠0, TMPDIR='${TMPDIR:-}')" >&2; exit 1; }
   [[ -n "$local_tmp" && -f "$local_tmp" ]] || { echo "adapter_claude: 임시 파일 경로 검증 실패 (TMPDIR='${TMPDIR:-}')" >&2; exit 1; }
   chmod 600 "$local_tmp"

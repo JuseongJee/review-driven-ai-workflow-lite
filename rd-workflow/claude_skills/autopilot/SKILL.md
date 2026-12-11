@@ -176,7 +176,7 @@ autopilot_headless: 실행 비용 $0.4213 (정가 환산) · 토큰 입력 1,204
 | `RD_AUTOPILOT_MODE` | `A` \| `B` | 미지정이면 등급 판정이 모드를 정한다. 지정하면 사용자 override 로 취급한다(`B` 는 하향 — 되돌리기 어려운 효과가 있는 FR 에는 적용되지 않고 A 로 진행 + 보고) |
 | `RD_FINISH_POLICY` | `push` \| `merge` \| `none` | 미지정 시 `push`. `push`=정규 archive.sh 전체, `merge`=로컬 merge+tag(push 생략), `none`=fr branch 커밋만. wrapper 가 해석해 `archive.sh` 인자로 옮긴다(`merge`=`--no-remote`). 무인 front-end 를 띄울 때 고른 이 값이 발행 승인이며, 무인 경로는 발행 요청 큐(`rd publish request`)를 쓰지 않는다 |
 | `RD_AUTOPILOT_OUTCOME_FILE` | 경로 | outcome 기록 대상. wrapper 가 설정해 주입 (기본 `rd-workflow-workspace/.autopilot-outcome`) |
-| `RD_AUTOPILOT_COST_FILE` | 경로 | 비어 있지 않으면 wrapper 가 실행마다 `cost<TAB>ok<TAB><USD>` 또는 `cost<TAB>unknown<TAB><사유>` 줄을 덧붙인다(덮어쓰지 않음). worktree 밖 경로나 gitignore 된 경로만 쓴다 — 미추적 파일은 다음 발행의 clean 검사를 막는다. 호출자 권장: `$(git rev-parse --path-format=absolute --git-common-dir)/rd-workflow/autopilot-cost/<slug>.tsv` |
+| `RD_AUTOPILOT_COST_FILE` | 경로 | 비어 있지 않으면 wrapper 가 실행마다 `cost<TAB>ok<TAB><USD>` 또는 `cost<TAB>unknown<TAB><사유>` 줄을 덧붙인다(덮어쓰지 않음). worktree 밖 경로나 gitignore 된 경로만 쓴다 — 기본 체크아웃의 미추적 파일은 다음 발행에 경고로 남고, 발행 경로와 겹치면 발행을 막는다. 호출자 권장: `$(git rev-parse --path-format=absolute --git-common-dir)/rd-workflow/autopilot-cost/<slug>.tsv` |
 | `RD_PUBLISH_WALL_MINUTES` | 분(소수 허용) | 발행 단계(`archive.sh`)의 경과 시간 상한. 미지정 시 `loop-guard.json` 의 `publish_wall_minutes` 키, 그것도 없으면 기본 30분 순으로 정한다. `0`=상한 없음. 초과하면 TERM → 유예 → KILL 이고 유예는 `RD_FR_WALL_GRACE_SECONDS` 를 공유한다 |
 
 ### 무인 분기 작업 선택 (§1 게이트 대체)
@@ -285,6 +285,7 @@ bash rd-workflow/scripts/run_review_turn.sh <session-path>
 
 - **FR 등록 커밋 직후** — 모드 A·B 공통이며 REQUEST.md 작성보다 **앞**이다(`lifecycle/README.md` 규약). **기본 브랜치 worktree에서** 호출한다:
 - **확정 결정 인계**: promote 호출 전에 사용자와 확정한 결정이 있으면 `rd-workflow/docs/guides/promote-handoff.md` 형식으로 파일을 쓰고 아래 명령에 `--handoff <file>` 을 덧붙여 넘긴다. 결정이 없으면 생략한다.
+- **작업 세션 모델**: 대화형이면 `rd-workflow/docs/flows/PROMOTE.md` 「세션 기동」 절의 「작업 세션 모델 기준」 으로 정한다. 사용자 지정이나 기준표로 정한 값만 아래 명령 앞에 `RD_SESSION_MODEL=<모델>` 로 붙인다. 사용자 지정 없이 프로젝트 설정이 있으면 붙이지 않는다. 무인(headless) 실행도 붙이지 않는다.
   모드 A (큰 작업):
   ```bash
   bash rd-workflow/scripts/lifecycle/promote.sh --short-title <slug> --size large \
@@ -305,7 +306,7 @@ bash rd-workflow/scripts/run_review_turn.sh <session-path>
   - promote.sh가 `fr/<slug>` 브랜치 + task-state fr 필드 기록(commit) + CURRENT_TASK 갱신을 생성한다. 이는 §6 step 7 archive.sh가 요구하는 형식과 일치한다. **브랜치는 별도 worktree 에 부착되며, 호출 세션의 체크아웃은 기본 브랜치에 그대로 남는다** — `git switch` 는 `--no-worktree` 분기에만 있다(`promote.sh` 8단계). 이어서 아래 `launch` 처리를 반드시 수행한다.
 - **promote 직후 `launch` 결과 처리 (건너뛰지 않는다)**: promote 는 마지막에 `promote: 세션 기동 결과 — <값>` 을 출력한다. 그 값에 따라 갈린다.
   - `ok` — 이 세션은 여기서 멈춘다. 이후 단계는 기동된 세션이 진행한다. promote 가 `--autopilot` 으로 실행 주체 표식을 기동 전에 이미 두었고, 자식 세션은 인계 문구의 autopilot 줄로 이 skill 의 절차와 `end` 호출 지시를 받는다. 이 세션이 표식을 대신 두지 않는다. 자식이 그 지시를 따를지는 강제하지 못한다 — 따르지 않으면 `end` 가 실행되지 않아 표식이 남을 수 있고, 그 한계는 조건 문구 안내로 허용한다.
-    - 멈추기 전에 promote 출력에 「호출 세션은 발행 요청을 받으려면 … `rd publish watch` 를 백그라운드로 실행해 두십시오」 줄이 있으면 `bash rd-workflow/scripts/rd publish watch` 를 백그라운드로 실행한다. 이후 감시가 끝날 때마다 `rd-workflow/docs/flows/AUTONOMY.md` 「종결 마커(seal)와 발행 승인」 절의 「호출 세션의 몫」 대로 처리한다 — 요청이 오면 `rd publish next` 로 허가하고, 결과·부분 완료·사용자 승인 대상·발행 실패를 사용자에게 알린 뒤 감시를 다시 띄운다. 그 줄이 없으면(사용자 승인 경로) 감시를 띄우지 않는다. 작업 세션이 §6 에서 사용자에게 직접 묻는다.
+    - 멈추기 전에 promote 출력의 감시 줄을 본다. 「감시: 공유 데몬에 등록했습니다」 줄이 있으면 감시를 따로 걸지 않는다. 사건은 `[rd-watch]` 로 시작하는 글로 이 세션 입력에 오고, 줄마다 아래와 같이 처리한다(같은 결과인지는 `rd-workflow/docs/flows/PUBLISH.md` 「호출 세션의 몫」 의 중복 판정을 따른다). 「호출 세션은 발행 요청을 받으려면 … `rd publish watch` 를 백그라운드로 실행해 두십시오」 줄이 있으면 `bash rd-workflow/scripts/rd publish watch` 를 백그라운드로 실행한다. 이후 감시가 끝날 때마다 `rd-workflow/docs/flows/PUBLISH.md` 「호출 세션의 몫」 대로 처리한다 — 요청이 오면 `rd publish next` 로 허가하고, 결과·부분 완료·사용자 승인 대상·발행 실패를 사용자에게 알린 뒤 감시를 다시 띄운다. 그 줄이 없으면(사용자 승인 경로) 감시를 띄우지 않는다. 작업 세션이 §6 에서 사용자에게 직접 묻는다.
   - `none`·`failed` — 이 세션이 이어간다. **단 §4 로 넘어가기 전에 promote 출력의 `worktree <path>` 로 이동한다.** 이동하지 않으면 기본 브랜치 체크아웃에서 구현하게 되어, 작업이 fr 브랜치가 아닌 기본 브랜치에 쌓인다. `--no-worktree` 로 호출했을 때만 이동이 불필요하다(그 경우 promote 가 현재 체크아웃을 직접 전환한다). 이동한 직후(`unknown` 을 `failed` 로 확정해 이어가는 경우 포함) `bash rd-workflow/scripts/autopilot_driver.sh begin` 을 실행한다.
   - `unknown` — 이 세션도 아직 이어받지 않는다. `bash rd-workflow/scripts/rd task resolve-launch <slug>` 로 확정한 뒤에만 갈린다(살아 있으면 멈춤 / `failed` 로 확정되면 위 이동 후 진행).
   - 무인(headless) 실행은 `autopilot_headless.sh` 가 `RD_CHILD_SESSION=1` 을 export 하므로 항상 `none` 이다. 즉 **무인 경로의 기본값이 「이동해서 이어가기」**다.
@@ -343,7 +344,7 @@ compact 후에도 한계에 가까워지면:
 ### 6. 마무리
 
 - **Final diff review가 완료(Reviewer "이의 없음" 명시)되기 전에는 마무리 단계로 넘어가지 않는다.**
-- 발행(merge·tag·push)은 자동 선택 대상이 아니다. 승인 주체와 경로는 `rd-workflow/docs/flows/AUTONOMY.md` 「종결 마커(seal)와 발행 승인」 절을 따르고, 무인 실행은 아래 무인 분기의 `RD_FINISH_POLICY` 가 승인이다.
+- 발행(merge·tag·push)은 자동 선택 대상이 아니다. 승인 주체와 경로는 `rd-workflow/docs/flows/PUBLISH.md` 를 따르고, 무인 실행은 아래 무인 분기의 `RD_FINISH_POLICY` 가 승인이다.
 - REQUEST 아카이브 절차 (아래 5단계를 순서대로 실행):
 
   1. **Short Title 읽기**: 아래 명령으로 `SHORT_TITLE` 변수를 설정한다.
@@ -385,16 +386,16 @@ compact 후에도 한계에 가까워지면:
 
      **대화형 경로:** **§3 에서 어느 경로로 왔는지에 따라 (a)·(b) 중 하나로 갈린다** — (a)·(b) 두 경로를 섞으면 실행되지 않는다.
 
-     **발행 승인 먼저 (대화형 공통):** 기록 커밋 뒤 `bash rd-workflow/scripts/rd publish request` 를 실행한다. 승인 주체와 순서의 정본은 `rd-workflow/docs/flows/AUTONOMY.md` 「종결 마커(seal)와 발행 승인」 절이다.
+     **발행 승인 먼저 (대화형 공통):** 기록 커밋 뒤 `bash rd-workflow/scripts/rd publish request` 를 실행한다. 승인 주체와 순서의 정본은 `rd-workflow/docs/flows/PUBLISH.md` 다.
      - 호출 세션 허가 경로(종료 코드 0): `rd publish wait` 로 허가를 기다린 뒤 `rd publish run` 으로 발행한다. 아래 (a)·(b) 의 `archive.sh` 는 직접 부르지 않는다.
      - 사용자 승인 경로(종료 코드 10): 사용자에게 1회 묻고, 승인 뒤 아래 (a)·(b) 로 `archive.sh` 를 실행한다.
-     - 묻지 않고 발행(`publish_approval: auto`, `request` 또는 `wait` 의 종료 코드 12): 묻지 않고 아래 (a)·(b) 의 `archive.sh` 에 `--auto-publish` 를 붙여 실행한다. 보고는 `rd-workflow/docs/flows/AUTONOMY.md` 「묻는 대신 보고」 대로 한다(12 의 예고 줄, push 완료·tag 줄 또는 PR URL 줄, 실패·부분 실패면 마지막 `archive:` 줄들과 그 안내). `자동 발행 자격이 없습니다`·`자동 발행 자격을 확인한 뒤 … 멈춥니다` 로 멈추면 그 사유를 보이고 사용자 승인 경로로 간다.
+     - 묻지 않고 발행(`publish_approval: auto`, `request` 또는 `wait` 의 종료 코드 12): 묻지 않고 아래 (a)·(b) 의 `archive.sh` 에 `--auto-publish` 를 붙여 실행한다. 보고는 `rd-workflow/docs/flows/PUBLISH.md` 「묻는 대신 보고」 대로 한다(12 의 예고 줄, push 완료·tag 줄 또는 PR URL 줄, 실패·부분 실패면 마지막 `archive:` 줄들과 그 안내). `자동 발행 자격이 없습니다`·`자동 발행 자격을 확인한 뒤 … 멈춥니다` 로 멈추면 그 사유를 보이고 사용자 승인 경로로 간다.
 
      `archive.sh`·`rd publish run` 호출 직전에 `bash rd-workflow/scripts/autopilot_driver.sh end` 를 실행해 실행 주체 표식을 지운다(아래 (a)·(b) 공통).
 
      **(a) 별도 worktree 로 진행한 경우 (무인 실행의 기본):** 지금 있는 작업 worktree 에서 `bash rd-workflow/scripts/lifecycle/archive.sh` 를 인자 없이 호출한다. archive 가 기본 worktree 로 옮겨 merge·tag·push 를 한다.
 
-     **(b) `--no-worktree` 로 진행한 경우:** 현재 체크아웃이 곧 작업 브랜치다. 기본 브랜치(`workflow.json` 의 `default_branch`)로 switch 한 뒤 `bash rd-workflow/scripts/lifecycle/archive.sh --task <slug>` 로 대상을 명시해 호출한다(WORKFLOW.md 「`--no-worktree` 작업의 마감 경로」).
+     **(b) `--no-worktree` 로 진행한 경우:** 현재 체크아웃이 곧 작업 브랜치다. 기본 브랜치(`workflow.json` 의 `default_branch`)로 switch 한 뒤 `bash rd-workflow/scripts/lifecycle/archive.sh --task <slug>` 로 대상을 명시해 호출한다(PROMOTE.md 「`--no-worktree` 작업의 마감 경로」).
 
      `archive.sh` 가 merge + tag + push 를 일괄 처리한다. 이 단계 실패 시 현재 상태를 보고하고 사용자에게 넘긴다. 정리는 이 단계의 책임이 아니다(`WORKFLOW.md` 「REQUEST 아카이브」 절).
 

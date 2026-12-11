@@ -29,7 +29,8 @@ Typical user requests:
 - "이 FR 팀에 넘겨줘" → `/fr push <short-title>`로 라우팅
 - "done 항목 정리해줘" → `/fr archive`로 라우팅
 - "이거 parked로 옮겨줘" → `/fr park`로 라우팅
-- "idea FR 검증해줘" / "이 FR 문답으로 정리해줘" → `/fr groom [<short-title>]`로 라우팅
+- "idea FR 검증해줘" → `/fr groom [<short-title>]`로 라우팅
+- "이 FR 문답으로 정리해줘" / "groom 하되 반영 전에 물어봐줘" → `/fr groom --ask [<short-title>]`로 라우팅
 - "착수 가능한 것들 띄워" / "더 띄울 FR 없나" → `/fr do`로 라우팅
 - "/fr do --headless" / "준비된 FR 무인으로 돌려줘" → `/fr do --headless`로 라우팅
 
@@ -65,7 +66,7 @@ Typical user requests:
 - `/fr list` — 활성 항목 목록 출력
 - `/fr pri` — 우선순위 검토
 - `/fr inspect <제목>` — 단일 FR 심층 검토 + autopilot 가능 여부 보고
-- `/fr groom [<제목들>]` — idea FR 의 판정 권장표를 받아 한 번에 validated·parked·dropped 로 정리 (제목 없으면 idea 전부, `fr-groom` skill 호출. 모델까지 올리려면 `/fr-groom` 직접 입력)
+- `/fr groom [--ask] [<제목들>]` — idea FR 을 조사해 권장 판정(validated·parked·dropped)대로 자동 정리하고, 판단이 필요한 것만 질문 (`--ask` 면 반영 전에 권장표 전체를 확인받음, 제목 없으면 idea 전부, `fr-groom` skill 호출. 모델까지 올리려면 `/fr-groom` 직접 입력)
 - `/fr archive` — done 항목 인덱스에서 일괄 삭제
 - `/fr park <제목>` — 항목을 parked로 이동
 - `/fr status <제목> <상태>` — 항목 상태 변경
@@ -141,5 +142,5 @@ rd 가 만들거나 읽는 라벨은 생산자 라벨 둘뿐입니다. Issue 상
 - 결함 보고 전달은 FR 경로와 분리됩니다 — 라벨은 `defect-report`, 도구는 `defect_reports.sh`, 실패는 종료가 아니라 미전달 표시입니다.
 - **모델 자기호출 경계**: 모델이 사용자의 명시 요청 없이 이 skill 을 스스로 호출한 경우 `list`·`pri`·`inspect` 와 **`add`** 만 수행합니다.
   - `add` 는 GitHub 를 부르지 않습니다. 팀 대기열이 있는 저장소(`issue_queue.sh has-team-queue` 가 0)이면 등록을 마친 뒤 "팀에 넘기려면 `/fr push <제목>` 을 요청해 주십시오" 를 알립니다. 판정 명령은 `add.md` 7단계에 있습니다.
-  - `take`(팀 Issue 선점, 원격 변경)·`push`(외부 저장소 Issue 발행)·`do`(여러 FR 처리. 별칭 `batch` 포함)·`groom`(문답 검증 뒤 상태 변경)·`archive`·`park`·`status` 는 사용자의 명시 요청을 요구하며, 요청이 없으면 수행하지 않고 어떤 요청이 필요한지 알립니다.
+  - `take`(팀 Issue 선점, 원격 변경)·`push`(외부 저장소 Issue 발행)·`do`(여러 FR 처리. 별칭 `batch` 포함)·`groom`(근거 검증 뒤 상태 변경)·`archive`·`park`·`status` 는 사용자의 명시 요청을 요구하며, 요청이 없으면 수행하지 않고 어떤 요청이 필요한지 알립니다.
   - 플래그가 skill 단위여서 부분 개방이 불가하므로 이 경계는 문서 계약이며 harness 강제가 아닙니다 (`AUTONOMY.md` 「실행 모드와 skill 호출 권한」).
