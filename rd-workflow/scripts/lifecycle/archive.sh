@@ -1251,6 +1251,77 @@ else
   fi
 fi
 
+# Step 2b — 기록 커밋의 REQUEST.md 검사 (FR record-commit-empties-request-md)
+# 기록 커밋은 REQUEST.md 를 보관본(request-archive/*.md)으로 복사한 뒤 빈 템플릿으로 되돌립니다. 되돌리기는 세션이
+# 손으로 하므로 엉뚱한 값이 그대로 쓰인 적이 있습니다 — 빈 출력(0바이트, e7e760f1d), 도구가 낸 안내문(8e61bd19c).
+# 그대로 발행하면 다음 작업이 그 REQUEST 로 시작하므로 병합 전에 멈춥니다(상태 변경 없음).
+#   - 이번 발행이 REQUEST.md 를 바꾸지 않았으면(기준 커밋과 같은 blob) 보지 않습니다. 기본 브랜치에 이미 있던 상태는
+#     이 작업이 만든 것이 아니고, 프로젝트가 고친 템플릿을 그대로 되돌린 경우도 여기서 통과합니다.
+#   - 비어 있으면(공백뿐 포함) 멈춥니다.
+#   - 이번 발행 구간에 보관본 추가가 있는데(기록 커밋을 했는데) 보존할 내용이 남아 있으면 멈춥니다. 판정은
+#     _task_request_is_empty_template(_task_common.sh)이 합니다. 판정하지 못하면 경고하고 계속합니다.
+#   기준 커밋: fr 모드는 기본 브랜치와의 병합 기준(Step 2 의 _cd_base), no-fr 모드는 발행 대상 커밋의 부모입니다
+#   (no-fr 은 Step 2 휴리스틱처럼 마지막 커밋만 봅니다).
+# _archive_request_verdict <blob> — REQUEST.md 내용 판정을 stdout 으로: blank(공백뿐) / empty(빈 템플릿) / content(보존할 내용) / unknown.
+#   판정 함수는 _task_common.sh 에 있고, 재실행 자식 프로세스는 그 파일을 source 하지 않았으므로 하위 셸에서 읽습니다(부작용 격리).
+_archive_request_verdict() {
+  local body v
+  body="$(git cat-file blob "$1" 2>/dev/null)" || { echo unknown; return 0; }
+  [[ "$body" =~ [^[:space:]] ]] || { echo blank; return 0; }
+  v="$( project_root="$CURRENT_WT"; source "$SCRIPT_DIR/../_task_common.sh" >/dev/null 2>&1 || exit 0
+        declare -F _task_request_is_empty_template >/dev/null || exit 0
+        if _task_request_is_empty_template <(printf '%s\n' "$body"); then echo empty; else echo content; fi )" || v=""
+  echo "${v:-unknown}"
+}
+_archive_request_reset_gate() {  # <발행 대상 커밋> <기준 커밋(없으면 빈 값)> — rc 0 계속 / 1 멈춤(안내는 stderr)
+  local tip="$1" base="$2" tip_oid base_oid="" added="" verdict label where
+  tip_oid="$(git rev-parse -q --verify "${tip}:REQUEST.md" 2>/dev/null)" || return 0
+  if [[ -n "$base" ]]; then
+    base_oid="$(git rev-parse -q --verify "${base}:REQUEST.md" 2>/dev/null)" || base_oid=""
+  fi
+  [[ "$tip_oid" != "$base_oid" ]] || return 0
+  if [[ -n "$base" ]]; then
+    added="$(git diff --name-only --diff-filter=A "$base" "$tip" -- 'rd-workflow-workspace/backlog/request-archive/' 2>/dev/null \
+      | grep -E '^rd-workflow-workspace/backlog/request-archive/[^/]+\.md$' | grep -v '/README\.md$' || true)"
+  fi
+  verdict="$(_archive_request_verdict "$tip_oid")"
+  case "$verdict" in
+    blank) ;;
+    content) [[ -n "$added" ]] || return 0 ;;
+    empty) return 0 ;;
+    *)
+      printf 'archive: WARNING — 발행 대상의 REQUEST.md 가 빈 템플릿인지 판정하지 못했습니다 — 확인 없이 계속합니다.\n' >&2
+      return 0 ;;
+  esac
+  if [[ "$BRANCH_MODE" == "fr" ]]; then label="$FR_BRANCH"; else label="$(git rev-parse --short "$tip" 2>/dev/null || printf '%s' "$tip")"; fi
+  if [[ "$verdict" == blank ]]; then
+    printf 'archive: 발행하지 않습니다 — %s 의 REQUEST.md 가 비어 있습니다 (상태 변경 없음).\n' "$label" >&2
+  else
+    printf 'archive: 발행하지 않습니다 — %s 의 REQUEST.md 가 빈 템플릿이 아닙니다. 기록 커밋으로 보관본을 만들었는데 내용이 남아 있습니다 (상태 변경 없음).\n' "$label" >&2
+  fi
+  printf 'archive:   기록 커밋은 REQUEST.md 를 보관본으로 복사한 뒤 빈 템플릿으로 되돌립니다. 되돌린 결과가 빈 템플릿이 아닙니다.\n' >&2
+  if [[ -n "$added" ]]; then
+    printf 'archive:   이번 발행의 보관본:\n' >&2
+    _archive_note_lines <<<"$added" >&2
+  fi
+  # 되돌릴 원본은 기준 커밋의 REQUEST.md 가 빈 템플릿일 때만 안내합니다. checkout 은 원본을 읽지 못하면 파일을 바꾸지 않습니다
+  # (`git show … > REQUEST.md` 는 실패해도 파일을 먼저 비웁니다).
+  if [[ -n "$base_oid" && "$(_archive_request_verdict "$base_oid")" == empty ]]; then
+    if [[ "$BRANCH_MODE" == "fr" ]]; then where="작업 worktree(${label} 체크아웃)"; else where="기본 체크아웃"; fi
+    printf 'archive:   고치는 법: %s 에서 git checkout %s -- REQUEST.md 로 착수 때의 빈 템플릿을 되돌리고, git commit -m "fix: 기록 커밋의 REQUEST.md 를 빈 템플릿으로 되돌림" -- REQUEST.md 로 커밋한 뒤 다시 발행하십시오.\n' "$where" "$(git rev-parse --short "$base" 2>/dev/null || printf '%s' "$base")" >&2
+  else
+    printf 'archive:   고치는 법: REQUEST.md 를 rd-workflow 배포본의 빈 템플릿으로 되돌려 커밋한 뒤 다시 발행하십시오 (기준 커밋의 REQUEST.md 도 빈 템플릿이 아니어서 되돌릴 커밋을 안내하지 않습니다).\n' >&2
+  fi
+  return 1
+}
+if [[ "$BRANCH_MODE" == "fr" ]]; then
+  _rq_tip="$FR_BRANCH"; _rq_base="${_cd_base:-}"
+else
+  _rq_tip="$(_archive_nofr_gate_tip)" || _rq_tip="HEAD"
+  _rq_base="$(git rev-parse -q --verify "${_rq_tip}^1" 2>/dev/null)" || _rq_base=""
+fi
+_archive_request_reset_gate "$_rq_tip" "$_rq_base" || exit 1
+
 # Step 3 이 이번 실행에서 직접 병합했으면 1 (D5 는 그때 검사하지 않는다: archive.sh 가 만든 병합은 자동 병합과 네 파일 해소뿐이다).
 ARCHIVE_MERGED_THIS_RUN=0
 

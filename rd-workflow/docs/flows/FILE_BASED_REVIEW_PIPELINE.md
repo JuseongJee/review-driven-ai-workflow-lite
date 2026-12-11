@@ -201,7 +201,7 @@ Reviewer 턴이 `awaiting-author` 로 끝나고 CHECKPOINT `## Open Issues` 에 
 
 - 판정 도구·모델은 `rd-workflow/config/models.json` 의 `judge` 칸에 후보 목록으로 적습니다(`rd-workflow/docs/guides/config_reference.md` 「판정 칸」). 칸이 없으면 켜져 있고 후보는 Claude 하나입니다. 지금 값은 `bash rd-workflow/scripts/model_select.sh show judge` 로 봅니다.
 - 후보가 여럿이면 세션의 첫 판정 때 사용 가능한 후보 가운데 하나를 무작위로 뽑고, 그 뒤로는 그 세션에서 가장 최근에 성공한 판정의 후보를 씁니다. 쓸 수 없는 후보(어댑터나 바이너리가 없음, Codex 계열 이름을 실제 모델로 해석하지 못함)는 이유와 함께 알리고 뺍니다. 해석하지 못한 후보를 다른 모델로 대신 실행하지 않습니다.
-- 판정은 읽기 전용으로 실행합니다. Codex 는 read-only sandbox 로, Claude 는 읽기 도구(Read·Glob·Grep)만 주고 실행하며, 어댑터가 도구의 마지막 답을 판정 파일로 씁니다(어댑터 환경 변수 `TOOL_ANSWER_ONLY=1`). 판정 도구는 Reviewer 턴·SESSION·CHECKPOINT·작업 트리를 바꿀 수 없습니다.
+- 판정은 읽기 전용으로 실행합니다. Codex 는 read-only sandbox 로, Claude 는 읽기 도구(Read·Glob·Grep)만 주고 MCP 서버는 싣지 않은 채(`--strict-mcp-config`) 실행하며, 어댑터가 도구의 마지막 답을 판정 파일로 씁니다(어댑터 환경 변수 `TOOL_ANSWER_ONLY=1`). 판정 도구는 Reviewer 턴·SESSION·CHECKPOINT·작업 트리를 바꿀 수 없습니다.
 - self-review 차단 게이트는 판정에 적용하지 않습니다. 판정은 Reviewer 턴이 아니고, 어느 도구·모델이 판정했는지는 기록에 남습니다.
 
 ### 실패와 끄기

@@ -61,21 +61,12 @@ TMP="$(cd "$TMP" && pwd -P)"
 cd "$TMP"
 source "$SCRIPT_DIR/_tasks_index.sh"
 
-# 실제 ps 를 쓸 수 없는 환경(Codex 샌드박스는 /bin/ps 실행과 프로세스 목록 조회를 막는다)에서는
-# 점유 판정이 늘 판정불가로 보류돼 정상 정리 흐름을 검증할 수 없다. 그때만 lsof 가 본 pid 를 내는
-# 대역 ps 를 PATH 앞에 둔다. 대역 디렉터리는 fixture 저장소 밖에 둔다(기본 체크아웃 미커밋 판정에 섞이지 않게).
-if ! ps -U "$(id -u)" -o pid=,uid=,stat= >/dev/null 2>&1; then
+# 실제 ps 를 쓸 수 없는 환경에서만 lsof 기반 대역 ps 를 PATH 앞에 둔다(_test_fake_ps.sh).
+# 대역 디렉터리는 fixture 저장소 밖에 둔다(기본 체크아웃 미커밋 판정에 섞이지 않게).
+source "$SCRIPT_DIR/_test_fake_ps.sh"
+if rd_test_ps_unavailable; then
   PS_STUB_DIR="$(mktemp -d)" || { echo "test_tasks_list.sh: 대역 ps 디렉터리 생성 실패 (TMPDIR='${TMPDIR:-}')" >&2; exit 1; }
-  cat > "$PS_STUB_DIR/ps" <<'PS_STUB_EOF'
-#!/usr/bin/env bash
-# 대역 ps — tasks_path_occupied 의 `ps -U <uid> -o pid=,uid=,stat=` 호출에만 답한다.
-# 그 밖의 형식은 샌드박스의 실제 ps 처럼 실패한다(publish_queue.sh·session_launch.sh 의 다른 ps 호출).
-if [[ "$#" -ne 4 || "$1" != "-U" || "$3" != "-o" || "$4" != "pid=,uid=,stat=" ]]; then
-  echo "ps(대역): 지원하지 않는 형식: $*" >&2; exit 1
-fi
-lsof -a -u "$2" -d cwd -Fp 2>/dev/null | sed -n 's/^p//p' | awk -v u="$2" '{ print $1, u, "S" }'
-PS_STUB_EOF
-  chmod +x "$PS_STUB_DIR/ps"
+  rd_test_write_fake_ps "$PS_STUB_DIR" || exit 1
   export PATH="$PS_STUB_DIR:$PATH"
   echo "  NOTE: 실제 ps 를 쓸 수 없는 환경 — lsof 기반 대역 ps 로 정상 정리 흐름을 검증합니다(읽지 못한 프로세스 대조는 S7 스텁 단언이 검증)"
 fi

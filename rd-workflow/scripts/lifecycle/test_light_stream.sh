@@ -26,18 +26,11 @@ printf '#!/usr/bin/env bash\nexit 1\n' > "$T/bin/herdr"
 printf '#!/usr/bin/env bash\nprintf "launch-tab=wX:t9\\n" >> "$RD_LAUNCH_META_FILE"; echo ok\n' > "$T/bin/launch"
 chmod +x "$T/bin/herdr" "$T/bin/launch"
 export PATH="$T/bin:$PATH" RD_LAUNCH_STUB="$T/bin/launch"
-# 실제 ps 를 쓸 수 없는 환경(Codex 샌드박스는 /bin/ps 실행을 막는다)에서는 점유 판정이 늘 판정불가로 보류돼
-# rd task list 의 정리 흐름을 검증할 수 없다. 그때만 lsof 가 본 pid 를 내는 대역 ps 를 둔다(test_tasks_list.sh 와 같은 대역).
-if ! ps -U "$(id -u)" -o pid=,uid=,stat= >/dev/null 2>&1; then
-  cat > "$T/bin/ps" <<'PS_STUB_EOF'
-#!/usr/bin/env bash
-# 대역 ps — tasks_path_occupied 의 `ps -U <uid> -o pid=,uid=,stat=` 호출에만 답한다. 그 밖의 형식은 샌드박스의 실제 ps 처럼 실패한다.
-if [[ "$#" -ne 4 || "$1" != "-U" || "$3" != "-o" || "$4" != "pid=,uid=,stat=" ]]; then
-  echo "ps(대역): 지원하지 않는 형식: $*" >&2; exit 1
-fi
-lsof -a -u "$2" -d cwd -Fp 2>/dev/null | sed -n 's/^p//p' | awk -v u="$2" '{ print $1, u, "S" }'
-PS_STUB_EOF
-  chmod +x "$T/bin/ps"
+# 실제 ps 를 쓸 수 없는 환경에서만 lsof 기반 대역 ps 를 둔다(_test_fake_ps.sh). 그러지 않으면 점유 판정이 늘
+# 판정불가로 보류돼 rd task list 의 정리 흐름을 검증할 수 없다. $T/bin 은 이미 PATH 앞에 있다.
+source "$SCRIPT_DIR/_test_fake_ps.sh"
+if rd_test_ps_unavailable; then
+  rd_test_write_fake_ps "$T/bin" || exit 1
   echo "  NOTE: 실제 ps 를 쓸 수 없는 환경 — lsof 기반 대역 ps 로 정리 흐름을 검증합니다"
 fi
 S="$T/seed"

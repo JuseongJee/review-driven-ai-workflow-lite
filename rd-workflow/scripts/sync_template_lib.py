@@ -23,7 +23,6 @@ SUBCOMMANDS = {
     "apply": "_tpl_apply",
     "migrate": "_tpl_migrate",
     "reinstall": "_tpl_reinstall",
-    "changelog": "_tpl_changelog",
 }
 
 

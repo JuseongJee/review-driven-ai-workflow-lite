@@ -397,6 +397,7 @@ eq "$rc" "0" "A2 rc 0"
 eq "$(awk '/^--tools$/ { getline; print }' "$A/args.txt" 2>/dev/null)" "Read,Glob,Grep" "A2 --tools Read,Glob,Grep"
 eq "$(awk '/^--allowedTools$/ { getline; print }' "$A/args.txt" 2>/dev/null)" "Read,Glob,Grep" "A2 --allowedTools Read,Glob,Grep"
 not_in "$A/args.txt" "Edit" "A2 쓰는 도구 없음"
+in_file "$A/args.txt" "--strict-mcp-config" "A2 MCP 서버를 싣지 않음(--strict-mcp-config)"
 eq "$(cat "$A/judge/008_judge.md" 2>/dev/null)" "$(printf '# Judge 008\n\n## Verdicts\n- F1 — 지금 고침 | 범주: 기본 경로 | 근거: claude')" "A2 판정 파일 = result 이벤트의 답"
 
 echo "=== M1 model_select.sh show judge ==="

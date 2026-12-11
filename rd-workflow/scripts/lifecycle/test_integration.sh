@@ -2464,5 +2464,26 @@ ut_out="$( cd "$REPO" && bash rd-workflow/scripts/lifecycle/archive.sh --task te
   && pass "untracked/archive: 미추적 파일은 남고 어떤 커밋에도 들어가지 않음" || fail "untracked/archive: 미추적 파일이 사라졌거나 커밋됨"
 rm -rf "$REPO"
 
+# === 기록 커밋의 REQUEST.md 검사 (record-commit-empties-request-md) ===
+# 기록 커밋이 REQUEST.md 를 빈 템플릿이 아니라 빈 파일(e7e760f1d)이나 도구 안내문(8e61bd19c)으로 덮어쓴 채 발행하면
+# 다음 작업이 그 REQUEST 로 시작합니다. archive 는 병합 전에 멈추고 기본 브랜치를 바꾸지 않아야 합니다.
+# 빈 템플릿으로 되돌린 정상 경로는 회귀 5 가 봅니다(arc_setup 이 최소 템플릿과 보관본을 커밋합니다).
+# archive 는 작업 worktree 에서 부릅니다 — 실제 사용 경로이고, 기본 체크아웃으로 재실행된 자식은 _task_common.sh 를
+# 읽지 않은 프로세스라 판정 함수를 하위 셸에서 읽는 배선이 여기서만 시험됩니다(기본 체크아웃 호출은 이미 읽은 함수를 물려받음).
+echo "== scenario 24: 기록 커밋이 망가뜨린 REQUEST.md 는 발행하지 않음 =="
+_rq_case() {  # _rq_case <slug> <REQUEST.md 내용> <기대 문구> <설명>
+  local slug="$1" body="$2" want="$3" label="$4" d head out rc=0
+  d="$(arc_setup "$slug")"
+  ( cd "$d/.worktrees/$slug" && printf '%s' "$body" > REQUEST.md && git commit -q -m "docs: 기록 커밋" -- REQUEST.md ) >/dev/null 2>&1 \
+    || { fail "$label: fixture 커밋 실패"; rm -rf "$d"; return 0; }
+  head="$(git -C "$d" rev-parse main)"
+  out="$(arc_archive "$d/.worktrees/$slug")" || rc=$?
+  [[ "$rc" -ne 0 && "$out" == *"$want"* ]] && pass "$label → 멈춤" || fail "$label: 멈추지 않음 (rc=$rc) — $out"
+  [[ "$(git -C "$d" rev-parse main)" == "$head" ]] && pass "$label: 기본 브랜치 불변" || fail "$label: 기본 브랜치가 바뀜"
+  rm -rf "$d"
+}
+_rq_case test-rq-empty "" "REQUEST.md 가 비어 있습니다" "REQUEST.md 0바이트"
+_rq_case test-rq-junk "[still running] The command did not finish within its 3s timeout."$'\n' "REQUEST.md 가 빈 템플릿이 아닙니다" "REQUEST.md 에 도구 안내문"
+
 echo "== 결과: PASS=$PASS FAIL=$FAIL =="
 [[ $FAIL -eq 0 ]]

@@ -5,8 +5,8 @@
 #           TOOL_MODEL  (선택 — 빈 값이면 --model 을 붙이지 않음 = CLI 기본값)
 #           TOOL_EFFORT (선택 — 빈 값이면 --effort 를 붙이지 않음 = CLI 기본값)
 #           SELF_REVIEW_WARNING (default: true)
-#           TOOL_ANSWER_ONLY (선택 — 1 이면 「답만 받기」: claude 에 읽기 도구(Read·Glob·Grep)만 주고,
-#                             claude 의 마지막 답을 이 어댑터가 EXPECTED_TURN_FILE 에 쓴다. 판정 턴이 쓴다)
+#           TOOL_ANSWER_ONLY (선택 — 1 이면 「답만 받기」: claude 에 읽기 도구(Read·Glob·Grep)만 주고 MCP 서버는
+#                             싣지 않으며, claude 의 마지막 답을 이 어댑터가 EXPECTED_TURN_FILE 에 쓴다. 판정 턴이 쓴다)
 #
 # codex 와 같은 대기 계약(review_wait.sh 공유)을 쓴다. codex 와 다른 것은 호출 형태
 # (stream-json 활동 신호)·표시 포맷터(claude_format_line)·last-message 부재 뿐이다.
@@ -460,11 +460,14 @@ model_args=()
 # 미지원 CLI 를 만나도 **조용히 옛 형태로 되돌리지 않는다** — 진단이 숨는다.
 # 답만 받기(TOOL_ANSWER_ONLY=1): 쓰는 도구(Edit·Write·Bash)를 주지 않는다. 판정 턴이 끝난 리뷰어 턴·
 # SESSION·CHECKPOINT·작업 트리를 바꿀 수 없게 하기 위함이다. 턴 파일은 아래 ①-c 에서 이 어댑터가 만든다.
+# `--strict-mcp-config` 는 `--mcp-config` 없이 주므로 MCP 서버를 하나도 띄우지 않는다. 판정은 MCP 도구를 쓰지
+# 않는데, 사용자 설정의 MCP 서버 도구 정의가 첫 요청 입력(캐시 쓰기)을 키운다 — 2026-12-11 실측(Haiku, 빈 폴더,
+# MCP 서버 24개): 첫 요청 입력 86,466 → 20,704 토큰. 리뷰어 턴에는 붙이지 않는다.
 answer_only=0
 tool_args=(--allowedTools "Edit,Write,Read,Glob,Grep,Bash")
 if [ "${TOOL_ANSWER_ONLY:-}" = "1" ]; then
   answer_only=1
-  tool_args=(--tools "Read,Glob,Grep" --allowedTools "Read,Glob,Grep")
+  tool_args=(--tools "Read,Glob,Grep" --allowedTools "Read,Glob,Grep" --strict-mcp-config)
 fi
 set -m
 "$claude_bin" -p ${model_args[@]+"${model_args[@]}"} \

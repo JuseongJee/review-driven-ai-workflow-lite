@@ -100,7 +100,6 @@ rd-workflow/scripts/_submodule_common.sh
 rd-workflow/scripts/_task_common.sh
 rd-workflow/scripts/_template_gitignore.sh
 rd-workflow/scripts/_tpl_apply.py
-rd-workflow/scripts/_tpl_changelog.py
 rd-workflow/scripts/_tpl_classify.py
 rd-workflow/scripts/_tpl_common.py
 rd-workflow/scripts/_tpl_m013.py
@@ -176,6 +175,7 @@ rd-workflow/scripts/lifecycle/_lifecycle_common.sh
 rd-workflow/scripts/lifecycle/_merge_precheck.sh
 rd-workflow/scripts/lifecycle/_tasks_index.sh
 rd-workflow/scripts/lifecycle/_team_publish_common.sh
+rd-workflow/scripts/lifecycle/_test_fake_ps.sh
 rd-workflow/scripts/lifecycle/archive.sh
 rd-workflow/scripts/lifecycle/cleanup_pending.sh
 rd-workflow/scripts/lifecycle/direct_pr.sh
@@ -294,7 +294,6 @@ rd-workflow/scripts/test_state_common.sh
 rd-workflow/scripts/test_submodule_review.sh
 rd-workflow/scripts/test_sync_template.sh
 rd-workflow/scripts/test_sync_template_apply.sh
-rd-workflow/scripts/test_sync_template_changelog.sh
 rd-workflow/scripts/test_sync_template_classify.sh
 rd-workflow/scripts/test_sync_template_m013.sh
 rd-workflow/scripts/test_sync_template_reinstall.sh

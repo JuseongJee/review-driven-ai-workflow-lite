@@ -7,7 +7,7 @@ set -euo pipefail
 # 통과 시 임시 clone 경로를 stdout에 출력한다.
 #
 # 사용법: sync_template.sh <배포 repo URL> [--force] [--allow-type-mismatch]
-#         sync_template.sh <policy|classify|apply|migrate|reinstall|changelog> [인자...]  (clone 의 스크립트로 실행)
+#         sync_template.sh <policy|classify|apply|migrate|reinstall> [인자...]  (clone 의 스크립트로 실행)
 
 REPO_URL=""
 FORCE=""
@@ -36,10 +36,10 @@ if [[ "${1:-}" == "--print-upstream" ]]; then
   exit 0
 fi
 
-# 하위 명령 (policy|classify|apply|migrate|reinstall|changelog): clone 한 템플릿의 스크립트로 실행하며
+# 하위 명령 (policy|classify|apply|migrate|reinstall): clone 한 템플릿의 스크립트로 실행하며
 # python 모듈에 넘긴다. clone 루트는 이 스크립트 위치의 두 단계 위, 프로젝트 루트는 현재 디렉터리다.
 case "${1:-}" in
-  policy|classify|apply|migrate|reinstall|changelog)
+  policy|classify|apply|migrate|reinstall)
     command -v python3 >/dev/null 2>&1 || { echo "오류: python3 가 필요합니다" >&2; exit 2; }
     TPL_SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
     TPL_SUB="$1"; shift

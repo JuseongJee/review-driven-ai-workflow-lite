@@ -30,12 +30,10 @@ clone 의 `sync_template.md` 가 로컬 사본과 다르면 clone 쪽 문서를 
 5. `classify --no-save` — 남은 `update`·`add`·`delete` 가 사용자가 뺀 경로뿐인지 확인합니다.
 6. `migrate post` — 동기화 후 마이그레이션과 안내. M013 의 `modified` 절은 사용자에게 묻고 `migrate M013 --decide '<제목>=adopt|keep|defer'` 로 답을 넘깁니다. 스크립트에 없는 항목(`스크립트에 없는 항목 — MIGRATIONS.md 를 읽고 처리하십시오`)은 건너뛰지 않고 clone 의 `MIGRATIONS.md` 를 읽고 처리합니다.
 7. `reinstall` — skill·extension 재설치. `ask-ext`·`ask-verifier`·`ask-preset` 줄은 사용자에게 묻고 `--declined`·`--failed`·`--verifier-add`·`--verifier-skip`·`--preset` 인자로 다시 실행합니다. extension 신규 안내는 `seen_extensions` 에 없는 extension 만 나옵니다 (`sync_template.md` 8.4·8.7).
-8. `changelog` — 받은 변경 이력.
 
 ### 4. 완료 요약
 
 `sync_template.md` 9단계 보고 항목을 각 하위 명령의 출력 줄로 씁니다(출처 표와 보고 예시는 9단계).
 - 실패·보류·미응답 항목은 원인과 재시도 방법을 함께 적습니다.
-- 마지막 항목은 `changelog` 출력입니다. 출력을 줄이지 않고 그대로 옮깁니다.
 - lite 가 아니면 `status.md` 3b 의 판정 블록을 실행하고, `미작성`·`절 없음` 인 절마다 절 이름과 함께 "`PROJECT_CONTEXT.md` 의 `## Run`·`## Feature Entry Paths` 절을 채우십시오. 양식은 배포 템플릿의 `PROJECT_CONTEXT.md` 에 있습니다." 안내를 완료 요약에 넣습니다.
 - 보고 뒤 임시 clone 을 정리합니다(`sync_template.md` 9단계 끝).

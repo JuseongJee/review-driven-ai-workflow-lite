@@ -59,7 +59,7 @@
 
 ### 1. 버전 확인 및 템플릿 소스 확보
 
-먼저 프로젝트의 이전 VERSION 을 읽어 기록합니다. 9단계 완료 보고가 이 값으로 새로 받은 변경 이력을 고릅니다. 이후 단계(구조 마이그레이션·5단계 복사·6단계 버전 갱신)가 VERSION 을 바꾸므로 버전 가드보다 먼저 읽습니다.
+먼저 프로젝트의 이전 VERSION 을 읽어 기록합니다. 6단계 `migrate post` 가 이 값으로 안내를 고릅니다. 이후 단계(구조 마이그레이션·5단계 복사·6단계 버전 갱신)가 VERSION 을 바꾸므로 버전 가드보다 먼저 읽습니다.
 
 ```bash
 pv="$(git rev-parse --git-path rd-tpl-prev-version)"
@@ -68,7 +68,7 @@ v="$(cat "$pv")"; echo "이전 VERSION: ${v:-없음}"
 ```
 
 - 값은 git 디렉터리 안의 `rd-tpl-prev-version` 파일에 남습니다. 커밋되지 않고, 다음 update 의 1단계가 덮어씁니다.
-- `migrate post` 의 안내 판정과 9단계 `changelog` 가 이 파일을 읽습니다. 값을 명령 문자열에 옮겨 적지 않습니다. VERSION 내용이 셸 명령으로 실행되는 일을 막기 위해서입니다.
+- `migrate post` 의 안내 판정이 이 파일을 읽습니다. 값을 명령 문자열에 옮겨 적지 않습니다. VERSION 내용이 셸 명령으로 실행되는 일을 막기 위해서입니다.
 - full 판은 `YYYY-MM-DD-HHMMSS`, lite 판은 `lite-YYYY-MM-DD-HHMMSS` 형식입니다.
 - 이 명령은 하위 명령으로 옮기지 않습니다. 옛 로컬 스크립트에는 하위 명령이 없고, 기록은 clone 이 생기기 전에 해야 하기 때문입니다.
 
@@ -112,7 +112,6 @@ bash rd-workflow/scripts/sync_template.sh <배포 repo URL>
 | `migrate post` | 6 | 동기화 후 마이그레이션과 안내 |
 | `migrate M013 [--decide '<제목>=adopt\|keep\|defer']...` | 6 | `CLAUDE.md` 절 정리와 사용자 결정 반영 |
 | `reinstall [답 인자]` | 7, 8 | skill·extension 재설치, preset 머지, 매니페스트 저장 |
-| `changelog` | 9 | 받은 변경 이력 출력 |
 
 ### 2. 파일 분류
 
@@ -452,7 +451,6 @@ manifest 에 `verify.preset` 이 있으면 템플릿 preset 의 `verification.js
 - Extension 자동 재설치 결과 (자동 재설치/신규 설치/건너뛴 수)
 - 묻지 않은 미설치 extension — `declined_extensions` 가 있을 때만 적습니다. 이름마다 「이전에 안내함 — 설치하려면 『<이름> extension 설치해줘』」 를 적습니다. 이번 update 가 `seen_extensions` 를 새로 만들었으면(기록 없음·형식 오류) 「`seen_extensions` 를 새로 기록함」 을 함께 적습니다. 무인 실행으로 묻지 못한 extension 은 8.7 의 「확인 필요」 문구로, 설치가 실패한 extension 은 8.7 의 「설치 실패」 문구로 적습니다
 - Verify Preset 머지 결과 요약 (추가/보존/업데이트된 verifier, `requires_env` 를 더한 verifier, 변경된 criteria, 사용자가 지워 추가하지 않은 verifier, 기록이 없어 물어본 verifier 와 결과) — verify preset이 자동 재설치된 경우에만
-- 템플릿 변경 이력 — 보고의 마지막 항목입니다. 아래 `changelog` 출력을 줄이지 않고 그대로 옮깁니다.
 
 각 항목은 하위 명령의 출력 줄로 씁니다.
 
@@ -467,13 +465,6 @@ manifest 에 `verify.preset` 이 있으면 템플릿 preset 의 `verification.js
 | extension 결과 | `reinstall` 의 `auto`·`declined`·`ask-ext`·`failed` 줄과 사용자 답 |
 | preset 머지 요약 | `reinstall` 의 `merge` 줄 |
 | 실패·보류·미응답 항목, 원인, 재시도 방법 | 각 하위 명령의 `FAIL`·`ASK`·질문 줄. 재시도 방법은 4·6단계와 8.6·8.7 의 문구 |
-| 템플릿 변경 이력 | `changelog` 출력 그대로 |
-
-변경 이력은 동기화된 `rd-workflow/CHANGELOG.md` 에서 이전 VERSION 보다 뒤의 절을 골라 보입니다. 사용자가 CHANGELOG 를 열지 않아도 규칙 변경을 알게 하려는 단계입니다. CHANGELOG 를 읽기만 합니다.
-
-```bash
-bash "$C/rd-workflow/scripts/sync_template.sh" changelog
-```
 
 보고 예시:
 
@@ -493,10 +484,6 @@ bash "$C/rd-workflow/scripts/sync_template.sh" changelog
 - Extension: 자동 재설치 verify
   · 확인 필요 — 묻지 못한 extension: design-review. 다음 대화형 /tpl update 에서 다시 묻습니다
 - Verify preset 머지: 구조 업데이트 lint, 그 밖 변화 없음
-
-템플릿 변경 이력 (이전 VERSION 2026-11-01-120000 뒤의 절):
-## 2026-11-13-090000
-- …
 ```
 
 보고 뒤 1단계에서 받은 임시 clone 디렉토리를 정리합니다:

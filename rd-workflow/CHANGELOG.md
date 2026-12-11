@@ -2,13 +2,20 @@
 
 템플릿을 쓰는 사람이 체감하는 큰 변화만 적습니다. 절 제목은 발행 VERSION 입니다.
 
-- **읽는 법**: 내 프로젝트의 `rd-workflow/VERSION` 값보다 뒤에 있는 절이 `/tpl update` 로 새로 받는 변화입니다. lite 배포본의 VERSION 은 앞에 `lite-` 가 붙습니다.
+- **읽는 법**: 내 프로젝트의 `rd-workflow/VERSION` 값보다 뒤에 있는 절이 `/tpl update` 로 새로 받는 변화입니다. lite 배포본의 VERSION 은 앞에 `lite-` 가 붙습니다. `/tpl update` 는 이 이력을 보여 주지 않으므로 갱신 전후에 이 파일을 직접 엽니다.
 - **넣는 것**: 새 skill·명령, 기존 명령·절차의 동작 변경, 설정 키·파일 위치 변경, 마이그레이션이 필요한 변경, 기본값 변경.
 - **빼는 것**: 내부 테스트, 리팩터, 템플릿 개발 저장소 전용 도구, 문구 수정.
 - lite 배포본에 없는 skill·확장의 변화도 함께 적습니다. lite 에 없는 항목은 「(full)」 로 표시합니다.
 - 구조 전환 절차(옛 `ai/` 폴더 등)는 [`MIGRATIONS.md`](MIGRATIONS.md) 에 있습니다.
 
 <!-- 관리 규칙(템플릿 개발 저장소): 발행 전에 마지막 VERSION 이후 완료 보고의 「사용자에게 달라진 것」 절에서 골라 `## 다음 발행` 절에 적습니다. 발행 스크립트가 이 제목을 새 VERSION 으로 바꿉니다. -->
+
+## 2026-12-11-235912
+
+- **`/tpl update` 가 변경 이력을 보여 주지 않음, 배포 README 는 링크만**: `/tpl update` 완료 보고 끝의 「템플릿 변경 이력」 이 없어집니다. 이력은 `rd-workflow/CHANGELOG.md` 를 직접 엽니다. 배포 README 의 「최근 변경」 절은 CHANGELOG 링크와 읽는 법 한 줄만 있는 「변경 이력」 절로 바뀝니다. 다음 `/tpl update` 에서 `rd-workflow/scripts/_tpl_changelog.py`·`test_sync_template_changelog.sh` 가 삭제 후보로 나옵니다.
+- **Claude 판정 턴의 입력·비용이 줄어듦**: Claude 판정 호출이 사용자 설정의 MCP 서버를 싣지 않습니다(`--strict-mcp-config`). 같은 판정을 한 번씩 잰 값으로 첫 요청 입력 92,985 → 27,223 토큰, 비용(정가 환산) $0.864 → $0.297 이고 판정 형식·결론은 같습니다. 줄어드는 양은 MCP 서버 수에 비례합니다. Claude 리뷰어 턴은 그대로입니다.
+- **구현 지시에 「기존 코드부터 찾기·요청에 없는 코드 넣지 않기」 두 문장**: `small-task-implement`(full 은 `implement-reviewed-plan` 과 그 subagent 지시도)가 새 코드를 쓰기 전에 저장소·표준 기능·설치된 의존성을 먼저 보고, 요청에 없는 옵션·래퍼·방어 검사를 넣지 않게 지시합니다. 시험에서 bash 과제의 새 코드가 21.4줄 → 11.0줄로 줄었습니다.
+- **비거나 망가진 REQUEST.md 는 발행하지 않음**: 기록 커밋에서 REQUEST.md 가 비었거나 빈 템플릿이 아닌 내용으로 바뀌었으면 `rd publish run`·`archive.sh` 가 병합 전에 멈추고 `git checkout <기준 커밋> -- REQUEST.md` 와 커밋 명령을 안내합니다. 정상 기록 커밋은 그대로 발행됩니다.
 
 ## 2026-12-11-210416
 
