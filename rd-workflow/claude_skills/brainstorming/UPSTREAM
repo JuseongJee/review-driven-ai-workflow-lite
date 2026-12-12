@@ -4,9 +4,9 @@
 # SKILL.md 는 고친 사본이라 사본의 해시와 다릅니다. 고친 곳은 SKILL.md 끝 주석에 있습니다.
 repo=https://github.com/obra/superpowers.git
 path=skills/brainstorming
-tag=v7.0.2
-commit=22f0b463e7a5e579904dd6211a520321035526f7
-file=SKILL.md skills/brainstorming/SKILL.md 9eb0edc7fedf26e1d3e2f3f223e5bcc5058aed6a
+tag=v7.1.0
+commit=522986dabe61efd8bee711a6ffe30df679cf6195
+file=SKILL.md skills/brainstorming/SKILL.md 742286abdee17f63de7dde95b3e665ab0ebea124
 file=builder-check-prompt.md skills/brainstorming/builder-check-prompt.md 136e9c1d516ee1852abc5e556e76ce1b085d3827
 file=LICENSE LICENSE abf0390320aa14406af7a520b9b0739fdda9bf08
 exclude=visual-companion.md

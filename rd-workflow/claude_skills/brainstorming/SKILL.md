@@ -21,6 +21,10 @@ why?
 
 - **Everything that matters is in the request** ("make the icon cornflower
   blue"). This is a quick, clear task. Do it, and say what you did.
+- **A new standalone thing that fits in one file** (a script, a
+  one-off tool), where anything they left out has an obvious default.
+  Build it, and say what you built and which defaults you chose.
+  They'll tell you what to change.
 - **Something non-trivial is missing.** Start the conversation.
 
 Before you start implementing, you must, in order:
@@ -61,14 +65,26 @@ Move the work forward, with one of these:
   request back in your own words, so they can see whether you've got its
   shape: what they want, who it's for, and why, as far as they've said.
   Add what you found that bears on it: how the relevant parts work today
-  and what the change would touch. If you found something they may not
+  and what the change would touch. Give each finding as what it means
+  for what they asked; name each part the way their message does. If
+  their message used the code's own terms (a file, a function, a
+  command, a ticket), where the finding comes from (the file and the
+  function or setting) goes after it in parentheses. If their message
+  has none, name the part as they'd see it (the login page, the list of
+  books), with no file or code names. If you found something they may not
   have considered that would change what they're asking for or how it
   has to be built, like a constraint, a conflict, or a cheaper path, say
-  so plainly. How to build it comes later, once you understand what they
+  so plainly. If it means their request can't do what they want it for,
+  that's your question. If it's a limit of what they asked for, or a way
+  it could go further, it's a note: one line, and their scope stands.
+  How to build it comes later, once you understand what they
   want (see Lay out the approaches). End with one line inviting
-  corrections. Then, if they haven't told you why they want it, even if
-  you can guess, ask about that: one open question in their own terms,
-  with nothing to pick from. If they have told you, and their request
+  corrections. Then, if they haven't told you why they want it and the
+  request and the project make it plain, say what you take it to be for
+  in a line that starts "I think", as your reading they can correct. If you can't tell from
+  either, ask: one question in their own terms about the part you can't
+  see from where you are. Once the why is on the table, theirs or your
+  reading, and their request
   and the project leave open something whose answer would change what
   gets built, ask about the one that would change it most; when its
   choices can be named, sketch each concretely, with what it trades off
@@ -79,8 +95,12 @@ Move the work forward, with one of these:
   and fold in any objection they raise afterward.
   Specs are often incomplete, so name the gaps you filled in when you
   build on one, so they can correct them.
-- **They haven't:** one open question, in their own terms, about the
-  biggest thing their request leaves unsettled. Say why you're asking:
+- **They haven't:** if there's a project to read, what you find usually
+  turns a loose request into specific decisions: say what you found and
+  carry on as above. When what's unsettled is something only they know,
+  like who gets a say or who it's for, ask for the one or two facts
+  your design turns on, by name and in their own terms. Say why you're
+  asking:
   what the answer would change about what you build. For "a website for
   my bakery": "If it's mostly for people deciding whether to stop by,
   I'd lead with hours and what's in the case today; taking orders is a
@@ -91,12 +111,20 @@ brainstorming:
 
 - **They asked for it** (by name, by invoking it, or by asking for a
   design discussion): end there. They want this conversation.
-- **They didn't:** they may not want a conversation at all. End with a
-  light, one-line offer to just get going instead, like
-  "Or if you'd rather I just dive in, say so." If they take you up on
-  it, this skill is done: state any significant how-it-gets-made choice
-  (platform, language, medium) in one plain line, then do what they
-  asked through the normal workflow.
+- **They didn't:** they may not want a conversation at all. After your
+  question, end with the design you'd build if it were your call, so
+  they can take it whole: "If I were designing this myself, I would..."
+  then the design as they'd meet it: what they'd see and do (the page,
+  the command, the email) and the rules that matter, in up to 200-300
+  words on top of the rest of the message. If they've talked about how
+  it gets made, include your calls on that; otherwise leave the how
+  out. Then "If that
+  sounds right, say so and I'll run with it." If they say so, that's
+  their approval of the approach and the design: write the short design
+  doc as you stated it and go on to the plan. If they tell you instead
+  to skip the questions or just build it, this skill is done: state any
+  significant how-it-gets-made choice (platform, language, medium) in
+  one plain line, then do what they asked through the normal workflow.
 
 That's the whole message.
 
@@ -284,6 +312,7 @@ short plan in the conversation and go on.
 |---------|---------|
 | "I'll offer a menu of what they might want" | Options steer. Ask them to describe it first. |
 | "I'll fill in sensible defaults" | Good. Say them out loud. A default they never heard is one they couldn't reject. |
+| "They may need more than they asked for" | They told you what they want. Note the limit in a line and build what they asked. |
 | "I've answered their questions, so I'll write the doc" | Lay out the approaches first, in a message of their own (or, when nothing was open from the start, in your first message's short design). |
 | "I should explain the process first" | Ask your question. The process shows itself. |
 | "They said 'sounds good' to the idea" | Agreeing to an idea isn't a design doc. Write the doc first; it's what lets building start. |
@@ -292,10 +321,11 @@ short plan in the conversation and go on.
 <!--
 출처: https://github.com/obra/superpowers (skills/brainstorming)
 라이선스: MIT License, 원문은 이 폴더의 LICENSE
-원본 버전: 7.0.2 (태그 v7.0.2). 원본 점검용 기록은 이 폴더의 UPSTREAM 입니다.
+원본 버전: 7.1.0 (태그 v7.1.0). 원본 점검용 기록은 이 폴더의 UPSTREAM 입니다.
 고친 곳 1: 없어진 superpowers:writing-plans 호출 두 곳을 「계획은 프로젝트의 절차로 만들고, 절차가 없으면 대화에서 짧은 계획을 세웁니다」로 바꿨습니다.
 고친 곳 2: 설계 문서 위치(docs/superpowers/specs/, 커밋)를 「프로젝트의 스펙·계획 절차가 정한 자리, 없으면 고른 자리를 알리고 커밋은 관례가 요구할 때만」으로 바꿨습니다.
 고친 곳 3: 설계 문서·스펙 승인 대기를 「문서가 있으면 만들기 시작하고, 이의는 받은 뒤 반영합니다」로 바꿨습니다.
 고친 곳 4: 화면 목업 보조(visual companion — 브라우저 탭에 목업을 띄우는 기능)를 걷어냈습니다. 「Show, don't tell」의 제안 문장·목록·수락 뒤 문장, 「Play It Back」의 제안 문장, 「Visual Companion」 절을 지웠습니다. 글 스케치 문장은 남겼습니다. visual-companion.md 와 scripts/ 는 가져오지 않았습니다.
 고친 곳 5: 설명문(description)을 「무엇이든 만들기 전에 반드시 쓴다」에서 「무엇·왜가 덜 정해진 요청의 설계 문답. full 스펙 전에 절차가 부르거나 사용자가 이름으로 부를 때 쓰고, 자율 진행 중에는 쓰지 않는다」로 바꿨습니다.
+고친 곳 6: 7.1.0 에서 원본이 더한 것 중 셋은 가져오지 않았습니다. (가) 변경 전체가 메시지 하나에 들어가면 그 변경을 보여 주는 것이 설계이고 승인을 받은 뒤 만들며 설계 문서를 쓰지 않는다는 문단과, 크기 표의 「A change you showed whole」 행 — 이 skill 은 full 스펙 전에만 불리고, 승인 대기와 설계 문서 생략이 고친 곳 3 및 설계를 프로젝트 스펙으로 쓰는 규칙과 부딪칩니다. (나) 「Where it goes」 의 경로 지정 커밋(git add -- … git commit -- …) — 고친 곳 2 가 이 문단을 이미 바꿨습니다. (다) HARD-GATE 를 「설계를 승인받기 전에는 만들지 않는다」 로 강화한 것 — 고친 곳 3 과 정면으로 부딪칩니다.
 -->

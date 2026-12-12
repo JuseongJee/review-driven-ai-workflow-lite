@@ -6,7 +6,7 @@
 2. 작업은 `REQUEST.md`·`CURRENT_TASK.md`에 적힌 범위 안에서만 한다. REQUEST 가 없는 `light` 는 현재 사용자 요청과 시작 보고 블록에 적은 범위가 권위이며, 그 밖의 변경은 하지 않는다.
 3. 범위 밖이지만 가치 있는 항목은 완료 보고 `## 정리 후보` 에 목록으로 남긴다. AI 는 이 항목을 FR 로 등록하지 않는다. 등록은 사용자가 `/fr add` 로 고른다.
 4. 작업 착수 시 `rd-workflow/docs/flows/WORKFLOW.md` 위험 등급 절로 등급(`light`/`standard`/`full`)을 판정하고, 그 절의 시작 보고 블록과 절차표를 따른다. `full` 은 reviewed spec/plan 없이 구현하지 않는다.
-5. 판정이 모호하면 한 단계 위 등급을 택한다. 하향 규칙(되돌리기 어려운 효과가 있으면 언제나 `full`)도 같은 절을 따른다.
+5. 판정이 모호하면 한 단계 아래 등급을 택한다. 하향 규칙도 같은 절을 따른다. 배포·삭제·발송처럼 git 밖에 남는 실행은 등급과 별개로 실행 직전에 대상과 복구 방법을 확인받는다(`WORKFLOW.md` 「되돌리기 어려운 실행 — 등급과 별개」).
 6. 구현 후에는 검증을 실행한다 (절대 규칙 참조).
 
 ## Intake 규칙
@@ -48,14 +48,14 @@ worktree 는 promote 가 만든 것(task-state `worktree-path`)을 쓴다. 구�
 - **`standard`·`full` 은 구현 완료 후 반드시 `/final-diff-review`를 거친다.** 건너뛰고 merge하거나 작업을 종료하지 않는다. `light` 는 커밋 전 재분류가 이를 대신하며, 재분류에서 신호가 벗어나면 상향한다.
 - **테스트는 꼭 필요한 것만, 시간 비용을 재서 만든다.** 테스트의 가치는 실수를 잡는 데 있다. 통과만 하고 시간을 먹는 테스트는 부채이므로 만들지 않고, 발견하면 지운다. spec/plan 과 리뷰에서 다음을 점검한다: ① 이 테스트가 없으면 어떤 실수가 실제로 새는가 — 답이 없으면 만들지 않는다 ② 테스트 도구·fixture·판정 로직 자체를 검사하는 메타 테스트, 같은 사실을 다른 경로로 다시 확인하는 중복, "옛 패턴이 다시 나타나지 않는가" 류의 잔존 grep, 현실에서 일어나지 않는 실패 주입(가짜 git·바이트 훼손·경쟁 창 재현)은 기본적으로 만들지 않는다 ③ 실행 시간을 추정해 수 초를 넘는 케이스는 그 비용을 정당화하는 사유를 plan 에 적는다 ④ 검증은 고친 영역에 맞는 범위만 돌리고, 전수 재실행을 절차(아카이브·커밋 게이트)에 넣지 않는다. ⑤ 새 단언이 실수를 잡는지 의심되면 변이를 주입해 FAIL 을 확인할 수 있다(선택, `rd-workflow/docs/guides/mutation-check.md`). 저장소에 남지 않는 일회성 검사라 ②의 실패 주입 금지 대상이 아니다.
 - **검증**: 구현 후 `bash rd-workflow/scripts/{test,lint,typecheck,build}.sh`를 실행한다(프로젝트에 맞게 교체, build 실패는 검증 실패). 교체 전(`TEMPLATE_STUB` 마커 존재)에는 설계상 exit 1 이므로 plan의 검증 Expected를 exit 0으로 쓰지 않는다.
-- **워크플로 인프라 검증**: rd-workflow 인프라(lifecycle·review 스크립트)를 수정했다면 `bash rd-workflow/scripts/self_test.sh [그룹...]`로 고친 영역의 그룹만 골라 돌린다. 그룹은 `hooks` `review` `lifecycle` `publish` `skills` `build`이고 인자 없음은 전수다. `archive.sh`·`promote.sh`·`_submodule_common.sh`·팀 PR·직접 PR 스크립트를 고쳤으면 `lifecycle` 과 `publish` 를 함께 고른다.
+- **워크플로 인프라 검증**: rd-workflow 인프라(lifecycle·review 스크립트)를 수정했다면 고친 스크립트의 테스트 파일만 `bash rd-workflow/scripts/self_test.sh <테스트 파일...>` 로 돌린다(리뷰 전 증거 포함). 그룹(`hooks` `review` `lifecycle` `publish` `skills` `build`)·전수(인자 없음)는 템플릿 배포 전에 한 번 돌리거나 사람이 요청할 때 돌린다.
 
 ## Review 규칙
 
 - `full` 은 `spec/plan review`, `final diff review`를 건너뛰지 않는다. REQUEST 는 spec/plan review 가 함께 본다(별도 REQUEST review 없음). `standard` 는 `final diff review` 를 건너뛰지 않는다.
 - 최신 Reviewer 턴이 `이의 없음`을 명시하면 종결한다. 종결을 막는 이의가 남으면 Author 가 고치거나 코드·실행 근거로 반박해 Reviewer 가 받아들일 때까지 사람 없이 턴을 잇는다.
 - 턴 한도(`REVIEW_TURN_LIMIT`, 기본 20)는 리뷰가 끝없이 도는 것을 막는 장치이고, 리뷰를 빨리 끝내는 수단이 아니다. `awaiting-user` 는 요구사항·범위가 바뀌는 선택과 턴 한도 도달 둘뿐이다(연장: `FILE_BASED_REVIEW_PIPELINE.md` 「턴 한도 도달」).
-- 종결을 막는 이의는 둘뿐이다: 제품·워크플로 스크립트의 동작 결함(요청·AC·spec 과 다른 동작 포함), 그리고 테스트가 실제 실수를 잡지 못하는 경우. `CURRENT_TASK.md` 정합, 변이 표·PR 본문·완료 보고·REQUEST 의 형식, 범위 밖의 기존 결함은 참고 줄로만 적는다. 정본은 `FILE_BASED_REVIEW_PIPELINE.md` 「턴 규칙」 이다.
+- 종결을 막는 이의는 제품·워크플로 스크립트의 동작 결함(요청·AC·spec 과 다른 동작 포함)뿐이다. 테스트가 실수를 잡지 못한다는 지적(테스트 공백), `CURRENT_TASK.md` 정합, 변이 표·PR 본문·완료 보고·REQUEST 의 형식, 범위 밖의 기존 결함은 참고 줄로만 적는다. 정본은 `FILE_BASED_REVIEW_PIPELINE.md` 「턴 규칙」 이다.
 - 드문 환경에서만 생기는 문제는 첫 Reviewer 턴부터 `범위 밖:` 줄로 적고 Author 는 고치지 않는다(기준: `FILE_BASED_REVIEW_PIPELINE.md` 「범위 규칙」). FR 등록 여부는 발행 뒤 마감 응답에서 한 번에 묻는다.
 - Author 는 「수용 / 반박 / 보류」 외에 드문 환경이라고 보는 지적을 `범위 밖 요청` 으로 응답할 수 있다. 리뷰가 길어지거나 범위 밖 요청이 열려 있으면 `run_review_turn.sh` 가 판정 턴을 불러 남은 이의를 `지금 고침`·`알려진 한계`·`걷어냄` 으로 정하고, Author 는 그 판정을 따른다(정본: `FILE_BASED_REVIEW_PIPELINE.md` 「판정 턴」).
 - **autopilot·반자율 모드에서는** `rd-workflow/docs/flows/AUTONOMY.md`의 자율 실행 규칙이 이 섹션보다 우선한다.

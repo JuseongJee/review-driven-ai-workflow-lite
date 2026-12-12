@@ -18,7 +18,7 @@ Route the request like this:
    - `standard` → recommend `/small-task-implement`.
    - `full` with external planning docs (기획서) → recommend `/planning-design-intake`; `full` with free-text requirements → `/planning-design-intake` first to create REQUEST.md, then `/request-to-reviewed-plan`. Do NOT recommend `/request-to-reviewed-plan` directly for new free-text requirements — it requires an existing REQUEST.md.
    - If there is already a valid REQUEST.md (created by `/planning-design-intake` or FR promotion), recommend `/request-to-reviewed-plan`.
-   - When in doubt between two tiers, pick the higher one. You may lower a tier yourself under the downgrade rule in WORKFLOW.md 위험 등급 절; record who lowered it and why in the audit record (`## Risk Tier` 이력). Irreversible effects keep the task at `full`.
+   - When in doubt between two tiers, pick the lower one. You may lower a tier yourself under the downgrade rule in WORKFLOW.md 위험 등급 절; record who lowered it and why in the audit record (`## Risk Tier` 이력). Irreversible effects outside git (deploy, deletion, sending) do not set the tier; confirm them right before running them (WORKFLOW.md 「되돌리기 어려운 실행 — 등급과 별개」).
 2. If the task is `standard` and implementation is next, recommend `/small-task-implement`.
 3. If implementation is mostly done or the user wants PR text, final review, or merge readiness, recommend `/final-diff-review` (`standard`·`full`). For `light`, recommend the 커밋 전 재분류 step instead.
 4. If there is a reviewed spec / plan or the user is asking to implement from spec / plan, recommend `/implement-reviewed-plan`.

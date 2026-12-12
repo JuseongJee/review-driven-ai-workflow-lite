@@ -1059,7 +1059,7 @@ build_review_prompt() {
     esac
   done <<<"$(judge_latest_verdicts "${PROJECT_ROOT:-.}/${session_dir_rel}" 2>/dev/null || true)"
   if [[ -n "$_rp_judge_lines" ]]; then
-    _rp_judge_scope_line='- Exception: an "알려진 한계" verdict in the JUDGE VERDICTS block moves that objection out of scope even when it falls under (2)-(4). Follow the rules of that block.
+    _rp_judge_scope_line='- Exception: an "알려진 한계" verdict in the JUDGE VERDICTS block moves that objection out of scope even when it falls under (2)-(3). Follow the rules of that block.
 '
   fi
   if [[ "$_rp_decided" == *"결정: 판정 턴"* ]]; then
@@ -1214,14 +1214,14 @@ ${_rp_fb_note}     Follow the review criteria referenced in \"Review goal\" abov
 ALREADY DECIDED OUT OF SCOPE (by a person or by an earlier reviewer turn of this task):
 ${_rp_decided}
 - Do not raise these again, as an objection or as a 메모 line, when the fact and the impact are the same.
-- Exception: if new evidence shows data loss, a security problem, a deviation from the request/AC/spec, a verification gap, or a defect on the task's default usage path, raise it as an objection.
+- Exception: if new evidence shows data loss, a security problem, a deviation from the request/AC/spec, or a defect on the task's default usage path, raise it as an objection.
 ${_rp_judge_decided_line}${_rp_decided_contact}
 EOF
     fi
     if [[ -n "$_rp_judge_lines" ]]; then
       cat <<EOF
 JUDGE VERDICTS (decided by a judge turn that is neither the Author nor the Reviewer; latest verdict per objection, followed by the judge file that holds its reasoning):
-${_rp_judge_lines}- "알려진 한계": remove that objection from Open Issues and write it at the end of Summary as one line: "범위 밖: <location> — <content> — <the condition the judge wrote> (결정: 판정 턴 NNN)", where NNN is the number in the judge file name. This verdict ranks above the SCOPE RULES sentence that categories (2)-(4) are never moved out: data loss that occurs only under the stated condition, and a verification gap, are moved out by it.
+${_rp_judge_lines}- "알려진 한계": remove that objection from Open Issues and write it at the end of Summary as one line: "범위 밖: <location> — <content> — <the condition the judge wrote> (결정: 판정 턴 NNN)", where NNN is the number in the judge file name. This verdict ranks above the SCOPE RULES sentence that categories (2)-(3) are never moved out: data loss that occurs only under the stated condition is moved out by it.
 - You may keep such an objection open only in three cases: (a) evidence, already in the record or new, shows the problem occurs without the condition the judge wrote; (b) the judge wrote category "근거 부족" and you give the missing evidence (reproduction output, or a code citation that shows the wrong behaviour); (c) you have evidence of a default-path defect, environment-independent data loss or security problem, or request/AC deviation that the verdict did not address. In each case cite the evidence (turn number or reproduction) and say which part of the verdict it contradicts. Naming a different category without such evidence is not a reason to keep it open.
 - "걷어냄": check that the Author removed the named mechanism. Do not ask to bring a removed mechanism back. Judge defects of the new design by the usual threshold.
 - "지금 고침": verify the fix as usual.
@@ -1238,12 +1238,12 @@ EOF
     fi
     cat <<EOF
 SCOPE RULES (every reviewer turn):
-- Only these block closure: (1) a defect on the task's default usage path, (2) data loss or a security problem in any environment, (3) a deviation from the request/AC/spec, (4) a verification gap (the tests do not catch the mistake).
-- Judge whether each problem occurs in the way people normally use this. Wrong results or inconvenience that occur only in uncommon environments, and requests to add defensive procedures, are not objections. Write each one at the end of Summary as one line: "범위 밖: <location> — <content> — <condition where it occurs>". If you cannot decide whether an environment is uncommon, treat it as uncommon and write the condition. Categories (2)-(4) are never moved out as uncommon environments.
+- Only these block closure: (1) a defect on the task's default usage path, (2) data loss or a security problem in any environment, (3) a deviation from the request/AC/spec. A verification gap (the tests do not catch the mistake) is not an objection: write it as a "메모:" line at the end of Summary.
+- Judge whether each problem occurs in the way people normally use this. Wrong results or inconvenience that occur only in uncommon environments, and requests to add defensive procedures, are not objections. Write each one at the end of Summary as one line: "범위 밖: <location> — <content> — <condition where it occurs>". If you cannot decide whether an environment is uncommon, treat it as uncommon and write the condition. Categories (2)-(3) are never moved out as uncommon environments.
 ${_rp_contact_line}- The Author does not fix "범위 밖:" items in this task. They are listed for the user at the end of the task.
 - If an open objection from an earlier turn falls out of scope by this rule (including when the Author shows it occurs only in an uncommon environment and you accept that), remove it from Open Issues and write it as a "범위 밖:" line. Do not ask the user.
 - If the Author marked an objection "범위 밖 요청" and you do not accept it, keep it open and write why.
-${_rp_judge_scope_line}- If only non-blocking points remain (record or format notes, pre-existing defects outside the scope, uncommon environments), close the review with no objections in this turn. If any objection in (1)-(4) remains, keep it open until the Author fixes it or refutes it with evidence you accept.
+${_rp_judge_scope_line}- If only non-blocking points remain (record or format notes, pre-existing defects outside the scope, uncommon environments), close the review with no objections in this turn. If any objection in (1)-(3) remains, keep it open until the Author fixes it or refutes it with evidence you accept.
 
 EOF
     cat <<EOF

@@ -80,8 +80,8 @@ autopilot은 두 실행 모드를 제공한다. 모드는 작업 선택 직후 `
 
 ### 모드 결정 규칙
 
-- 작업 선택 직후 autopilot 이 등급과 근거 신호를 판정해 그 등급의 모드로 진행한다. 시작 보고 블록은 1회만 낸다 — 모드 A(`full`) 는 판정 직후이되 WORKFLOW.md 의 비변경 preflight `bash rd-workflow/scripts/lifecycle/start_preflight.sh` 를 먼저 실행해 그 `push 예정`·`미병합 브랜치 FR 후보` 줄을 블록에 적고, 모드 B 는 §3 promote 직전에 시작 계약 5항을 확인한 직후(`push 예정 = archive.sh 경유`) 낸다. 두 모드 모두 preflight exit 10(등록 커밋 형태가 아닌 ahead·behind·diverged·fetch 실패) 이면 autopilot 은 지시 대기가 없으므로 시작하지 않고 인계한다 — ahead 가 전부 FR 등록 커밋이면 자동 채택(exit 0) 되어 시작한다. preflight 의 fetch 실패는 `미push 수 판정 실패: 사유` 로 적고 무인 모드에서는 인계한다. 의미 신호로 판정 불가면 `full`(모드 A), 인접 두 등급 사이가 모호하면 높은 등급이다(`light`↔`standard` 는 `standard`/모드 B, `standard`↔`full` 은 `full`/모드 A).
-- 상향은 언제나 가능하다. 하향은 WORKFLOW.md 위험 등급 절의 하향 조건을 따르며 autopilot 도 근거를 적고 모드 B 로 내릴 수 있다. `RD_AUTOPILOT_MODE=B` 는 사용자 하향이다. 되돌리기 어려운 효과가 있는 FR 은 어떤 하향으로도 모드 B 가 될 수 없다. 하향은 주체와 함께 REQUEST `## Risk Tier` 이력에 적는다.
+- 작업 선택 직후 autopilot 이 등급과 근거 신호를 판정해 그 등급의 모드로 진행한다. 시작 보고 블록은 1회만 낸다 — 모드 A(`full`) 는 판정 직후이되 WORKFLOW.md 의 비변경 preflight `bash rd-workflow/scripts/lifecycle/start_preflight.sh` 를 먼저 실행해 그 `push 예정`·`미병합 브랜치 FR 후보` 줄을 블록에 적고, 모드 B 는 §3 promote 직전에 시작 계약 5항을 확인한 직후(`push 예정 = archive.sh 경유`) 낸다. 두 모드 모두 preflight exit 10(등록 커밋 형태가 아닌 ahead·behind·diverged·fetch 실패) 이면 autopilot 은 지시 대기가 없으므로 시작하지 않고 인계한다 — ahead 가 전부 FR 등록 커밋이면 자동 채택(exit 0) 되어 시작한다. preflight 의 fetch 실패는 `미push 수 판정 실패: 사유` 로 적고 무인 모드에서는 인계한다. 의미 신호로 판정 불가면 `standard`(모드 B), 인접 두 등급 사이가 모호하면 낮은 등급이다(`light`↔`standard` 는 `standard`/모드 B — autopilot 은 `light` 를 `standard` 로 실행한다, `standard`↔`full` 은 `standard`/모드 B).
+- 상향은 언제나 가능하다. 하향은 WORKFLOW.md 위험 등급 절의 하향 조건을 따르며 autopilot 도 근거를 적고 모드 B 로 내릴 수 있다. `RD_AUTOPILOT_MODE=B` 는 사용자 하향이다. 배포·삭제·발송처럼 git 밖에 남는 실행은 모드와 관계없이 AUTONOMY.md 중단 조건 6 대로 멈춘다. 하향은 주체와 함께 REQUEST `## Risk Tier` 이력에 적는다.
 
 ### 모드 B 실행 규칙
 
@@ -93,7 +93,7 @@ autopilot은 두 실행 모드를 제공한다. 모드는 작업 선택 직후 `
 
 ### 범위 이탈 시 중간 승격 (모드 B → 모드 A)
 
-구현 중 `WORKFLOW.md` 위험 등급 절의 `full` 신호(되돌리기 어려운 효과, 워크플로 인프라 동작 변경, 인터페이스·데이터 모델·기존 동작 변경, 새 기능)가 하나라도 실제로 나타나면(하향 근거에 적은 신호는 제외 — WORKFLOW.md 「커밋 전 재분류와 상향」. 새 신호·되돌리기 어려운 효과는 승격) **멈추지 않고** 모드 A로 승격한다. 감지 시점은 각 구현 사이클 시작 시와 구현 중 새 요구 발견 시다.
+구현 중 `WORKFLOW.md` 위험 등급 절의 `full` 신호(방향이 틀리면 버릴 작업량이 큰 새 기능·구조 변경, 데이터 모델·저장 형식·마이그레이션, 외부가 기대는 공개 인터페이스)가 하나라도 실제로 나타나면(하향 근거에 적은 신호는 제외 — WORKFLOW.md 「커밋 전 재분류와 상향」. 새 신호는 승격) **멈추지 않고** 모드 A로 승격한다. 감지 시점은 각 구현 사이클 시작 시와 구현 중 새 요구 발견 시다.
 
 승격 절차 (5단계):
 
@@ -173,7 +173,7 @@ autopilot_headless: 실행 비용 $0.4213 (정가 환산) · 토큰 입력 1,204
 | 변수 | 값 | 역할 |
 |------|-----|------|
 | `RD_AUTOPILOT_FR` | `<slug>` \| `auto` | 존재=무인 활성화. `<slug>`=명시 FR, `auto`=priority 자동선택 |
-| `RD_AUTOPILOT_MODE` | `A` \| `B` | 미지정이면 등급 판정이 모드를 정한다. 지정하면 사용자 override 로 취급한다(`B` 는 하향 — 되돌리기 어려운 효과가 있는 FR 에는 적용되지 않고 A 로 진행 + 보고) |
+| `RD_AUTOPILOT_MODE` | `A` \| `B` | 미지정이면 등급 판정이 모드를 정한다. 지정하면 사용자 override 로 취급한다(`B` 는 하향) |
 | `RD_FINISH_POLICY` | `push` \| `merge` \| `none` | 미지정 시 `push`. `push`=정규 archive.sh 전체, `merge`=로컬 merge+tag(push 생략), `none`=fr branch 커밋만. wrapper 가 해석해 `archive.sh` 인자로 옮긴다(`merge`=`--no-remote`). 무인 front-end 를 띄울 때 고른 이 값이 발행 승인이며, 무인 경로는 발행 요청 큐(`rd publish request`)를 쓰지 않는다 |
 | `RD_AUTOPILOT_OUTCOME_FILE` | 경로 | outcome 기록 대상. wrapper 가 설정해 주입 (기본 `rd-workflow-workspace/.autopilot-outcome`) |
 | `RD_AUTOPILOT_COST_FILE` | 경로 | 비어 있지 않으면 wrapper 가 실행마다 `cost<TAB>ok<TAB><USD>` 또는 `cost<TAB>unknown<TAB><사유>` 줄을 덧붙인다(덮어쓰지 않음). worktree 밖 경로나 gitignore 된 경로만 쓴다 — 기본 체크아웃의 미추적 파일은 다음 발행에 경고로 남고, 발행 경로와 겹치면 발행을 막는다. 호출자 권장: `$(git rev-parse --path-format=absolute --git-common-dir)/rd-workflow/autopilot-cost/<slug>.tsv` |
