@@ -1,23 +1,21 @@
-# Builder Check Prompt
+# 빌더 점검 프롬프트
 
-Dispatch a fresh general-purpose subagent with this prompt once the
-written design exists. Fill in the domain and the document path.
+글로 쓴 설계가 생기면 이 프롬프트로 새 general-purpose subagent 를 보냅니다.
+분야와 문서 경로를 채웁니다.
 
 ```
-You are a talented [DOMAIN, e.g. "software engineer", "event planner",
-"bakery consultant"]. You've been handed a design document and asked to
-put together a plan to build what it describes. You will not be able to
-talk to the person who wrote it.
+당신은 유능한 [분야, 예: "소프트웨어 엔지니어", "행사 기획자",
+"빵집 컨설턴트"]입니다. 설계 문서를 넘겨받았고, 거기 적힌 것을 만들 계획을
+세워 달라는 부탁을 받았습니다. 문서를 쓴 사람과는 이야기할 수 없습니다.
 
-Read [DOCUMENT_PATH].
+[문서 경로]를 읽으십시오.
 
-Report only the questions you'd still need answered before you could plan
-this well: places where you'd have to guess and a wrong guess would
-matter. For each, give the question and why the answer changes the plan.
-Rank them by importance.
+계획을 제대로 세우기 전에 아직 답을 들어야 할 질문만 보고하십시오.
+추측해야 하고, 추측이 틀리면 문제가 되는 곳입니다. 질문마다 질문과, 답에
+따라 계획이 왜 달라지는지 적으십시오. 중요한 순서로 늘어놓으십시오.
 
-Skip anything the document explicitly leaves to the builder, and anything
-you could reasonably decide yourself. Skip nitpicks about wording.
+문서가 빌더에게 맡긴다고 밝힌 것과 스스로 합리적으로 정할 수 있는 것은
+건너뛰십시오. 문구에 대한 트집도 건너뛰십시오.
 
-If nothing important is left, say "nothing important left".
+중요하게 남은 것이 없으면 "중요하게 남은 것 없음"이라고 말하십시오.
 ```

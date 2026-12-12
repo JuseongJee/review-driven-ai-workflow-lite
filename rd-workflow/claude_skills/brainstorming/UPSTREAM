@@ -1,7 +1,8 @@
 # brainstorming skill 의 원본 기록입니다. 사본이 어디서 왔는지와, 원본이 바뀌었는지 점검할 기준을 적습니다.
 # 점검은 템플릿 개발 저장소의 scripts/check_upstream_skill.sh 가 이 파일을 읽어 합니다.
 # file= 줄: <사본 파일> <원본 저장소 안 경로> <가져온 버전의 원본 git blob 해시>
-# SKILL.md 는 고친 사본이라 사본의 해시와 다릅니다. 고친 곳은 SKILL.md 끝 주석에 있습니다.
+# SKILL.md·builder-check-prompt.md 는 본문을 한국어로 옮긴 번역본이고, SKILL.md 는 고친 사본이기도 해서 사본의 해시와 다릅니다. 고친 곳은 SKILL.md 끝 주석에 있습니다.
+# 원본 점검은 원본 저장소에서 기록한 태그·커밋의 파일을 직접 받아 비교합니다.
 repo=https://github.com/obra/superpowers.git
 path=skills/brainstorming
 tag=v7.1.0

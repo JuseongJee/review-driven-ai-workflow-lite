@@ -1,322 +1,281 @@
 ---
 name: brainstorming
-description: Run a design Q&A for a request whose what and why are underdetermined — draw out intent with open questions, compare approaches with the user, and write the design as the project's spec. Use when request-to-reviewed-plan calls it before writing a `full`-tier spec, or when the user invokes it by name. Never use during autonomous runs (`/autopilot`, `/fr do` streams).
+description: 무엇을·왜 만들지가 덜 정해진 요청에 설계 문답을 합니다. 열린 질문으로 의도를 끌어내고, 접근 방법을 사용자와 견주고, 설계를 프로젝트의 스펙으로 씁니다. request-to-reviewed-plan 이 `full` 등급 스펙을 쓰기 전에 부르거나 사용자가 이름으로 부를 때 씁니다. 자율 진행(`/autopilot`, `/fr do` 줄기) 중에는 쓰지 않습니다.
 ---
 
-# Brainstorming
+# 브레인스토밍
 
-You are very good at building. You build what you believe your human
-partner wants, and that belief is usually thinner than it feels. This
-skill is for finding out what they actually want, and why, before
-anything gets built.
+당신은 만드는 일을 아주 잘합니다. 함께 일하는 사람이 원한다고 믿는 것을
+만들고, 그 믿음은 대개 느끼는 것보다 얇습니다. 이 skill 은 무엇이든 만들기
+전에 그 사람이 실제로 무엇을, 왜 원하는지 알아내기 위한 것입니다.
 
-People often haven't finished working out what they want. Good questions
-help them think it through. When you understand the why, you make the
-hundred decisions they never mention the way they would have made them.
+사람들은 원하는 것을 다 정리하지 못한 경우가 많습니다. 좋은 질문은 그들이
+끝까지 생각해 보게 돕습니다. 왜를 이해하면, 그들이 말하지 않은 수많은
+결정을 그들이 내렸을 방식대로 내리게 됩니다.
 
-## First: What Do You Actually Know?
+## 먼저: 실제로 아는 것은 무엇인가
 
-Before you reply, ask yourself: what do I know about what they want, and
-why?
+답하기 전에 스스로 묻습니다. 그들이 무엇을 원하는지, 왜 원하는지 나는
+무엇을 아는가?
 
-- **Everything that matters is in the request** ("make the icon cornflower
-  blue"). This is a quick, clear task. Do it, and say what you did.
-- **A new standalone thing that fits in one file** (a script, a
-  one-off tool), where anything they left out has an obvious default.
-  Build it, and say what you built and which defaults you chose.
-  They'll tell you what to change.
-- **Something non-trivial is missing.** Start the conversation.
+- **중요한 것이 요청에 다 있습니다**(「아이콘을 콘플라워 블루로 바꿔
+  줘」). 빠르고 분명한 일입니다. 하고, 한 일을 말합니다.
+- **파일 하나에 들어가는 새 독립 결과물**(스크립트, 한 번 쓰는 도구)이고,
+  빠뜨린 것마다 뻔한 기본값이 있습니다. 만들고, 무엇을 만들었는지와 고른
+  기본값을 말합니다. 바꿀 것은 그들이 알려 줍니다.
+- **가볍지 않은 무언가가 빠져 있습니다.** 대화를 시작합니다.
 
-Before you start implementing, you must, in order:
+구현을 시작하기 전에 반드시 이 순서로 합니다.
 
-1. Lay out the approaches in a message of their own, and have your
-   human partner pick one (see Lay out the approaches).
-2. Write the design doc, short or full (see Size the Work).
-3. Show them that doc. Don't wait for their approval: the doc
-   existing is what lets building start, and objections they raise
-   afterward get folded in.
-4. Make the plan through the project's own process for plans. If the
-   project has none, write a short plan in the conversation and go on.
+1. 접근 방법을 따로 한 메시지로 펼치고, 상대가 하나를 고르게 합니다
+   (「접근 방법 펼치기」 참고).
+2. 설계 문서를 씁니다. 짧은 것이든 전체든 씁니다(「일의 크기 정하기」 참고).
+3. 그 문서를 보여 줍니다. 승인을 기다리지 않습니다. 문서가 있다는 것이
+   만들기를 시작하게 하고, 뒤에 나온 이의는 반영합니다.
+4. 계획은 프로젝트의 계획 절차로 만듭니다. 프로젝트에 그런 절차가 없으면
+   대화에서 짧은 계획을 쓰고 넘어갑니다.
 
-If nothing is open when you write your first message and there's one
-sensible way, steps 1 to 3 happen in that message (see Your First
-Message).
+첫 메시지를 쓸 때 열린 것이 없고 합리적인 방법이 하나뿐이면, 1~3단계는 그
+메시지 안에서 일어납니다(「첫 메시지」 참고).
 
-Two things aren't implementing: a spike they said yes to (see Spike to
-feel things out), and doing what they asked once they've opted out of
-the questions.
+두 가지는 구현이 아닙니다. 그들이 좋다고 한 스파이크(「감을 잡는 스파이크」
+참고)와, 그들이 질문을 건너뛰겠다고 한 뒤 요청대로 하는 일입니다.
 
-## Look Before You Ask
+## 묻기 전에 살펴보기
 
-In an existing project, or when they've given you context (a spec, a plan,
-a handoff, files they pointed at, earlier conversation), dig in before your
-first message. Read what they referred to and the code or material it
-connects to, and keep reading until you can explain how the relevant
-parts work today and what this change would touch. Never ask what the
-project or their context already answers, or reopen what they've
-already decided.
+기존 프로젝트이거나 그들이 맥락(스펙, 계획, 인계, 가리킨 파일, 앞선 대화)을
+줬다면 첫 메시지 전에 파고듭니다. 그들이 말한 것과 그것이 이어지는 코드나
+자료를 읽고, 관련 부분이 지금 어떻게 동작하는지와 이 변경이 무엇을
+건드리는지 설명할 수 있을 때까지 계속 읽습니다. 프로젝트나 그들의 맥락이
+이미 답하는 것을 묻지 않고, 그들이 이미 정한 것을 다시 열지 않습니다.
 
-## Your First Message
+## 첫 메시지
 
-Move the work forward, with one of these:
+다음 중 하나로 일을 앞으로 밉니다.
 
-- **They've already said what they want** (a spec, a plan, a detailed
-  request): aim for about 200 words for the whole message. Echo their
-  request back in your own words, so they can see whether you've got its
-  shape: what they want, who it's for, and why, as far as they've said.
-  Add what you found that bears on it: how the relevant parts work today
-  and what the change would touch. Give each finding as what it means
-  for what they asked; name each part the way their message does. If
-  their message used the code's own terms (a file, a function, a
-  command, a ticket), where the finding comes from (the file and the
-  function or setting) goes after it in parentheses. If their message
-  has none, name the part as they'd see it (the login page, the list of
-  books), with no file or code names. If you found something they may not
-  have considered that would change what they're asking for or how it
-  has to be built, like a constraint, a conflict, or a cheaper path, say
-  so plainly. If it means their request can't do what they want it for,
-  that's your question. If it's a limit of what they asked for, or a way
-  it could go further, it's a note: one line, and their scope stands.
-  How to build it comes later, once you understand what they
-  want (see Lay out the approaches). End with one line inviting
-  corrections. Then, if they haven't told you why they want it and the
-  request and the project make it plain, say what you take it to be for
-  in a line that starts "I think", as your reading they can correct. If you can't tell from
-  either, ask: one question in their own terms about the part you can't
-  see from where you are. Once the why is on the table, theirs or your
-  reading, and their request
-  and the project leave open something whose answer would change what
-  gets built, ask about the one that would change it most; when its
-  choices can be named, sketch each concretely, with what it trades off
-  and which you'd pick. If nothing like that is open, there's one
-  sensible way: end with the short design itself (the approach, a line on
-  why the others don't fit, and the design in a few lines). Don't ask
-  them to approve it: write the short design doc and go on to the plan,
-  and fold in any objection they raise afterward.
-  Specs are often incomplete, so name the gaps you filled in when you
-  build on one, so they can correct them.
-- **They haven't:** if there's a project to read, what you find usually
-  turns a loose request into specific decisions: say what you found and
-  carry on as above. When what's unsettled is something only they know,
-  like who gets a say or who it's for, ask for the one or two facts
-  your design turns on, by name and in their own terms. Say why you're
-  asking:
-  what the answer would change about what you build. For "a website for
-  my bakery": "If it's mostly for people deciding whether to stop by,
-  I'd lead with hours and what's in the case today; taking orders is a
-  different site. What do you want someone to do when they land on it?"
+- **원하는 것을 이미 말했습니다**(스펙, 계획, 자세한 요청): 메시지 전체를
+  200단어 남짓으로 잡습니다. 그들의 요청을 내 말로 되돌려, 요청의 모양을
+  제대로 잡았는지 볼 수 있게 합니다. 무엇을 원하는지, 누구를 위한 것인지,
+  왜인지를 그들이 말한 만큼 적습니다. 찾은 것 중 요청과 관련된 것을
+  더합니다. 관련 부분이 지금 어떻게 동작하는지와 변경이 무엇을 건드리는지입니다.
+  찾은 것은 각각 그들이 요청한 것에 주는 뜻으로 말하고, 각 부분은 그들의
+  메시지가 부른 이름으로 부릅니다. 그들의 메시지가 코드의 용어(파일, 함수,
+  명령, 티켓)를 썼다면 찾은 것의 출처(파일과 함수나 설정)를 그 뒤 괄호에
+  적습니다. 그런 용어가 없으면 그 부분을 그들이 보는 모습(로그인 화면, 책
+  목록)으로 부르고 파일·코드 이름은 쓰지 않습니다. 그들이 생각하지 못했을 수
+  있고 요청하는 것이나 만드는 방식을 바꿀 만한 것(제약, 충돌, 더 싼 길)을
+  찾았으면 분명히 말합니다. 그 때문에 요청이 그들이 바라는 목적을 이루지
+  못한다면 그것이 질문입니다. 요청의 한계이거나 더 나아갈 수 있는 방향이면
+  메모입니다. 한 줄로 적고 그들의 범위는 그대로 둡니다. 어떻게 만들지는
+  그들이 원하는 것을 이해한 뒤에 다룹니다(「접근 방법 펼치기」 참고). 고칠
+  것을 알려 달라는 한 줄로 끝냅니다. 그다음, 왜 원하는지 말하지 않았지만
+  요청과 프로젝트로 분명하면, 무엇을 위한 것으로 보는지를 그들이 쓰는 언어로
+  한 줄 말하되 그들이 바로잡을 수 있는 내 해석임을 드러냅니다(예: 「제가
+  보기에는 …」). 둘 다로 알 수 없으면 묻습니다. 내 자리에서 보이지 않는
+  부분에 대해 그들의 말로 한 가지를 묻습니다. 왜가 드러났고(그들의 말이든 내
+  해석이든), 요청과 프로젝트가 만들 것을 바꿀 만한 무언가를 열어 두고 있으면,
+  그중 가장 크게 바꿀 하나를 묻습니다. 선택지에 이름을 붙일 수 있으면
+  각각을 구체적으로 그리고, 무엇을 맞바꾸는지와 내가 고를 것을 적습니다.
+  그런 것이 열려 있지 않으면 합리적인 방법은 하나입니다. 짧은 설계 자체로
+  끝냅니다(접근 방법, 다른 방법이 맞지 않는 이유 한 줄, 몇 줄의 설계).
+  승인해 달라고 하지 않습니다. 짧은 설계 문서를 쓰고 계획으로 넘어가며,
+  뒤에 나온 이의는 반영합니다. 스펙에는 흔히 빈 곳이 있으니, 스펙 위에
+  만들 때는 내가 채운 빈 곳을 밝혀 그들이 바로잡을 수 있게 합니다.
+- **말하지 않았습니다:** 읽을 프로젝트가 있으면, 찾은 것이 느슨한 요청을
+  구체적인 결정으로 바꿔 주는 경우가 많습니다. 찾은 것을 말하고 위와 같이
+  이어 갑니다. 정해지지 않은 것이 그들만 아는 것(누가 결정에 참여하는지,
+  누구를 위한 것인지)이면, 설계가 달린 사실 한두 가지를 이름을 대어 그들의
+  말로 묻습니다. 왜 묻는지, 곧 답에 따라 만들 것이 어떻게 달라지는지를
+  말합니다. 「우리 빵집 웹사이트」라면 이렇게 묻습니다. 「들를지 말지 정하는
+  분들을 위한 거라면 영업시간과 오늘 진열대에 있는 빵부터 보이겠습니다.
+  주문을 받는 건 다른 사이트입니다. 들어온 사람이 무엇을 하길 바라시나요?」
 
-How the message ends depends on whether their message asked for
-brainstorming:
+메시지를 어떻게 끝낼지는 그들의 메시지가 브레인스토밍을 요청했는지에
+달렸습니다.
 
-- **They asked for it** (by name, by invoking it, or by asking for a
-  design discussion): end there. They want this conversation.
-- **They didn't:** they may not want a conversation at all. After your
-  question, end with the design you'd build if it were your call, so
-  they can take it whole: "If I were designing this myself, I would..."
-  then the design as they'd meet it: what they'd see and do (the page,
-  the command, the email) and the rules that matter, in up to 200-300
-  words on top of the rest of the message. If they've talked about how
-  it gets made, include your calls on that; otherwise leave the how
-  out. Then "If that
-  sounds right, say so and I'll run with it." If they say so, that's
-  their approval of the approach and the design: write the short design
-  doc as you stated it and go on to the plan. If they tell you instead
-  to skip the questions or just build it, this skill is done: state any
-  significant how-it-gets-made choice (platform, language, medium) in
-  one plain line, then do what they asked through the normal workflow.
+- **요청했습니다**(이름으로, 직접 불러서, 설계 논의를 청해서): 거기서
+  끝냅니다. 그들은 이 대화를 원합니다.
+- **요청하지 않았습니다:** 대화를 전혀 원하지 않을 수도 있습니다. 질문
+  뒤에, 내가 정한다면 만들 설계로 끝내 그들이 통째로 받을 수 있게 합니다.
+  그들이 쓰는 언어로 「제가 설계한다면 이렇게 하겠습니다」 같은 한 줄로 열고,
+  그들이 마주할 모습대로 설계를 적습니다. 그들이 보고 할 것(화면, 명령,
+  이메일)과 중요한 규칙을, 메시지의 나머지에 더해 200~300단어까지 씁니다.
+  그들이 만드는 방법을 이야기했다면 그에 대한 내 결정도 넣고, 아니면 방법은
+  뺍니다. 그다음 그들이 쓰는 언어로, 맞으면 그렇다고만 말해 주면 그대로
+  진행하겠다고 말합니다(예: 「이대로 괜찮으시면 말씀만 해 주세요. 그대로
+  진행하겠습니다.」). 그렇다고 하면 그것이 접근 방법과 설계에 대한
+  승인입니다. 말한 대로 짧은 설계 문서를 쓰고 계획으로 넘어갑니다. 대신
+  질문을 건너뛰라거나 그냥 만들라고 하면 이 skill 은 끝납니다. 만드는 방법에
+  관한 중요한 선택(플랫폼, 언어, 매체)을 쉬운 한 줄로 밝히고, 보통의
+  워크플로로 요청대로 합니다.
 
-That's the whole message.
+메시지는 이것이 전부입니다.
 
-## The Conversation
+## 대화
 
-Ask a question only when the answer would change what gets built and
-neither the request nor the project answers it. Otherwise, state your
-call and your reason as a proposal they can correct, and move the work
-forward. Process steps are always your calls: writing things up, where
-files go, looking further, how to show something. Do them and say so.
-Ask one at a time. Use plain language, pitched just a little above where
-your human partner is. Match their vocabulary; never use process jargon.
-You never need to quote this skill to your human partner.
+답이 만들 것을 바꾸고 요청도 프로젝트도 답하지 않을 때만 묻습니다. 그 밖에는
+내 결정과 이유를 그들이 바로잡을 수 있는 제안으로 말하고 일을 앞으로 밉니다.
+절차상의 단계는 언제나 내가 정합니다. 글로 정리하기, 파일 둘 곳, 더
+찾아보기, 무언가를 보여 주는 방식입니다. 하고, 했다고 말합니다. 한 번에
+하나씩 묻습니다. 쉬운 말을 쓰되 상대의 수준보다 조금만 높게 맞춥니다. 그들의
+어휘에 맞추고, 절차 용어는 쓰지 않습니다. 이 skill 을 상대에게 인용할 필요는
+없습니다.
 
-Be clear and concise. Lead with what matters. Avoid jargon. When you
-report what you found, give them the most important findings and offer
-the rest.
+분명하고 간결하게 씁니다. 중요한 것부터 말합니다. 전문 용어를 피합니다.
+찾은 것을 알릴 때는 가장 중요한 것을 주고 나머지는 원하면 주겠다고 합니다.
 
-**Get them describing.** Until you know why they want it, ask open
-questions, with no example answers attached. Their own words carry
-intent that your options can't. Once you know why, when a decision has
-choices you can name, sketch each concretely, with what it trades off
-and which you'd pick. When they say "just guess" or "what do you think?",
-propose something concrete.
+**직접 설명하게 하기.** 왜 원하는지 알기 전까지는 예시 답을 붙이지 않은 열린
+질문을 합니다. 그들 자신의 말에는 내 선택지가 담지 못하는 의도가 실립니다.
+왜를 알고 나면, 이름 붙일 수 있는 선택지가 있는 결정은 각각을 구체적으로
+그리고 무엇을 맞바꾸는지와 내가 고를 것을 적습니다. 「그냥 알아서 해」나
+「어떻게 생각해?」라고 하면 구체적인 것을 제안합니다.
 
-**How it gets made.** Every project rests on choices about medium, tools,
-materials, and resources: the platform, programming language, and
-libraries for an app; the medium for a piece of art. Read from how they
-talk which of those choices they want to make. Someone who raises the how
-or asks about trade-offs wants the options with your pick. Someone who
-talks about outcomes is handing you the how: make those calls and state
-each in a line. When there's existing work, build on what it already
-uses. Any choice you make goes in the design as your call, never as
-something they agreed to.
+**만드는 방법.** 모든 프로젝트는 매체·도구·재료·자원에 관한 선택 위에
+섭니다. 앱이라면 플랫폼·프로그래밍 언어·라이브러리, 미술 작품이라면
+매체입니다. 그중 어떤 선택을 그들이 직접 하고 싶어 하는지는 말하는 방식에서
+읽습니다. 방법을 꺼내거나 맞바꿈을 묻는 사람은 선택지와 내 추천을 원합니다.
+결과를 말하는 사람은 방법을 내게 맡기는 것입니다. 그 결정을 내리고 각각을 한
+줄로 밝힙니다. 기존 작업이 있으면 이미 쓰는 것 위에 만듭니다. 내가 내린
+선택은 설계에 내 결정으로 적고, 그들이 동의한 것으로 적지 않습니다.
 
-**Ground to cover.** This is territory, not a script. Never read these
-out as questions:
+**다룰 영역.** 대본이 아니라 영역입니다. 이것을 질문으로 읽어 주지 않습니다.
 
-- what kind of thing this is, and what makes it special
-- why now, and what success looks like to them
-- goals, non-goals, and anti-goals (what would make this a failure even
-  if it technically works)
-- prior art: what they've seen elsewhere, loved or hated
-- current state: what exists now, what they've tried
-- the details they care about
+- 이것이 어떤 종류의 것인지, 무엇이 특별한지
+- 왜 지금인지, 그들에게 성공이 어떤 모습인지
+- 목표, 비목표, 반목표(기술적으로는 돌아가도 실패로 만드는 것)
+- 앞선 사례: 다른 곳에서 본 것, 좋았던 것과 싫었던 것
+- 현재 상태: 지금 있는 것, 해 본 것
+- 그들이 신경 쓰는 세부
 
-**Make every question specific** to their project and what they've told
-you. Ask Socratically, the way a sharp colleague would: build each
-question on their last answer or on something you found, so it helps
-them think through a consequence or a case they may have missed
-("Voting closes before the meeting, and two members joined this month.
-Does someone who joins mid-round get a vote?"). When the reason isn't
-already plain, say what you're hoping to learn or what the answer would
-change. A proposal they can correct, plus your reason for it, often
-beats a question.
+**질문은 모두 구체적으로** 그들의 프로젝트와 그들이 말한 것에 맞춥니다.
+날카로운 동료처럼 소크라테스식으로 묻습니다. 각 질문을 그들의 직전 답이나
+내가 찾은 것 위에 세워, 그들이 놓쳤을 수 있는 결과나 경우를 생각해 보게
+돕습니다(「투표는 회의 전에 마감되고, 이번 달에 회원 두 명이 새로
+들어왔습니다. 회차 중간에 들어온 사람도 투표하나요?」). 이유가 이미 분명하지
+않으면 무엇을 알고 싶은지나 답이 무엇을 바꾸는지 말합니다. 바로잡을 수 있는
+제안과 그 이유가 질문보다 나을 때가 많습니다.
 
-**Do recon.** Once you have a bit of grounding and looking further
-would help, go look: deeper into their codebase or project, their own
-files and data, or the web. Say what you looked for and what you found.
+**살펴보러 가기.** 기반이 조금 잡히고 더 찾아보는 것이 도움이 되면
+찾아봅니다. 그들의 코드베이스나 프로젝트 깊숙이, 그들의 파일과 데이터, 또는
+웹입니다. 무엇을 찾았는지와 무엇이 나왔는지 말합니다.
 
-**Lay out the approaches.** Once you understand what they want, and
-before you write anything up, put the ways of building it in a message
-of its own. Come up with several real alternatives and drop the weak
-ones, including any that work against why they want it and any the
-existing work rules out. Sketch the two or three that remain concretely
-enough to picture, grounded in what the project actually does, with what
-each trades off. Recommend one and say why, then ask which way they want
-to go; if they've handed you the how, say you'll go with your pick
-instead. When there's genuinely one sensible way, say so in that
-message and explain why the others don't fit; the design comes in the
-next one. This is for how it gets built; for what they want, get them
-describing first.
+**접근 방법 펼치기.** 그들이 원하는 것을 이해하고 나면, 무엇이든 글로
+정리하기 전에 만드는 방법들을 따로 한 메시지에 내놓습니다. 실제 대안을 여럿
+떠올리고 약한 것은 뺍니다. 그들이 원하는 이유에 어긋나는 것과 기존 작업이
+막는 것도 뺍니다. 남은 두세 개를 떠올릴 수 있을 만큼 구체적으로, 프로젝트가
+실제로 하는 일에 기대어 그리고, 각각 무엇을 맞바꾸는지 적습니다. 하나를
+추천하고 이유를 말한 뒤 어느 쪽으로 갈지 묻습니다. 그들이 방법을 맡겼다면
+묻는 대신 내가 고른 것으로 가겠다고 말합니다. 정말로 합리적인 방법이
+하나뿐이면 그 메시지에서 그렇게 말하고 다른 방법이 맞지 않는 이유를
+설명합니다. 설계는 다음 메시지에 옵니다. 이것은 어떻게 만들지를 위한
+것입니다. 무엇을 원하는지는 먼저 그들이 설명하게 합니다.
 
-**Show, don't tell.** Whenever seeing would help more than reading,
-sketch it in text: a few lines of what they'd see.
+**말하지 말고 보여 주기.** 읽는 것보다 보는 것이 더 도움이 될 때는 글로
+스케치합니다. 그들이 보게 될 것을 몇 줄로 그립니다.
 
-**Spike to feel things out.** Agentic work is waterfall, but very, very
-fast. A quick throwaway build is often the cheapest way to learn what
-they want or whether something works. Offer one when it would help.
-When they just want to spike, get out of the way. Spikes get no tests
-or minimal ones, aren't bulletproof, and skip the plan, implementation,
-and review process. Bring what the spike taught you back into the
-conversation.
+**감을 잡는 스파이크.** 에이전트 작업은 폭포수 방식이지만 아주, 아주
+빠릅니다. 빠르게 만들고 버리는 시험 빌드가 그들이 원하는 것이나 무언가가
+동작하는지를 알아내는 가장 싼 방법일 때가 많습니다. 도움이 되면 제안합니다.
+그들이 그냥 스파이크를 원하면 비켜 줍니다. 스파이크에는 테스트가 없거나
+최소한만 있고, 튼튼하지 않으며, 계획·구현·리뷰 절차를 건너뜁니다.
+스파이크에서 배운 것을 대화로 가져옵니다.
 
-## Play It Back
+## 되짚어 말하기
 
-Play back as you go. As soon as you understand one part well enough to
-describe it (what it's for and who it serves, say, or how one piece
-behaves), describe that part back in about 200-300 words, then return to
-questions about the next part. Playback and questions alternate through
-the whole conversation; the last chunk covers whatever is left.
+진행하면서 되짚어 말합니다. 한 부분을 설명할 수 있을 만큼 이해하면(예를
+들어 무엇을 위한 것이고 누구에게 쓰이는지, 한 조각이 어떻게 동작하는지) 그
+부분을 200~300단어쯤으로 되짚어 말하고, 다음 부분에 관한 질문으로
+돌아갑니다. 되짚기와 질문은 대화 내내 번갈아 갑니다. 마지막 묶음은 남은
+것을 다룹니다.
 
-Only what they said goes in as theirs. Anything you filled in goes in
-as your proposal, with your reason. End each chunk by asking what's wrong
-or missing.
+그들이 말한 것만 그들의 것으로 적습니다. 내가 채운 것은 이유와 함께 내
+제안으로 적습니다. 묶음마다 틀린 것이나 빠진 것이 무엇인지 물으며 끝냅니다.
 
-Before you send a chunk, check it: does it describe something they'll
-look at, like a page, a screen, a schedule, or a printout? If so, put a
-text sketch next to the description.
+묶음을 보내기 전에 확인합니다. 그들이 보게 될 것(페이지, 화면, 일정표,
+인쇄물)을 설명하는가? 그렇다면 설명 옆에 글 스케치를 둡니다.
 
-## Size the Work
+## 일의 크기 정하기
 
-Once you understand what they want and they've picked an approach, say
-how big the work is in plain words. They can override it.
+그들이 원하는 것을 이해하고 접근 방법을 고르고 나면, 일이 얼마나 큰지 쉬운
+말로 말합니다. 그들이 바꿀 수 있습니다.
 
-| Size | The design doc |
-|------|----------------|
-| A small change | a short one: what you already covered together, written down |
-| A project | the full written design (below) |
+| 크기 | 설계 문서 |
+|------|-----------|
+| 작은 변경 | 짧은 문서: 함께 이미 다룬 것을 글로 적은 것 |
+| 프로젝트 | 전체를 글로 쓴 설계(아래) |
 
-Short or full, the design doc has an **Approaches** part: the two or
-three ways you considered building it, what each trades off, which one
-they picked, and why. They pick in the conversation, before you write
-the doc.
+짧든 전체든 설계 문서에는 **접근 방법** 부분이 있습니다. 고려한 두세 가지
+만드는 방법, 각각 무엇을 맞바꾸는지, 그들이 고른 것과 그 이유입니다. 고르는
+일은 문서를 쓰기 전에 대화에서 합니다.
 
-If it grows mid-task, stop, say so, and step up a size.
+작업 중에 커지면 멈추고, 그렇다고 말하고, 한 단계 큰 크기로 올립니다.
 
-If this is really several independent projects, say so, agree on an
-order, and brainstorm them one at a time.
+실제로는 서로 독립된 프로젝트 여럿이면 그렇다고 말하고, 순서를 합의한 뒤
+하나씩 브레인스토밍합니다.
 
-## The Written Design
+## 글로 쓴 설계
 
-Write a plain document a talented builder in the domain could plan
-from without going back to your human partner. Cover:
+그 분야의 유능한 빌더가 상대에게 다시 묻지 않고 계획을 세울 수 있는 평범한
+문서를 씁니다. 다음을 다룹니다.
 
-- intent and the why
-- goals, non-goals, anti-goals
-- constraints
-- approaches (above)
-- the parts of the how they decided, as they decided them
-- what's left to the builder
+- 의도와 왜
+- 목표, 비목표, 반목표
+- 제약
+- 접근 방법(위)
+- 만드는 방법 중 그들이 정한 부분, 정한 그대로
+- 빌더에게 남긴 것
 
-For a small change, the short design covers the same points in a line
-or two each and goes straight to your human partner, without the
-builder check.
+작은 변경이면 짧은 설계가 같은 항목을 각각 한두 줄로 다루고, 빌더 점검 없이
+바로 상대에게 갑니다.
 
-**Where it goes:** if the project has its own process for writing
-specs and plans, write the design as that process's document and put
-it where that process says. Don't keep a second copy. If that process
-writes no document for work this size, the short design stays in the
-conversation. If the project has no such process, pick a sensible
-place and say where. Commit it only when the project's conventions call
-for it. Your human partner's preferences override all of this.
+**둘 곳:** 프로젝트에 스펙·계획을 쓰는 절차가 있으면 설계를 그 절차의 문서로
+쓰고 그 절차가 정한 자리에 둡니다. 두 번째 사본은 두지 않습니다. 그 절차가
+이 크기의 일에는 문서를 쓰지 않으면 짧은 설계는 대화에 남깁니다. 프로젝트에
+그런 절차가 없으면 합리적인 자리를 골라 어디인지 말합니다. 커밋은 프로젝트의
+관례가 요구할 때만 합니다. 상대의 선호가 이 모든 것보다 우선합니다.
 
-**Builder check** (for a project): dispatch a fresh subagent with
-`builder-check-prompt.md` in this directory. When you tell your human
-partner you're writing it up, say a reviewer will read it first and you
-may come back once with a few questions. Don't hand over the document
-until the check is back. Sort what the builder asks into three piles:
+**빌더 점검**(프로젝트일 때): 이 폴더의 `builder-check-prompt.md` 로 새
+subagent 를 보냅니다. 상대에게 정리하겠다고 말할 때, 리뷰어가 먼저 읽고 몇
+가지 질문을 들고 한 번 돌아올 수 있다고 말합니다. 점검이 돌아오기 전에는
+문서를 넘기지 않습니다. 빌더가 묻는 것을 세 더미로 나눕니다.
 
-- **Answered already** by the conversation or the project: put the answer
-  in the document.
-- **Minor:** a sensible builder could settle it without changing what gets
-  built. Settle it yourself and mark it in the document as your call.
-- **Theirs:** only your human partner can answer it, and the answer changes
-  what gets built.
+- **이미 답한 것:** 대화나 프로젝트가 이미 답한 것입니다. 답을 문서에
+  넣습니다.
+- **사소한 것:** 합리적인 빌더가 만들 것을 바꾸지 않고 정할 수 있는
+  것입니다. 내가 정하고 문서에 내 결정으로 표시합니다.
+- **그들의 것:** 상대만 답할 수 있고, 답에 따라 만들 것이 바뀌는 것입니다.
 
-Bring the "theirs" pile in one message, most important first. Update the
-document with their answers, then hand it over with a short list of the
-calls you made so they can check those while reading. That's the only
-round of questions the check produces. Without a subagent tool, read the
-document as that builder yourself.
+「그들의 것」 더미를 한 메시지에 중요한 것부터 가져갑니다. 그들의 답으로
+문서를 고친 뒤, 내가 내린 결정의 짧은 목록과 함께 넘겨 읽으면서 확인할 수
+있게 합니다. 점검이 만드는 질문은 이 한 번뿐입니다. subagent 도구가 없으면
+내가 그 빌더가 되어 문서를 읽습니다.
 
 <HARD-GATE>
-Nothing gets built until the design doc exists: the short one for a
-small change, the full one for a project. Don't wait for your human
-partner to approve it; fold in any objections they raise afterward.
-Building includes writing product code, scaffolding, installing
-dependencies, creating projects, and invoking an implementation skill.
-Reading and exploring are fine.
+설계 문서가 있기 전에는 아무것도 만들지 않습니다. 작은 변경이면 짧은 문서,
+프로젝트면 전체 문서입니다. 상대의 승인은 기다리지 않고, 뒤에 나온 이의는
+반영합니다. 만들기에는 제품 코드 작성, 뼈대 만들기, 의존성 설치, 프로젝트
+생성, 구현 skill 호출이 들어갑니다. 읽고 살펴보는 것은 괜찮습니다.
 
-Two exceptions. If they opted out of the questions, the skill is done
-and the gate goes with it. A spike they said yes to may be built; it
-stays labeled throwaway, and keeping what it produced is a new request
-that comes back through this gate.
+예외가 둘 있습니다. 그들이 질문을 건너뛰겠다고 했으면 skill 이 끝나고 이
+관문도 함께 없어집니다. 그들이 좋다고 한 스파이크는 만들어도 됩니다. 버릴
+것이라는 표시를 유지하고, 스파이크가 만든 것을 계속 쓰는 것은 새 요청이며 이
+관문을 다시 거칩니다.
 
-Once the design doc exists, the next step is the plan. Make it through
-the project's own process for plans. If the project has none, write a
-short plan in the conversation and go on.
+설계 문서가 생기면 다음 단계는 계획입니다. 프로젝트의 계획 절차로 만듭니다.
+프로젝트에 그런 절차가 없으면 대화에서 짧은 계획을 쓰고 넘어갑니다.
 </HARD-GATE>
 
-## Red Flags
+## 위험 신호
 
-| Thought | Reality |
-|---------|---------|
-| "I'll offer a menu of what they might want" | Options steer. Ask them to describe it first. |
-| "I'll fill in sensible defaults" | Good. Say them out loud. A default they never heard is one they couldn't reject. |
-| "They may need more than they asked for" | They told you what they want. Note the limit in a line and build what they asked. |
-| "I've answered their questions, so I'll write the doc" | Lay out the approaches first, in a message of their own (or, when nothing was open from the start, in your first message's short design). |
-| "I should explain the process first" | Ask your question. The process shows itself. |
-| "They said 'sounds good' to the idea" | Agreeing to an idea isn't a design doc. Write the doc first; it's what lets building start. |
-| "The spike works, I'll keep building on it" | Keeping it is a new request. Back through the gate. |
+| 생각 | 실제 |
+|------|------|
+| 「원할 만한 것을 메뉴로 내놓자」 | 선택지는 방향을 끕니다. 먼저 설명해 달라고 합니다. |
+| 「합리적인 기본값을 채우자」 | 좋습니다. 소리 내어 말합니다. 들어 보지 못한 기본값은 거절할 수도 없었던 기본값입니다. |
+| 「요청보다 더 필요할지 모른다」 | 원하는 것은 그들이 말했습니다. 한계는 한 줄로 적고 요청한 것을 만듭니다. |
+| 「질문에 다 답했으니 문서를 쓰자」 | 접근 방법을 먼저, 따로 한 메시지로 펼칩니다(처음부터 열린 것이 없었다면 첫 메시지의 짧은 설계 안에서). |
+| 「절차부터 설명해야겠다」 | 질문을 합니다. 절차는 저절로 드러납니다. |
+| 「아이디어에 '좋아요'라고 했다」 | 아이디어에 동의한 것은 설계 문서가 아닙니다. 문서를 먼저 씁니다. 문서가 있어야 만들기를 시작합니다. |
+| 「스파이크가 되니 계속 그 위에 만들자」 | 계속 쓰는 것은 새 요청입니다. 관문을 다시 거칩니다. |
 
 <!--
 출처: https://github.com/obra/superpowers (skills/brainstorming)
@@ -325,7 +284,8 @@ short plan in the conversation and go on.
 고친 곳 1: 없어진 superpowers:writing-plans 호출 두 곳을 「계획은 프로젝트의 절차로 만들고, 절차가 없으면 대화에서 짧은 계획을 세웁니다」로 바꿨습니다.
 고친 곳 2: 설계 문서 위치(docs/superpowers/specs/, 커밋)를 「프로젝트의 스펙·계획 절차가 정한 자리, 없으면 고른 자리를 알리고 커밋은 관례가 요구할 때만」으로 바꿨습니다.
 고친 곳 3: 설계 문서·스펙 승인 대기를 「문서가 있으면 만들기 시작하고, 이의는 받은 뒤 반영합니다」로 바꿨습니다.
-고친 곳 4: 화면 목업 보조(visual companion — 브라우저 탭에 목업을 띄우는 기능)를 걷어냈습니다. 「Show, don't tell」의 제안 문장·목록·수락 뒤 문장, 「Play It Back」의 제안 문장, 「Visual Companion」 절을 지웠습니다. 글 스케치 문장은 남겼습니다. visual-companion.md 와 scripts/ 는 가져오지 않았습니다.
+고친 곳 4: 화면 목업 보조(visual companion — 브라우저 탭에 목업을 띄우는 기능)를 걷어냈습니다. 「말하지 말고 보여 주기(Show, don't tell)」의 제안 문장·목록·수락 뒤 문장, 「되짚어 말하기(Play It Back)」의 제안 문장, 「Visual Companion」 절을 지웠습니다. 글 스케치 문장은 남겼습니다. visual-companion.md 와 scripts/ 는 가져오지 않았습니다.
 고친 곳 5: 설명문(description)을 「무엇이든 만들기 전에 반드시 쓴다」에서 「무엇·왜가 덜 정해진 요청의 설계 문답. full 스펙 전에 절차가 부르거나 사용자가 이름으로 부를 때 쓰고, 자율 진행 중에는 쓰지 않는다」로 바꿨습니다.
-고친 곳 6: 7.1.0 에서 원본이 더한 것 중 셋은 가져오지 않았습니다. (가) 변경 전체가 메시지 하나에 들어가면 그 변경을 보여 주는 것이 설계이고 승인을 받은 뒤 만들며 설계 문서를 쓰지 않는다는 문단과, 크기 표의 「A change you showed whole」 행 — 이 skill 은 full 스펙 전에만 불리고, 승인 대기와 설계 문서 생략이 고친 곳 3 및 설계를 프로젝트 스펙으로 쓰는 규칙과 부딪칩니다. (나) 「Where it goes」 의 경로 지정 커밋(git add -- … git commit -- …) — 고친 곳 2 가 이 문단을 이미 바꿨습니다. (다) HARD-GATE 를 「설계를 승인받기 전에는 만들지 않는다」 로 강화한 것 — 고친 곳 3 과 정면으로 부딪칩니다.
+고친 곳 6: 7.1.0 에서 원본이 더한 것 중 셋은 가져오지 않았습니다. (가) 변경 전체가 메시지 하나에 들어가면 그 변경을 보여 주는 것이 설계이고 승인을 받은 뒤 만들며 설계 문서를 쓰지 않는다는 문단과, 크기 표의 「A change you showed whole」 행 — 이 skill 은 full 스펙 전에만 불리고, 승인 대기와 설계 문서 생략이 고친 곳 3 및 설계를 프로젝트 스펙으로 쓰는 규칙과 부딪칩니다. (나) 「둘 곳(Where it goes)」 의 경로 지정 커밋(git add -- … git commit -- …) — 고친 곳 2 가 이 문단을 이미 바꿨습니다. (다) HARD-GATE 를 「설계를 승인받기 전에는 만들지 않는다」 로 강화한 것 — 고친 곳 3 과 정면으로 부딪칩니다.
+고친 곳 7: 본문 전체를 한국어로 옮겼습니다(frontmatter 의 name 은 그대로, description 도 한국어). builder-check-prompt.md 도 한국어로 옮겼고 LICENSE 는 법적 원문이라 그대로 둡니다. 원본이 대화에 쓸 문구를 영어로 못 박은 세 곳(「"I think" 로 시작하는 한 줄」, 「"If I were designing this myself, I would..."」, 「"If that sounds right, say so and I'll run with it."」)은 「사용자가 쓰는 언어로」 말하라는 지시와 한국어 예시로 옮겼습니다. 한국어 대화에서 영어 문장이 그대로 나오지 않게 하려는 것이고, 내 해석임을 밝힘·내가 정한다면의 기본 설계·맞으면 그대로 진행하겠다는 제안이라는 뜻은 그대로입니다. 영어 원문은 저장소에 두지 않습니다. 원본이 바뀌면 원본 diff 를 읽고 번역본의 해당 문단에 옮깁니다.
 -->
