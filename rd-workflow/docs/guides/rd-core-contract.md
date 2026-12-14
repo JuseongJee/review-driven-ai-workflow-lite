@@ -117,7 +117,7 @@ _<접두>_<이름>='<값>'
 - bash 3.2 에서 돕니다. 연관 배열을 쓰지 않습니다.
 - 테스트용 환경변수 override 는 두지 않습니다.
 
-### 현재 바이너리: `rd-hook-input` (규약 번호 1)
+### 현재 바이너리: `rd-hook-input` (규약 번호 2)
 
 | 명령 | 동작 |
 | --- | --- |
@@ -134,11 +134,13 @@ _<접두>_<이름>='<값>'
 | `_hi_tool_name` | 최상위 `tool_name` 문자열 |
 | `_hi_session_id` | 최상위 `session_id` 문자열 |
 | `_hi_command` | `tool_input.command` 문자열 |
-| `_hi_file_path` | `tool_input.file_path` 문자열 |
+| `_hi_file_path` | `tool_input.file_path` 문자열. Codex `apply_patch` 입력이면 패치의 첫 경로 |
+| `_hi_file_paths` | 대상 경로 목록(줄바꿈으로 이음). 일반 입력은 `tool_input.file_path` 하나, Codex `apply_patch` 입력은 패치의 모든 경로 |
 | `_hi_model` | `tool_input.model` 문자열 |
 | `_hi_effort` | `tool_input.effort` 문자열 |
 | `_hi_run_in_background` | `tool_input.run_in_background` 가 `true` 이면 `1`, 아니면 `0` |
 
+- Codex 의 `apply_patch` 입력(`tool_name` 이 `apply_patch`, 패치 원문은 `tool_input.command`)은 `_hi_tool_name` 을 `Edit` 로 바꿉니다. 패치의 `*** Add File:`·`*** Update File:`·`*** Delete File:`·`*** Move to:` 경로를 순서대로 `_hi_file_paths` 에 담고, `tool_input.file_path` 가 없으면 첫 경로를 `_hi_file_path` 로 냅니다. 셸 입력은 Claude 와 같은 `Bash`·`tool_input.command` 라서 바꾸지 않습니다. `implementation_gate.sh` 는 `_hi_file_paths` 의 경로를 모두 판정하고 하나라도 막히면 막습니다.
 - 값이 문자열이 아니면(없음, `null`, 다른 타입) 빈 문자열입니다. 숫자도 빈 문자열입니다.
 - JSON 이 아니거나, 최상위가 객체가 아니거나, 위 값 중 하나에 NUL 이 있으면 아무것도 내지 않고 65 로 끝납니다. `get` 과 `bool` 도 JSON 이 아니거나 최상위가 객체가 아니면 65 입니다. 경로의 값이 NUL 이 든 문자열이어도 65 입니다(`bool` 포함). 1 은 입력을 읽은 뒤의 「값 없음·거짓」 에만 씁니다.
 - 짝 없는 서로게이트 이스케이프(`\udc00` 이나 `\ud800x`)는 입력 어디에 있든 65 입니다. `serde_json` 이 이런 이스케이프를 읽지 못하고 입력 전체를 거부하기 때문입니다. hook 에서는 읽는 필드를 해독할 수 없을 때 막는 정책(`extract_json_field.undecodable`)이 그대로 적용됩니다.
@@ -146,7 +148,7 @@ _<접두>_<이름>='<값>'
 
 ### hook 쪽 셸 함수 `hooks/_hook_input.sh`
 
-`_hook_input.sh` 는 `RD_HOOK_INPUT_ABI=1` 을 정의하고 다음 함수를 제공합니다. `_guard_common.sh` 가 이 파일을 source 하므로, hook 과 소비 프로젝트의 사용자 hook 은 `_guard_common.sh` 만 source 해도 됩니다.
+`_hook_input.sh` 는 `RD_HOOK_INPUT_ABI=2` 를 정의하고 다음 함수를 제공합니다. `_guard_common.sh` 가 이 파일을 source 하므로, hook 과 소비 프로젝트의 사용자 hook 은 `_guard_common.sh` 만 source 해도 됩니다.
 
 - `hook_input_load` 는 `_hook_input`(hook 입력 원문)을 `load` 로 한 번 읽어 `_hi_*` 에 채웁니다. 같은 입력으로 다시 부르면 이전 결과를 돌려줍니다.
   - 바이너리가 0 으로 끝나면 출력을 `eval` 하고 0 을 돌려줍니다.
@@ -280,7 +282,7 @@ _<접두>_<이름>='<값>'
   - 0 이 아니면 stdout 을 버리고 `다음 행동 판정 불가 — <사유>` 를 냅니다. 65·69·78 이면 사유는 stderr 첫 줄(끝 마침표를 뗌)입니다. 그 밖의 코드나 첫 줄이 없는 경우의 사유는 `rd-publish-action next 가 비정상 종료했습니다 (종료 코드 <코드>)` 이고, 첫 줄이 있으면 뒤에 `: <첫 줄>` 을 붙입니다.
   - `rd_core_run` 함수가 없으면 `다음 행동 판정 불가 — rd-core 셸 헬퍼가 없습니다: <헬퍼 경로>` 를 냅니다.
 
-호출 세션의 감시는 먼저 `bash rd-workflow/scripts/rd watch register` 로 공유 데몬에 등록하고, 종료 코드가 0 이 아니면 `bash rd-workflow/scripts/rd publish watch` 를 백그라운드로 실행합니다. 등록이 0 이면 사건은 `[rd-watch]` 로 시작하는 글로 세션 입력에 오고, 글 아래 줄마다 `rd publish watch` 출력과 같게 처리하며 감시를 다시 걸 일은 없습니다. 같은 요청의 같은 상태는 slug·요청 번호·상태가 모두 같을 때 한 번만 처리합니다.
+호출 세션의 감시는 먼저 `bash rd-workflow/scripts/rd watch register` 로 공유 데몬에 등록하고, 종료 코드가 0 이 아니면 `bash rd-workflow/scripts/rd publish watch` 를 백그라운드로 실행합니다(백그라운드 실행과 완료 알림이 없는 세션은 `rd-workflow/docs/flows/PUBLISH.md` 「Claude Code 가 아닌 호출 세션」 을 따릅니다). 등록이 0 이면 사건은 `[rd-watch]` 로 시작하는 글로 세션 입력에 오고, 글 아래 줄마다 `rd publish watch` 출력과 같게 처리하며 감시를 다시 걸 일은 없습니다. 같은 요청의 같은 상태는 slug·요청 번호·상태가 모두 같을 때 한 번만 처리합니다.
 
 판정 불가는 사용자에게 명령마다 다음 행동 자리에서 보입니다. 상태 표시·사유·종료 코드·상태 전이는 바이너리를 쓸 수 있을 때와 같습니다.
 
@@ -383,7 +385,7 @@ FR 의 status 규칙(어떤 status 가 활성·완료·선행으로 쓸 수 있�
 
 ### 규약 번호
 
-- 바이너리마다 정수 하나입니다. `rd-hook-input` 의 규약 번호는 1 입니다.
+- 바이너리마다 정수 하나입니다. `rd-hook-input` 의 규약 번호는 2 입니다.
 - 명령, 인자, 출력 형식, 종료 코드의 뜻을 바꿀 때만 올립니다.
 - 두 곳에 같은 값을 둡니다. Rust 의 `ABI` 상수(`rd-core/<이름>/src/main.rs`)와 셸 상수(`rd-hook-input` 은 `hooks/_hook_input.sh` 의 `RD_HOOK_INPUT_ABI`)입니다.
 - 셸은 매 호출에 `--abi <N>` 을 넘깁니다. 값이 다르면 바이너리가 stderr 에 다음 문구를 쓰고 78 로 끝납니다.

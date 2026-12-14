@@ -1,11 +1,29 @@
 #!/usr/bin/env bash
 # fr_do 스크립트 공용 함수. source 전용입니다. bash 3.2 호환.
-# 상태 폴더: <기본 체크아웃>/rd-workflow-workspace/.lifecycle/fr-do/ (active.tsv, reports/, waves/<wave>/, log.md)
+# 상태 폴더: <기준 체크아웃>/rd-workflow-workspace/.lifecycle/fr-do/ (active.tsv, reports/, waves/<wave>/, log.md)
 # active.tsv 한 줄: <slug><TAB><소유 경로;…><TAB><FR stem;…> (3번째 칸이 없는 옛 줄도 읽습니다)
 
-# 기본 체크아웃 절대 경로. 어느 worktree 에서 불러도 같습니다(git worktree list 의 첫 항목).
+# 기준 체크아웃 절대 경로. 평소에는 기본 체크아웃이라 어느 worktree 에서 불러도 같습니다(git worktree list 의 첫 항목).
+# 이 스크립트가 목표 루프의 루프 체크아웃(또는 루프 작업 worktree)에 놓인 사본이면 그 루프 체크아웃입니다(goal-loop spec D6).
+# 루프 문맥 판정이 실패하면 rc 1 입니다 — 기본 체크아웃으로 넘어가지 않습니다.
 fr_do_main_root() {
-  git -C "$(dirname "${BASH_SOURCE[0]}")" worktree list --porcelain | sed -n '1s/^worktree //p'
+  local here top
+  here="$(dirname "${BASH_SOURCE[0]}")"
+  top="$(git -C "$here" rev-parse --show-toplevel 2>/dev/null)" || top=""
+  if [[ -n "$top" ]]; then
+    (
+      declare -F rd_base_checkout >/dev/null 2>&1 || source "$here/../lifecycle/_lifecycle_common.sh" >/dev/null 2>&1 || exit 9
+      rd_goal_ctx_fill "$top" || exit 1
+      [[ -n "$RD_GOAL_BRANCH" ]] || exit 9
+      rd_base_checkout "$top"
+    )
+    case "$?" in
+      0) return 0 ;;
+      9) ;;
+      *) return 1 ;;
+    esac
+  fi
+  git -C "$here" worktree list --porcelain | sed -n '1s/^worktree //p'
 }
 
 # 상태 폴더 절대 경로. 없으면 만듭니다.

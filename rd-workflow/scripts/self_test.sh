@@ -97,7 +97,7 @@ _SELFTEST_OPT_SKIP=""
 # 실행 중인 스텝을 선택자가 골랐으면 1. 선택적 검사의 건너뜀(_selftest_skip_optional)이 이 값을 본다.
 _SELFTEST_STEP_PICKED=0
 
-# 선택적 검사(dev repo 전용·extensions 전용)가 대상 파일이 없을 때 부른다. 그룹 실행에서는 종전처럼
+# 선택적 검사(dev repo 전용)가 대상 파일이 없을 때 부른다. 그룹 실행에서는 종전처럼
 # 건너뜀을 알리고 성공으로 끝낸다. 선택자로 명시한 스텝이면 사용자가 그 검사를 요청한 것이므로
 # 이름과 사유를 알리고 실패로 끝낸다 — 실행하지 않은 검사를 PASS 로 보이지 않게 한다.
 # 사용법: _selftest_skip_optional "<사유>"
@@ -2051,6 +2051,7 @@ run_step publish consumer "팀 저장소 PR 반영 open·check·발행 테스트
 run_step publish consumer "직접 설치 PR 발행 테스트 (test_direct_pr.sh)" bash "${SCRIPT_DIR}/lifecycle/test_direct_pr.sh"
 run_step publish consumer "seal 해시의 PR merge 치환 테스트 (test_seal_team_pr_subst.sh)" bash "${SCRIPT_DIR}/test_seal_team_pr_subst.sh"
 run_step publish consumer "seal 뒤 main 병합 위치 archive 테스트 (test_archive_merge_position.sh)" bash "${SCRIPT_DIR}/lifecycle/test_archive_merge_position.sh"
+run_step publish consumer "목표 루프와 대상 브랜치 전달 테스트 (test_goal_loop.sh)" _selftest_run_in_consumer_layout test_goal_loop.sh
 run_step lifecycle consumer "fr 한정 해시 단위 테스트 (test_fr_changes_hash.sh)" bash "${SCRIPT_DIR}/test_fr_changes_hash.sh"
 run_step publish consumer "submodule 발행·정리 (test_archive_submodule.sh)" _selftest_run_in_consumer_layout lifecycle/test_archive_submodule.sh
 run_step lifecycle consumer "FR 등록 helper 격리 테스트 (test_fr_register.sh)" bash "${SCRIPT_DIR}/test_fr_register.sh"
@@ -2068,11 +2069,6 @@ run_step skills consumer "/fr batch 별칭 이관 안내 테스트 (fr_do/test_b
 run_step skills consumer "blocked status 어휘 일관성 (test_fr_blocked_status.sh)" bash "${SCRIPT_DIR}/test_fr_blocked_status.sh"
 run_step skills consumer "autopilot blocked 계약 회귀 (test_autopilot_blocked_contract.sh)" bash "${SCRIPT_DIR}/test_autopilot_blocked_contract.sh"
 run_step skills consumer "sync_template 타입 가드 테스트 (test_sync_template.sh)" bash "${SCRIPT_DIR}/test_sync_template.sh"
-verify_check_test_check() {
-  local t="${SCRIPT_DIR}/../extensions/verify/test_verify_check.sh"
-  if [[ -f "$t" ]]; then bash "$t"; else _selftest_skip_optional "extensions/verify 없음 — 설치본"; fi
-}
-run_step skills consumer "verify 설정 점검 (test_verify_check.sh)" verify_check_test_check
 # 결함 보고 로컬 조작부. 다른 배포 테스트와 같은 관례로 **배포 사본**을 실행한다 —
 # 테스트가 형제 `defect_reports.sh` 를 대상으로 잡으므로 이 한 줄이 곧 설치본 구현 검증이다.
 # 정본/배포본 drift 는 dev repo 전용 `build_verify_check`(build_template.sh verify)가 이미

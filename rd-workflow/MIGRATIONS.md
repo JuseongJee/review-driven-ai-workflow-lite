@@ -592,3 +592,51 @@ git commit -m "chore: 리뷰 턴 파일 추적 해제"
 - `NOTICE` 이면 `PROJECT_CONTEXT.md` 의 그 줄을 지워도 됩니다. 세부 줄의 「적용 값」 이 앞으로 쓰이는 값입니다. 예전에 `PROJECT_CONTEXT.md` 에 `false` 를 두고 `workflow.json` 에 `true` 를 두었다면 이제 보고서를 자동으로 씁니다.
 
 **보존 범위**: `PROJECT_CONTEXT.md` 는 프로젝트 소유이고 `workflow.json` 은 심링크이거나 사용자 서식일 수 있어 스크립트가 두 파일 모두 쓰지 않습니다.
+
+## M022: Codex hook 등록 병합 (`.codex/hooks.json`)
+
+**처리**: 자동 (`migrate pre`, M009 다음).
+
+**조건**: clone 된 템플릿에 `.codex/hooks.json` 이 있을 때. 없으면 `해당 없음` 입니다.
+
+**동작**:
+1. 프로젝트에 `.codex/hooks.json` 이 없으면(`.codex/` 디렉터리 부재 포함) clone 판을 복사합니다. 세부 줄은 `M022: .codex/hooks.json 없음 — 템플릿 판을 복사했습니다` 입니다. 전파 정책이 「부재 항목 머지」 라 5단계 `apply` 는 이 파일을 복사하지 않습니다.
+2. 제거: M005 와 같은 3중 조건(command 가 `rd-workflow/scripts/hooks/` 하위 스크립트를 가리킴, 그 스크립트가 clone 에 없음, 같은 event/matcher/command 등록이 템플릿 `.codex/hooks.json` 에도 없음)에 걸린 등록을 지웁니다. 지워서 비게 된 group 과 event 도 지웁니다. 세부 줄은 `removed: <event> / <matcher> / <command>` 입니다.
+3. 추가: M003 과 같은 규칙으로 템플릿의 event → matcher → command 가운데 프로젝트에 없는 것만 같은 event/matcher 아래에 더합니다. 세부 줄은 `M022: added <N>` 과 두 칸 들여쓴 `+ <event> / <matcher> / <command>` 입니다.
+4. 지울 것도 더할 것도 없으면 `M022: 해당 없음` 이고 파일을 다시 쓰지 않습니다.
+
+**판단 때 할 일**: 프로젝트 `.codex/hooks.json` 의 parse·형식 오류는 `FAIL` 이고 병합을 시도하지 않습니다. 사용자에게 보고한 뒤 선택을 받습니다 — (a) 수동 복구 후 `migrate M022` 재실행, (b) 기존 파일을 `.codex/hooks.json.bak` 으로 옮긴 뒤 `migrate pre` 재실행(M022 가 템플릿 판을 복사합니다).
+
+**주의**:
+- 프로젝트 고유 hook(command 가 `rd-workflow/scripts/hooks/` 하위를 가리키지 않는 등록)과 프로젝트가 고친 등록(같은 스크립트라도 command 문자열이 템플릿과 다른 등록)은 고치지도 지우지도 않습니다. 고친 등록이 있으면 템플릿 등록이 함께 더해져 같은 스크립트가 두 번 돌 수 있습니다. 세부 줄의 `+` 줄로 확인하고 필요하면 한쪽을 지웁니다.
+- 동일성 판정은 command 문자열 정확 일치입니다. 앞으로 템플릿의 hook command 표기를 바꿀 때는 M003 과 같이 정규화 항목을 먼저 더합니다(M003 「주의」).
+- 템플릿이 gate 감시 hook(`rd-hook-sentinel`)의 감시 목록을 바꾸면 옛 감시 등록은 2 의 조건으로 지워지고 새 등록이 3 으로 더해집니다.
+- 바꿀 때 JSON 재직렬화로 들여쓰기가 2칸으로 정규화될 수 있습니다. symlink 면 실경로에서 교체하고 권한을 잇습니다.
+
+## M023: 이미 있던 `AGENTS.md` 의 rd 안내 줄 확인
+
+**처리**: 판단(감지) (`migrate post`). 파일을 바꾸지 않습니다. 프로젝트 `AGENTS.md` 가 `.claude/rules/rd-workflow` 를 언급하지 않으면 `ASK` 를 냅니다. 언급하거나 `AGENTS.md` 가 없으면 `NOOP` 입니다.
+
+**조건**: 프로젝트에 `AGENTS.md` 가 있을 때. `AGENTS.md` 는 「부재 시 생성」 파일이라, 템플릿을 설치하기 전부터 있던 `AGENTS.md` 에는 rd 안내 줄이 들어가지 않습니다.
+
+**동작 변화**: Codex 등 Claude 가 아닌 AI 는 `.claude/rules/rd-workflow/` 를 스스로 읽지 않습니다. 템플릿의 `AGENTS.md` 는 작업을 시작할 때 `CLAUDE.md` → `.claude/rules/rd-workflow/*.md` → `rd-workflow/docs/AGENTS.md` 를 읽으라고 안내합니다. 이 줄이 없으면 그 AI 는 rd 규칙 없이 일합니다.
+
+**사용자가 할 일**: `ASK` 이면 위 세 파일을 그 순서로 읽고 따르라는 줄을 `AGENTS.md` 에 넣습니다. 본보기는 배포 저장소의 `AGENTS.md` 「작업을 시작할 때」 절입니다. Claude 가 아닌 AI 로 이 프로젝트를 쓰지 않으면 넣지 않아도 되며, 그 경우 갱신마다 같은 `ASK` 가 다시 나옵니다. `AGENTS.md` 가 다른 파일(예: `CLAUDE.md`)을 가리키는 링크면 가리키는 파일의 내용으로 판정합니다.
+
+**보존 범위**: `AGENTS.md` 는 프로젝트 소유라 스크립트가 쓰지 않습니다.
+
+## M024: `/fr do` 마감 자동 처리 설정을 켤지 묻기
+
+**처리**: 판단(감지) (`migrate post`). 파일을 바꾸지 않습니다. `rd-workflow/config/workflow.json` 에 아래 세 키 가운데 없거나 JSON 불리언(`true`·`false`)이 아닌 키가 있으면 `ASK` 와 그 키마다 설명 줄을 냅니다. 세 키가 모두 불리언이면 `NOOP` 입니다. 파일을 읽지 못하면(JSON 오류, 객체가 아님) 고치라는 `ASK` 를 냅니다.
+
+**조건**: 세 키 가운데 정하지 않은 키가 있을 때(파일 없음 포함). 배포 기본 `workflow.json` 에는 이 키를 넣지 않으므로 새로 설치한 프로젝트도 첫 갱신에서 묻습니다.
+
+| 키 | 켜면 | 끄면(키 없음과 같음) |
+|---|---|---|
+| `fr_do_auto_register` | `/fr do` 줄기 마감 때 FR 후보 가운데 기준과 상한(줄기당 1건·회차당 3건)을 통과한 것을 `idea` 로 등록합니다(`rd-workflow/claude_skills/fr/do.md` 3절 4단계) | 후보 목록만 보이고 등록은 사용자가 고릅니다 |
+| `fr_do_auto_push` | 회차가 끝날 때 호출 세션이 기본 브랜치의 미push 커밋을 origin 에 push 합니다. 강제 push 는 하지 않고, `archive_publish` 가 `pr` 이면 하지 않습니다(같은 파일 3절 9단계). 기본 브랜치 push 가 배포를 일으키는 저장소라면 그 배포도 승인하는 것입니다 | push 는 다음 발행이나 사용자 몫입니다 |
+| `defect_report_auto_publish` | rd-workflow 결함 보고를 만든 뒤 묻지 않고 Issue 로 발행합니다. 전달 대상이 공개 저장소면 지금처럼 묻습니다(`rd-workflow/docs/guides/workflow-defect-reporting.md` 「2. 전달 시작」) | 발행마다 승인을 묻습니다 |
+
+**사용자가 할 일**: 세부 줄의 설정마다 켤지 사용자에게 묻고(선택 창), 답대로 `workflow.json` 에 `true` 또는 `false` 를 넣습니다. 끄기로 한 것도 `false` 로 적어야 다음 갱신에서 다시 묻지 않습니다. 답하지 않으면 키를 넣지 않고 다음 갱신에서 다시 묻습니다.
+
+**보존 범위**: `workflow.json` 은 사용자 서식·심링크일 수 있어 스크립트가 쓰지 않습니다(M021 과 같은 이유). 사용자가 키를 넣을 때도 다른 키와 서식은 그대로 둡니다.

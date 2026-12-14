@@ -30,7 +30,7 @@ source "$SCRIPT_DIR/_team_publish_common.sh"
 # 작업의 착수가 첫 번째의 기본 브랜치 커밋 때문에 막히지 않는다.
 # ===========================================================================
 
-DRY_RUN=0; SHORT_TITLE=""; WORKTREE_PATH=""; NO_WORKTREE=0; STATUS_VAL=""; SIZE_VAL=""; SOURCE_FR_ARGS=""; SOURCE_FR_ARG_FAIL=0; HANDOFF_SRC=""; AUTOPILOT=0
+DRY_RUN=0; SHORT_TITLE=""; WORKTREE_PATH=""; NO_WORKTREE=0; STATUS_VAL=""; SIZE_VAL=""; SOURCE_FR_ARGS=""; SOURCE_FR_ARG_FAIL=0; HANDOFF_SRC=""; AUTOPILOT=0; AGENT_FLAG=""; GOAL_TARGET=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --short-title) SHORT_TITLE="$2"; shift 2 ;;
@@ -52,11 +52,22 @@ while [[ $# -gt 0 ]]; do
       [[ $# -ge 2 && -n "$2" ]] || { echo "promote: --handoff 에 값이 없습니다 — 확정 결정을 적은 인계 파일 경로를 지정하세요." >&2; exit 1; }
       HANDOFF_SRC="$2"; shift 2 ;;
     --autopilot) AUTOPILOT=1; shift ;;
+    --target-branch)
+      # 목표 루프의 대상 브랜치(goal-loop spec D2). 빈 값을 「지정 없음」 으로 받지 않는다.
+      [[ $# -ge 2 && -n "$2" ]] || { echo "promote: --target-branch 에 값이 없습니다 — 루프 브랜치(goal/<이름>)를 지정하세요." >&2; exit 1; }
+      GOAL_TARGET="$2"; shift 2 ;;
+    --agent)
+      [[ $# -ge 2 ]] || { echo "promote: --agent 에 값이 없습니다 — claude 또는 codex 를 지정하세요." >&2; exit 1; }
+      AGENT_FLAG="$2"; shift 2 ;;
     --dry-run) DRY_RUN=1; shift ;;
-    -h|--help) echo "usage: promote.sh --short-title <slug> (--size large|small | --status <canonical>) [--worktree-path <path>] [--no-worktree] [--source-fr <path|-> (반복 지정 가능)] [--handoff <file>] [--autopilot] [--dry-run]"; exit 0 ;;
+    -h|--help) echo "usage: promote.sh --short-title <slug> (--size large|small | --status <canonical>) [--worktree-path <path>] [--no-worktree] [--source-fr <path|-> (반복 지정 가능)] [--handoff <file>] [--autopilot] [--agent claude|codex] [--target-branch <goal/이름>] [--dry-run]"; exit 0 ;;
     *) echo "promote: unknown arg: $1" >&2; exit 1 ;;
   esac
 done
+
+# --- 줄기 실행 AI (spec D1) — 플래그 > RD_SESSION_AGENT > models.json session.agent > claude. 잘못된 값은 worktree 를 만들기 전에 거부한다.
+ms_resolve_session_agent "$AGENT_FLAG" "${project_root:-$_MS_PROJECT_ROOT}" || exit 1
+SESSION_AGENT="$MS_SAG_AGENT"
 
 # --- 시작 상태 결정 (change spec D1·D2, 불변) ---
 if [[ -n "$SIZE_VAL" && -n "$STATUS_VAL" ]]; then
@@ -197,6 +208,27 @@ cd "$project_root"
 #    와 다름(증명 불가)" 검사는 대상 fr worktree 에 한정해 D11 판정 a(아래)가 담당한다.
 DEFAULT_BRANCH="$(get_default_branch)" || exit 1
 REMOTE_MODE="$(detect_remote_mode 2>/dev/null)" || REMOTE_MODE="local-only"
+
+# 목표 루프 — 대상 브랜치는 명시적으로 받는다(goal-loop spec D2). 빠지거나 어긋나면 브랜치·worktree·색인을 만들기 전에
+# 여기서 멈춘다. 저장소 기본 브랜치로 넘어가지 않는다. 루프 문맥이면 위 DEFAULT_BRANCH 가 이미 루프 브랜치다.
+rd_goal_ctx_fill "$project_root" || exit 1
+if [[ -n "$RD_GOAL_BRANCH" ]]; then
+  if [[ -z "$GOAL_TARGET" ]]; then
+    echo "promote: 루프 체크아웃에서는 --target-branch ${RD_GOAL_BRANCH} 가 필요합니다 — 대상 브랜치를 명시하지 않으면 착수하지 않습니다." >&2
+    exit 1
+  fi
+  if [[ "$GOAL_TARGET" != "$RD_GOAL_BRANCH" ]]; then
+    echo "promote: --target-branch(${GOAL_TARGET})가 이 체크아웃의 기준 브랜치(${RD_GOAL_BRANCH})와 다릅니다 — 중단합니다." >&2
+    exit 1
+  fi
+  if [[ "$NO_WORKTREE" -eq 1 ]]; then
+    echo "promote: --target-branch 는 --no-worktree 와 함께 쓸 수 없습니다." >&2
+    exit 1
+  fi
+elif [[ -n "$GOAL_TARGET" ]]; then
+  echo "promote: --target-branch 는 그 브랜치의 루프 체크아웃에서만 씁니다 — 이 체크아웃(${project_root})은 목표 루프 문맥이 아닙니다." >&2
+  exit 1
+fi
 
 # I4 — main worktree 는 "project_root" 가 아니라 "--git-common-dir 의 부모" 로 확정한다.
 # project_root 는 이 실행이 **어느 worktree 안에서 불렸는지**일 뿐이라, project_root 를
@@ -635,7 +667,10 @@ _promote_dup_local_run() {  # <stems> — dup_local_inprogress 를 돌려 _dup_l
   local _e
   _dup_lines=""; _dup_rc=0; _dup_why=""
   _e="$(mktemp "${TMPDIR:-/tmp}/rd-dup-lerr.XXXXXX")" || { echo "promote: 임시 파일 생성 실패" >&2; exit 1; }
-  _dup_lines="$(dup_local_inprogress "$MAIN_WT_PATH" "$1" 2>"$_e")" || _dup_rc=$?
+  # 진행 확인의 기준 폴더: 평소에는 기본 체크아웃, 목표 루프 작업이면 루프 체크아웃(그 루프의 감시 목록이 거기 있다).
+  local _dup_root="$MAIN_WT_PATH"
+  [[ -z "$GOAL_TARGET" ]] || _dup_root="$(rd_base_checkout "$project_root" 2>/dev/null)" || _dup_root="$MAIN_WT_PATH"
+  _dup_lines="$(dup_local_inprogress "$_dup_root" "$1" 2>"$_e")" || _dup_rc=$?
   _dup_why="$(head -1 "$_e")"
   rm -f "$_e"
   return 0
@@ -1347,7 +1382,11 @@ if [[ "$NEED_CONTENT" -eq 1 ]]; then
   state_write_fields \
     "short-title=${SLUG}" "status=${STATUS_VAL}" "fr-branch=${TARGET_BRANCH}" \
     "worktree-path=${TARGET_DIR}" "source-fr=${SOURCE_FR_VAL:--}" \
-    "created-at=$(date +%Y-%m-%d-%H%M)"
+    "created-at=$(date +%Y-%m-%d-%H%M)" ${GOAL_TARGET:+"target-branch=${GOAL_TARGET}"}
+  # 일반 작업의 task-state 에는 target-branch 줄을 두지 않는다(남아 있으면 이 worktree 가 루프 작업으로 판정된다).
+  if [[ -z "$GOAL_TARGET" ]] && grep -q '^target-branch=' "$TASK_STATE_PATH" 2>/dev/null; then
+    awk -F'=' '$1!="target-branch"' "$TASK_STATE_PATH" > "${TASK_STATE_PATH}.tb.$$" && mv "${TASK_STATE_PATH}.tb.$$" "$TASK_STATE_PATH"
+  fi
   # 새 회차의 첫 전이는 이 worktree(TARGET_DIR)의 short-title(SLUG)에 귀속시킨다
   # (change-spec D4-2) — TASK_STATE_PATH 가 아직 TARGET_DIR 을 가리키는 이 구간
   # 안에서(복원 이전에) 호출한다. 복원 후 호출하면 promote.sh 를 부른 worktree 에
@@ -1390,6 +1429,18 @@ fi
 
 _STEP789_DONE=1
 
+# 목표 루프 작업은 대상 기록을 루프 기록에도 남기고(goal-loop spec D2 — archive 가 task-state·색인·루프 기록 셋을 대조한다),
+# 원격에는 착수 표시를 올리지 않는다(원격에는 루프 브랜치와 발행 태그만 올린다).
+if [[ -n "$GOAL_TARGET" ]]; then
+  if [[ "$NEED_CONTENT" -eq 1 ]]; then
+    bash "$SCRIPT_DIR/../goal_loop.sh" _event "$GOAL_TARGET" "$SLUG" promoted "$TARGET_BRANCH" || true
+  fi
+  if [[ "$REMOTE_MODE" == "remote" ]]; then
+    CLAIM_SKIP=1
+    echo "promote: 착수 표시 — 목표 루프 작업은 원격에 착수 표시(fr/${SLUG})를 올리지 않습니다."
+  fi
+fi
+
 # 착수 표시 — 착수 커밋 하나를 원격 fr/<slug> 에 올린다(spec D3·D4). 2단계 공유 락 안이다.
 #   새 착수는 항상, 이어 가기는 표시가 없거나 발행 뒤 남은 브랜치일 때(CLAIM_CONT). 반환 1(동시 착수)이면 세션 없이 멈춘다.
 if [[ "$REMOTE_MODE" == "remote" && -z "$CLAIM_SKIP" ]] \
@@ -1402,7 +1453,7 @@ if [[ "$REMOTE_MODE" == "remote" && -z "$CLAIM_SKIP" ]] \
       _claim_nw=""
       [[ "$NO_WORKTREE" -eq 1 ]] && _claim_nw="yes"
       tasks_index_upsert "$SLUG" fr-branch="$TARGET_BRANCH" worktree-path="$TARGET_DIR" checkout=yes \
-        ${_claim_nw:+no-worktree="$_claim_nw"} launch=none || true
+        ${_claim_nw:+no-worktree="$_claim_nw"} launch=none ${GOAL_TARGET:+target-branch="$GOAL_TARGET"} || true
     fi
     exit 1
   }
@@ -1463,7 +1514,8 @@ _promote_handoff_fail() {  # <원인>
   echo "    1) worktree 방식이면 같은 명령을 다시 실행합니다(살아 있는 worktree 에 인계만 다시 기록합니다)." >&2
   echo "    2) 직접 복사한 뒤 아래 명령으로 세션을 엽니다:" >&2
   echo "       cp $(printf '%q' "$HANDOFF_SRC") $(printf '%q' "$_handoff_dst")" >&2
-  echo "       $(session_launch_command "$TARGET_DIR" "$SLUG")" >&2
+  if [[ "$SESSION_AGENT" == claude ]]; then echo "       $(session_launch_command "$TARGET_DIR" "$SLUG")" >&2
+  else echo "       $(session_launch_command "$TARGET_DIR" "$SLUG" "$MS_SAG_MODEL_ARG" "$MS_SAG_EFFORT_ARG" "$SESSION_AGENT")" >&2; fi
   exit 1
 }
 _promote_write_handoff() {
@@ -1507,7 +1559,7 @@ if [[ -n "$_SKIP_LAUNCH_REASON" ]]; then
   echo "  확인: bash rd-workflow/scripts/rd task resolve-launch ${SLUG}" >&2
   echo "promote: 기존 세션의 모델은 확인하지 않습니다 — 새 기동이 없습니다(${_SKIP_LAUNCH_REASON})."
   tasks_index_upsert "$SLUG" fr-branch="$TARGET_BRANCH" worktree-path="$TARGET_DIR" checkout=yes \
-    ${_NW_FLAG:+no-worktree="$_NW_FLAG"}
+    ${_NW_FLAG:+no-worktree="$_NW_FLAG"} ${GOAL_TARGET:+target-branch="$GOAL_TARGET"}
 else
   LAUNCH_TOKEN="$(date -u '+%Y-%m-%d-%H%M')-$$"
   # 기동 대상 백엔드는 예약과 같은 upsert 에 남긴다(spec D2). 기동 도중 끝나거나 결과를 기록하지
@@ -1531,9 +1583,12 @@ else
   if [[ -n "$_caller_id" ]]; then
     _CALLER_KV=(caller-backend="$_LAUNCH_BACKEND" caller-id="$_caller_id")
   fi
+  # 실행 AI — claude 가 아니면 남기고, claude 인데 옛 행에 값이 남아 있으면 덮어쓴다(기본값이면 색인 모양이 그대로다).
+  _AGENT_KV=()
+  if [[ "$SESSION_AGENT" != claude || -n "$(tasks_index_get "$SLUG" agent 2>/dev/null || true)" ]]; then _AGENT_KV=(agent="$SESSION_AGENT"); fi
   tasks_index_upsert "$SLUG" fr-branch="$TARGET_BRANCH" worktree-path="$TARGET_DIR" checkout=yes \
     ${_NW_FLAG:+no-worktree="$_NW_FLAG"} launch=launching launch-token="$LAUNCH_TOKEN" launch-backend="$_LAUNCH_BACKEND" \
-    ${_CALLER_KV[@]+"${_CALLER_KV[@]}"}
+    ${_CALLER_KV[@]+"${_CALLER_KV[@]}"} ${_AGENT_KV[@]+"${_AGENT_KV[@]}"} ${GOAL_TARGET:+target-branch="$GOAL_TARGET"}
 fi
 
 # 11. 락 해제 — 세션 기동보다 앞선다(예약은 이미 기록됐다). 기동은 락 밖에서 돈다 —
@@ -1562,11 +1617,12 @@ fi
 if [[ -n "$LAUNCH_TOKEN" ]]; then
   REQUEST_HANDOFF_PATH="${TARGET_DIR}/REQUEST.md"
   # 모델·effort 선택과 출처 줄 — 락 밖에서 한다(선택이 claude --help 를 부른다, spec D8). 새 기동이 없는 경로는 여기 오지 않는다.
-  session_launch_selection
+  session_launch_selection --agent "$AGENT_FLAG" || session_launch_selection
+  [[ -z "$SL_AGENT_LINE" ]] || echo "promote: ${SL_AGENT_LINE}"
   echo "promote: ${SL_LINE}"
   # session_launch 가 만든 탭 식별자를 임시 파일로 받는다(stdout 은 결과 한 줄 계약이라 쓰지 않는다).
   _LAUNCH_META="$(mktemp "${TMPDIR:-/tmp}/rd-launch-meta.XXXXXX" 2>/dev/null)" || _LAUNCH_META=""
-  LAUNCH_RESULT="$(RD_LAUNCH_META_FILE="$_LAUNCH_META" RD_CHILD_DETECTED="$_CHILD_DETECTED" session_launch "$TARGET_DIR" "$SLUG" "$REQUEST_HANDOFF_PATH" "$SL_MODEL" "$_LAUNCH_BACKEND" "$SL_EFFORT")"
+  LAUNCH_RESULT="$(RD_LAUNCH_META_FILE="$_LAUNCH_META" RD_CHILD_DETECTED="$_CHILD_DETECTED" session_launch "$TARGET_DIR" "$SLUG" "$REQUEST_HANDOFF_PATH" "$SL_MODEL" "$_LAUNCH_BACKEND" "$SL_EFFORT" "$SL_AGENT")"
   _LAUNCH_TAB=""; _LAUNCH_PANE=""; _LAUNCH_REASON=""; _LAUNCH_HANDOFF=""
   if [[ -n "$_LAUNCH_META" && -f "$_LAUNCH_META" ]]; then
     _LAUNCH_TAB="$(sed -n 's/^launch-tab=//p' "$_LAUNCH_META" | head -n 1)"

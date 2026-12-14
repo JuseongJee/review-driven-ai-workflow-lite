@@ -32,6 +32,7 @@ usage() {
   bash rd-workflow/scripts/run_review_turn.sh <session-path> --reopen "<사유>"
   bash rd-workflow/scripts/run_review_turn.sh <session-path> --decision "<사용자 결정>"
   bash rd-workflow/scripts/run_review_turn.sh <session-path> --override "<결정한 사람> — <그 사람이 한 말>"
+  bash rd-workflow/scripts/run_review_turn.sh --converged <session-path>   (보통은 rd review converged <session-path> 로 부릅니다)
   (턴 한도에 도달한 세션은 --decision·--reopen 실행이나 옵션 없는 Author 턴 전환 실행에 --extend-turns <N> 을 붙입니다. --override 와는 함께 쓰지 않습니다)
 
 --reopen: 이의 없음으로 수렴해 awaiting-user 로 끝난 세션을 다시 열어 재확인 Reviewer 턴을 돌립니다.
@@ -40,6 +41,8 @@ usage() {
 --decision: 미해결 이의가 남아 awaiting-user 로 멈춘 세션에 사람이 결정한 뒤 이어 갑니다.
   먼저 결정을 반영한 Author 턴을 씁니다. 결정은 SESSION 의 Reopen History 와 USER_ACTION.md 의
   ## User Decision 에 남고, 이어서 Reviewer 턴을 돌립니다.
+--converged: 리뷰 세션의 종결 판정만 합니다. 종결이면 "converged" 를 내고 exit 0, 아니면 "pending<TAB>사유" 를 내고 exit 1 입니다.
+  리뷰어 후보가 둘 이상이면 같은 대상에서 아직 이의 없음을 내지 않은 후보의 확인 턴이 남은 세션이 pending 입니다.
 --override: 사람이 남은 이의를 덮고 종결하기로 정했을 때 씁니다. Closure Reason 을 user-override 와
   '근거: <오늘 날짜> <입력>' 줄로 쓰고 Status 를 closed 로 바꿉니다. Reviewer 턴은 돌리지 않습니다.
 --extend-turns <N>: 턴 한도에 도달한 세션의 한도를 N 턴 늘리고 Reviewer 턴을 이어 돌립니다. 한도에 도달하지 않은 세션과
@@ -163,6 +166,9 @@ MODEL_VALUE=""       # 빈 값이면 미전달
 MODEL_RAW=""         # 찾은 원래 값 (계열 이름·default 등). 못 찾았으면 빈 값
 MODEL_SOURCE="cli-default"
 MODEL_ORIGIN="cli-default"
+MODEL_BASIS="cli-default"   # rules[N] (조건 요약) | small_task_effort | review_types | tool-default | cli-default
+EFFORT_BASIS="cli-default"
+SEL_TIER=""; SEL_LINES=""; SEL_FILES=""; SEL_CONTENT=""   # 규칙 판정 입력 (compute_selection_inputs)
 EFFORT_VALUE=""      # 빈 값이면 미전달 = 도구 자체 설정을 따름
 EFFORT_RAW=""
 EFFORT_SOURCE="global"
@@ -188,27 +194,28 @@ read_execution_path() {
 }
 
 # resolve_review_selection <tool> <execution-path> <리뷰 종류>
-# Codex·Claude 는 ms_resolve_review 결과를 실행기 전역(MODEL_*·EFFORT_*)으로 옮긴다.
+# Codex·Claude·agy 는 ms_resolve_review 결과를 실행기 전역(MODEL_*·EFFORT_*·*_BASIS)으로 옮긴다.
+# 규칙 판정에 쓰는 tier·바뀐 줄·바뀐 파일·content 는 전역 SEL_* 로 받는다(compute_selection_inputs).
 # 경고(하향·해석 실패·무효 값)는 ms_resolve_review 가 stderr 로 직접 낸다 — 모두 실행 줄 앞에 온다.
 # 그 밖의 도구(adapter-interface.md 로 추가한 어댑터)는 어댑터 계약대로 review-tools.json 의
 # tools.<도구>.model 만 그대로 넘기고 effort 는 넘기지 않는다.
 resolve_review_selection() {
   local tool="$1" exec_path="$2" rt="$3" other
   case "$tool" in
-    codex|claude) ;;
+    codex|claude|agy) ;;
     *)
-      MODEL_VALUE=""; MODEL_RAW=""; MODEL_SOURCE="cli-default"; MODEL_ORIGIN="cli-default"
-      EFFORT_VALUE=""; EFFORT_RAW=""; EFFORT_SOURCE="global"; EFFORT_ORIGIN="cli-default"
+      MODEL_VALUE=""; MODEL_RAW=""; MODEL_SOURCE="cli-default"; MODEL_ORIGIN="cli-default"; MODEL_BASIS="cli-default"
+      EFFORT_VALUE=""; EFFORT_RAW=""; EFFORT_SOURCE="global"; EFFORT_ORIGIN="cli-default"; EFFORT_BASIS="cli-default"
       other="$(get_tool_config "$tool" model "")"
       if [[ -n "$other" ]]; then
-        MODEL_VALUE="$other"; MODEL_RAW="$other"; MODEL_SOURCE="review-tools.json"
+        MODEL_VALUE="$other"; MODEL_RAW="$other"; MODEL_SOURCE="review-tools.json"; MODEL_BASIS="tool-default"
         MODEL_ORIGIN="file:${CONFIG_FILE}#tools.${tool}.model"
       fi
       return 0 ;;
   esac
-  ms_resolve_review "$tool" "$exec_path" "$rt"
-  MODEL_VALUE="$MS_MODEL_VALUE"; MODEL_RAW="$MS_MODEL_RAW"; MODEL_SOURCE="$MS_MODEL_SOURCE"; MODEL_ORIGIN="$MS_MODEL_ORIGIN"
-  EFFORT_VALUE="$MS_EFFORT_VALUE"; EFFORT_RAW="$MS_EFFORT_RAW"; EFFORT_SOURCE="$MS_EFFORT_SOURCE"; EFFORT_ORIGIN="$MS_EFFORT_ORIGIN"
+  ms_resolve_review "$tool" "$exec_path" "$rt" "${SEL_TIER:-}" "${SEL_LINES:-}" "${SEL_FILES:-}" "${SEL_CONTENT:-}"
+  MODEL_VALUE="$MS_MODEL_VALUE"; MODEL_RAW="$MS_MODEL_RAW"; MODEL_SOURCE="$MS_MODEL_SOURCE"; MODEL_ORIGIN="$MS_MODEL_ORIGIN"; MODEL_BASIS="$MS_MODEL_BASIS"
+  EFFORT_VALUE="$MS_EFFORT_VALUE"; EFFORT_RAW="$MS_EFFORT_RAW"; EFFORT_SOURCE="$MS_EFFORT_SOURCE"; EFFORT_ORIGIN="$MS_EFFORT_ORIGIN"; EFFORT_BASIS="$MS_EFFORT_BASIS"
   return 0
 }
 
@@ -273,6 +280,10 @@ _selection_recovery_field() {
     echo "${p}프로젝트는 모델을 넘기지 않았습니다. Codex 는 $(ms_codex_home)/config.toml 의 model 을 씁니다 — 그 값을 확인하거나 $(ms_models_path) 의 review.codex.model 에 계열 이름(예: sol)을 넣으십시오." >&2
   elif [[ "$tool" == "codex" ]]; then
     echo "${p}프로젝트는 effort 를 넘기지 않았습니다. Codex 는 $(ms_codex_home)/config.toml 의 model_reasoning_effort 를 씁니다 — 그 값을 확인하거나 $(ms_models_path) 의 review.codex.effort 에 유효 값(low·medium·high·xhigh·max·ultra)을 넣으십시오." >&2
+  elif [[ "$tool" == "agy" && "$label" == "모델" ]]; then
+    echo "${p}프로젝트는 모델을 넘기지 않았습니다 (CLI 기본값). $(ms_models_path) 의 review.agy.model 에 모델 이름을 넣으십시오 — 모델이 비면 모델 계열을 알 수 없어 리뷰어로 쓰지 않습니다." >&2
+  elif [[ "$tool" == "agy" ]]; then
+    echo "${p}프로젝트는 effort 를 넘기지 않았습니다 (CLI 기본값). $(ms_models_path) 의 review.agy.effort 에 유효 값(none·low·medium·high·xhigh·max)을 넣을 수 있습니다." >&2
   elif [[ "$label" == "모델" ]]; then
     echo "${p}프로젝트는 모델을 넘기지 않았습니다 (CLI 기본값). $(ms_models_path) 의 review.claude.model 에 별칭(opus·sonnet·haiku·fable)을 넣을 수 있습니다." >&2
   else
@@ -294,7 +305,7 @@ print_selection_recovery() {
   if [[ "$kind" == "unknown" ]]; then want_model=1; want_effort=1; fi
   [[ "$want_model" -eq 1 || "$want_effort" -eq 1 ]] || return 0
   case "$tool" in
-    codex|claude) ;;
+    codex|claude|agy) ;;
     *)
       # 다른 도구는 effort 를 넘기지 않는다. 넘긴 모델이 있을 때만 그 출처를 알린다.
       if [[ "$want_model" -eq 1 && -n "$MODEL_VALUE" ]]; then
@@ -349,22 +360,38 @@ compute_target_bytes() {
 # stderr 경고로 표시하기 위한 것으로, 함수 자체는 항상 return 0 (fail-open 계약 불변).
 METRIC_WRITE_OK=0
 # 열 수 (spec D9): 새 파일은 12열(관측 model, 리뷰 도구 tokens). 기존 파일은 헤더 끝을 보고
-# `\ttokens` 면 12열, `\tmodel` 이면 11열, 그 밖은 10열 행을 쓰고 헤더는 바꾸지 않는다 —
+# `tokens` 면 12열, `model` 이면 11열, 그 밖은 10열 행을 쓰고 헤더는 바꾸지 않는다 —
 # 진행 중 세션의 옛 파일을 섞인 열로 만들지 않는다.
+# 12번째 인자부터(선택·측정용, spec D10)는 선택·결과 열이다: author_tool model_basis effort_basis tier changed_lines
+# changed_files content_kind target_sig verdict blocking_n memo_n banned_n. 그 인자를 주면 새 파일은 24열이고,
+# 헤더 끝이 `banned_n` 인 파일은 24열 행(빠진 인자는 -)을, 그보다 옛 헤더의 파일은 그 형식의 행을 쓴다.
 append_turn_metric() {
   local turn="$1" rt="$2" tool="$3" effort="$4" pbytes="$5" tbytes="$6" s="$7" e="$8" status="$9" model="${10:-}" tokens="${11:--}"
+  local x_args=0
+  [[ $# -ge 12 ]] && x_args=1
   METRIC_WRITE_OK=0
   {
-    local f="${session_dir}/turn_metrics.tsv" hdr="" with_model=0 with_tokens=0
+    local f="${session_dir}/turn_metrics.tsv" hdr="" with_model=0 with_tokens=0 with_x=0
     if [[ ! -f "$f" ]]; then
-      printf '# turn\treview_type\ttool\teffort\tprompt_bytes\ttarget_bytes\tstart_epoch\tend_epoch\twall_seconds\tstatus\tmodel\ttokens\n' > "$f"
+      if [[ "$x_args" -eq 1 ]]; then
+        printf '# turn\treview_type\ttool\teffort\tprompt_bytes\ttarget_bytes\tstart_epoch\tend_epoch\twall_seconds\tstatus\tmodel\ttokens\tauthor_tool\tmodel_basis\teffort_basis\ttier\tchanged_lines\tchanged_files\tcontent_kind\ttarget_sig\tverdict\tblocking_n\tmemo_n\tbanned_n\n' > "$f"
+        with_x=1
+      else
+        printf '# turn\treview_type\ttool\teffort\tprompt_bytes\ttarget_bytes\tstart_epoch\tend_epoch\twall_seconds\tstatus\tmodel\ttokens\n' > "$f"
+      fi
       with_model=1; with_tokens=1
     else
       IFS= read -r hdr < "$f" || true
       [[ "$hdr" == *$'\t'model ]] && with_model=1
       [[ "$hdr" == *$'\t'model$'\t'tokens ]] && { with_model=1; with_tokens=1; }
+      [[ "$hdr" == *$'\t'banned_n ]] && { with_model=1; with_tokens=1; with_x=1; }
     fi
-    if [[ "$with_tokens" -eq 1 ]]; then
+    if [[ "$with_x" -eq 1 ]]; then
+      printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+        "$turn" "$rt" "$tool" "${effort:-none}" "$pbytes" "$tbytes" "$s" "$e" "$(( e - s ))" "$status" "${model:-unknown}" "$tokens" \
+        "${12:--}" "${13:--}" "${14:--}" "${15:--}" "${16:--}" "${17:--}" "${18:--}" "${19:--}" "${20:--}" "${21:--}" "${22:--}" "${23:--}" >> "$f" \
+        && METRIC_WRITE_OK=1
+    elif [[ "$with_tokens" -eq 1 ]]; then
       printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
         "$turn" "$rt" "$tool" "${effort:-none}" "$pbytes" "$tbytes" "$s" "$e" "$(( e - s ))" "$status" "${model:-unknown}" "$tokens" >> "$f" \
         && METRIC_WRITE_OK=1
@@ -971,6 +998,340 @@ print_finding_trend() {
 #   글 안의 작은따옴표는 '\'' 로 닫고 다시 엽니다.
 _sq() { local q="'\\''"; printf "'%s'" "${1//\'/$q}"; }
 
+# === 리뷰어 후보·순환·확인 턴 (spec D5·D6·D6b) ===
+# 작업 AI 판별과 대상 서명은 한 번 구해 둔다. 아래 전역은 init_review_author 가 정한다.
+AUTHOR_TOOL=""     # 작업 AI (SESSION 의 author-tool, 없으면 실행 때 판별)
+AUTHOR_FAMILY=""   # 모델 계열 비교에 쓰는 값 — 지금은 작업 AI 이름과 같다
+TARGET_SIG=""      # 이 턴이 보는 리뷰 대상 서명
+INDEP_ALL=()       # PRIORITY 에서 작업 AI 와 계열이 같은 도구를 뺀 후보
+SELF_ALL=()        # 계열이 작업 AI 와 같은 도구(독립 후보가 없을 때만 자기 리뷰로 쓴다)
+ROT_ORDER=()       # 마지막으로 성공한 리뷰어의 다음 후보부터 원형으로 돈 INDEP_ALL
+RUN_ORDER=()       # 이번 실행에서 차례로 시도할 도구
+RUN_SELF=0         # 1 이면 RUN_ORDER 가 자기 리뷰 도구다
+CONV_REASON=""     # review_converged_check 가 종결이 아니라고 본 사유
+
+init_review_author() {
+  AUTHOR_TOOL="$(session_branch_field "$SESSION_FILE" author-tool 2>/dev/null || true)"
+  [[ -n "$AUTHOR_TOOL" ]] || AUTHOR_TOOL="$(review_author_tool)"
+  AUTHOR_FAMILY="$AUTHOR_TOOL"
+}
+
+# review_split_priority — PRIORITY 를 독립 후보(INDEP_ALL)와 작업 AI 와 같은 계열(SELF_ALL)로 나눈다. agy 는 계열이 모델로 정해져 후보에 둔다.
+review_split_priority() {
+  local t seen=" " fam
+  INDEP_ALL=(); SELF_ALL=()
+  for t in $PRIORITY; do
+    [[ "$seen" == *" $t "* ]] && continue
+    seen="${seen}${t} "
+    fam="$(review_tool_family "$t" "")"
+    if [[ -n "$fam" && "$fam" == "$AUTHOR_FAMILY" ]]; then SELF_ALL+=("$t"); else INDEP_ALL+=("$t"); fi
+  done
+  return 0
+}
+
+# review_rotate_order — 마지막으로 성공한 리뷰어의 다음 후보부터 원형으로 도는 순서(ROT_ORDER). 첫 턴은 첫 후보다.
+review_rotate_order() {
+  local f="${session_dir}/reviewer_runs.tsv" last="" n i start=0
+  n=${#INDEP_ALL[@]}
+  ROT_ORDER=()
+  [[ -f "$f" ]] && last="$(awk -F'\t' '!/^#/ && NF >= 7 { t = $2 } END { print t }' "$f")"
+  if [[ -n "$last" ]]; then
+    for ((i = 0; i < n; i++)); do
+      if [[ "${INDEP_ALL[$i]}" == "$last" ]]; then start=$((i + 1)); break; fi
+    done
+  fi
+  for ((i = 0; i < n; i++)); do ROT_ORDER+=("${INDEP_ALL[$(( (start + i) % n ))]}"); done
+  return 0
+}
+
+# review_skip_kind_has <tool> <kind> — 이 대상 서명에서 그 도구가 그 사유로 빠진 기록이 있는가.
+review_skip_kind_has() {
+  awk -F'\t' -v t="$1" -v s="$TARGET_SIG" -v k="$2" '!/^#/ && $2 == t && $3 == s && $4 == k { f = 1 } END { exit !f }' \
+    "${session_dir}/reviewer_skips.tsv" 2>/dev/null
+}
+
+# review_noobj_tools <runs_file> <sig> — 그 서명에서 독립 리뷰어(mode=reviewer)로 이의 없음을 낸 도구(공백 구분, 정렬).
+review_noobj_tools() {
+  awk -F'\t' -v s="$2" '!/^#/ && NF >= 9 && $8 == s && $9 == "no-objection" && $3 == "reviewer" { print $2 }' "$1" 2>/dev/null | sort -u | tr '\n' ' '
+}
+
+# review_note_skip <tool> <kind|-> <사유> — Tool History 에 skipped 줄을 남기고, kind 가 있으면 후보 제외 기록(reviewer_skips.tsv)도 남긴다.
+review_note_skip() {
+  append_tool_skip_note "$SESSION_FILE" "$1" "$3"
+  [[ "$2" == "-" ]] || append_reviewer_skip "$session_dir" "${NEXT_TURN_NUMBER:-000}" "$1" "$TARGET_SIG" "$2" "$3"
+  return 0
+}
+
+# review_tool_usable <tool> <indep|self> — 어댑터·바이너리가 있고(독립 후보 agy 는 모델 계열도 맞고) 쓸 수 있으면 rc 0.
+# 쓸 수 없으면 안내와 skipped 기록을 남기고 rc 1. 독립 후보 agy 의 최종 모델 계열이 작업 AI 와 같으면 rc 2(자기 리뷰 후보).
+review_tool_usable() {
+  local tool="$1" phase="$2" bin chk fam
+  if [[ ! -f "${script_dir}/adapter_${tool}.sh" ]]; then
+    echo "어댑터 없음, 건너뜀: $tool — 이 설치의 리뷰 도구는 $(available_review_tools) 입니다. review-tools.json 우선순위에서 빼려면 /review-config setup" >&2
+    review_note_skip "$tool" - "어댑터 없음"
+    return 1
+  fi
+  bin="$(get_tool_config "$tool" "bin" "")"
+  chk="${bin:-$tool}"
+  if ! command -v "$chk" &>/dev/null; then
+    echo "바이너리 없음, 건너뜀: ${tool} (${chk})" >&2
+    review_note_skip "$tool" - "바이너리 없음 (${chk})"
+    return 1
+  fi
+  if [[ "$phase" == "indep" && "$tool" == "agy" ]]; then
+    # 계열은 규칙·옛 키·도구 기본을 모두 적용한 최종 모델 값으로 정한다. 경고는 실제 실행 때 한 번 낸다.
+    resolve_review_selection "$tool" "$EXECUTION_PATH" "$REVIEW_TYPE" 2>/dev/null
+    fam="$(review_tool_family "$tool" "$MODEL_VALUE")"
+    if [[ -z "$fam" ]]; then
+      echo "모델 계열 불명, 건너뜀: agy — review.agy.model 이나 rules 로 모델을 정하십시오" >&2
+      review_note_skip "$tool" family-unknown "모델 계열 불명(review.agy.model 이나 rules 로 모델을 정하십시오)"
+      return 1
+    fi
+    if [[ "$fam" == "$AUTHOR_FAMILY" ]]; then
+      # 독립 후보에서는 빼되, 독립 후보가 없을 때 자기 리뷰 정책으로 판정할 후보로 남긴다(rc 2).
+      echo "모델 계열이 작업 AI 와 같아 독립 후보에서 뺌: agy (${MODEL_VALUE})" >&2
+      review_note_skip "$tool" same-family "모델 계열(${fam})이 작업 AI(${AUTHOR_TOOL})와 같음"
+      return 2
+    fi
+  fi
+  return 0
+}
+
+# review_build_run_order — 이번 실행에서 시도할 도구를 RUN_ORDER 에 정한다.
+# 독립 후보를 원형 순서로 쓰고, 같은 대상 서명에서 실행에 실패한 후보는 뺀다(남는 후보가 없으면 다시 시도한다.
+# RD_REVIEW_RETRY_SKIPPED=1 이면 뺀 후보도 다시 시도한다). 쓸 수 있는 독립 후보가 없을 때만 자기 리뷰 도구를 쓴다.
+review_build_run_order() {
+  local t kept=() urc
+  RUN_ORDER=(); RUN_SELF=0
+  review_split_priority
+  review_rotate_order
+  for t in ${ROT_ORDER[@]+"${ROT_ORDER[@]}"}; do
+    urc=0; review_tool_usable "$t" indep || urc=$?
+    if [[ "$urc" -eq 0 ]]; then RUN_ORDER+=("$t"); elif [[ "$urc" -eq 2 ]]; then SELF_ALL+=("$t"); fi
+  done
+  if [[ "${RD_REVIEW_RETRY_SKIPPED:-}" != "1" && ${#RUN_ORDER[@]} -gt 0 ]]; then
+    for t in "${RUN_ORDER[@]}"; do
+      review_skip_kind_has "$t" exec-fail || kept+=("$t")
+    done
+    if [[ ${#kept[@]} -gt 0 && ${#kept[@]} -lt ${#RUN_ORDER[@]} ]]; then
+      echo "이 대상에서 실행에 실패한 후보는 건너뜁니다 (다시 시도하려면 RD_REVIEW_RETRY_SKIPPED=1): $(printf '%s ' "${RUN_ORDER[@]}")" >&2
+      RUN_ORDER=("${kept[@]}")
+    fi
+  fi
+  if [[ ${#RUN_ORDER[@]} -eq 0 ]]; then
+    for t in ${SELF_ALL[@]+"${SELF_ALL[@]}"}; do
+      if review_tool_usable "$t" self; then RUN_ORDER+=("$t"); RUN_SELF=1; fi
+    done
+  fi
+  return 0
+}
+
+# compute_selection_inputs — 모델·effort 규칙 판정 입력 (spec D9). tier·바뀐 줄·바뀐 파일·content.
+# 바뀐 줄·파일·content 는 diff-review 만 구한다. 계산이 안 되면 그 칸을 비우고 그 조건을 가진 규칙은 맞지 않는다.
+compute_selection_inputs() {
+  local t="" base head f nums
+  local paths=()
+  SEL_TIER="full"; SEL_LINES=""; SEL_FILES=""; SEL_CONTENT=""
+  if declare -f risk_tier_from_request >/dev/null 2>&1; then
+    t="$(risk_tier_from_request "${project_root}/${REVIEW_REQUEST_FILE:-REQUEST.md}" 2>/dev/null)" || t=""
+  fi
+  case "$t" in
+    standard|full) SEL_TIER="$t" ;;
+    *) if [[ "$EXECUTION_PATH" == "small-task" ]]; then SEL_TIER="standard"; fi ;;
+  esac
+  [[ "$REVIEW_TYPE" == "diff-review" ]] || return 0
+  base="$(session_branch_field "$SESSION_FILE" review-base-oid 2>/dev/null || true)"
+  head="$(session_branch_field "$SESSION_FILE" review-head-oid 2>/dev/null || true)"
+  [[ -n "$base" && -n "$head" ]] || return 0
+  nums="$(git diff --numstat "$base" "$head" 2>/dev/null | awk -F'\t' '{ a = ($1 ~ /^[0-9]+$/) ? $1 : 0; d = ($2 ~ /^[0-9]+$/) ? $2 : 0; l += a + d; n++ } END { printf "%d %d", l, n }')" || nums=""
+  if [[ -n "$nums" ]]; then SEL_LINES="${nums% *}"; SEL_FILES="${nums#* }"; fi
+  while IFS= read -r f; do
+    [[ -n "$f" ]] && paths+=("$f")
+  done < <(git diff --name-only "$base" "$head" 2>/dev/null)
+  if ms_jq_available; then
+    SEL_CONTENT="$(ms_review_content ${paths[@]+"${paths[@]}"})" || SEL_CONTENT=""
+  fi
+  return 0
+}
+
+# compute_turn_outcome — 어댑터가 성공한 턴의 결과(측정 열). 읽기 전용이고 읽지 못한 값은 -.
+#   OUT_VERDICT no-objection|objection|user-question, OUT_BLOCKING 턴 뒤 Open Issues 항목 수, OUT_MEMO 이 턴의 메모: 줄 수,
+#   OUT_BANNED 앞 Author 턴의 금지 범주 응답 수.
+OUT_VERDICT="-"; OUT_BLOCKING="-"; OUT_MEMO="-"; OUT_BANNED="-"
+compute_turn_outcome() {
+  local st cp="${session_dir}/CHECKPOINT.md" prev
+  OUT_VERDICT="-"; OUT_BLOCKING="-"; OUT_MEMO="-"; OUT_BANNED="-"
+  st="$( { extract_section "$SESSION_FILE" "Status" 2>/dev/null || true; } | trim_blank_lines)"
+  case "$st" in
+    awaiting-author|awaiting-claude) OUT_VERDICT="objection" ;;
+    awaiting-user)
+      if reopen_session_converged "$session_dir"; then OUT_VERDICT="no-objection"; else OUT_VERDICT="user-question"; fi ;;
+    closed) OUT_VERDICT="no-objection" ;;
+  esac
+  if [[ -f "$cp" ]]; then
+    OUT_BLOCKING="$(awk '/^## Open Issues/ { s = 1; next } s && /^## / { exit }
+      s && /^[ \t]*([-*+]|[0-9]+[.)])[ \t]/ && $0 !~ /^- (없음|None)\.?[ \t]*$/ { n++ } END { print n + 0 }' "$cp" 2>/dev/null)" || OUT_BLOCKING="-"
+  fi
+  if [[ -f "$EXPECTED_TURN_FILE" ]]; then
+    OUT_MEMO="$(grep -cE '^[[:space:]]*(- )?메모:' "$EXPECTED_TURN_FILE" 2>/dev/null || true)"
+  fi
+  prev="${LATEST_TURN_FILE:-}"
+  if [[ -n "$prev" && -f "$prev" && "$(basename "$prev")" =~ ^[0-9]{3}_(author|claude)\.md$ ]]; then
+    OUT_BANNED="$(grep -c '금지 범주' "$prev" 2>/dev/null || true)"
+  else
+    OUT_BANNED="0"
+  fi
+  return 0
+}
+
+# review_converged_check <session_dir> — 종결 판정 한 곳 (spec D6b). rc 0 = 종결, rc 1 = 아님(사유는 CONV_REASON).
+# 조건: Status 가 awaiting-user·closed, Open Issues 종결, 그리고 「같은 target-sig 에서 이의 없음을 낸 후보 ⊇ (후보 − 빠진 후보)」
+# (남은 후보가 하나뿐이면 확인할 다른 후보가 없으므로 앞 두 조건만 본다 — 후보 하나인 설치는 지금과 같다)
+# (비어 있지 않을 때) 이거나, 독립 후보가 모두 빠졌고 허용된 자기 리뷰 턴이 이의 없음일 때다.
+# user-override 로 closed 된 세션은 그 의미대로 종결이다. reviewer_runs.tsv 에 target-sig 열이 없는 옛 세션은 Open Issues 종결만 본다.
+# 빠진 후보 = 어댑터·바이너리가 지금 없는 후보, 그 대상 서명에서 실행에 실패했거나 계열이 맞지 않아 빠진 기록(reviewer_skips.tsv)이 있는 후보.
+review_converged_check() {
+  local sd="$1" sf="${1}/SESSION.md" runs="${1}/reviewer_runs.tsv" status closure sig noobj required="" missing="" t seen=" " selfn
+  CONV_REASON=""
+  status="$(extract_section "$sf" "Status" | trim_blank_lines)"
+  case "$status" in
+    awaiting-user|closed) ;;
+    *) CONV_REASON="세션 상태가 ${status:-없음} 입니다 (awaiting-user·closed 가 아님)"; return 1 ;;
+  esac
+  closure="$(awk '$0 == "## Closure Reason" { f = 1; next } f && /^## / { exit } !f { next }
+    /^[ \t]*<!--/ { next } NF { sub(/^[ \t]+/, ""); sub(/[ \t]+$/, ""); print; exit }' "$sf")"
+  [[ "$closure" == "user-override" ]] && return 0
+  if ! reopen_session_converged "$sd"; then CONV_REASON="$REOPEN_UNRESOLVED_REASON"; return 1; fi
+  if [[ ! -f "$runs" ]] || ! review_runs_has_sig "$runs"; then return 0; fi
+  sig="$(awk -F'\t' '!/^#/ && NF >= 9 { s = $8 } END { print s }' "$runs")"
+  [[ -n "$sig" ]] || return 0
+  TARGET_SIG="$sig"; session_dir="$sd"
+  noobj="$(review_noobj_tools "$runs" "$sig")"
+  for t in $PRIORITY; do
+    [[ "$seen" == *" $t "* ]] && continue
+    seen="${seen}${t} "
+    local fam; fam="$(review_tool_family "$t" "")"
+    [[ -n "$fam" && "$fam" == "$AUTHOR_FAMILY" ]] && continue
+    [[ -f "${script_dir}/adapter_${t}.sh" ]] || continue
+    command -v "$(get_tool_config "$t" bin "$t")" &>/dev/null || continue
+    if review_skip_kind_has "$t" exec-fail || review_skip_kind_has "$t" same-family || review_skip_kind_has "$t" family-unknown; then continue; fi
+    required="${required}${t} "
+  done
+  # 후보가 하나뿐이면 지금과 같다: 그 도구가 돌았고 Open Issues 가 종결이면 종결이다(위에서 확인).
+  local nreq=0
+  for t in $required; do nreq=$((nreq + 1)); done
+  [[ "$nreq" -eq 1 ]] && return 0
+  for t in $required; do
+    [[ " $noobj " == *" $t "* ]] || missing="${missing}${t} "
+  done
+  if [[ -z "$missing" ]]; then
+    [[ -n "${noobj// /}" ]] && return 0
+    selfn="$(awk -F'\t' -v s="$sig" '!/^#/ && NF >= 9 && $8 == s && $9 == "no-objection" && $3 == "self-review" { n++ } END { print n + 0 }' "$runs")"
+    if [[ -z "$required" && "$selfn" -gt 0 ]]; then return 0; fi
+    CONV_REASON="독립 리뷰어의 이의 없음 기록이 없습니다"
+    return 1
+  fi
+  CONV_REASON="확인 턴이 남았습니다 — 아직 이의 없음을 내지 않은 후보: ${missing% }"
+  return 1
+}
+
+# confirm_turn_pending <session_dir> — 앞 Reviewer 턴 뒤에 이어지는 확인 턴을 기다리는 세션인가
+# (awaiting-reviewer·Reviewer, 최신 턴이 Reviewer 턴이고 Reopen History 에 그 턴을 가리키는 confirm 줄이 있음).
+confirm_turn_pending() {
+  local latest
+  [[ "$STATUS" == "awaiting-reviewer" && "$CURRENT_OWNER" == "Reviewer" ]] || return 1
+  latest="$(_latest_turn_file "$1")"
+  [[ "$latest" =~ ^[0-9]{3}_(reviewer|codex)\.md$ ]] || return 1
+  extract_section "$SESSION_FILE" "Reopen History" | grep -qF -- " ${latest} 뒤 confirm: "
+}
+
+# review_confirm_step — Reviewer 턴이 awaiting-user 로 수렴했을 때, 같은 대상 서명에서 아직 이의 없음을 내지 않은
+# 사용 가능한 후보가 남았으면 SESSION 을 awaiting-reviewer·Reviewer 로 되돌려 확인 턴을 남긴다 (spec D6).
+# 후보 하나뿐인 설치, 사람 질문 대기, 자기 리뷰 턴, 턴 한도에 닿은 경우는 건드리지 않는다.
+CONFIRM_NOTE=""
+review_confirm_step() {
+  local runs="${session_dir}/reviewer_runs.tsv" noobj t remaining=() line
+  [[ "$updated_status" == "awaiting-user" ]] || return 0
+  [[ -f "$runs" ]] && review_runs_has_sig "$runs" || return 0
+  reopen_session_converged "$session_dir" || return 0
+  noobj="$(review_noobj_tools "$runs" "$TARGET_SIG")"
+  review_rotate_order
+  for t in ${ROT_ORDER[@]+"${ROT_ORDER[@]}"}; do
+    [[ " $noobj " == *" $t "* ]] && continue
+    if [[ "${RD_REVIEW_RETRY_SKIPPED:-}" != "1" ]] && review_skip_kind_has "$t" exec-fail; then continue; fi
+    review_tool_usable "$t" indep || continue
+    remaining+=("$t")
+  done
+  [[ ${#remaining[@]} -gt 0 ]] || return 0
+  if [[ "$NEXT_TURN_INDEX" -ge "$turn_limit" ]]; then
+    echo "확인 턴이 남았지만 턴 한도(${turn_limit})에 닿아 만들 수 없습니다 — 남은 후보: ${remaining[*]}" >&2
+    return 0
+  fi
+  line="- $(date '+%Y-%m-%d %H:%M') $(basename "$EXPECTED_TURN_FILE") 뒤 confirm: ${remaining[0]} — 남은 후보 확인 턴"
+  if ! apply_author_handoff "$SESSION_FILE" "$EXPECTED_TURN_FILE" "$line" ""; then
+    echo "경고: 확인 턴 전환에 실패했습니다 — 세션은 awaiting-user 그대로입니다. 남은 후보: ${remaining[*]}" >&2
+    return 0
+  fi
+  updated_status="awaiting-reviewer"
+  CONFIRM_NOTE="확인 턴이 남았습니다 — 같은 명령을 다시 실행하십시오 (다음 후보: ${remaining[0]})"
+  return 0
+}
+
+# write_review_metrics_report — 리뷰 세션이 종결될 때 측정 기록을 한 파일로 모은다 (spec D10).
+# rd-workflow-workspace/reports/review-metrics/<세션 폴더 이름>.tsv. 같은 세션을 다시 열면 덮어쓴다.
+# turn 행은 turn_metrics.tsv 의 행(24열로 채움), finding 행은 Reviewer 턴의 지적 번호마다 한 줄이고 결말은 그 번호에 대한
+# 마지막 Author 응답 줄 「- F<n> — <말>」 에서 읽는다(응답이 없으면 미응답, 말머리를 못 알아보면 미분류).
+write_review_metrics_report() {
+  local sd="$session_dir" out_dir="${project_root}/rd-workflow-workspace/reports/review-metrics" out tmp tm="${session_dir}/turn_metrics.tsv"
+  local f n ids id af an txt oc me rtool last_txt
+  out="${out_dir}/$(basename "$sd").tsv"
+  mkdir -p "$out_dir" 2>/dev/null || return 1
+  tmp="$(mktemp "${out_dir}/.rm.XXXXXX")" || return 1
+  {
+    printf '# kind\tturn\treview_type\ttool\teffort\tprompt_bytes\ttarget_bytes\tstart_epoch\tend_epoch\twall_seconds\tstatus\tmodel\ttokens\tauthor_tool\tmodel_basis\teffort_basis\ttier\tchanged_lines\tchanged_files\tcontent_kind\ttarget_sig\tverdict\tblocking_n\tmemo_n\tbanned_n\n'
+    printf '# kind\tturn\ttool\tmodel\teffort\tissue\toutcome\n'
+    if [[ -f "$tm" ]]; then
+      awk -F'\t' '!/^#/ && NF > 0 { printf "turn"; for (i = 1; i <= 24; i++) printf "\t%s", (i <= NF ? $i : "-"); printf "\n" }' "$tm"
+    fi
+    for f in "${sd}"/turns/[0-9][0-9][0-9]_reviewer.md "${sd}"/turns/[0-9][0-9][0-9]_codex.md; do
+      [[ -f "$f" ]] || continue
+      n="$(basename "$f")"; n="${n:0:3}"
+      ids="$(awk '/^## Findings[[:space:]]*$/ { f = 1; next } f && /^## / { exit }
+        f && match($0, /^[[:space:]]*- F[0-9]+/) { s = substr($0, RSTART, RLENGTH); sub(/^[[:space:]]*- /, "", s); if (!(s in u)) { u[s] = 1; print s } }' "$f" 2>/dev/null)"
+      me="-"$'\t'"-"; rtool="-"
+      if [[ -f "$tm" ]]; then
+        me="$(awk -F'\t' -v t="$((10#$n))" '!/^#/ && $1 + 0 == t && $10 == "ok" { m = $11; e = $4 } END { print (m == "" ? "-" : m) "\t" (e == "" ? "-" : e) }' "$tm")"
+        rtool="$(awk -F'\t' -v t="$((10#$n))" '!/^#/ && $1 + 0 == t && $10 == "ok" { r = $3 } END { print (r == "" ? "-" : r) }' "$tm")"
+      fi
+      for id in $ids; do
+        last_txt=""
+        for af in "${sd}"/turns/[0-9][0-9][0-9]_author.md "${sd}"/turns/[0-9][0-9][0-9]_claude.md; do
+          [[ -f "$af" ]] || continue
+          an="$(basename "$af")"; an="${an:0:3}"
+          [[ "$((10#$an))" -gt "$((10#$n))" ]] || continue
+          txt="$(grep -E "^[[:space:]]*- ${id} — " "$af" 2>/dev/null | tail -n 1 | sed -E "s/^[[:space:]]*- ${id} — //")" || txt=""
+          [[ -n "$txt" ]] && last_txt="$txt"
+        done
+        txt="$last_txt"
+        case "$txt" in
+          "") oc="미응답" ;;
+          수용*) oc="수용" ;;
+          반박*) oc="반박" ;;
+          보류*) oc="보류" ;;
+          범위\ 밖*) oc="범위 밖" ;;
+          금지\ 범주*) oc="금지 범주" ;;
+          재제기*) oc="재제기" ;;
+          판정*) oc="판정"; if [[ "$txt" =~ ^판정\(([^\)]*)\) ]]; then oc="판정(${BASH_REMATCH[1]})"; fi ;;
+          *) oc="미분류" ;;
+        esac
+        printf 'finding\t%s\t%s\t%s\t%s\t%s\n' "$n" "$rtool" "$me" "$id" "$oc"
+      done
+    done
+  } > "$tmp" 2>/dev/null || { rm -f "$tmp"; return 1; }
+  mv "$tmp" "$out" || { rm -f "$tmp"; return 1; }
+  return 0
+}
+
 # 종결 결정 뒤 확인 턴의 --decision 표식입니다. override_confirm_steps 가 안내 명령에 넣고, confirm_turn_closable 이 찾습니다.
 CONFIRM_MARK="(종결 결정 — 리뷰 뒤 변경 확인)"
 
@@ -1056,7 +1417,7 @@ override_seal_precheck() {
       cur="$(git -C "$project_root" hash-object "$tf" 2>/dev/null)" || continue
       [[ -n "$cur" && "$cur" == "$blob" ]] && nvalid=$((nvalid + 1))
     done < <(awk -F'\t' '/^#/ || NF == 0 { next } { last[$1] = $0 }
-      END { for (k in last) { n = split(last[k], c, "\t"); if (n == 7 && k ~ /^[0-9][0-9][0-9]$/) print k "\t" c[5] } }' "$runs" 2>/dev/null)
+      END { for (k in last) { n = split(last[k], c, "\t"); if ((n == 7 || n == 9) && k ~ /^[0-9][0-9][0-9]$/) print k "\t" c[5] } }' "$runs" 2>/dev/null)
   fi
   if [[ "$nvalid" -eq 0 ]]; then
     echo "--override 를 받을 수 없습니다 — 실제로 실행된 리뷰어 턴 기록이 없어 종결해도 rd review seal 이 거부합니다 (${runs#${project_root}/})." >&2
@@ -1567,6 +1928,7 @@ case "${1:-}" in
 esac
 
 REOPEN_REASON=""
+CONVERGED_MODE=0
 DECISION_TEXT=""
 OVERRIDE_TEXT=""
 EXTEND_TURNS=""
@@ -1608,6 +1970,10 @@ while [[ $# -gt 0 ]]; do
       require_line_arg --override "$#" "${2:-}" "주성 — 남은 F2 는 수용하고 종결"
       OVERRIDE_TEXT="$2"
       shift 2
+      ;;
+    --converged)
+      CONVERGED_MODE=1
+      shift
       ;;
     --extend-turns)
       if [[ $# -lt 2 || ! "${2:-}" =~ ^[1-9][0-9]?$ ]]; then
@@ -1655,6 +2021,18 @@ validate_session_dir "$session_dir"
 load_session_state "$SESSION_FILE"
 turn_limit="$(read_session_turn_limit "$SESSION_FILE")"
 
+# --converged: 종결 판정만 하고 끝냅니다 (rd review converged·seal 이 부릅니다).
+if [[ "$CONVERGED_MODE" == "1" ]]; then
+  load_review_config "$REVIEW_TYPE"
+  init_review_author
+  if review_converged_check "$session_dir"; then
+    echo "converged"
+    exit 0
+  fi
+  printf 'pending\t%s\n' "$CONV_REASON"
+  exit 1
+fi
+
 # Branch Context strict 검증 (Task 8 — fr-branch-tag-lifecycle)
 if declare -f validate_branch_context >/dev/null 2>&1; then
   if ! validate_branch_context "$session_dir"; then
@@ -1679,7 +2057,10 @@ case "$classify_rc" in
 esac
 
 load_review_config "$REVIEW_TYPE"
-compute_next_turn "$TURNS_DIR" "reviewer"
+# 확인 턴(앞 Reviewer 턴이 수렴해 남은 후보에게 넘긴 턴)만 Reviewer 턴이 연달아 오는 것을 받는다.
+allow_same=""
+if confirm_turn_pending "$session_dir"; then allow_same="allow-same"; fi
+compute_next_turn "$TURNS_DIR" "reviewer" $allow_same
 
 # --- A: 모델·effort 해석의 입력 (spec D4) ---
 # 판정 원본은 세션 생성 시 SESSION.md 에 고정 기록된 execution-path 다.
@@ -1827,6 +2208,10 @@ fi
 export REVIEW_REQUEST_FILE
 # 갱신된 Review Target 을 프롬프트에 반영합니다 — 기록된 OID 와 reviewer 가 읽는 diff 를 같게 유지합니다.
 load_session_state "$SESSION_FILE"
+# 작업 AI·리뷰 대상 서명·모델 규칙 판정 입력 (spec D5·D6·D9). 갱신된 Review Target 기준이라 재snapshot 뒤에 구한다.
+init_review_author
+TARGET_SIG="$(review_target_sig "$session_dir")"
+compute_selection_inputs
 
 # 프롬프트 생성
 prompt_file="$(mktemp)" || { echo "run_review_turn: 임시 파일 생성 실패 (mktemp rc≠0, TMPDIR='${TMPDIR:-}')" >&2; exit 1; }
@@ -1846,29 +2231,21 @@ build_review_prompt "$prompt_file" \
 succeeded=false
 used_tool=""
 
-for tool in $PRIORITY; do
+# 후보: PRIORITY 에서 작업 AI 와 모델 계열이 같은 도구를 뺀 목록을 원형 순서로 돈다. 쓸 수 없는 후보(어댑터·바이너리 없음, 모델 계열 불명)는
+# 건너뛰고 skipped 줄을 남긴다. 쓸 수 있는 독립 후보가 없을 때만 작업 AI 와 같은 계열의 도구를 자기 리뷰로 쓴다 (spec D6).
+review_build_run_order
+
+for ((ri = 0; ri < ${#RUN_ORDER[@]}; ri++)); do
+  tool="${RUN_ORDER[$ri]}"
   adapter="${script_dir}/adapter_${tool}.sh"
-
-  if [[ ! -f "$adapter" ]]; then
-    echo "어댑터 없음, 건너뜀: $tool — 이 설치의 리뷰 도구는 $(available_review_tools) 입니다. review-tools.json 우선순위에서 빼려면 /review-config setup" >&2
-    continue
-  fi
-
   tool_bin="$(get_tool_config "$tool" "bin" "")"
   self_review_warning="$(get_tool_config "$tool" "self_review_warning" "true")"
 
-  # 바이너리 존재 확인 (없으면 다음 도구로 — fallback 허용)
-  check_bin="${tool_bin:-$tool}"
-  if ! command -v "$check_bin" &>/dev/null; then
-    echo "바이너리 없음, 건너뜀: ${tool} (${check_bin})" >&2
-    continue
-  fi
-
   # self-review 게이트 (safeguard-self-review-block)
-  # reviewer tool 이 claude 이면 generator==reviewer(self-review) — 정책에 따라 차단/승인/진행
-  if [[ "$tool" == "claude" ]]; then
+  # 도구의 모델 계열이 작업 AI 와 같으면 generator==reviewer(self-review) — 정책에 따라 차단/승인/진행
+  if [[ "$RUN_SELF" -eq 1 ]]; then
     sr_policy="$(resolve_self_review_policy \
-      "$(get_tool_config claude self_review_policy "")" \
+      "$(get_tool_config "$tool" self_review_policy "")" \
       "$self_review_warning")"
     sr_decision="$(evaluate_self_review_gate "$sr_policy" "${RD_AUTOPILOT:-}" "${RD_SELF_REVIEW_APPROVE:-}")"
     case "$sr_decision" in
@@ -1918,6 +2295,8 @@ for tool in $PRIORITY; do
     adapter_env+=("TOOL_EFFORT=${EFFORT_VALUE}" "EFFORT_SOURCE=${EFFORT_SOURCE}")
   fi
   printf '%s\n' "$(format_selection_line "$tool")" >&2
+  if [[ "$MODEL_BASIS" == "$EFFORT_BASIS" ]]; then sel_basis="$EFFORT_BASIS"; else sel_basis="모델 ${MODEL_BASIS}, effort ${EFFORT_BASIS}"; fi
+  echo "리뷰어 모델·effort: ${tool} ${MODEL_VALUE:-none}/${EFFORT_VALUE:-none} — 근거: ${sel_basis}" >&2
 
   # 어댑터 실행 — 실행 후 실패하면 즉시 중단 (세션 오염 가능)
   # 계측: 시작/종료 경계는 어댑터 프로세스 전후 (spec §4.2). 후처리(validate)는 비포함.
@@ -1930,11 +2309,12 @@ for tool in $PRIORITY; do
   # 사전 정리(spec §2.1): 이전 턴의 상태 파일·안정 로그를 이번 실행의 것으로 읽지 않도록
   # 어댑터 실행 직전에 부모가 지운다. 지운 뒤에도 경로가 남으면(디렉터리 형태·권한 문제)
   # STALE_UNCLEARED=1 — 실패 진단이 세 파일을 모두 없는 것으로 취급한다. 어댑터는 그대로 실행한다.
-  rm -f "${session_dir}/.review_wait_status" "${session_dir}/.codex_output.log" "${session_dir}/.claude_output.log" 2>/dev/null || true
+  rm -f "${session_dir}/.review_wait_status" "${session_dir}/.codex_output.log" "${session_dir}/.claude_output.log" "${session_dir}/.agy_output.log" 2>/dev/null || true
   STALE_UNCLEARED=0
   if [[ -e "${session_dir}/.review_wait_status" || -L "${session_dir}/.review_wait_status" \
         || -e "${session_dir}/.codex_output.log" || -L "${session_dir}/.codex_output.log" \
-        || -e "${session_dir}/.claude_output.log" || -L "${session_dir}/.claude_output.log" ]]; then
+        || -e "${session_dir}/.claude_output.log" || -L "${session_dir}/.claude_output.log" \
+        || -e "${session_dir}/.agy_output.log" || -L "${session_dir}/.agy_output.log" ]]; then
     STALE_UNCLEARED=1
   fi
   # HUP·INT·TERM 을 받으면 어댑터에 SIGTERM 을 전달하고 RD_REVIEW_TERM_GRACE 초(기본 15)까지 기다린다.
@@ -1978,8 +2358,16 @@ for tool in $PRIORITY; do
   metric_wall="unavailable"
   if [[ "$metric_start" =~ ^[0-9]+$ && "$metric_end" =~ ^[0-9]+$ ]]; then
     metric_wall="$(( metric_end - metric_start ))s"
+    # 선택·결과 열 (spec D10): 성공한 턴은 그 턴의 verdict·남은 이의·메모·금지 범주 응답 수, 실패한 턴은 fail.
+    if [[ "$adapter_rc" -eq 0 ]]; then
+      compute_turn_outcome
+    else
+      OUT_VERDICT="fail"; OUT_BLOCKING="-"; OUT_MEMO="-"; OUT_BANNED="-"
+    fi
     append_turn_metric "$NEXT_TURN_NUMBER" "$REVIEW_TYPE" "$tool" "$metric_effort" \
-      "$metric_prompt_bytes" "$metric_target_bytes" "$metric_start" "$metric_end" "$metric_status" "$actual_model" "$metric_tokens" || true
+      "$metric_prompt_bytes" "$metric_target_bytes" "$metric_start" "$metric_end" "$metric_status" "$actual_model" "$metric_tokens" \
+      "$AUTHOR_TOOL" "$MODEL_BASIS" "$EFFORT_BASIS" "$SEL_TIER" "${SEL_LINES:--}" "${SEL_FILES:--}" "${SEL_CONTENT:--}" "$TARGET_SIG" \
+      "$OUT_VERDICT" "$OUT_BLOCKING" "$OUT_MEMO" "$OUT_BANNED" || true
     if [[ "$METRIC_WRITE_OK" -ne 1 ]]; then
       echo "⚠️  turn metric 기록 실패 — 이 턴은 turn_metrics.tsv 에 남지 않습니다 (턴 진행에는 영향 없음)" >&2
     fi
@@ -2110,6 +2498,14 @@ for tool in $PRIORITY; do
         done
         # 모델·effort 복구 안내 (spec D10): 위에서 구한 분류 출력을 그대로 넘긴다.
         print_selection_recovery "$tool" "$cause_out"
+        # 독립 후보의 실행 실패는 이 대상 서명에서 그 후보를 뺀 기록으로 남긴다(spec D6). 다음 후보가 있고 세션이 깨끗하면(가) 그 후보로 넘긴다.
+        if [[ "$RUN_SELF" -eq 0 ]]; then
+          review_note_skip "$tool" exec-fail "실행 실패 (${cause_labels:-원인 불명})"
+          if [[ "$safety_verdict" == "ok" && $((ri + 1)) -lt ${#RUN_ORDER[@]} ]]; then
+            echo "세션: (가) 재실행 가능 — 이 후보는 이 대상에서 건너뛰고 다음 후보 ${RUN_ORDER[$((ri + 1))]} 로 넘어갑니다." >&2
+            continue
+          fi
+        fi
         case "$safety_verdict" in
           ok)      echo "세션: (가) 재실행 가능 — 같은 명령으로 재실행하면 이어집니다." >&2 ;;
           anomaly) echo "세션: (다) 세션 상태 이상 — 아래 관측 사실을 근거로 세션을 직접 확인하십시오." >&2 ;;
@@ -2133,12 +2529,13 @@ updated_status="$(validate_turn_output "$SESSION_FILE" "$EXPECTED_TURN_FILE" "$N
 report_nested_git "$session_dir" "$relative_session_dir"
 
 # --- 실행 기록 (reviewer_runs.tsv) — Tool History 보다 먼저, 쓰기 실패면 턴을 실패로 끝냅니다 ---
-if [[ "$used_tool" == "claude" ]]; then
+# 자기 리뷰 = 리뷰어의 모델 계열이 작업 AI 와 같음 (독립 후보가 없어 RUN_SELF 로 돈 턴).
+if [[ "$RUN_SELF" -eq 1 ]]; then
   mode="self-review"
 else
   mode="reviewer"
 fi
-if ! append_reviewer_run "$session_dir" "$NEXT_TURN_NUMBER" "$used_tool" "$mode" "$RUN_HEAD" "$EXPECTED_TURN_FILE"; then
+if ! append_reviewer_run "$session_dir" "$NEXT_TURN_NUMBER" "$used_tool" "$mode" "$RUN_HEAD" "$EXPECTED_TURN_FILE" "$TARGET_SIG" "$OUT_VERDICT"; then
   cat >&2 <<EOM
 오류: 리뷰어 턴 실행 기록(reviewer_runs.tsv)을 쓰지 못했습니다 — ${relative_session_dir}
     이 턴은 seal 대조에 쓰이지 않습니다. 이대로는 rd review seal 이 이 턴을 실행된 턴으로 인정하지 않습니다.
@@ -2153,6 +2550,9 @@ fi
 # --- Tool History 기록 ---
 append_tool_history "$SESSION_FILE" "$NEXT_TURN_NUMBER" "$used_tool" "$mode"
 
+# --- 확인 턴 (spec D6): 수렴했지만 같은 대상에서 아직 이의 없음을 내지 않은 후보가 남았으면 Reviewer 로 되돌린다 ---
+if [[ "$RUN_SELF" -eq 0 ]]; then review_confirm_step || true; fi
+
 # --- 결과 출력 ---
 updated_owner="$(extract_section "$SESSION_FILE" "Current Owner" | trim_blank_lines)"
 
@@ -2163,6 +2563,7 @@ echo "status: ${updated_status}"
 echo "owner: ${updated_owner}"
 echo "turn time: ${metric_wall}"
 echo "effort override: $(compute_effort_status)"
+[[ -z "$CONFIRM_NOTE" ]] || echo "$CONFIRM_NOTE"
 
 # --- 판정 턴 (review-judge-turn) — 리뷰 비용 줄보다 먼저 돈다. 그래야 그 줄이 이 판정의 시간·토큰을 포함한다 ---
 run_judge_step || true
@@ -2172,6 +2573,12 @@ review_cost_line "$session_dir" "${metric_tokens:--}" >&2 2>/dev/null || true
 # 이 Reviewer 턴으로 턴 한도에 닿아 사람에게 넘어가면 지적 추세를 보입니다.
 if [[ "$updated_status" == "awaiting-user" && "$NEXT_TURN_INDEX" -ge "$turn_limit" ]]; then
   print_finding_trend "$session_dir" || true
+fi
+# 종결(남은 후보 없는 awaiting-user 수렴, closed)이면 측정 기록을 한 파일로 모읍니다 (spec D10) — 실패는 경고만.
+if [[ "$updated_status" == "awaiting-user" || "$updated_status" == "closed" ]]; then
+  if review_converged_check "$session_dir" 2>/dev/null; then
+    write_review_metrics_report || echo "⚠️  리뷰 측정 기록(reports/review-metrics)을 쓰지 못했습니다 (리뷰 진행에는 영향 없음)" >&2
+  fi
 fi
 oos_out="$(session_out_of_scope "$session_dir" 2>/dev/null)" || oos_out=""
 if [[ -n "$oos_out" ]]; then

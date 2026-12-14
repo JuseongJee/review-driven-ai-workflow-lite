@@ -1,5 +1,8 @@
 {
   "auto_completion_report": false,
+  "fr_do_auto_register": false,
+  "fr_do_auto_push": false,
+  "defect_report_auto_publish": false,
   "intake_source": "text",
   "fr_github": false,
   "default_execution_mode": "semi-auto",

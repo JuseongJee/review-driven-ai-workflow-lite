@@ -4,7 +4,9 @@
 .claude/rules/rd-workflow/task-tracking.md
 .claude/settings.json
 .claudeignore
+.codex/hooks.json
 .gitignore
+AGENTS.md
 CLAUDE.md
 CURRENT_TASK.md
 PROJECT_CONTEXT.md
@@ -48,6 +50,7 @@ rd-workflow/claude_skills/fr/pri.md
 rd-workflow/claude_skills/fr/push.md
 rd-workflow/claude_skills/fr/status.md
 rd-workflow/claude_skills/fr/take.md
+rd-workflow/claude_skills/goal-loop/SKILL.md
 rd-workflow/claude_skills/request-to-reviewed-plan/SKILL.md
 rd-workflow/claude_skills/small-task-implement/SKILL.md
 rd-workflow/claude_skills/tpl/SKILL.md
@@ -107,6 +110,7 @@ rd-workflow/scripts/_tpl_migrate.py
 rd-workflow/scripts/_tpl_reinstall.py
 rd-workflow/scripts/_tpl_test_common.sh
 rd-workflow/scripts/acceptance_sync_once.sh
+rd-workflow/scripts/adapter_agy.sh
 rd-workflow/scripts/adapter_claude.sh
 rd-workflow/scripts/adapter_codex.sh
 rd-workflow/scripts/autopilot_driver.sh
@@ -141,6 +145,7 @@ rd-workflow/scripts/fr_do/test_stream_ops.sh
 rd-workflow/scripts/fr_do/watch.sh
 rd-workflow/scripts/fr_related_history.sh
 rd-workflow/scripts/fr_relations.sh
+rd-workflow/scripts/goal_loop.sh
 rd-workflow/scripts/hooks/_compact_hint.sh
 rd-workflow/scripts/hooks/_delete_scan.awk
 rd-workflow/scripts/hooks/_guard_common.sh
@@ -272,6 +277,7 @@ rd-workflow/scripts/test_fr_register.sh
 rd-workflow/scripts/test_fr_related_files_existence.sh
 rd-workflow/scripts/test_fr_related_history.sh
 rd-workflow/scripts/test_fr_relations.sh
+rd-workflow/scripts/test_goal_loop.sh
 rd-workflow/scripts/test_install_claude_skills.sh
 rd-workflow/scripts/test_issue_queue.sh
 rd-workflow/scripts/test_judge_runs_report.sh

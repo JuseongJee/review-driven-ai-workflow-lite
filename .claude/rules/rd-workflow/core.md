@@ -4,7 +4,7 @@
 
 1. 규칙·제약은 `PROJECT_CONTEXT.md`를 먼저 읽는다.
 2. 작업은 `REQUEST.md`·`CURRENT_TASK.md`에 적힌 범위 안에서만 한다. REQUEST 가 없는 `light` 는 현재 사용자 요청과 시작 보고 블록에 적은 범위가 권위이며, 그 밖의 변경은 하지 않는다.
-3. 범위 밖이지만 가치 있는 항목은 완료 보고 `## 정리 후보` 에 목록으로 남긴다. AI 는 이 항목을 FR 로 등록하지 않는다. 등록은 사용자가 `/fr add` 로 고른다.
+3. 범위 밖이지만 가치 있는 항목은 완료 보고 `## 정리 후보` 에 목록으로 남긴다. AI 는 이 항목을 FR 로 등록하지 않는다. 등록은 사용자가 `/fr add` 로 고른다. 예외: `/fr do` 호출 세션은 `workflow.json` 의 `fr_do_auto_register` 가 `true` 면 줄기 마감 보고의 후보를 기준으로 걸러 `idea` 로 등록한다(`fr/do.md` 3절 4단계).
 4. 작업 착수 시 `rd-workflow/docs/flows/WORKFLOW.md` 위험 등급 절로 등급(`light`/`standard`/`full`)을 판정하고, 그 절의 시작 보고 블록과 절차표를 따른다. `full` 은 reviewed spec/plan 없이 구현하지 않는다.
 5. 판정이 모호하면 한 단계 아래 등급을 택한다. 하향 규칙도 같은 절을 따른다. 배포·삭제·발송처럼 git 밖에 남는 실행은 등급과 별개로 실행 직전에 대상과 복구 방법을 확인받는다(`WORKFLOW.md` 「되돌리기 어려운 실행 — 등급과 별개」).
 6. 구현 후에는 검증을 실행한다 (절대 규칙 참조).
@@ -23,7 +23,7 @@
 
 worktree 는 promote 가 만든 것(task-state `worktree-path`)을 쓴다. 구현의 기본은 세션이 직접 구현하는 것이다. plan 이 파일이 겹치지 않는 task 여럿으로 나뉠 때만 subagent 로 나눈다.
 
-- merge·폐기·데이터 삭제·외부 발행 등 파괴적·비가역 결정, 블로커(정보 부족·반복 실패·진행 불능), 요구사항이 바뀌는 범위 변경, 제품 방향은 반드시 묻는다.
+- merge·폐기·데이터 삭제·외부 발행 등 파괴적·비가역 결정, 블로커(정보 부족·반복 실패·진행 불능), 요구사항이 바뀌는 범위 변경, 제품 방향은 반드시 묻는다. `workflow.json` 으로 미리 승인한 회차 끝 push(`fr_do_auto_push`)와 결함 보고 발행(`defect_report_auto_publish`)은 예외다(`AUTONOMY.md` 중단 조건 6 ④).
 - subagent 로 나눌 때 dispatch 순서(순차 의존은 순차, phase 안은 병렬)는 `rd-workflow/docs/guides/plan-parallel-phases.md` 를 따르고, 사용자가 방식을 지정하면 그쪽을 따른다.
 - subagent dispatch prompt에 `rd-workflow/docs/guides/subagent-git-safety.md`의 git 안전 문구를 포함한다 (공유 워킹트리 브랜치 전환 금지).
 
@@ -53,10 +53,10 @@ worktree 는 promote 가 만든 것(task-state `worktree-path`)을 쓴다. 구�
 ## Review 규칙
 
 - `full` 은 `spec/plan review`, `final diff review`를 건너뛰지 않는다. REQUEST 는 spec/plan review 가 함께 본다(별도 REQUEST review 없음). `standard` 는 `final diff review` 를 건너뛰지 않는다.
-- 최신 Reviewer 턴이 `이의 없음`을 명시하면 종결한다. 종결을 막는 이의가 남으면 Author 가 고치거나 코드·실행 근거로 반박해 Reviewer 가 받아들일 때까지 사람 없이 턴을 잇는다.
+- `bash rd-workflow/scripts/rd review converged <세션>` 이 `converged` 로 판정하면 종결한다(최신 Reviewer 턴의 `이의 없음` 에 더해 후보가 둘 이상이면 남은 후보의 확인 턴이 필요하다). 종결을 막는 이의가 남으면 Author 가 고치거나 코드·실행 근거로 반박해 Reviewer 가 받아들일 때까지 사람 없이 턴을 잇는다.
 - 턴 한도(`REVIEW_TURN_LIMIT`, 기본 20)는 리뷰가 끝없이 도는 것을 막는 장치이고, 리뷰를 빨리 끝내는 수단이 아니다. `awaiting-user` 는 요구사항·범위가 바뀌는 선택과 턴 한도 도달 둘뿐이다(연장: `FILE_BASED_REVIEW_PIPELINE.md` 「턴 한도 도달」).
-- 종결을 막는 이의는 제품·워크플로 스크립트의 동작 결함(요청·AC·spec 과 다른 동작 포함)뿐이다. 테스트가 실수를 잡지 못한다는 지적(테스트 공백), `CURRENT_TASK.md` 정합, 변이 표·PR 본문·완료 보고·REQUEST 의 형식, 범위 밖의 기존 결함은 참고 줄로만 적는다. 정본은 `FILE_BASED_REVIEW_PIPELINE.md` 「턴 규칙」 이다.
-- 드문 환경에서만 생기는 문제는 첫 Reviewer 턴부터 `범위 밖:` 줄로 적고 Author 는 고치지 않는다(기준: `FILE_BASED_REVIEW_PIPELINE.md` 「범위 규칙」). FR 등록 여부는 발행 뒤 마감 응답에서 한 번에 묻는다.
+- 종결을 막는 이의는 제품·워크플로 스크립트의 동작 결함(요청·AC·spec 과 다른 동작 포함)뿐이다. 테스트가 실수를 잡지 못한다는 지적(테스트 공백), `CURRENT_TASK.md` 정합, 변이 표·PR 본문·완료 보고·REQUEST 의 형식, 범위 밖의 기존 결함은 참고 줄로만 적는다. 정본은 `FILE_BASED_REVIEW_PIPELINE.md` 「턴 규칙」 이고, 리뷰어가 쓰지 않는 지적의 금지 목록도 그 절에 있다.
+- 드문 환경에서만 생기는 문제는 첫 Reviewer 턴부터 `범위 밖:` 줄로 적고 Author 는 고치지 않는다(기준: `FILE_BASED_REVIEW_PIPELINE.md` 「범위 규칙」). FR 등록 여부는 발행 뒤 마감 응답에서 한 번에 묻는다. `/fr do` 줄기는 호출 세션이 `fr/do.md` 3절 4단계로 처리한다(`fr_do_auto_register` 가 켜지면 묻지 않고 기준으로 등록).
 - Author 는 「수용 / 반박 / 보류」 외에 드문 환경이라고 보는 지적을 `범위 밖 요청` 으로 응답할 수 있다. 리뷰가 길어지거나 범위 밖 요청이 열려 있으면 `run_review_turn.sh` 가 판정 턴을 불러 남은 이의를 `지금 고침`·`알려진 한계`·`걷어냄` 으로 정하고, Author 는 그 판정을 따른다(정본: `FILE_BASED_REVIEW_PIPELINE.md` 「판정 턴」).
 - **autopilot·반자율 모드에서는** `rd-workflow/docs/flows/AUTONOMY.md`의 자율 실행 규칙이 이 섹션보다 우선한다.
 - 세션 종료 시 `rd-workflow-workspace/reports/reviews/`에 쟁점과 결론을 요약한 report를 쓴다.
@@ -64,5 +64,5 @@ worktree 는 promote 가 만든 것(task-state `worktree-path`)을 쓴다. 구�
 
 ## Always Read
 
-- 작업 시작 시: `REQUEST.md`, `PROJECT_CONTEXT.md`, `CURRENT_TASK.md`, `rd-workflow/claude_skills/*/rules.md`(설치된 extension이 있으면)
+- 작업 시작 시: `REQUEST.md`, `PROJECT_CONTEXT.md`, `CURRENT_TASK.md`
 - 필요할 때만: `rd-workflow-workspace/backlog/FUTURE_REQUESTS.md`(FR 기록·조회·autopilot) / `rd-workflow/docs/flows/WORKFLOW.md`(작업 분기) / `rd-workflow/docs/AI_DOC_MAP.md`(문서 위치) / `rd-workflow/docs/prompts/README.md`(프롬프트 파일)

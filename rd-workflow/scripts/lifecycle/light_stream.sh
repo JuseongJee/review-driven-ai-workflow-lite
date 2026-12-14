@@ -36,10 +36,12 @@ usage() {
   cat <<'EOF'
 사용법: bash rd-workflow/scripts/rd light <subcommand>
   check                                  새 줄기를 열지 물을지 판정합니다. ask 또는 here<TAB><사유> (아무것도 바꾸지 않음)
-  start <slug> --handoff <파일>          light/<slug> worktree 를 만들고 새 세션을 띄웁니다 (열 수 없는 환경이면 종료 코드 4)
+  start <slug> --handoff <파일> [--agent claude|codex]
+                                         light/<slug> worktree 를 만들고 새 세션을 띄웁니다 (열 수 없는 환경이면 종료 코드 4)
   finish [--adopt-ahead <커밋>]          줄기 worktree 안에서 실행합니다. 커밋 1개를 기본 브랜치에 반영하고 push 합니다. 멈추면 같은 명령으로 이어 갑니다
   upgrade --to <standard|full> [--source-fr <경로|->] [--adopt-ahead <커밋>]
                                          줄기 worktree 안에서 실행합니다. 같은 worktree·탭에서 standard·full 작업으로 바꿉니다
+  --agent: 줄기 실행 AI. 없으면 RD_SESSION_AGENT > models.json 의 session.agent > claude 순서로 정합니다(promote 와 같음)
   --adopt-ahead: 사용자가 발행을 채택한 커밋. 그 커밋과 조상만 허용합니다
 EOF
 }
@@ -267,10 +269,11 @@ cmd_check() {
 # ---------------------------------------------------------------- start
 
 cmd_start() {
-  local slug="" handoff="" why out rc=0 base wt br hf token backend caller=() cid meta result reason
+  local slug="" handoff="" agent_flag="" agent_kv=() why out rc=0 base wt br hf token backend caller=() cid meta result reason
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --handoff) [[ -n "${2:-}" ]] || { usage >&2; exit 2; }; handoff="$2"; shift 2 ;;
+      --agent) [[ -n "${2:-}" ]] || { usage >&2; exit 2; }; agent_flag="$2"; shift 2 ;;
       -*) usage >&2; exit 2 ;;
       *) [[ -z "$slug" ]] || { usage >&2; exit 2; }; slug="$1"; shift ;;
     esac
@@ -281,6 +284,9 @@ cmd_start() {
   why="$(here_reason)"
   if [[ -n "$why" ]]; then err "새 줄기를 열지 않습니다 — $why. 이 세션에서 진행하십시오."; exit 4; fi
   need_default
+  # 줄기 실행 AI — promote 와 같은 순서(플래그 > RD_SESSION_AGENT > models.json session.agent > claude). 잘못된 값은 아무것도 만들기 전에 거부한다.
+  ms_resolve_session_agent "$agent_flag" "$project_root" || die "줄기를 만들지 않았습니다. 실행 AI 값을 고친 뒤 다시 실행하십시오."
+  [[ "$MS_SAG_AGENT" == claude ]] || agent_kv=(agent="$MS_SAG_AGENT")
 
   out="$(bash "$SCRIPT_DIR/start_preflight.sh" 2>&1)" || rc=$?
   printf '%s\n' "$out"
@@ -310,7 +316,7 @@ cmd_start() {
     orca) cid="${ORCA_TERMINAL_HANDLE:-${ORCA_AGENT_SESSION_ID:-}}" ;;
   esac
   [[ -z "$cid" ]] || caller=(caller-backend="$backend" caller-id="$cid")
-  put "$slug" fr-branch="$br" worktree-path="$wt" start-oid="$base" launch=launching launch-token="$token" launch-backend="$backend" ${caller[@]+"${caller[@]}"}
+  put "$slug" fr-branch="$br" worktree-path="$wt" start-oid="$base" launch=launching launch-token="$token" launch-backend="$backend" ${caller[@]+"${caller[@]}"} ${agent_kv[@]+"${agent_kv[@]}"}
   unlock
   say "worktree $wt 생성 ($br, 시작 $(short "$base"))"
   if [[ -f "$wt/.gitmodules" ]]; then
@@ -318,10 +324,11 @@ cmd_start() {
       || err "submodule 준비에 실패했습니다. 줄기는 계속합니다. 복구: cd $(printf '%q' "$wt") && $RD submodule init"
   fi
 
-  session_launch_selection
+  session_launch_selection --agent "$agent_flag" || session_launch_selection
+  [[ -z "$SL_AGENT_LINE" ]] || say "$SL_AGENT_LINE"
   say "$SL_LINE"
   meta="$_TMP/meta"; : > "$meta"
-  result="$(RD_LAUNCH_META_FILE="$meta" session_launch "$wt" "$slug" "$wt/REQUEST.md" "$SL_MODEL" "$backend" "$SL_EFFORT")"
+  result="$(RD_LAUNCH_META_FILE="$meta" session_launch "$wt" "$slug" "$wt/REQUEST.md" "$SL_MODEL" "$backend" "$SL_EFFORT" "$SL_AGENT")"
   reason="$(sed -n 's/^launch-reason=//p' "$meta" | tail -n 1)"
   lock "$slug"
   if [[ "$(row "$slug" launch-token)" == "$token" ]]; then
@@ -332,7 +339,7 @@ cmd_start() {
   case "$result" in
     ok) say "세션 기동 — ok. 이 작업은 $slug 탭이 진행합니다. 이 세션은 다른 일을 할 수 있습니다." ;;
     unknown) say "세션 기동 — 확인 필요${reason:+ ($reason)}. 확인: $RD task resolve-launch $slug" ;;
-    *) say "세션 기동 — $result. 직접 여십시오: $(session_launch_command "$wt" "$slug" "$SL_MODEL" "$SL_EFFORT")" ;;
+    *) say "세션 기동 — $result. 직접 여십시오: $(session_launch_command "$wt" "$slug" "$SL_MODEL" "$SL_EFFORT" "$SL_AGENT")" ;;
   esac
 }
 
@@ -540,7 +547,7 @@ cmd_finish() {
 # ---------------------------------------------------------------- upgrade
 
 cmd_upgrade() {
-  local to="" sfr="-" adopt="" size mb n own="-" blk tip kv=() k v f start cmd
+  local to="" sfr="-" adopt="" size mb n own="-" blk tip kv=() k v f start cmd ag
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --to) to="${2:-}"; shift 2 || { usage >&2; exit 2; } ;;
@@ -573,9 +580,11 @@ cmd_upgrade() {
   fi
   f="$(session_handoff_file_path "$WT")"
   if [[ -s "$f" ]]; then cp "$f" "$_TMP/handoff.md"; else printf '# 인계 — light 줄기 %s 에서 상향\n' "$SLUG" > "$_TMP/handoff.md"; fi
-  # 같은 세션이 이어 가므로 promote 가 새 세션을 띄우지 않게 한다.
+  # 같은 세션이 이어 가므로 promote 가 새 세션을 띄우지 않게 한다. 실행 AI 도 이 줄기의 것을 넘긴다 — 넘기지 않으면 promote 가
+  #   models.json 으로 다시 정해, 이어 가는 세션과 다른 값을 작업 색인에 남긴다(리뷰어 순환이 그 값으로 작업 AI 계열을 뺀다).
+  ag="$(row "$SLUG" agent)"
   if ! ( cd "$MAIN_WT" && project_root="$MAIN_WT" RD_CHILD_SESSION=1 bash "$MAIN_WT/rd-workflow/scripts/lifecycle/promote.sh" \
-           --short-title "$SLUG" --size "$size" --source-fr "$sfr" --handoff "$_TMP/handoff.md" ) > "$_TMP/promote.out" 2>&1; then
+           --short-title "$SLUG" --size "$size" --source-fr "$sfr" --handoff "$_TMP/handoff.md" --agent "${ag:-claude}" ) > "$_TMP/promote.out" 2>&1; then
     cat "$_TMP/promote.out" >&2
     die "작업 상태를 만들지 못했습니다. 변경은 이 worktree 에 그대로 있습니다. 원인을 해소한 뒤 같은 명령으로 이어 가십시오: $cmd"
   fi
@@ -667,7 +676,7 @@ cmd_list() {
       *) st="진행 중"
         case "$la" in
           ok) ;;
-          failed|none) next="$(session_launch_command "$wt" "$s" "" "")" ;;
+          failed|none) next="$(session_launch_command "$wt" "$s" "" "" "$(row "$s" agent)")" ;;
           *) next="$RD task resolve-launch $s" ;;
         esac ;;
     esac

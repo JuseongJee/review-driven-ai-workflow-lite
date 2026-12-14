@@ -699,12 +699,16 @@ source_fr_resolve() {
 # 이 목록에 항목을 더하는 것은 신뢰 경계를 넓히는 일입니다. `.lifecycle/` 을 통째로 넣지
 # 않고 archive 절차가 실제로 쓰는 3개 항목으로 좁힌 이유가 그것입니다 — 넓은 동적
 # 디렉터리를 제외하면 자동화의 입력이 되는 파일(설정·hook 입력·source 되는 조각)이
-# 나중에 들어와 신뢰 경계가 조용히 넓어집니다. 목록은 14개 항목(디렉터리 8, 파일 6)이며, 바꾸려면
+# 나중에 들어와 신뢰 경계가 조용히 넓어집니다. 목록은 15개 항목(디렉터리 9, 파일 6)이며, 바꾸려면
 # 테스트 기대값(`hooks/test_pre_commit_archive_gate.sh` 의 `record-paths 4b`)도 함께 고쳐야 합니다.
 #
 # `reports/workflow-defects/` 는 작업 중에 찾은 워크플로 결함을 적는 보고 글의 자리이고, 리뷰 대상 코드의
 # 동작에 들어가지 않습니다. 이 폴더를 읽는 자동화(`defect_reports.sh`)는 글을 Issue 본문으로 옮길 뿐 실행하거나
 # 설정으로 읽지 않습니다. 보호 대상으로 두면 검증 뒤 결함 보고 하나를 커밋할 때마다 검증 증거가 무효가 됩니다.
+#
+# `reports/review-metrics/` 는 리뷰 세션이 종결될 때 `run_review_turn.sh` 가 턴·지적 결말을 누적하는 측정 기록입니다.
+# 종결 턴이 이 파일을 쓰므로 보호 대상으로 두면 seal 직전 검증(`verify_record.sh`)이 미커밋 보호 변경으로 거부됩니다.
+# 이 폴더를 실행하거나 설정으로 읽는 자동화는 없습니다.
 #
 # 목록에 항목을 더하면 아래 `RD_RECORD_PATHS_LATE` 에도 적습니다. 더하기 전 목록으로 만든 종결 마커를
 # 발행 때 받아 주는 대조(_guard_common.sh 의 `_rd_seal_hash_before_late`)가 그 목록을 씁니다.
@@ -729,6 +733,7 @@ RD_RECORD_PATHS=(
   "rd-workflow-workspace/reports/reviews/"
   "rd-workflow-workspace/reports/autopilot/"
   "rd-workflow-workspace/reports/workflow-defects/"
+  "rd-workflow-workspace/reports/review-metrics/"
   "rd-workflow-workspace/handoffs/review_pipeline/"
   "REQUEST.md"
   "CURRENT_TASK.md"
@@ -740,6 +745,7 @@ RD_RECORD_PATHS=(
 # 옛 목록은 새 목록보다 보호하는 경로가 많으므로, 옛 목록 해시가 마커와 같다는 것은 마커를 만들 때의 보장 그대로입니다.
 RD_RECORD_PATHS_LATE=(
   "rd-workflow-workspace/reports/workflow-defects/"
+  "rd-workflow-workspace/reports/review-metrics/"
 )
 
 # rd_repo_root — repo 최상위 경로를 stdout 에 출력합니다 (실패 시 nonzero).

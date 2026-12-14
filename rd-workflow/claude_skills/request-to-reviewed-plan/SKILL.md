@@ -115,7 +115,7 @@ skill 진입 직후, Step 0 이전에 `REQUEST.md` 상태를 확인한다:
 |---|---|---|
 | spec/plan 작성을 시작할 때 | `spec/plan 작성 중` | `대기 중` |
 | spec/plan review 세션을 만들기 직전 | `spec/plan review 대기` | `spec/plan 작성 중` |
-| spec/plan review 가 `이의 없음` 으로 종결될 때 | `구현 대기` | `spec/plan review 대기` |
+| spec/plan review 를 `rd review converged <세션>` 이 `converged` 로 판정할 때 | `구현 대기` | `spec/plan review 대기` |
 | 종결 뒤 spec/plan 변경이 필요해질 때 | `spec/plan 작성 중` | `구현 대기` |
 
 - 각 행은 현재 Status 가 그 행의 출발 상태일 때만 실행한다. 이미 목표 값이면 건너뛴다. 그 밖의 값이면 전이하지 않고 아래 재진입 규칙으로 처리한다. 전이표 위반(exit 4)을 `--force` 로 우회하지 않는다.

@@ -18,6 +18,7 @@
 | tier-log 와 `REQUEST.md ## Risk Tier` 기록 | 「감사 기록」 |
 | 실행해 봐야 답이 나오는 설계 질문 | 「설계 중 동작 질문 — 일회용 시제품」 |
 | 버그를 고친다, 동작을 유지하며 구현을 바꾼다 — 고치기 전 재현·비교 | 「고치기 전 증거 — 버그 재현과 옛 구현 비교」 |
+| 주제 하나를 목표로 완료 기준을 채울 때까지 FR 을 되풀이한다(목표 루프) | `rd-workflow/claude_skills/goal-loop/SKILL.md` (대상 브랜치 전달은 `rd-workflow/scripts/lifecycle/README.md` 「목표 루프 — 대상 브랜치 전달」) |
 | promote 로 fr 브랜치·worktree 를 만든다 | [`PROMOTE.md`](PROMOTE.md) 「문서 이관 (promote 단계)」·「세션 기동」(「작업 세션 모델 기준」 포함)·「기동한 백엔드로 조회할 수 없을 때」·「대상 선택 규칙」·「`--no-worktree` 작업의 마감 경로」·「취소(rollback)가 보존하는 것과 `--force`」 |
 | 요구사항이 어디서 왔는가 — 자유 텍스트·`/fr add`·기획서 | 「입력 소스」 |
 | 등급별로 어느 skill 로 가는가 | 「기본 분기」·「권장 skill 순서」 |
@@ -66,6 +67,7 @@
 
 - 대상: 배포·발행·공개 릴리스, 운영 데이터 삭제, 메시지·메일 발송, 외부 시스템 설정·권한 반영, 비밀값 공개, 커밋하지 않은 파일 삭제. 기본 브랜치 push 가 자동 발행·배포를 일으키는 저장소에서는 그 push(`light` 마감 push 포함)도 대상입니다.
 - 정규 lifecycle 발행(`archive.sh`·`rd publish`)의 승인은 [`PUBLISH.md`](PUBLISH.md), 자율 실행에서의 중단은 `AUTONOMY.md` 중단 조건 6 이 정본입니다. 이 절은 그 승인을 대신하지 않습니다.
+- `workflow.json` 으로 미리 승인한 실행(`fr_do_auto_push` 의 `/fr do` 회차 끝 push, `defect_report_auto_publish` 의 결함 보고 발행)은 그 설정이 실행 직전 확인을 대신합니다(`AUTONOMY.md` 중단 조건 6 ④).
 - spec 과 사전 리뷰(`full`)는 방향이 틀리면 버릴 작업량이 클 때 씁니다. 실행 직전 확인을 대신하지 않습니다.
 
 ### 등급 × 단계 절차표
@@ -177,7 +179,6 @@
    5. 어느 하나가 실패하면 남은 경로·브랜치와 실패 출력을 사용자에게 알리고, 다시 실행할 명령(4 의 두 명령)을 적습니다. 원래 단계로의 복귀는 막지 않습니다.
    - 시제품 코드를 남기고 싶다는 요청은 새 작업 요청으로 다룹니다(Intake 규칙).
 8. **복귀**: `full` 은 spec 작성으로, `standard` 는 구현으로 돌아갑니다. 등급은 바뀌지 않습니다.
-9. **design-review 와의 차이** (full 배포본만 — `rd-workflow/extensions/design-review` 가 있을 때): 시제품 경로는 spec 확정 전에 동작을 확인합니다. design-review 는 spec/plan review 뒤에 확정된 디자인 레퍼런스를 점검합니다. 시제품으로 확인한 결정은 design-review 의 레퍼런스로 쓸 수 있습니다.
 
 ### 고치기 전 증거 — 버그 재현과 옛 구현 비교
 
@@ -324,6 +325,7 @@ fr branch lifecycle 관련 스크립트 요약:
 | `rd-workflow/scripts/lifecycle/promote_rollback.sh` | fr branch abandon (rollback) |
 | `rd-workflow/scripts/lifecycle/slug.sh` | slug 정규화 (`normalize_slug()`) |
 | `rd-workflow/scripts/lifecycle/test_lifecycle.sh` | lifecycle 전체 self-test |
+| `rd-workflow/scripts/goal_loop.sh` | 목표 루프 — `rd goal start·launch·status·check·gate·round·judge·fr·note·finish`. 기록은 `<git common dir>/rd-workflow/goal-loop/<이름>/` |
 | `rd-workflow/scripts/lifecycle/light_stream.sh` | light 줄기 — `rd light check·start·finish·upgrade`. 기록은 `<git common dir>/rd-workflow/light.local` |
 | `rd-workflow/scripts/lifecycle/start_preflight.sh` | 작업 시작 계약 진입점 — fetch·ahead 분류(등록 커밋 자동 채택)·미병합 브랜치 backlog 대조를 한 번에 |
 | `rd-workflow/scripts/lifecycle/merge_fr_index.sh` | `FUTURE_REQUESTS.md` 행 집합 3-way 병합 (archive 의 인덱스 단독 충돌 해결) |
@@ -334,6 +336,7 @@ fr branch lifecycle 관련 스크립트 요약:
 ### 관련 `workflow.json` 설정 키
 
 - `fr_do_max_streams`(기본 `4`) — `/fr do` 대화형의 동시 줄기 수 상한. `scripts/fr_do/pick.sh` 가 읽고, 없거나 1 미만·정수가 아니면 `4` 를 씁니다.
+- `fr_do_auto_register`·`fr_do_auto_push`·`defect_report_auto_publish`(기본 꺼짐 — 키가 없거나 `true` 가 아니면 꺼짐) — `/fr do` 줄기 마감의 FR 후보 자동 등록(`claude_skills/fr/do.md` 3절 4단계), 회차 끝 기본 브랜치 push(같은 파일 3절 9단계), 결함 보고 자동 발행(`docs/guides/workflow-defect-reporting.md` 「2. 전달 시작」). 절차를 수행하는 AI 세션이 읽고, 켤지는 `/tpl update` 의 M024 가 묻습니다.
 - `stale_behind_threshold`(기본 `20`) — `rd task list` 가 작업을 "묵은 작업"(`⚠ N커밋 뒤처짐`)으로 표시하는 기준. 판정은 기본 브랜치 대비 그 fr 브랜치가 뒤처진 커밋 수(`git rev-list --count <fr-branch>..<default-branch>`)입니다. `tasks_list.sh` 가 이 키를 읽고, 없거나 파싱할 수 없으면 `20` 을 씁니다.
 - `worktree_root`(기본값 `.worktrees`) — `promote.sh` 가 worktree 를 만드는 기본 위치. 상대 경로는 main worktree 기준이고(`<main worktree>/<worktree_root>/<slug>`), 절대 경로와 `~/...` 도 씁니다. 부모 디렉터리가 없으면 만듭니다(새로 만들 때 안내 한 줄). `--worktree-path` 로 넘긴 명시 경로가 이 키보다 우선하며, 그 경우는 부모가 이미 있어야 합니다. 저장소 밖으로 옮기면 `.gitignore` 의 `.worktrees/` 항목이 더는 의미가 없으므로, 새 위치가 저장소 안이면 그 경로를 직접 무시 목록에 넣어야 합니다.
 

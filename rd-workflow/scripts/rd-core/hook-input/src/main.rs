@@ -4,7 +4,7 @@ use rd_core_common::{get_keys, get_path, parse_json, shell_quote, EXIT_DATAERR, 
 use serde_json::Value;
 use std::io::{Read, Write};
 
-const ABI: u32 = 1;
+const ABI: u32 = 2;
 
 fn str_at<'a>(root: &'a Value, path: &str) -> &'a str {
     get_path(root, path).and_then(Value::as_str).unwrap_or("")
@@ -19,6 +19,17 @@ fn parse_object(input: &[u8]) -> Result<Value, String> {
     Ok(root)
 }
 
+/// Codex 의 apply_patch 원문에서 대상 경로를 순서대로 모읍니다(Add·Update·Delete·Move to).
+fn patch_paths(patch: &str) -> Vec<&str> {
+    const MARKS: [&str; 4] = ["*** Add File: ", "*** Update File: ", "*** Delete File: ", "*** Move to: "];
+    patch
+        .lines()
+        .filter_map(|line| MARKS.iter().find_map(|m| line.strip_prefix(m)))
+        .map(str::trim_end)
+        .filter(|p| !p.is_empty())
+        .collect()
+}
+
 fn load_lines(input: &[u8]) -> Result<String, String> {
     let root = parse_object(input)?;
     let agent = ["agent_type", "agent_id"]
@@ -26,13 +37,27 @@ fn load_lines(input: &[u8]) -> Result<String, String> {
         .map(|k| str_at(&root, k))
         .find(|s| !s.is_empty())
         .unwrap_or("");
-    let fields: [(&str, &str); 9] = [
+    // Codex 의 apply_patch 는 Claude 의 Edit 로 맞추고, 패치의 모든 경로를 file_paths(줄바꿈 목록)로 냅니다.
+    let raw_tool = str_at(&root, "tool_name");
+    let command = str_at(&root, "tool_input.command");
+    let mut file_path = str_at(&root, "tool_input.file_path");
+    let (tool_name, file_paths) = if raw_tool == "apply_patch" {
+        let paths = patch_paths(command);
+        if file_path.is_empty() {
+            file_path = paths.first().copied().unwrap_or("");
+        }
+        ("Edit", paths.join("\n"))
+    } else {
+        (raw_tool, file_path.to_string())
+    };
+    let fields: [(&str, &str); 10] = [
         ("agent", agent),
         ("cwd", str_at(&root, "cwd")),
-        ("tool_name", str_at(&root, "tool_name")),
+        ("tool_name", tool_name),
         ("session_id", str_at(&root, "session_id")),
-        ("command", str_at(&root, "tool_input.command")),
-        ("file_path", str_at(&root, "tool_input.file_path")),
+        ("command", command),
+        ("file_path", file_path),
+        ("file_paths", &file_paths),
         ("model", str_at(&root, "tool_input.model")),
         ("effort", str_at(&root, "tool_input.effort")),
         (
@@ -171,8 +196,26 @@ mod tests {
         let s = r#"{"agent_type":"t","cwd":"/w","tool_name":"Edit","session_id":"s","tool_input":{"command":"c","file_path":"/f","model":"m","effort":"e","run_in_background":true}}"#;
         assert_eq!(
             ok(s),
-            "_hi_agent='t'\n_hi_cwd='/w'\n_hi_tool_name='Edit'\n_hi_session_id='s'\n_hi_command='c'\n_hi_file_path='/f'\n_hi_model='m'\n_hi_effort='e'\n_hi_run_in_background='1'\n"
+            "_hi_agent='t'\n_hi_cwd='/w'\n_hi_tool_name='Edit'\n_hi_session_id='s'\n_hi_command='c'\n_hi_file_path='/f'\n_hi_file_paths='/f'\n_hi_model='m'\n_hi_effort='e'\n_hi_run_in_background='1'\n"
         );
+    }
+
+    #[test]
+    fn load_codex_shell_unchanged() {
+        let out = ok(r#"{"tool_name":"Bash","tool_input":{"command":"git status"}}"#);
+        assert!(out.contains("_hi_tool_name='Bash'\n"));
+        assert!(out.contains("_hi_command='git status'\n"));
+        assert!(out.contains("_hi_file_paths=''\n"));
+    }
+
+    #[test]
+    fn load_codex_apply_patch() {
+        let patch = "*** Begin Patch\n*** Add File: a.txt\n+hi\n*** Update File: b/c.rs\n*** Move to: d.rs\n*** Delete File: e.txt\n*** End Patch";
+        let input = format!(r#"{{"tool_name":"apply_patch","tool_input":{{"command":{}}}}}"#, serde_json::to_string(patch).unwrap());
+        let out = ok(&input);
+        assert!(out.contains("_hi_tool_name='Edit'\n"));
+        assert!(out.contains("_hi_file_path='a.txt'\n"));
+        assert!(out.contains("_hi_file_paths='a.txt\nb/c.rs\nd.rs\ne.txt'\n"));
     }
 
     #[test]

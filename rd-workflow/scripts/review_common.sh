@@ -170,7 +170,8 @@ compute_next_turn() {
   esac
 
   # 최신 턴이 이미 같은 역할인지 충돌 방지 검사
-  if [[ "$latest_turn_agent" == "$agent_label" ]]; then
+  # 세 번째 인자 allow-same: 확인 턴(앞 Reviewer 턴 뒤에 이어지는 다른 후보의 Reviewer 턴)만 같은 역할 연속을 받는다.
+  if [[ "$latest_turn_agent" == "$agent_label" && "${3:-}" != "allow-same" ]]; then
     echo "latest turn already belongs to ${agent_label}; refusing to run due to session state conflict" >&2
     return 1
   fi
@@ -394,6 +395,13 @@ observe_turn_tokens() {
         /^[[:space:]]*tokens used[[:space:]]*$/ { p = 1 }
         END { if (last != "") print last }' "$log" 2>/dev/null)" || v=""
       ;;
+    agy)
+      # 출력 끝의 JSON 한 줄 {"status":"SUCCESS","usage":{"total_tokens":N}} 에서 읽는다.
+      log="${sd}/.agy_output.log"
+      if [[ -f "$log" && ! -L "$log" ]] && command -v jq >/dev/null 2>&1; then
+        v="$(jq -nrR '[inputs | fromjson? | select(type=="object" and .status=="SUCCESS")] | (.[-1] // empty) | (.usage.total_tokens // empty)' "$log" 2>/dev/null)" || v=""
+      fi
+      ;;
     claude)
       log="${sd}/.claude_output.log"
       if [[ -f "$log" && ! -L "$log" ]] && command -v jq >/dev/null 2>&1; then
@@ -442,7 +450,7 @@ review_cost_line() {
   local f="${sd}/turn_metrics.tsv" agg=""
   if [[ -f "$f" ]]; then
     agg="$(awk -F'\t' '
-      NR == 1 { tc = ($NF == "tokens") ? NF : 0; next }
+      NR == 1 { tc = 0; for (i = 1; i <= NF; i++) if ($i == "tokens") tc = i; next }
       /^#/ || NF < 9 { next }
       { n++; if ($9 ~ /^[0-9]+$/) w += $9
         if (tc && $tc ~ /^[0-9]+$/) t += $tc; else u = 1 }
@@ -1247,6 +1255,21 @@ ${_rp_judge_scope_line}- If only non-blocking points remain (record or format no
 
 EOF
     cat <<EOF
+UNWANTED POINTS (every reviewer turn):
+- Do not write any of the following points anywhere in this turn: not in Findings and not as a "메모:" line.
+  - 주석 문구·유무
+  - 코드 포맷: 들여쓰기·줄 길이·공백·따옴표·빈 줄
+  - 이름 짓기 취향
+  - 동작이 같은 리팩터·대안 구현
+  - 문서·출력 메시지 문체. 서술이 사실과 틀린 경우는 동작 결함으로 지적할 수 있습니다.
+  - 측정 근거 없는 성능 미세 최적화
+  - import·함수 배치 순서
+  - 테스트 추가 요구
+  - 커밋 메시지·PR 본문·완료 보고·REQUEST 형식
+- If the Author answers an open objection with a line "- F<number> — 금지 범주(<category>). 응답 생략", remove that objection from Open Issues. If it is worth keeping, move it to a "메모:" line. Raise it again as an objection only with evidence of a behaviour defect.
+- Do not raise again an Author rebuttal that an earlier Reviewer turn accepted and removed from Open Issues, unless you give new evidence (a "path:line" citation or a run result). If the Author answers such an objection with "- F<number> — 재제기(턴 NNN 에서 받아들임). 응답 생략" and you have no new evidence, remove it from Open Issues.
+- A defect that existed before this task's change and lies outside what the task changed is not an objection and is not a request to the Author. Write it at the end of Summary as one line: "범위 밖: <항목> — FR 등록 후보". Do not ask the Author to fix it in this task.
+
 You are continuing an existing file-based review session.
 
 ${_rp_rules_line}
@@ -1742,9 +1765,11 @@ append_tool_history() {
 # 리뷰어 실행 기록(reviewer_runs.tsv)에 한 줄 추가 — rd review seal 이 대조하는 근거입니다.
 # 사용: append_reviewer_run <session_dir> <turn> <tool> <mode> <head> <turn_file>
 # rc 0 = 기록 완료, rc 1 = 쓰기 실패 (set -e 로 호출자를 끊지 않도록 항상 rc 로만 알립니다).
-# 열: turn tool mode head turn-blob open-issues epoch (머리줄은 처음 쓸 때 생성)
+# 열: turn tool mode head turn-blob open-issues epoch [target-sig verdict] (머리줄은 처음 쓸 때 생성)
+# 7번째·8번째 인자(대상 서명·verdict)가 있고 파일이 새 형식(머리줄에 target-sig)이거나 비어 있으면 9열 행을 쓴다.
+# 머리줄이 옛 형식인 파일(확인 턴 이전에 만든 세션)에는 7열 행만 이어 쓴다 — 옛 세션의 종결 판정을 바꾸지 않는다.
 append_reviewer_run() {
-  local session_dir="$1" turn="$2" tool="$3" mode="$4" head="${5:-}" turn_file="$6"
+  local session_dir="$1" turn="$2" tool="$3" mode="$4" head="${5:-}" turn_file="$6" tsig="${7:-}" tverdict="${8:-}"
   local runs_file="${session_dir}/reviewer_runs.tsv"
   local common_dir awk_file verdict open_issues blob epoch
 
@@ -1769,15 +1794,124 @@ append_reviewer_run() {
   epoch="$(date +%s 2>/dev/null)" || epoch=""
   [[ "$epoch" =~ ^[0-9]+$ ]] || epoch=0
 
+  local wide=0
+  if [[ -n "$tsig" ]]; then
+    if [[ ! -s "$runs_file" ]]; then wide=1; elif review_runs_has_sig "$runs_file"; then wide=1; fi
+  fi
   {
     if [[ ! -s "$runs_file" ]]; then
-      printf '# turn\ttool\tmode\thead\tturn-blob\topen-issues\tepoch\n'
+      if [[ "$wide" -eq 1 ]]; then
+        printf '# turn\ttool\tmode\thead\tturn-blob\topen-issues\tepoch\ttarget-sig\tverdict\n'
+      else
+        printf '# turn\ttool\tmode\thead\tturn-blob\topen-issues\tepoch\n'
+      fi
     elif [[ -n "$(tail -c 1 "$runs_file")" ]]; then
       # 앞선 쓰기가 줄 중간에서 끊겼으면 새 줄이 그 조각에 붙지 않게 줄바꿈을 먼저 씁니다.
       printf '\n'
     fi
-    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$turn" "$tool" "$mode" "$head" "$blob" "$open_issues" "$epoch"
+    if [[ "$wide" -eq 1 ]]; then
+      printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$turn" "$tool" "$mode" "$head" "$blob" "$open_issues" "$epoch" "$tsig" "${tverdict:--}"
+    else
+      printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$turn" "$tool" "$mode" "$head" "$blob" "$open_issues" "$epoch"
+    fi
   } 2>/dev/null >> "$runs_file" || return 1
+  return 0
+}
+
+# review_runs_has_sig <runs_file> — reviewer_runs.tsv 의 머리줄에 target-sig 열이 있는(확인 턴 이후의) 새 형식인가.
+review_runs_has_sig() {
+  local h=""
+  IFS= read -r h < "$1" 2>/dev/null || true
+  [[ "$h" == *$'\t'target-sig* ]]
+}
+
+# review_author_tool — 이 세션의 작업 AI. RD_AGENT(promote 가 띄운 세션이 받는 값)가 있으면 그 값이다.
+# 없으면 promote 가 작업 색인(<git-common-dir>/rd-workflow/tasks.local)에 이 worktree 의 실행 AI 로 남긴 agent 를 읽는다
+# — 환경 변수를 넘기지 못하는 백엔드(Orca)로 띄운 줄기도 판별하기 위해서다. 둘 다 없으면 `claude` 다.
+# CLAUDECODE=1 인 Claude Code 세션도, 판별할 수 없는 환경도 지금 코드가 가정하는 생성 주체인 claude 와 같다.
+review_author_tool() {
+  case "${RD_AGENT:-}" in
+    claude|codex|gemini) printf '%s' "$RD_AGENT"; return 0 ;;
+  esac
+  local root="${project_root:-$PWD}" top="" common="" a=""
+  top="$(git -C "$root" rev-parse --show-toplevel 2>/dev/null)" || top=""
+  common="$(git -C "$root" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || common=""
+  if [[ -n "$top" && -f "$common/rd-workflow/tasks.local" ]]; then
+    a="$(awk -F'\t' -v wt="$top" '{
+      w = ""; g = ""
+      for (i = 1; i <= NF; i++) {
+        if ($i ~ /^worktree-path=/) w = substr($i, 15)
+        else if ($i ~ /^agent=/) g = substr($i, 7)
+      }
+      if (g != "" && w != "") print w "\t" g
+    }' "$common/rd-workflow/tasks.local" | while IFS=$'\t' read -r w g; do
+      if [[ "$w" == "$top" || "$(cd "$w" 2>/dev/null && pwd -P)" == "$top" ]]; then printf '%s' "$g"; break; fi
+    done)"
+  fi
+  case "$a" in
+    codex) printf 'codex' ;;
+    *) printf 'claude' ;;
+  esac
+}
+
+# review_tool_family <tool> [<최종 모델 값>] — 리뷰어의 모델 계열. codex→codex, claude→claude,
+# agy→모델이 claude- 로 시작하면 claude 아니면 gemini(모델이 비면 계열을 알 수 없어 빈 값). 그 밖의 도구는 도구 이름.
+review_tool_family() {
+  case "$1" in
+    agy)
+      case "${2:-}" in
+        "") ;;
+        claude-*) printf 'claude' ;;
+        *) printf 'gemini' ;;
+      esac ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
+
+# review_target_sig <session_dir> — 리뷰 대상 서명. diff-review 는 review-head-oid, 그 밖은 Review Target 의
+# 파일들의 git hash-object 를 이은 문자열의 해시다. 대상이 바뀌지 않으면 같고, Author 가 고치면 달라진다.
+review_target_sig() {
+  local sd="$1" sf="${1}/SESSION.md" rt head parts="" line
+  rt="$(extract_section "$sf" "Review Type" | trim_blank_lines)"
+  if [[ "$rt" == "diff-review" ]]; then
+    head="$(awk '$0 == "## Branch Context" { f = 1; next } f && /^## / { exit }
+      f && index($0, "- review-head-oid:") == 1 { sub(/^[^:]*:[ \t]*/, ""); sub(/[ \t]+$/, ""); print; exit }' "$sf" 2>/dev/null)"
+    if [[ -n "$head" ]]; then printf '%s' "$head"; return 0; fi
+  fi
+  while IFS= read -r line; do
+    line="${line#"${line%%[![:space:]]*}"}"; line="${line%"${line##*[![:space:]]}"}"
+    [[ -n "$line" && -f "$line" ]] || continue
+    parts+="$(git hash-object "$line" 2>/dev/null || cksum < "$line")"$'\n'
+  done <<< "$(extract_section "$sf" "Review Target")"
+  [[ -n "$parts" ]] || parts="$(extract_section "$sf" "Review Target")"
+  printf '%s' "$parts" | git hash-object --stdin 2>/dev/null || printf '%s' "$parts" | cksum | tr -d ' \t'
+}
+
+# 후보에서 뺀 리뷰어 기록(reviewer_skips.tsv). 열: turn tool target-sig kind reason epoch
+#   kind: unavailable(어댑터·바이너리 없음) | exec-fail(실행 실패) | same-family(계열이 작업 AI 와 같음) | family-unknown(모델 계열 불명)
+# append_reviewer_skip <session_dir> <turn> <tool> <sig> <kind> <reason> — 같은 (도구·sig·kind) 가 이미 있으면 쓰지 않는다. rc 0 고정(기록 실패가 리뷰를 막지 않는다).
+append_reviewer_skip() {
+  local sd="$1" turn="$2" tool="$3" sig="$4" kind="$5" reason="$6" f="${1}/reviewer_skips.tsv" ep
+  {
+    if [[ -f "$f" ]] && awk -F'\t' -v t="$tool" -v s="$sig" -v k="$kind" '$2 == t && $3 == s && $4 == k { found = 1 } END { exit !found }' "$f"; then
+      return 0
+    fi
+    ep="$(date +%s 2>/dev/null)" || ep=0
+    [[ -s "$f" ]] || printf '# turn\ttool\ttarget-sig\tkind\treason\tepoch\n'
+    printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$turn" "$tool" "$sig" "$kind" "$reason" "$ep"
+  } >> "$f" 2>/dev/null || true
+  return 0
+}
+
+# append_tool_skip_note <session_file> <tool> <사유> — SESSION 의 Tool History 에 `skipped: <tool> — <사유>` 줄을 더한다(같은 줄은 한 번만).
+append_tool_skip_note() {
+  local sf="$1" line
+  line="skipped: $2 — $3"
+  [[ -f "$sf" ]] || return 0
+  if ! grep -q "^## Tool History" "$sf"; then
+    printf '\n## Tool History\n| Turn | Tool | Mode |\n|------|------|------|\n' >> "$sf" 2>/dev/null || return 0
+  fi
+  grep -qxF -- "$line" "$sf" 2>/dev/null || printf '%s\n' "$line" >> "$sf" 2>/dev/null || true
   return 0
 }
 
@@ -1831,7 +1965,7 @@ record_self_review_block() {
 # User Action
 
 ## Current Recommendation
-독립 reviewer(codex 등)를 찾을 수 없어 self-review(claude)가 차단되었습니다. 독립 reviewer 없이 진행하려면 명시 승인이 필요합니다.
+작업 AI 와 다른 독립 reviewer 를 찾을 수 없어 자기 리뷰(self-review)가 차단되었습니다. 독립 reviewer 없이 진행하려면 명시 승인이 필요합니다.
 
 ## Why
 \`self_review_policy=block\`(기본)입니다. 같은 모델이 자기 작업을 평가하는 자가평가 편향을 막기 위한 게이트입니다.
@@ -1882,7 +2016,10 @@ classify_adapter_failure_cause() {
     return 0
   fi
   tail_text="$( { tail -n 40 "$log_path" 2>/dev/null || true; } )"
-  if [[ "$tool" == "claude" ]]; then
+  if [[ "$tool" == "agy" ]]; then
+    # 출력 끝 JSON 의 {"status":"ERROR","error":"…"} 줄의 error 문자열만 진단 대상 (jq 부재·실패는 원인 불명)
+    target="$( { printf '%s\n' "$tail_text" | jq -Rr 'fromjson? | select(type=="object" and .status=="ERROR") | (.error|tostring)' 2>/dev/null || true; } )"
+  elif [[ "$tool" == "claude" ]]; then
     # stream-json: result + is_error 줄의 result 문자열만 진단 대상 (jq 부재·실패는 빈 결과 = 원인 불명)
     target="$( { printf '%s\n' "$tail_text" | jq -Rr 'fromjson? | select(type=="object" and .type=="result" and .is_error==true) | (.result|tostring)' 2>/dev/null || true; } )"
   else
@@ -1914,6 +2051,8 @@ classify_adapter_failure_cause() {
        || { printf '%s\n' "$line" | grep -qi 'model' && printf '%s\n' "$line" | grep -qi 'does not exist'; }; then f_model=1; fi
     printf '%s\n' "$line" | grep -qiE 'spend cap|out of credits|credit balance (is )?too low|out of extra usage' && f_spend=1
     printf '%s\n' "$line" | grep -qiE 'hit your usage limit|hit your limit|usage limit reached' && f_usage=1
+    # agy 의 할당량 소진 문구 (다른 도구의 분류는 바꾸지 않는다)
+    [[ "$tool" == "agy" ]] && printf '%s\n' "$line" | grep -qiE 'quota|resource.?exhausted' && f_usage=1
   done <<< "$target"
   [[ $f_effort -eq 1 ]] && { keys="${keys:+$keys,}effort"; count=$((count+1)); }
   [[ $f_capacity -eq 1 ]] && { keys="${keys:+$keys,}capacity"; count=$((count+1)); }

@@ -803,6 +803,7 @@ expected_record_paths="$(printf '%s\n' \
   "rd-workflow-workspace/raw-captures/" \
   "rd-workflow-workspace/reports/autopilot/" \
   "rd-workflow-workspace/reports/completions/" \
+  "rd-workflow-workspace/reports/review-metrics/" \
   "rd-workflow-workspace/reports/reviews/" \
   "rd-workflow-workspace/reports/workflow-defects/")"
 actual_record_paths="$(sc_run "$FX" "$FX" "$FX" 'printf "%s\n" "${RD_RECORD_PATHS[@]}"' | LC_ALL=C sort)"
@@ -810,7 +811,7 @@ actual_record_paths="$(sc_run "$FX" "$FX" "$FX" 'printf "%s\n" "${RD_RECORD_PATH
 # 목록에 항목을 더하려면 반드시 여기 기대값도 고쳐야 하므로, 제외 확대가 diff 에 두 번
 # 나타나 리뷰어 눈에 띕니다. 「구현 상수를 그대로 베낀 기대값」 금지 규칙의 예외이며,
 # 자동 생성으로 바꾸면 tripwire 로서의 목적이 사라집니다.
-assert_eq "record-paths 4b: RD_RECORD_PATHS 가 change-spec §3.1 의 14개 항목과 정확히 일치(team-prs.tsv 는 publish-via-pull-request spec 3.1·D4, workflow-defects/ 는 publish-auto-defect-record spec D8)" \
+assert_eq "record-paths 4b: RD_RECORD_PATHS 가 change-spec §3.1 의 15개 항목과 정확히 일치(team-prs.tsv 는 publish-via-pull-request spec 3.1·D4, workflow-defects/ 는 publish-auto-defect-record spec D8, review-metrics/ 는 multi-agent-runner-support 구현 중 변경)" \
   "$expected_record_paths" "$actual_record_paths"
 
 # 목록 밖 `.lifecycle/` 파일은 보호 대상이어야 합니다 — 바꾸면 해시가 바뀝니다.

@@ -565,6 +565,8 @@ new2() {
   STATE="$REPO/rd-workflow-workspace/.lifecycle/fr-do"; QD="$REPO/.git/rd-workflow/publish-queue"
   cat >"$CASE/bin/ps" <<'EOS'
 #!/bin/bash
+# FAKE_PS_FAIL=1: 샌드박스가 ps 실행을 막는 세션처럼 실패한다.
+[ -n "${FAKE_PS_FAIL:-}" ] && exit 126
 field=""; pid=""
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -608,7 +610,7 @@ EOS
   export RD_WATCHD_HOME="$HOME_W" RD_WATCHD_INTERVAL="${2:-300}" RD_WATCHD_IDLE_EXIT="${3:-600}"
   export CLAUDE_CONFIG_DIR="$CASE/cfg" RD_WATCHD_MANAGED_DIR="$CASE/mgrp/ClaudeCode" RD_WATCHD_MANAGED_PREFS_DIR="$CASE/prefs"
   export PATH="$CASE/bin:$ORIG_PATH" FAKE_PS_CLAUDE_PID=424242 FAKE_PS_CMD="claude" FAKE_PS_START="$(( $(date +%s) - 100 ))"
-  unset FAKE_PS_HOST_PID FAKE_PS_HOST_CMD RD_CHILD_SESSION HERDR_ENV HERDR_PANE_ID ORCA_TERMINAL_HANDLE ORCA_AGENT_SESSION_ID HC_TERMINAL_ID
+  unset FAKE_PS_HOST_PID FAKE_PS_HOST_CMD FAKE_PS_FAIL RD_CHILD_SESSION HERDR_ENV HERDR_PANE_ID ORCA_TERMINAL_HANDLE ORCA_AGENT_SESSION_ID HC_TERMINAL_ID
   unset RD_WATCH_SCAN_TRACE RD_WATCH_SCAN_PAUSE_FILE RD_WATCH_SCAN_STOP_AT RD_WATCH_SCAN_RO_LINES RD_WATCH_SCAN_RO_QUEUE
   export FAKE_HERDR_LOG="$CASE/herdr.log" FAKE_HERDR_RC="$CASE/herdr.rc" FAKE_HERDR_DIR="$CASE/hd" FAKE_HERDR_AGENTS="$CASE/agents.json"
   export RD_PQ_POLL=0.2
@@ -807,6 +809,15 @@ check "herdr-prompt 통로로 등록됨" st_has 'herdr-prompt pane-9'
 rw poke >/dev/null
 waitfor $WS ge "$FAKE_HERDR_LOG" '^agent prompt pane-9 ' 1
 check "줄이 가짜 herdr 에 도착" test "$(grep -c "^agent prompt pane-9 \[rd-watch\] $REPO 감시 사건 1건 — .* ; REPORT $STATE/reports/a.md$" "$FAKE_HERDR_LOG")" -ge 1
+# 명령을 샌드박스 안에서 실행하는 세션(Codex 등)은 ps 가 거부되어 조상을 볼 수 없다.
+new2 h6 300
+export FAKE_PS_FAIL=1
+OUT="$(cd "$REPO" && env -u CLAUDE_CODE_MESSAGING_SOCKET HERDR_ENV=1 HERDR_PANE_ID=pane-9 bash rd-workflow/scripts/rd watch register 2>&1)"; RC=$?; trk
+check "ps 를 실행할 수 없고 HERDR 변수만 있으면 등록 0" rc_is 0
+check "그때 herdr-prompt 통로로 등록됨" st_has 'herdr-prompt pane-9'
+OUT="$(cd "$REPO" && env -u CLAUDE_CODE_MESSAGING_SOCKET HERDR_ENV=1 HERDR_PANE_ID=pane-8 ORCA_TERMINAL_HANDLE=term_h6 bash rd-workflow/scripts/rd watch register 2>&1)"; RC=$?
+check "ps 를 실행할 수 없어도 Orca 식별 변수가 있으면 등록이 4" rc_is 4
+unset FAKE_PS_FAIL
 
 echo "== 22. 알리지 않은 31일 전 결과와 새 세션의 hook (AC6)"
 new2 s1c 300

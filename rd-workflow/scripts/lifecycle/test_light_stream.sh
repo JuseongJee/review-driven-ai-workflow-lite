@@ -289,6 +289,24 @@ for b in hc orca; do
 done
 printf '#!/usr/bin/env bash\nexit 1\n' > "$T/bin/herdr"
 
+echo "== 줄기 실행 AI (--agent)"
+# 없으면 새는 실수: light 줄기가 늘 Claude 로 뜸(플래그·models.json 무시) / 잘못된 값에 worktree·브랜치·기록을 남김 /
+#   상향 뒤 작업 색인이 실행 AI 를 잃어 리뷰어 순환이 작업 AI 계열을 빼지 못함.
+mk agent local
+rd "$R" light start ac --handoff "$T/handoff.md" --agent codex; W="$R/.worktrees/light-ac"
+t() { [[ "$RC" == 0 && "$(lrow ac agent)" == codex && "$OUT" == *"실행 AI — codex"* ]]; }; ok "--agent codex 를 기록에 남기고 실행 AI 줄을 낸다" t
+echo w > "$W/b.txt"; rd "$W" light upgrade --to standard --source-fr -
+t() { [[ "$RC" == 0 ]] && grep -q $'slug=ac\t.*agent=codex' "$R/.git/rd-workflow/tasks.local"; }; ok "상향하면 작업 색인 행에 실행 AI 가 남는다" t
+rd "$R" light start bad --handoff "$T/handoff.md" --agent gemini
+t() { [[ "$RC" != 0 && ! -e "$R/.worktrees/light-bad" && -z "$(lrow bad fr-branch)" ]] && ! git -C "$R" show-ref -q --verify refs/heads/light/bad; }
+ok "잘못된 실행 AI 값이면 worktree·브랜치·기록을 만들지 않는다" t
+mkdir -p "$R/rd-workflow/config"; printf '{\n  "version": 1,\n  "session": { "agent": "codex" }\n}\n' > "$R/rd-workflow/config/models.json"
+git -C "$R" add -A; git -C "$R" commit -q -m "chore: models"
+rd "$R" light start am --handoff "$T/handoff.md"
+t() { [[ "$RC" == 0 && "$(lrow am agent)" == codex ]]; }; ok "models.json 의 session.agent 가 codex 면 플래그 없이도 codex 로 남긴다" t
+rd "$R" task resolve-launch am --assume-ended
+t() { [[ "$OUT" == *"수동 기동: "*"RD_AGENT=codex codex"* ]]; }; ok "Codex 줄기의 resolve-launch 수동 기동 안내가 codex 를 띄운다" t
+
 echo "== 상향"
 mk up remote
 commit "$R" a.txt a1 "docs: base"; git -C "$R" push -q

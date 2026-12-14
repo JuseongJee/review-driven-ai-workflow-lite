@@ -111,7 +111,7 @@ bash rd-workflow/scripts/sync_template.sh <배포 repo URL>
 | `apply [--delete] [--exclude <경로>]...` | 5, 6 | 복사·추가·삭제, 마지막에 VERSION 갱신 |
 | `migrate post` | 6 | 동기화 후 마이그레이션과 안내 |
 | `migrate M013 [--decide '<제목>=adopt\|keep\|defer']...` | 6 | `CLAUDE.md` 절 정리와 사용자 결정 반영 |
-| `reinstall [답 인자]` | 7, 8 | skill·extension 재설치, preset 머지, 매니페스트 저장 |
+| `reinstall` | 7 | skill 재설치 |
 
 ### 2. 파일 분류
 
@@ -135,7 +135,7 @@ bash "$C/rd-workflow/scripts/sync_template.sh" classify
 
 정책 값은 다섯 가지입니다.
 
-- `덮어쓰기` — 템플릿 내용으로 맞춥니다. extension 으로 설치된 스킬(`rd-workflow/claude_skills/<이름>/`)은 삭제 후보에서 빼고 보존합니다. 그 밖에 템플릿에 없는 파일은 프로젝트의 배포 파일 목록(`rd-workflow/TEMPLATE_FILES`)과 clone 의 예전 배포 경로 목록(`rd-workflow/TEMPLATE_FILES_REMOVED`, 둘 다 아래 2.1 절)으로 아래 순서대로 판정합니다.
+- `덮어쓰기` — 템플릿 내용으로 맞춥니다. 폐지된 확장 기능(design-review, verify)이 설치 때 만든 경로(`rd-workflow/claude_skills/verify/`·`rd-workflow/claude_skills/design-review/`·`rd-workflow/config/extensions.json`)는 배포 목록과 상관없이 삭제 후보입니다. 그 밖에 템플릿에 없는 파일은 프로젝트의 배포 파일 목록(`rd-workflow/TEMPLATE_FILES`)과 clone 의 예전 배포 경로 목록(`rd-workflow/TEMPLATE_FILES_REMOVED`, 둘 다 아래 2.1 절)으로 아래 순서대로 판정합니다.
   1. 프로젝트 배포 목록에 있으면 템플릿이 배포했다가 지운 파일입니다. `delete`(근거 `템플릿에 없음`)입니다.
   2. clone 의 예전 배포 경로 목록에 있으면 `delete`(근거 `템플릿 원본 이력에 있던 경로 — 프로젝트 파일일 수 있음`)입니다. 프로젝트에 배포 목록이 없거나(목록을 처음 받는 갱신) 그 목록에서 빠진 파일(이전 갱신에서 판단 필요로 건너뛴 파일 등)이 여기서 다시 나옵니다.
   3. 두 목록이 모두 없으면 `ask`(근거 `배포 목록 없음 — 템플릿 파일인지 알 수 없음`)입니다. 예전 배포 경로 목록이 없는 clone(이 목록을 싣기 전 판)일 때만 나옵니다.
@@ -231,7 +231,7 @@ bash "$C/rd-workflow/scripts/sync_template.sh" policy
 bash "$C/rd-workflow/scripts/sync_template.sh" migrate pre
 ```
 
-- 실행 순서는 M000 → M001 → M002 → M005 → M008 → M003 → M015 → M009 입니다. 항목 목록과 순서의 정본은 clone 의 스크립트이며, 각 항목의 조건·동작 변화는 clone 의 `MIGRATIONS.md` 에 있습니다.
+- 실행 순서는 M000 → M001 → M002 → M005 → M008 → M003 → M015 → M009 → M022 입니다. 항목 목록과 순서의 정본은 clone 의 스크립트이며, 각 항목의 조건·동작 변화는 clone 의 `MIGRATIONS.md` 에 있습니다.
 - 출력은 항목마다 첫 줄 `<Mxxx><TAB><APPLIED|NOOP|ASK|NOTICE|FAIL><TAB><한 줄 요약>` 이고, 그 아래 두 칸 들여쓴 세부 줄이 붙습니다.
 - exit 0 은 정상입니다. exit 1 은 `FAIL` 이 하나 이상 있다는 뜻입니다. exit 3 은 M001·M002 가 `ASK` 라 나머지를 실행하지 않았다는 뜻입니다.
 
@@ -239,9 +239,10 @@ bash "$C/rd-workflow/scripts/sync_template.sh" migrate pre
 - `APPLIED`·`NOOP` — 세부 줄을 9단계 보고에 옮깁니다. 바뀐 파일은 자동 커밋하지 않고 다음 정규 커밋에 함께 넣습니다.
 - `FAIL` — 원본을 바꿨는지는 요약과 세부 줄이 말합니다. 요약이 `원본을 바꾸지 않았습니다` 이면 그 항목은 파일을 바꾸지 않았습니다. `적용 후 .gitignore 실패` 나 `파일은 바꿨고 계획 갱신 실패` 는 파일을 이미 바꾼 뒤의 실패입니다. 계획 갱신 실패는 `classify` 부터 다시 합니다. 세부 줄의 원인과 조치를 사용자에게 보이고 판단을 받습니다. 원인을 고친 뒤 `bash "$C/rd-workflow/scripts/sync_template.sh" migrate <Mxxx>` 로 그 항목만 다시 실행합니다.
   - 프로젝트 `.claude/settings.json` 을 읽지 못해 난 `FAIL` 은 settings 를 다루는 항목(M005·M008·M003·M015)에 함께 납니다. 사용자에게 선택을 받습니다. (a) 수동 복구 후 `migrate pre` 재실행, (b) 기존 파일을 `.claude/settings.json.bak` 으로 백업하고 clone 된 파일로 대체한 뒤 `migrate pre` 재실행.
+  - 프로젝트 `.codex/hooks.json` 을 읽지 못해 난 M022 `FAIL` 도 같은 두 선택입니다. (b) 는 기존 파일을 `.codex/hooks.json.bak` 으로 옮긴 뒤 `migrate pre` 재실행이며, M022 가 템플릿 판을 복사합니다.
 - `ASK`(exit 3, M001·M002) — clone 의 `MIGRATIONS.md` 에서 그 항목을 읽고, 사용자 파일 경로 치환을 사용자와 함께 정한 뒤 처리합니다. 처리 뒤 2단계 `classify` 부터 다시 합니다.
 
-마이그레이션이 3단계 계획에 있는 파일(`.claude/settings.json`·`.gitignore`·`FUTURE_REQUESTS.md`)을 바꾸면 `migrate` 가 계획 파일의 그 줄을 함께 고칩니다. 그래서 5단계가 그 변경을 「분류 뒤 프로젝트가 바뀜」 으로 보지 않습니다.
+마이그레이션이 3단계 계획에 있는 파일(`.claude/settings.json`·`.gitignore`·`FUTURE_REQUESTS.md`·`.codex/hooks.json`)을 바꾸면 `migrate` 가 계획 파일의 그 줄을 함께 고칩니다. 그래서 5단계가 그 변경을 「분류 뒤 프로젝트가 바뀜」 으로 보지 않습니다.
 
 ### 5. 동기화 실행
 
@@ -291,7 +292,7 @@ bash rd-workflow/scripts/defect_reports.sh set-upstream "<배포 repo URL>"
   키 하나만 채우는 별도 단계입니다.
 - **URL 문법을 지원하지 않아 유도에 실패하면(스크립트 exit 1) 이는 예상 분기입니다.**
   아무것도 쓰지 않고 **보류한 뒤 sync 를 계속합니다** — 6단계 이후(검증·버전 갱신·skill
-  재설치·extension 재설치)를 건너뛰지 않습니다. 잘못된 대상에 추측 발행하지 않기 위함이며,
+  재설치)를 건너뛰지 않습니다. 잘못된 대상에 추측 발행하지 않기 위함이며,
   이 경우 결함 보고 전달은 미전달 목록에 남습니다. 9단계 완료 보고에
   「`defect_report_upstream` 미설정」과 그 사유, 수동 지정 방법(결함 보고 발행 시
   `--upstream <owner/repo>` 로 지정하거나 `rd-workflow/config/workflow.json` 에 직접 기입)
@@ -328,14 +329,15 @@ bash "$C/rd-workflow/scripts/sync_template.sh" classify --no-save
 bash "$C/rd-workflow/scripts/sync_template.sh" migrate post
 ```
 
-- 감지 항목은 M004 → M013 → M011 → M014 → M017 순서로 실행합니다. 그다음 안내 항목(M006·M007·M010·M011·M012·M016·M017·M018)을 냅니다.
+- 감지 항목은 M004 → M013 → M011 → M014 → M017 → M020 → M021 → M023 → M024 순서로 실행합니다. 그다음 안내 항목(M006·M007·M010·M011·M012·M016·M017·M018·M019·M020)을 냅니다.
 - 안내(`NOTICE`)는 1단계에 기록한 이전 VERSION 의 날짜가 그 항목의 기준 날짜 이하일 때만 나옵니다. 이전 VERSION 을 모르면 안내를 모두 내고 `NOTICE<TAB>-<TAB>이전 VERSION 을 몰라 안내를 모두 보였습니다` 를 덧붙입니다.
 - exit 0 은 정상이고, exit 1 은 `FAIL` 이 하나 이상 있다는 뜻입니다.
 
 결과 처리:
 - `NOTICE` — clone 의 `MIGRATIONS.md` 에서 그 항목의 「동작 변화」·「사용자가 할 일」 을 읽고 9단계 보고에 요약합니다.
 - `ASK` M004 — `rd task status` 가 exit 3 입니다. `CURRENT_TASK.md` 의 `## Status` 를 canonical 값으로 수동 복구한 뒤 `bash rd-workflow/scripts/rd task status` 를 다시 실행합니다 (`rd-workflow/docs/guides/task-state-guide.md` 「실패 시 복구」).
-- `ASK` M011·M014·M017 — 세부 줄의 안내(고칠 `.gitignore` 규칙, 추적 해제 명령, 남은 batch manifest 처리)를 사용자에게 그대로 보입니다. 사용자 파일 편집과 커밋은 사용자 몫입니다.
+- `ASK` M011·M014·M017·M023 — 세부 줄의 안내(고칠 `.gitignore` 규칙, 추적 해제 명령, 남은 batch manifest 처리, `AGENTS.md` 에 넣을 rd 안내 줄)를 사용자에게 그대로 보입니다. 사용자 파일 편집과 커밋은 사용자 몫입니다.
+- `ASK` M024 — 세부 줄의 설정마다 켤지 사용자에게 묻고(선택 창), 답대로 `workflow.json` 에 `true`·`false` 를 넣습니다. 끈 것도 `false` 로 적습니다.
 - `ASK` M020 — 작업 worktree 에서 이 갱신을 들여온 경우입니다. 그 worktree 는 이유 `rd-turns-carry:` 로 잠깁니다(옛 정리 함수가 턴 파일째 지우지 못하게). 세부 줄의 발행 순서(이 작업은 작업 worktree 안에서 `archive.sh` 로 발행하고, 무인 발행하지 않고, 발행 뒤 기본 체크아웃에서 `rd task list` 로 정리)를 사용자에게 그대로 보이고 그 작업의 마감에서 따릅니다.
 - `<Mxxx><TAB>ASK<TAB>스크립트에 없는 항목 — MIGRATIONS.md 를 읽고 처리하십시오` — 스크립트가 모르는 새 항목입니다. clone 의 `MIGRATIONS.md` 에서 그 항목을 읽고, 조건과 절차를 사용자와 함께 처리합니다. 건너뛰지 않습니다.
 - `FAIL` — 세부 줄의 원인을 보고하고 사용자 판단을 받습니다. 고친 뒤 `migrate <Mxxx>` 로 그 항목만 다시 실행합니다.
@@ -368,74 +370,23 @@ bash "$C/rd-workflow/scripts/sync_template.sh" migrate M013 --decide '<제목>=a
 - 결정 없이 먼저 실행하지 않았으면 `결정 없이 먼저 실행하십시오` 와 함께 exit 2 입니다.
 - 무인 실행이라 물을 수 없으면 `--decide` 를 넘기지 않습니다. `modified` 절은 원문 그대로 남고 다음 sync 에 다시 나옵니다.
 
-### 7. Skill 재설치 · 8. Extension 재설치
+### 7. Skill 재설치
 
 ```bash
 bash "$C/rd-workflow/scripts/sync_template.sh" reinstall
 ```
 
-이 명령이 7단계와 8단계를 함께 합니다.
-
-- 7단계: `bash rd-workflow/scripts/install_claude_skills.sh project` 를 실행합니다. copy 모드로 설치된 스킬이 템플릿과 다르면 기존 사본을 `.claude/skills-backup/<스킬>-<타임스탬프>/` 로 백업한 뒤 갱신합니다. 스킬을 프로젝트에서 직접 수정했다면 백업본에서 수정분을 병합하고, 확인이 끝나면 `.claude/skills-backup/` 을 지웁니다.
-- 8단계: extension 설치 이력(`rd-workflow/config/extensions.json`)을 읽어 설치된 extension 을 묻지 않고 다시 설치하고, verify preset 을 머지하고, 매니페스트를 한 번 저장합니다. 규칙의 정본은 `rd-workflow/scripts/_tpl_reinstall.py` 입니다.
-- 사용자에게 물을 항목은 묻지 않고 질문 줄로 냅니다. 답은 다음 실행의 인자로 넘깁니다.
-- exit 0 은 정상입니다(질문 줄이 있어도 0). exit 2 는 허용하지 않는 `--preset` 이나 알 수 없는 인자입니다. exit 1 은 skill 설치·파일 쓰기 실패이며 stderr 에 `FAIL<TAB><대상><TAB><원인>` 을 냅니다.
+- `bash rd-workflow/scripts/install_claude_skills.sh project` 를 실행합니다. `.claude/skills/` 와 같은 링크를 `.agents/skills/`(Codex 용)에도 만듭니다. `AGENTS.md` 는 부재 시에만 만들어지는 파일이라 이미 있으면 갱신되지 않습니다. rd 안내 줄이 없으면 6단계 `migrate post` 가 M023 으로 알립니다. `.codex/hooks.json` 은 4단계 `migrate pre` 의 M022 가 템플릿의 hook 등록에 맞춰 병합합니다(없으면 복사). Codex 는 폴더 신뢰 승인이 있어야 hook 이 켜집니다. copy 모드로 설치된 스킬이 템플릿과 다르면 기존 사본을 `.claude/skills-backup/<스킬>-<타임스탬프>/` 로 백업한 뒤 갱신합니다. 스킬을 프로젝트에서 직접 수정했다면 백업본에서 수정분을 병합하고, 확인이 끝나면 `.claude/skills-backup/` 을 지웁니다. 규칙의 정본은 `rd-workflow/scripts/_tpl_reinstall.py` 입니다.
+- exit 0 은 정상입니다. exit 2 는 인자를 준 경우입니다. exit 1 은 skill 설치 실패이며 stderr 에 `FAIL<TAB><대상><TAB><원인>` 을 냅니다.
 
 출력 줄:
 
 | 줄 | 뜻 |
 | --- | --- |
 | `skills<TAB>installed=N<TAB>refreshed=N<TAB>skipped=N` | skill 재설치 결과 |
-| `auto<TAB><이름>` | 자동 재설치한 extension |
-| `added<TAB><이름>` / `removed<TAB><이름>` | 매니페스트와 실제 설치 상태를 맞춰 추가·제거한 extension |
-| `declined<TAB><이름>` | 이전에 안내했고 설치하지 않은 extension (다시 묻지 않음) |
-| `failed<TAB><이름>[<TAB><원인>]` | 자동 재설치 실패 또는 `--failed` 로 받은 설치 실패 |
-| `merge<TAB>added=…<TAB>kept=…<TAB>updated=…<TAB>requires_env=…<TAB>criteria+=…<TAB>criteria-=…<TAB>deleted=…` | verify preset 머지 요약 (`-` 는 없음) |
-| `note<TAB><내용>` | presets 잔재 삭제, legacy presets 이전, `seen_*` 새로 기록·형식 오류 처리, settings 충돌 같은 알림 |
-| `ask-ext<TAB><이름><TAB><설명>` | 설치 여부를 물을 새 extension |
-| `ask-verifier<TAB><이름>` | 추가 여부를 물을 template verifier |
-| `ask-preset<TAB><지금 값>` | 허용 목록 밖 preset — 키를 지웠고 다시 고르게 합니다 |
+| `note<TAB><내용>` | skill 갱신·settings 충돌 같은 알림 |
 
-질문 줄의 답을 받으면 같은 명령을 답 인자와 함께 다시 실행합니다. 다시 실행해도 안전합니다.
-
-```bash
-bash "$C/rd-workflow/scripts/sync_template.sh" reinstall --declined a,b --failed c --verifier-add x --verifier-skip y --preset <값>
-```
-
-#### 8.4 다시 묻지 않는 extension
-
-`extensions.json` 최상위 `seen_extensions` 는 설치 여부를 안내한 적 있는 extension 이름의 누적 집합입니다. 설치한 것과 거절한 것을 모두 담습니다. 여기에 있는 extension 은 다시 묻지 않고 `declined` 줄로만 보고합니다. 템플릿에 새로 추가된 extension 만 `ask-ext` 로 나옵니다. manifest 는 있는데 이 키가 없으면(이 규칙 이전 설치본의 첫 update) 묻지 않고 지금 있는 extension 으로 키를 만듭니다.
-
-#### 8.6 Verify preset 머지
-
-manifest 에 `verify.preset` 이 있으면 템플릿 preset 의 `verification.json` 을 프로젝트 `rd-workflow/config/verification.json` 에 verifier 단위로 머지합니다. `run`·`adapter` 는 템플릿 값을, `evaluate` 는 프로젝트 값을 씁니다. `criteria` 는 이름으로 머지합니다. `requires_env` 는 프로젝트에 키가 없을 때만 템플릿 값을 더합니다. 필수 변수를 원하지 않으면 `"requires_env": []` 로 적습니다. 머지가 이 값을 유지합니다.
-
-`extensions.verify.seen_verifiers` 는 이 프로젝트가 템플릿에서 받은 적 있는 verifier 이름의 누적 집합입니다. 템플릿에만 있는 verifier 가 이 집합에 있으면 사용자가 지운 것으로 보고 다시 넣지 않습니다(`merge` 줄의 `deleted=`). 이 집합이 없거나 형식 오류면 `ask-verifier` 로 묻습니다.
-
-- 질문 문구: `템플릿 verifier '<이름>' 이 프로젝트 verification.json 에 없습니다. 추가할까요? (지운 것이면 건너뛰기 — 다음 update 부터는 묻지 않습니다)`
-- 답: 추가는 `--verifier-add <이름>`, 건너뛰기는 `--verifier-skip <이름>` 입니다.
-- 무인 실행(autopilot 등)이라 물을 수 없으면 답 인자 없이 끝냅니다. 스크립트는 그 verifier 를 추가하지 않고 `seen_verifiers` 를 만들지도 고치지도 않습니다. 완료 보고에 「확인 필요 — 기록이 없어 묻지 못하고 추가하지 않은 verifier: <이름>. 다음 대화형 `/tpl update` 에서 다시 묻습니다」 로 적습니다.
-- 복원: 사용자가 지운 verifier 를 다시 받으려면 `extensions.json` 의 `seen_verifiers` 에서 그 이름을 빼고 `/tpl update` 를 실행합니다.
-
-`ask-preset` 이 나오면 허용 목록(`react-web`·`api`·`cli`·`ios`·`macos`)에서 하나를 고르게 하고 `--preset <값>` 으로 넘깁니다.
-
-#### 8.7 새 Extension 질문
-
-`ask-ext` 줄이 있으면 사용자에게 묻습니다.
-
-```
-새로운 확장 기능이 감지되었습니다:
-1. {name} — {설명}
-...
-
-설치할 확장을 선택하세요 (예: 1,2 또는 건너뛰기). 건너뛴 확장은 다음 update 부터 묻지 않습니다:
-```
-
-- 사용자가 고른 extension 은 `rd-workflow/extensions/{name}/install.md` 를 읽고 안내대로 설치합니다. `depends` 가 있으면 먼저 설치할지 묻습니다. 설치에 성공한 extension 은 인자로 넘기지 않습니다. 다시 실행한 `reinstall` 이 매니페스트에 넣습니다(`added` 줄).
-- 건너뛴 extension 은 `--declined <이름>` 으로 넘깁니다. 다음 update 부터 묻지 않습니다.
-- 설치를 골랐지만 실패하거나 중단된 extension 은 `--failed <이름>` 으로 넘깁니다. 다음 update 가 다시 묻습니다. 완료 보고에 「설치 실패 — <이름>: <원인 한 줄>. 다음 `/tpl update` 에서 다시 묻습니다. 바로 다시 하려면 『<이름> extension 설치해줘』」 로 적습니다. 자동 재설치 실패(`failed` 줄)로 다시 물은 extension 도 같습니다.
-- 무인 실행이라 물을 수 없으면 답 인자 없이 끝냅니다. 스크립트는 그 extension 을 `seen_extensions` 에 넣지 않습니다. 완료 보고에 「확인 필요 — 묻지 못한 extension: <이름>. 다음 대화형 `/tpl update` 에서 다시 묻습니다」 로 적습니다. 응답 없음이 거절로 굳지 않게 하려는 규칙입니다.
-- 복원: 설치하지 않은 extension 을 나중에 설치하려면 「<이름> extension 설치해줘」 로 요청합니다. 다음 update 에서 다시 질문을 받으려면 `extensions.json` 의 `seen_extensions` 에서 그 이름을 빼고 `/tpl update` 를 실행합니다.
+8단계(확장 기능 재설치)는 확장 기능을 폐지하면서 없어졌습니다. 다른 문서가 9단계를 번호로 가리키므로 번호는 그대로 둡니다.
 
 ### 9. 완료 보고
 
@@ -448,9 +399,6 @@ manifest 에 `verify.preset` 이 있으면 템플릿 preset 의 `verification.js
 - `rd-workflow/config/workflow.json` 의 5단계 복사 결과 — `신규 생성`(경로가 없어 배포본을 새로 두었습니다. 다음 작업부터 기본 실행 모드가 `semi-auto` 입니다) 또는 `기존 파일 보존`(경로가 있어 내용도 경로 종류도 손대지 않았습니다. 현재 판정 모드는 그 파일 내용이 정합니다). 이 결과는 복사 단계에 대한 것이며, 아래 `defect_report_upstream` 항목은 5.1 절이 같은 파일에 키 하나를 채운 별도 결과입니다
 - `defect_report_upstream` 결과 — `설정됨: <값>` 또는 `미설정 — <사유>`(사유와 함께 수동 지정 방법을 적습니다: 결함 보고 발행 시 `--upstream <owner/repo>` 로 지정하거나 `rd-workflow/config/workflow.json` 에 직접 기입). 유도 실패로 보류했더라도 sync 자체는 끝까지 진행된 것이므로 실패가 아니라 이 항목으로 보고합니다
 - Skill 재설치 결과 (설치/건너뛴 수)
-- Extension 자동 재설치 결과 (자동 재설치/신규 설치/건너뛴 수)
-- 묻지 않은 미설치 extension — `declined_extensions` 가 있을 때만 적습니다. 이름마다 「이전에 안내함 — 설치하려면 『<이름> extension 설치해줘』」 를 적습니다. 이번 update 가 `seen_extensions` 를 새로 만들었으면(기록 없음·형식 오류) 「`seen_extensions` 를 새로 기록함」 을 함께 적습니다. 무인 실행으로 묻지 못한 extension 은 8.7 의 「확인 필요」 문구로, 설치가 실패한 extension 은 8.7 의 「설치 실패」 문구로 적습니다
-- Verify Preset 머지 결과 요약 (추가/보존/업데이트된 verifier, `requires_env` 를 더한 verifier, 변경된 criteria, 사용자가 지워 추가하지 않은 verifier, 기록이 없어 물어본 verifier 와 결과) — verify preset이 자동 재설치된 경우에만
 
 각 항목은 하위 명령의 출력 줄로 씁니다.
 
@@ -462,9 +410,7 @@ manifest 에 `verify.preset` 이 있으면 템플릿 preset 의 `verification.js
 | `workflow.json` 복사 결과 | `classify` 의 그 경로 줄(`add` → `신규 생성`, `keep` → `기존 파일 보존`) |
 | `defect_report_upstream` 결과 | 5.1 명령 출력 |
 | skill 재설치 결과 | `reinstall` 의 `skills` 줄 |
-| extension 결과 | `reinstall` 의 `auto`·`declined`·`ask-ext`·`failed` 줄과 사용자 답 |
-| preset 머지 요약 | `reinstall` 의 `merge` 줄 |
-| 실패·보류·미응답 항목, 원인, 재시도 방법 | 각 하위 명령의 `FAIL`·`ASK`·질문 줄. 재시도 방법은 4·6단계와 8.6·8.7 의 문구 |
+| 실패·보류·미응답 항목, 원인, 재시도 방법 | 각 하위 명령의 `FAIL`·`ASK`·질문 줄. 재시도 방법은 4·6단계의 문구 |
 
 보고 예시:
 
@@ -472,7 +418,7 @@ manifest 에 `verify.preset` 이 있으면 템플릿 preset 의 `verification.js
 템플릿 업데이트 완료 (2026-11-01-120000 → 2026-11-13-090000)
 
 - 파일: 덮어쓰기 12 · 추가 3 · 삭제 1 (rd-workflow/docs/guides/old_guide.md)
-- 보존: CLAUDE.md, PROJECT_CONTEXT.md, rd-workflow/config/verification.json 외 8개
+- 보존: CLAUDE.md, PROJECT_CONTEXT.md 외 8개
   · FUTURE_REQUESTS.md — 보존 (A1 행 5개)
 - 마이그레이션: M005 APPLIED — stale hook 1건 제거
   (removed: PreToolUse / Bash / bash rd-workflow/scripts/hooks/pre_commit_verify.sh). 나머지 NOOP
@@ -481,9 +427,6 @@ manifest 에 `verify.preset` 이 있으면 템플릿 preset 의 `verification.js
 - workflow.json: 기존 파일 보존
 - defect_report_upstream: 설정됨: example/rd-workflow
 - Skill 재설치: 설치 1 · 갱신 0 · 건너뜀 22
-- Extension: 자동 재설치 verify
-  · 확인 필요 — 묻지 못한 extension: design-review. 다음 대화형 /tpl update 에서 다시 묻습니다
-- Verify preset 머지: 구조 업데이트 lint, 그 밖 변화 없음
 ```
 
 보고 뒤 1단계에서 받은 임시 clone 디렉토리를 정리합니다:

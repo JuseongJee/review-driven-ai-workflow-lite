@@ -21,7 +21,6 @@ c1_fixture() { # c1_fixture <clone> <project> <full|lite>
   tpl_put "$clone" rd-workflow/scripts/a.sh 'echo new'
   tpl_put "$clone" rd-workflow/docs/x.md 'x'
   tpl_put "$clone" rd-workflow/claude_skills/s/SKILL.md 's'
-  [[ "$kind" == "full" ]] && tpl_put "$clone" rd-workflow/extensions/verify/SKILL.md 'v'
   tpl_put "$clone" CLAUDE.md 'clone claude'
   tpl_put "$clone" README.md 'readme'
   tpl_put "$clone" rd-workflow/config/workflow.json '{}'
@@ -36,6 +35,8 @@ c1_fixture() { # c1_fixture <clone> <project> <full|lite>
   tpl_put "$proj" rd-workflow/scripts/old.sh 'old'
   tpl_put "$proj" rd-workflow/scripts/build.sh 'build'
   tpl_put "$proj" rd-workflow/claude_skills/verify/SKILL.md 'installed ext'
+  tpl_put "$proj" rd-workflow/config/extensions.json '{"extensions": {}}'
+  tpl_put "$proj" rd-workflow/config/verification.json '{"verifiers": []}'   # 폐지된 verify 의 사용자 설정 — 아래 C1 본문에 delete 행이 없어야 함
   tpl_put "$proj" CLAUDE.md 'project claude'
   mkdir -p "$proj/rd-workflow/config" "$WORK/outside"
   ln -s "$WORK/없는 대상" "$proj/rd-workflow/config/workflow.json"           # dangling symlink
@@ -51,18 +52,18 @@ tpl_run "$WORK/프로젝트 dir" "$WORK/c1/clone" classify --no-save
 tpl_check "C1 종료 코드" "$TPL_RC" "0"
 tpl_check "C1 stderr 비어 있음" "$TPL_ERR" ""
 tpl_check "C1 머리 줄" "$(printf '%s\n' "$TPL_OUT" | head -1)" "# rd-tpl-plan v1${TAB}clone-version=2026-11-13-000000"
-tpl_check "C1 요약 줄(same 제외)" "$(printf '%s\n' "$TPL_OUT" | grep '^# 요약' | cut -f1-6)" "# 요약${TAB}update=2${TAB}add=3${TAB}delete=0${TAB}keep=6${TAB}ask=4"
+tpl_check "C1 요약 줄(same 제외)" "$(printf '%s\n' "$TPL_OUT" | grep '^# 요약' | cut -f1-6)" "# 요약${TAB}update=2${TAB}add=2${TAB}delete=2${TAB}keep=5${TAB}ask=4"
 tpl_check "C1 본문" "$(body)" "keep	.claude/settings.json	M003 이 만듦
 keep	CLAUDE.md	부재 시 생성: 경로 있음
 keep	README.md	미전파
 update	rd-workflow/VERSION	내용 다름
 add	rd-workflow/claude_skills/s/SKILL.md	템플릿에만 있음
-keep	rd-workflow/claude_skills/verify/SKILL.md	extension 스킬
+delete	rd-workflow/claude_skills/verify/SKILL.md	폐지된 확장 기능의 설치 잔재
+delete	rd-workflow/config/extensions.json	폐지된 확장 기능의 설치 잔재
 keep	rd-workflow/config/workflow.json	부재 시 생성: 경로 있음
 ask	rd-workflow/docs/linked.md	symlink — 판단 필요
 ask	rd-workflow/docs/sub/y.md	상위 경로 symlink: rd-workflow/docs/sub
 add	rd-workflow/docs/x.md	템플릿에만 있음
-add	rd-workflow/extensions/verify/SKILL.md	템플릿에만 있음
 update	rd-workflow/scripts/a.sh	내용 다름
 keep	rd-workflow/scripts/build.sh	미전파
 ask	rd-workflow/scripts/old.sh	배포 목록 없음 — 템플릿 파일인지 알 수 없음
@@ -291,6 +292,18 @@ print("link=%s real=%s mode=%o" % (os.path.islink(d + "/lnk"), open(d + "/real")
 PY
 )"
 tpl_check "atomic_write 링크 유지·실경로 갱신·권한 유지" "$aw_out" "link=True real=new mode=755"
+
+# ---------------------------------------------------------------- AGENTS.md (프로젝트 소유)
+echo "== C9: AGENTS.md 는 있으면 keep, 없으면 add =="
+tpl_make_clone "$WORK/c9/clone" full
+tpl_put "$WORK/c9/clone" AGENTS.md 'clone agents'
+tpl_make_project "$WORK/c9/has" "$WORK/c9/clone"
+tpl_put "$WORK/c9/has" AGENTS.md 'project agents'
+tpl_run "$WORK/c9/has" "$WORK/c9/clone" classify --no-save
+tpl_check "C9 있으면 keep" "$(lines_of AGENTS.md)" "keep	AGENTS.md	부재 시 생성: 경로 있음"
+tpl_make_project "$WORK/c9/none" "$WORK/c9/clone"
+tpl_run "$WORK/c9/none" "$WORK/c9/clone" classify --no-save
+tpl_check "C9 없으면 add" "$(lines_of AGENTS.md)" "add	AGENTS.md	부재 시 생성: 경로 없음"
 
 if [[ "$FAIL" == "0" ]]; then
   echo "test_sync_template_classify: 전체 통과"

@@ -734,6 +734,13 @@ def ensure_daemon(home):
         end = time.time() + 3
         while time.time() < end and os.path.exists(sock_path(home)):
             time.sleep(0.05)
+    # 데몬은 뜨자마자 홈의 daemon.log 를 엽니다. 여기서 열 수 없으면(명령을 샌드박스 안에서 실행해 홈 쓰기가 막힌 세션 등)
+    # 띄워도 곧 죽으므로, 5초를 기다리지 않고 그 사유를 냅니다.
+    try:
+        os.close(os.open(os.path.join(home, "daemon.log"), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600))
+    except OSError as e:
+        raise RuntimeError("데몬 홈에 쓸 수 없어 데몬을 띄우지 못했습니다 (%s) — 명령을 샌드박스 안에서 실행했다면 "
+                           "샌드박스 밖에서 다시 실행하십시오" % e)
     try:
         spawn_daemon(home)
     except OSError as e:

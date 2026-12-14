@@ -201,6 +201,27 @@ watch_report_across_restart() {
   count_is "$n" "$o" "REPORT $WS/reports/s1-question.md" 1
   count_is "$n" "$o2" "REPORT $WS/reports/s1-question.md" 0; count_is "$n" "$o2" "REPORT $WS/reports/s1-closing.md" 1
 }
+# 첫 줄이 답변 완료로 바뀐 질문은 REPORT 를 내지 않고 보고 기록만 남깁니다(대기 표시 질문은 냄).
+watch_report_answered_skipped() {
+  local n=watch_report_answered_skipped; local o="$T/$n.out"; watch_start $n
+  printf 's1\t\n' > "$WS/active.tsv"; echo working > "$WD/status.s1"
+  printf '사용자 직접 답변 — 호출 세션은 답하지 않음\nq\n' > "$WS/reports/s1-question.md"
+  watch_run "$o"; wait_for "$o" "REPORT $WS/reports/s1-question.md"; settle 1
+  printf '사용자 직접 답변 — 답변 완료 \r\nq\n답\n' > "$WS/q.tmp"; touch -t 202601010000 "$WS/q.tmp"; mv "$WS/q.tmp" "$WS/reports/s1-question.md"
+  settle 3; watch_stop
+  count_is "$n" "$o" "REPORT $WS/reports/s1-question.md" 1; count_is "$n" "$WS/watch-seen.tsv" "s1-question.md" 2
+}
+# 줄기가 대기 표시 질문으로 사용자 답을 기다리는 동안의 idle·done 은 내지 않고, 답한 뒤 다시 일하고 멈추면 냅니다.
+watch_idle_skipped_while_user_qa() {
+  local n=watch_idle_skipped_while_user_qa; local o="$T/$n.out"; watch_start $n
+  printf 's1\t\n' > "$WS/active.tsv"; echo working > "$WD/status.s1"
+  printf '사용자 직접 답변 — 호출 세션은 답하지 않음\nq\n' > "$WS/reports/s1-question.md"
+  watch_run "$o"; settle 1; echo idle > "$WD/status.s1"; settle 2; echo done > "$WD/status.s1"; settle 2
+  count_is "$n" "$o" "STREAM s1" 0
+  echo working > "$WD/status.s1"; printf '사용자 직접 답변 — 답변 완료\nq\n' > "$WS/reports/s1-question.md"; settle 2
+  echo idle > "$WD/status.s1"; wait_for "$o" "STREAM s1 idle"; watch_stop
+  count_is "$n" "$o" "STREAM s1 idle" 1
+}
 # idle → working → idle 이면 두 번째 멈춤도 알립니다. idle → done 전환은 알리지 않습니다.
 watch_idle_again_after_working() {
   local n=watch_idle_again_after_working; local o="$T/$n.out"; watch_start $n
@@ -881,7 +902,7 @@ compact_recheck_line_gone() {
 }
 
 CASES="grant_not_archive_hold grant_dirty_main_hold grant_dirty_state_dir_hint grant_merging_main_hold grant_conflict_hold grant_mergetree_error_holds grant_no_branch_skips_merge grant_auto_only_ok
-watch_blocked_once watch_blocked_seq_change watch_two_streams_both_seen watch_report_once watch_report_across_restart watch_idle_again_after_working watch_ctx_threshold watch_ctx_working watch_queue_change watch_queue_ignores_action_path watch_long_slug_agent_name watch_beats_queue watch_queue_fail_no_beat watch_queue_recover_reemits watch_stale_row_skipped watch_stale_then_relaunch_reports once_commit_then_fresh once_same_stage_no_dup once_blocked_then_working_keeps_line once_queue_reason_and_fail once_unwritable_stage_fails
+watch_blocked_once watch_blocked_seq_change watch_two_streams_both_seen watch_report_once watch_report_across_restart watch_report_answered_skipped watch_idle_skipped_while_user_qa watch_idle_again_after_working watch_ctx_threshold watch_ctx_working watch_queue_change watch_queue_ignores_action_path watch_long_slug_agent_name watch_beats_queue watch_queue_fail_no_beat watch_queue_recover_reemits watch_stale_row_skipped watch_stale_then_relaunch_reports once_commit_then_fresh once_same_stage_no_dup once_blocked_then_working_keeps_line once_queue_reason_and_fail once_unwritable_stage_fails
 close_not_closed_keeps_row close_closed_removes_row close_numeric_slug_string_compare close_stale_branch_back_keeps_tab close_stale_branch_back_during_pull close_stale_never_closes_tab close_passes_task_list_tab_note close_passes_tab_only_through_rd close_waits_then_lists close_wait_timeout close_no_wait_when_idle close_wait_zero handoff_generate_paths handoff_design_qa report_reask_rule handoff_bad_slug_rejected handoff_launch_session_env handoff_bad_session_value_rejected handoff_wave_reserved handoff_launch_verdict handoff_launch_dup_lines handoff_claim_state handoff_active_row
 compact_sent compact_status_below_input compact_no_status_after_input compact_below_limit compact_typing_waits compact_working compact_unreadable compact_typing_from_start compact_no_input_line_from_start compact_blocked_from_start compact_recheck_typing compact_missing_input_line compact_recheck_read_fail compact_recheck_status_gone compact_recheck_below_limit compact_recheck_line_gone"
 # 환경변수(FAKE_DIR 등)가 섞이지 않게 케이스마다 서브셸로 병렬 실행합니다.

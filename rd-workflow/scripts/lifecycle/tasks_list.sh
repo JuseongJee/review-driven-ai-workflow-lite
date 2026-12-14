@@ -43,7 +43,8 @@ _tl_stale_threshold() {
   [[ -n "$v" ]] && printf '%s\n' "$v" || printf '20\n'
 }
 
-DEFAULT_BRANCH="$(get_default_branch 2>/dev/null)" || DEFAULT_BRANCH=""
+# 전역 기준 값은 저장소 기본 브랜치다. 목표 루프 작업은 색인 행의 target-branch 가 덮는다(goal-loop spec D5 — _tl_row_base).
+DEFAULT_BRANCH="$(get_repo_default_branch 2>/dev/null)" || DEFAULT_BRANCH=""
 REMOTE_MODE="$(detect_remote_mode 2>/dev/null)" || REMOTE_MODE="local-only"
 THRESHOLD="$(_tl_stale_threshold)"
 
@@ -73,6 +74,9 @@ _tl_rebuild() {
     slug="${ref#refs/heads/fr/}"
     [[ -z "$slug" || "$slug" == "$ref" ]] && continue
     tasks_index_upsert "$slug" fr-branch="fr/${slug}" >/dev/null 2>&1 || true
+    # 목표 루프 작업의 대상 브랜치는 작업 브랜치 끝의 task-state 에서 다시 채운다(goal-loop spec D5).
+    _rb_tb="$(git show "${ref}:rd-workflow-workspace/.lifecycle/task-state" 2>/dev/null | awk -F= '$1=="target-branch"{sub(/^[^=]+=/,""); print; exit}')" || _rb_tb=""
+    [[ -z "$_rb_tb" ]] || tasks_index_upsert "$slug" target-branch="$_rb_tb" >/dev/null 2>&1 || true
     cur_launch="$(tasks_index_get "$slug" launch 2>/dev/null)" || cur_launch=""
     [[ -z "$cur_launch" ]] && { tasks_index_upsert "$slug" launch=unknown >/dev/null 2>&1 || true; }
   done < <(git for-each-ref --format='%(refname)' 'refs/heads/fr/*' 2>/dev/null)
@@ -153,6 +157,8 @@ _tl_is_default_checkout() {
   [[ "$main" == "$here" ]]
 }
 if _tl_is_default_checkout; then _TL_DEFAULT_CHECKOUT=1; else _TL_DEFAULT_CHECKOUT=0; fi
+# 이 실행을 부른 위치(물리 경로) — 행마다 「여기가 그 작업의 기준 체크아웃인가」 를 이 값으로 견준다(_tl_row_here_is_base).
+_TL_HERE="$(pwd -P 2>/dev/null)" || _TL_HERE=""
 
 SWEEP_NOTES=""
 _SWEEP_REMOVED=0
@@ -184,7 +190,7 @@ _tl_branch_regs() {
 #   작업당 tasks_index_get 을 필드 수만큼 부르면 색인을 그 횟수만큼 다시 읽고 서브셸을 띄운다.
 #   색인을 쓴 뒤 같은 slug 의 값을 다시 읽어야 하면 이 함수를 다시 부른다.
 _tl_load_row() {  # <slug>
-  TL_FR_BRANCH=""; TL_STATE=""; TL_CHECKOUT=""; TL_WORKTREE=""; TL_LAUNCH=""; TL_LAUNCH_BACKEND=""; TL_LAUNCH_TAB=""
+  TL_FR_BRANCH=""; TL_STATE=""; TL_CHECKOUT=""; TL_WORKTREE=""; TL_LAUNCH=""; TL_LAUNCH_BACKEND=""; TL_LAUNCH_TAB=""; TL_AGENT=""; TL_TARGET=""
   local slug="$1" path line fields f k v
   _tasks_shared_dir_fill || :; path="$_TASKS_SD_VAL/tasks.local"
   [[ -f "$path" ]] || return 1
@@ -204,6 +210,8 @@ _tl_load_row() {  # <slug>
           launch) TL_LAUNCH="$v" ;;
           launch-backend) TL_LAUNCH_BACKEND="$v" ;;
           launch-tab) TL_LAUNCH_TAB="$v" ;;
+          agent) TL_AGENT="$v" ;;
+          target-branch) TL_TARGET="$v" ;;
         esac
       done
       return 0
@@ -212,9 +220,29 @@ _tl_load_row() {  # <slug>
   return 1
 }
 
+# 방금 _tl_load_row 로 읽은 행의 기준 브랜치: 목표 루프 작업이면 그 루프 브랜치, 아니면 저장소 기본 브랜치.
+_tl_row_base() { if [[ -n "${TL_TARGET:-}" ]]; then printf '%s\n' "$TL_TARGET"; else printf '%s\n' "$DEFAULT_BRANCH"; fi; }
+# 방금 읽은 행의 기준 체크아웃 경로(물리 경로). 목표 루프 작업이면 그 루프 브랜치를 체크아웃한 worktree, 아니면 기본 체크아웃.
+_tl_row_base_checkout() {
+  local p
+  if [[ -z "${TL_TARGET:-}" ]]; then _tl_default_checkout_dir; return $?; fi
+  p="$(git worktree list --porcelain 2>/dev/null | awk -v ref="branch refs/heads/$TL_TARGET" '
+    /^worktree /{p=$0; sub(/^worktree /,"",p); next}
+    $0==ref{print p; exit}')"
+  [[ -n "$p" ]] || return 1
+  (cd "$p" 2>/dev/null && pwd -P)
+}
+# 지금 위치가 방금 읽은 행의 기준 체크아웃인가 — worktree·브랜치를 지우는 정리는 거기서 부른 경우에만 한다.
+_tl_row_here_is_base() {
+  local want
+  if [[ -z "${TL_TARGET:-}" ]]; then [[ "$_TL_DEFAULT_CHECKOUT" -eq 1 ]]; return $?; fi
+  want="$(_tl_row_base_checkout)" || return 1
+  [[ -n "$_TL_HERE" && "$want" == "$_TL_HERE" ]]
+}
+
 # 발행 증거가 cleanup-pending 인지. 아니면 rc 1 이고 판정값을 _TL_EV 에 둔다.
 _tl_evidence_ok() {  # <slug> <oid>
-  _TL_EV="$(tasks_publish_evidence "$1" "$2" "$DEFAULT_BRANCH" "$REMOTE_MODE")"
+  _TL_EV="$(tasks_publish_evidence "$1" "$2" "$(_tl_row_base)" "$REMOTE_MODE")"
   [[ "$_TL_EV" == "cleanup-pending" ]]
 }
 
@@ -230,7 +258,10 @@ _tl_evidence_ok() {  # <slug> <oid>
 #   하위 셸에서만 source 한다(_tl_queue_summary 와 같은 이유).
 _tl_queue_holding() {  # <slug>
   _tasks_shared_dir_fill || return 1
-  [[ -f "$_TASKS_SD_VAL/publish-queue/${1}.req" ]] || return 1
+  # 큐 폴더는 대상별이다(goal-loop spec D4). 정리는 그 행의 기준 체크아웃에서만 하므로 이 위치의 큐가 그 행의 큐다.
+  local _qsub
+  _qsub="$(rd_publish_queue_subdir 2>/dev/null)" || _qsub="publish-queue"
+  [[ -f "$_TASKS_SD_VAL/${_qsub}/${1}.req" ]] || return 1
   (
     set +e +u
     source "$SCRIPT_DIR/publish_queue.sh" >/dev/null 2>&1 || exit 3
@@ -278,9 +309,14 @@ _tl_sweep_one() {  # <slug>
     return 0
   fi
 
-  # 2b) 남은 것이 있는데 기본 체크아웃이 아니면 삭제하지 않는다
-  if [[ "$_TL_DEFAULT_CHECKOUT" -ne 1 ]]; then
-    _tl_hold "$slug" "기본 체크아웃이 아닌 worktree 에서 실행되어 삭제하지 않음" "기본 체크아웃에서 rd task list 를 실행"
+  # 2b) 남은 것이 있는데 이 위치가 그 작업의 기준 체크아웃이 아니면 삭제하지 않는다.
+  #     일반 작업의 기준 체크아웃은 기본 체크아웃이고, 목표 루프 작업은 그 루프 체크아웃이다(goal-loop spec D5).
+  if ! _tl_row_here_is_base; then
+    if [[ -n "$TL_TARGET" ]]; then
+      _tl_hold "$slug" "목표 루프(${TL_TARGET}) 작업이라 여기서 삭제하지 않음" "루프 체크아웃($(_tl_row_base_checkout 2>/dev/null || printf '%s 를 체크아웃한 worktree' "$TL_TARGET"))에서 rd task list 를 실행"
+    else
+      _tl_hold "$slug" "기본 체크아웃이 아닌 worktree 에서 실행되어 삭제하지 않음" "기본 체크아웃에서 rd task list 를 실행"
+    fi
     return 0
   fi
 
@@ -468,7 +504,7 @@ _tl_sweep_pending
 # 이 파일 안에서 이미 계산해 둔 DEFAULT_BRANCH·REMOTE_MODE 를 넘기기만 한다.
 # ---------------------------------------------------------------------------
 _tl_publish_evidence() {
-  tasks_publish_evidence "$1" "$2" "$DEFAULT_BRANCH" "$REMOTE_MODE"
+  tasks_publish_evidence "$1" "$2" "$(_tl_row_base)" "$REMOTE_MODE"
 }
 
 # ---------------------------------------------------------------------------
@@ -567,7 +603,7 @@ _tl_launch_action() {  # <slug> <launch-raw> <wt>
     failed|none|*)
       if [[ -n "$wt" ]]; then
         # 선택은 행 순회 루프가 한 번 해 둔다(SL_MODEL·SL_EFFORT) — 명령 치환 안이라 여기서 부르지 않는다(spec D6).
-        printf '→ %s\n' "$(session_launch_command "$wt" "$slug" "${SL_MODEL-}" "${SL_EFFORT-}")"
+        printf '→ %s\n' "$(session_launch_command "$wt" "$slug" "${TL_ROW_MODEL-}" "${TL_ROW_EFFORT-}" "${TL_AGENT:-claude}")"
       else
         printf '→ 확인: rd task resolve-launch %s\n' "$slug"
       fi
@@ -580,7 +616,7 @@ _tl_launch_action() {  # <slug> <launch-raw> <wt>
 _tl_queue_summary() {
   local shared
   shared="$(git -C "$project_root" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || return 0
-  [[ -d "${shared}/rd-workflow/publish-queue" ]] || return 0
+  [[ -d "${shared}/rd-workflow/$(rd_publish_queue_subdir "$project_root" 2>/dev/null || printf 'publish-queue')" ]] || return 0
   (
     set +e +u
     source "$SCRIPT_DIR/publish_queue.sh" >/dev/null 2>&1 || exit 0
@@ -864,8 +900,8 @@ while IFS= read -r slug; do
   launch_raw="$TL_LAUNCH"
 
   behind="-"
-  if [[ -n "$DEFAULT_BRANCH" ]]; then
-    cnt="$(git rev-list --count "${fr_ref}..${DEFAULT_BRANCH}" 2>/dev/null)" || cnt=""
+  if [[ -n "$(_tl_row_base)" ]]; then
+    cnt="$(git rev-list --count "${fr_ref}..$(_tl_row_base)" 2>/dev/null)" || cnt=""
     if [[ -n "$cnt" && "$cnt" =~ ^[0-9]+$ && "$cnt" -ge "$THRESHOLD" ]]; then
       behind="⚠ ${cnt}커밋"
     fi
@@ -885,6 +921,12 @@ while IFS= read -r slug; do
         _TL_SELECTION_DONE=1
       fi ;;
   esac
+  # 행의 실행 AI 가 codex 면 그 모델·effort(session.codex)로 명령을 만든다. 그 밖에는 위 선택값 그대로다.
+  TL_ROW_MODEL="${SL_MODEL-}"; TL_ROW_EFFORT="${SL_EFFORT-}"
+  if [[ "${TL_AGENT:-claude}" == codex ]]; then
+    ms_resolve_session_agent codex "${project_root:-$_MS_PROJECT_ROOT}" >/dev/null 2>&1 || true
+    TL_ROW_MODEL="$MS_SAG_MODEL_ARG"; TL_ROW_EFFORT="$MS_SAG_EFFORT_ARG"
+  fi
   action="$(_tl_launch_action "$slug" "$launch_raw" "$action_wt")"
 
   # 세션 이름은 32자에서 잘린다. 잘린 slug 의 행에만 실제 이름을 보여 호출 세션이 그 이름으로
@@ -922,6 +964,10 @@ while IFS= read -r slug; do
   fi
   if [[ -n "$name_action" ]]; then
     MAIN_ROWS="${MAIN_ROWS}	 	 	${name_action}	\n"
+  fi
+  # 실행 AI — claude 가 아닌 세션에만 보인다(spec D1).
+  if [[ -n "${TL_AGENT:-}" && "$TL_AGENT" != claude ]]; then
+    MAIN_ROWS="${MAIN_ROWS}	 	 	→ 실행 AI: ${TL_AGENT}	\n"
   fi
   if [[ -n "$cleanup_action" ]]; then
     MAIN_ROWS="${MAIN_ROWS}	 	 	${cleanup_action}	\n"

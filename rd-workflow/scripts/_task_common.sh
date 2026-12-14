@@ -646,7 +646,7 @@ task_resolve_launch() {
       fi
       echo "resolve-launch: $(session_launch_status_hint failed "$slug")" >&2
       if [[ -n "$wt" ]]; then
-        echo "  수동 기동: $(session_launch_command "$wt" "$slug")" >&2
+        echo "  수동 기동: $(_task_manual_launch_command "$slug" "$wt")" >&2
       fi
       return 0
       ;;
@@ -747,6 +747,18 @@ _task_resolve_launch_commit() {  # <slug> <exp-launch> <exp-wt> <exp-token> <new
 #   이름 판정이 alive 이거나 cwd 판정이 rc 0 이면 락 아래에서 launch=ok 로 확정한다. 인계는 보내지
 #   않는다 — 손으로 띄운 세션은 사용자가 직접 지시했고, 이름이 slug 가 아니라 보낼 대상도 없다.
 #   둘 다 확인하지 못하면 색인을 바꾸지 않고 rc 1 이다.
+# 색인에 기록된 실행 AI(agent 칸, 없으면 claude)로 수동 기동 명령을 만든다. codex 면 모델·effort 도 session.codex 칸에서 온다.
+#   호출 쪽이 정한 TASKS_INDEX_NAME(작업 색인 또는 light 기록)을 그대로 읽는다.
+_task_manual_launch_command() {  # <slug> <worktree>
+  local agent
+  agent="$(tasks_index_get "$1" agent 2>/dev/null)" || agent=""
+  if [[ -n "$agent" && "$agent" != claude ]] && session_launch_selection --agent "$agent"; then
+    session_launch_command "$2" "$1" "$SL_MODEL" "$SL_EFFORT" "$SL_AGENT"
+  else
+    session_launch_command "$2" "$1"
+  fi
+}
+
 _task_resolve_launch_failed() {
   local slug="$1" wt token backend probe evidence="" cwd_msg="" cwd_rc=1
   wt="$(tasks_index_get "$slug" worktree-path 2>/dev/null)" || wt=""
@@ -769,7 +781,7 @@ _task_resolve_launch_failed() {
   fi
   echo "resolve-launch: '${slug}' 세션이 살아 있음을 확인하지 못해 launch=failed 를 유지합니다 (이름 조회=${probe}, cwd 관측=${cwd_msg})." >&2
   if [[ -n "$wt" ]]; then
-    echo "  수동 기동: $(session_launch_command "$wt" "$slug")" >&2
+    echo "  수동 기동: $(_task_manual_launch_command "$slug" "$wt")" >&2
   fi
   echo "  세션을 띄운 뒤 같은 명령으로 확정하십시오: bash rd-workflow/scripts/rd task resolve-launch ${slug}" >&2
   return 1

@@ -356,6 +356,18 @@ bash rd-workflow/scripts/lifecycle/promote_rollback.sh \
 
 ---
 
+### 목표 루프 — 대상 브랜치 전달 (`../goal_loop.sh`, `rd goal`)
+
+목표 루프(`rd-workflow/claude_skills/goal-loop/SKILL.md`)는 작업을 저장소 기본 브랜치가 아닌 루프 브랜치 `goal/<이름>` 에서 가르고 그 브랜치에만 병합·push 한다. 설계: `rd-workflow-workspace/specs/base/2026-12-13-2355-goal-loop-spec.md`.
+
+- **문맥 판정**(`_lifecycle_common.sh` 의 `rd_goal_ctx_fill`): 체크아웃의 task-state 에 `target-branch=<루프 브랜치>` 가 있으면 루프 작업 worktree, 현재 브랜치가 `goal/<이름>` 이고 루프 기록이 있으면 루프 체크아웃이다. 루프 문맥에서 `get_default_branch` 는 루프 브랜치를, `rd_base_checkout` 은 루프 체크아웃을 낸다. 저장소 기본 브랜치 자체는 `get_repo_default_branch` 다. 대상 기록은 있는데 루프 기록·브랜치가 없으면 판정이 실패하고(rc 1) 기본 브랜치로 넘어가지 않는다.
+- **promote**: `--target-branch <루프 브랜치>` 는 루프 체크아웃에서만 받는다. 루프 체크아웃에서 빠지거나 값이 다르면, 또는 루프 문맥이 아닌 곳에서 주면 브랜치·worktree 를 만들기 전에 멈춘다. 대상 기록을 task-state(`target-branch`), 작업 색인 행(`target-branch`), 루프 기록 `frs.tsv`(`promoted`)에 남기고, 원격 착수 표시는 올리지 않는다.
+- **archive**: 발행 위치는 `rd_base_checkout` 이다. 병합 전에 대상 기록 셋과 발행 위치의 기준 브랜치를 견주어, 빠졌거나 어긋나면 멈춘다. 기록이 모두 없어도 루프에만 있는 커밋 위에서 갈라진 작업은 기본 브랜치로 발행하지 않는다. 루프 발행은 Issue 를 닫지 않고, 끝나면 `frs.tsv` 에 `merged` 를 남긴다. 발행 뒤 정리 커밋이 task-state 의 `target-branch` 줄을 지운다(`metadata_clear`).
+- **발행 큐**: 루프 문맥의 큐 폴더는 `<git-common-dir>/rd-workflow/publish-queue-goal/<이름>/` 이다. `rd publish next --expect <slug> [--head <커밋>]` 은 가장 앞 요청이 그 slug·head 일 때만 허가한다. `run` 은 요청의 `target-branch` 와 작업 worktree 의 값을 견준다.
+- **`rd task list`**: 발행 증거와 정리 위치를 색인 행의 `target-branch` 로 정한다. worktree·브랜치를 지우는 정리는 그 작업의 기준 체크아웃에서 부른 경우에만 한다.
+- **`rd goal`**: `start`(루프 브랜치·루프 체크아웃·루프 기록 생성), `launch`(루프 탭 기동 — `RD_CHILD_SESSION` 을 넘기지 않는다), `check`·`gate`(잠근 기준 명령을 깨끗한 체크아웃에서 실행, 발행 허가 전 독립 검증), `round`·`judge`·`finish`(바퀴·멈춤 판정·완료 판정·정리 보고), `status`·`fr`·`note`. 루프 기록은 `<git-common-dir>/rd-workflow/goal-loop/<이름>/` 에 있고 추적하지 않는다.
+- 테스트: `bash rd-workflow/scripts/self_test.sh test_goal_loop.sh`.
+
 ## Idempotency 보증
 
 모든 entrypoint는 동일 인자로 재실행해도 안전하다.

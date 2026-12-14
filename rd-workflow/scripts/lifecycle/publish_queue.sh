@@ -52,10 +52,17 @@ pq_approval_mode() {
 # 큐 디렉터리 절대 경로 (없으면 만든다).
 #   _pq_dir_fill 은 그 경로를 현재 셸의 _PQ_DIR_VAL 에 채운다. 공유 위치는 _tasks_shared_dir_fill 의 캐시를 쓰고 폴더가
 #   없을 때만 mkdir 하므로, 서브셸도 외부 프로세스도 만들지 않는다 — 요청 파일마다 부르는 경로(pq_get·_pq_state_of)라서다.
+#   큐는 대상별이다(goal-loop spec D4): 목표 루프 문맥이면 publish-queue-goal/<이름>, 아니면 publish-queue. 폴더 이름은
+#   source 시점에 한 번 판정해 둔다(_PQ_SUBDIR_VAL). 그때 판정하지 못했으면(대상 기록은 있는데 루프 기록이 없음) 쓸 때
+#   다시 판정해 사유를 내고 실패한다 — 저장소 기본 브랜치의 큐로 넘어가지 않는다.
 _PQ_DIR_VAL=""
+_PQ_SUBDIR_VAL="$(rd_publish_queue_subdir "${project_root:-$PWD}" 2>/dev/null)" || _PQ_SUBDIR_VAL=""
 _pq_dir_fill() {
   _tasks_shared_dir_fill || { _PQ_DIR_VAL=""; return 1; }
-  _PQ_DIR_VAL="$_TASKS_SD_VAL/publish-queue"
+  if [[ -z "$_PQ_SUBDIR_VAL" ]]; then
+    _PQ_SUBDIR_VAL="$(rd_publish_queue_subdir "${project_root:-$PWD}")" || { _PQ_SUBDIR_VAL=""; _PQ_DIR_VAL=""; return 1; }
+  fi
+  _PQ_DIR_VAL="$_TASKS_SD_VAL/$_PQ_SUBDIR_VAL"
   [[ -d "$_PQ_DIR_VAL" ]] || mkdir -p "$_PQ_DIR_VAL" || { _PQ_DIR_VAL=""; return 1; }
 }
 pq_dir() {
@@ -641,7 +648,7 @@ _pq_wait_reason() {  # <slug>
   fi
   if [[ -z "$_PQ_MAIN_BLOCK" ]]; then
     _PQ_MAIN_BLOCK="-"
-    if main="$(_pq_main_checkout)" && common="$(_pq_common_dir)"; then
+    if main="$(_pq_main_checkout)" && common="$(_pq_base_gitdir)"; then
       if [[ -f "$common/MERGE_HEAD" ]]; then
         _PQ_MAIN_BLOCK=$'기본 체크아웃에 병합이 진행 중\t병합을 마친 뒤 호출 세션이 rd publish next 로 허가'
       elif [[ -n "$(git -C "$main" status --porcelain 2>/dev/null)" ]]; then
@@ -817,9 +824,12 @@ _pq_unpushed_report() {
 
 # ---------------------------------------------------------------- 사전 확인 (D6·D12)
 
-# 기본 체크아웃 = 공유 git 디렉터리의 부모.
+# 기준 체크아웃 = 이 문맥의 기준 브랜치를 체크아웃한 worktree (goal-loop spec D4). 평소에는 공유 git 디렉터리의 부모
+#   (기본 체크아웃)이고, 목표 루프 문맥에서는 루프 체크아웃이다. 병합은 여기서 일어나므로 병합 진행·미커밋 검사도 여기를 본다.
 _pq_common_dir() { git -C "${project_root:-$PWD}" rev-parse --path-format=absolute --git-common-dir 2>/dev/null; }
-_pq_main_checkout() { local c; c="$(_pq_common_dir)" || return 1; [[ -n "$c" ]] || return 1; dirname "$c"; }
+_pq_main_checkout() { rd_base_checkout "${project_root:-$PWD}" 2>/dev/null; }
+# 기준 체크아웃의 git 디렉터리(MERGE_HEAD 가 생기는 곳). 기본 체크아웃이면 공유 git 디렉터리와 같다.
+_pq_base_gitdir() { local m; m="$(_pq_main_checkout)" || return 1; git -C "$m" rev-parse --absolute-git-dir 2>/dev/null; }
 
 _pq_default_branch() { (cd "${project_root:-$PWD}" && get_default_branch 2>/dev/null); }
 
@@ -999,7 +1009,10 @@ _pq_write_request() {  # <slug> <state> <reason> <backend> <caller-id> <fr-branc
   fi
   seq=$(( now * 1000 ))
   (( seq <= maxseq )) && seq=$(( maxseq + 1 ))
-  pq_set "$slug" "state=$state" "notified=" "seq=$seq" "requested-at=$now" \
+  # 대상 브랜치(목표 루프 작업이면 루프 브랜치, 아니면 빈 값)를 요청에 남긴다 — run 이 발행 직전에 다시 견준다(goal-loop spec D4).
+  local tb=""
+  rd_goal_ctx_fill "${project_root:-$PWD}" 2>/dev/null && tb="$RD_GOAL_BRANCH"
+  pq_set "$slug" "state=$state" "notified=" "seq=$seq" "requested-at=$now" "target-branch=$tb" \
     "worktree=${project_root:-$PWD}" "fr-branch=$6" "head=$7" \
     "caller-backend=$4" "caller-id=$5" "reason=$reason" \
     "bypass-gitlink=$PQ_BP_GITLINK" "bypass-review=$PQ_BP_REVIEW" "bypass-basis=$PQ_BP_BASIS" \
@@ -1357,8 +1370,19 @@ EOF2
 
 pq_cmd_next() {
   local main common slot best="" bestseq="" s seq st rc corrupt=0 d bp i why
+  # --expect <slug> [--head <커밋>]: 가장 앞 요청이 그 slug(와 그 head)일 때만 허가한다(goal-loop spec D4 — 독립 검증을
+  #   통과한 요청에만 허가가 적용되게 한다). 옵션이 없으면 종전과 같다.
+  local expect="" exhead="" bhead
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --expect) [[ $# -ge 2 && -n "$2" ]] || { printf 'next: --expect 에 slug 가 필요합니다\n' >&2; return 2; }; expect="$2"; shift 2 ;;
+      --head) [[ $# -ge 2 && -n "$2" ]] || { printf 'next: --head 에 커밋이 필요합니다\n' >&2; return 2; }; exhead="$2"; shift 2 ;;
+      *) printf 'next: 알 수 없는 인자 %s (사용법: rd publish next [--expect <slug> [--head <커밋>]])\n' "$1" >&2; return 2 ;;
+    esac
+  done
+  [[ -z "$exhead" || -n "$expect" ]] || { printf 'next: --head 는 --expect 와 함께 씁니다\n' >&2; return 2; }
   main="$(_pq_main_checkout)" || { printf '기본 체크아웃을 찾을 수 없습니다 — 판정 불가\n' >&2; return 3; }
-  common="$(_pq_common_dir)"
+  common="$(_pq_base_gitdir)"
   if [[ -f "$common/MERGE_HEAD" ]]; then
     printf '허가하지 않습니다 — 기본 체크아웃에 병합이 진행 중입니다 (MERGE_HEAD)\n'
     return 1
@@ -1418,6 +1442,19 @@ pq_cmd_next() {
     printf '허가할 요청 없음\n'
     return 1
   fi
+  if [[ -n "$expect" ]]; then
+    bhead="$(pq_get "$best" head || true)"
+    if [[ "$best" != "$expect" ]]; then
+      pq_unlock
+      printf '허가하지 않습니다 — 가장 앞의 요청은 %s (head %s) 입니다. 기대한 요청 %s 이 아닙니다\n' "$best" "${bhead:0:7}" "$expect"
+      return 1
+    fi
+    if [[ -n "$exhead" && "$bhead" != "$exhead" ]]; then
+      pq_unlock
+      printf '허가하지 않습니다 — 요청 %s 의 head 가 %s 입니다. 기대한 커밋 %s 이 아닙니다(요청이 바뀌었습니다)\n' "$best" "${bhead:0:7}" "${exhead:0:7}"
+      return 1
+    fi
+  fi
   pq_set "$best" state=granted reason=
   pq_slot_set "$best"
   pq_unlock
@@ -1474,8 +1511,13 @@ _pq_reverify() {  # <slug> <mode> <head>
     now_head="$(git -C "${project_root:-$PWD}" rev-parse HEAD 2>/dev/null)"
     [[ -n "$head" && "$now_head" == "$head" ]] || { printf '작업 브랜치 HEAD 가 요청 때와 다릅니다 — 다시 요청하십시오\n'; return 1; }
   fi
+  # 대상 브랜치: 요청에 적은 값과 지금 작업 worktree 의 값이 같아야 한다(goal-loop spec D4).
+  local req_tb
+  req_tb="$(pq_get "$slug" target-branch || true)"
+  rd_goal_ctx_fill "${project_root:-$PWD}" 2>/dev/null || { printf '대상 브랜치를 판정할 수 없습니다 (task-state 의 target-branch 와 루프 기록을 확인하십시오)\n'; return 1; }
+  [[ "$req_tb" == "$RD_GOAL_BRANCH" ]] || { printf '대상 브랜치 불일치 — 요청은 %s, 지금 작업 worktree 는 %s 입니다. 다시 요청하십시오\n' "${req_tb:-저장소 기본 브랜치}" "${RD_GOAL_BRANCH:-저장소 기본 브랜치}"; return 1; }
   main="$(_pq_main_checkout)" || { printf '기본 체크아웃을 찾을 수 없습니다\n'; return 1; }
-  common="$(_pq_common_dir)"
+  common="$(_pq_base_gitdir)"
   [[ ! -f "$common/MERGE_HEAD" ]] || { printf '기본 체크아웃에 병합이 진행 중입니다 (MERGE_HEAD)\n'; return 1; }
   [[ -z "$(git -C "$main" status --porcelain 2>/dev/null)" ]] || { printf '기본 체크아웃에 미커밋 변경이 있습니다\n'; return 1; }
   if [[ "$mode" == granted ]]; then

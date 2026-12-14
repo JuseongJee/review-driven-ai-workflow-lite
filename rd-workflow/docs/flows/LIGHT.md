@@ -12,7 +12,7 @@
 0. **어디서 할지 묻기** — 시작 계약 확인보다 먼저 `bash rd-workflow/scripts/rd light check` 를 실행합니다. 이 명령은 아무것도 바꾸지 않습니다.
    - `ask` 이면 선택 창으로 「여기서 진행 / 새 줄기」 를 한 번 묻고, 답을 받기 전에는 시작하지 않습니다. 요청에 「여기서」「새 줄기로」 같은 답이 이미 있으면 묻지 않고 그 답을 따릅니다. 고칠 파일이 submodule 안이어도 같습니다.
    - `here<TAB><사유>` 이면 묻지 않고 아래 1항부터 진행합니다. 사유는 이미 줄기 안인 세션, autopilot·무인 실행, 새 세션을 자동으로 띄울 수 없는 환경, git 2.40 미만입니다.
-   - 「새 줄기」 이면 요청 원문과 확정 결정, Source FR(없으면 `-`)을 인계 파일에 적고 `bash rd-workflow/scripts/rd light start <slug> --handoff <파일>` 을 실행합니다. 새 세션이 아래 「light 줄기 체크리스트」 로 일합니다. 이 세션은 바로 다음 요청을 받습니다. 기동 결과가 `ok` 가 아니면 출력의 안내를 따릅니다.
+   - 「새 줄기」 이면 요청 원문과 확정 결정, Source FR(없으면 `-`)을 인계 파일에 적고 `bash rd-workflow/scripts/rd light start <slug> --handoff <파일>` 을 실행합니다. 줄기를 Codex 로 돌리려면 `--agent codex` 를 붙입니다. 붙이지 않으면 promote 와 같은 순서(`RD_SESSION_AGENT` → `models.json` 의 `session.agent` → `claude`)로 정합니다([`PROMOTE.md`](PROMOTE.md) 「줄기 실행 AI」). 새 세션이 아래 「light 줄기 체크리스트」 로 일합니다. 이 세션은 바로 다음 요청을 받습니다. 기동 결과가 `ok` 가 아니면 출력의 안내를 따릅니다.
    - 「여기서 진행」 이면 아래 1항부터 지금과 같습니다.
 1. 시작 계약 5항([`WORKFLOW.md`](WORKFLOW.md) 「시작 계약 (`light`·`standard` 공통)」) 확인 → 그 직후 시작 보고 블록 1회. 필드는 [`WORKFLOW.md`](WORKFLOW.md) 위험 등급 절의 정본 목록을 그대로 상속하고(`실행 모드` 포함), `light` 는 여기에 `baseline HEAD` 만 덧붙입니다 — 블록에만 남기고 파일에는 아직 쓰지 않습니다. `light` 에서 값이 갈리는 필드는 `push 예정` 뿐입니다: 원격 모드면 synchronized 는 "커밋 직후 push", ahead 가 전부 FR 등록 커밋이면 `start_preflight.sh` 의 자동 채택 문구 그대로, 그 외 ahead 는 "보류(미push 커밋 N개)", 사용자가 채택을 명시했으면 "커밋 직후 push(ahead N개 채택)" 로 적고, 로컬 전용 모드는 `없음` 으로 적습니다.
 2. 구현 → 고친 영역 검증.

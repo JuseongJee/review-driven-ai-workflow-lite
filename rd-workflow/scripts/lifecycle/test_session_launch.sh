@@ -2108,5 +2108,85 @@ printf '{"session":{"claude":{"model":"sonnet","effort":"high"}}}' >"$SSF"
 # T1-11 기본 경로는 config-root 의 파일(스크립트 체크아웃 파일이 아님)
 ss_expect "T1-11 기본 경로는 config-root 기준" "value|sonnet|value|high" "$(ss_run RD_MODELS_CONFIG= RD_SESSION_MODEL= RD_SESSION_EFFORT=)"
 
+# T7) 줄기 실행 AI(spec D1) — codex 세션의 명령 생성. 기본값(claude)은 지금 명령 그대로다.
+[[ "$(session_launch_command /tmp/wt alpha "" "")" == "cd /tmp/wt && claude" ]] \
+  && pass "T7-1 실행 AI 를 고르지 않으면 수동 명령은 지금과 같다" || fail "T7-1: $(session_launch_command /tmp/wt alpha "" "")"
+[[ "$(session_launch_command /tmp/wt alpha gpt-5 high codex)" == "cd /tmp/wt && RD_AGENT=codex codex -m gpt-5 -c model_reasoning_effort=high -c check_for_update_on_startup=false" ]] \
+  && pass "T7-2 codex 수동 명령은 -m·-c 와 업데이트 확인 끄기를 쓰고 RD_AGENT 를 넘긴다" || fail "T7-2: $(session_launch_command /tmp/wt alpha gpt-5 high codex)"
+
+make_stub 0 0 0
+: "$(PATH="$STUB:$PATH" HERDR_ENV=1 RD_CHILD_SESSION= session_launch /tmp/wt alpha REQUEST.md claude-test herdr "" 2>/dev/null)"
+[[ "$(grep '^tab create' "$STUB/calls.log")" != *RD_AGENT* && "$(grep '^agent start' "$STUB/calls.log")" == *"--kind claude"* ]] \
+  && pass "T7-3 herdr 기본값은 RD_AGENT 없이 --kind claude" || fail "T7-3: $(cat "$STUB/calls.log")"
+make_stub 0 0 0
+: "$(CODEX_HOME="$TMP/cxh-none" PATH="$STUB:$PATH" HERDR_ENV=1 RD_CHILD_SESSION= session_launch /tmp/wt alpha REQUEST.md gpt-5 herdr high codex 2>"$TMP/t74.err")"
+[[ "$(grep '^tab create' "$STUB/calls.log")" == *"--env RD_AGENT=codex"* \
+  && "$(grep '^agent start' "$STUB/calls.log")" == *"--kind codex"*"-- -m gpt-5 -c model_reasoning_effort=high -c check_for_update_on_startup=false" ]] \
+  && pass "T7-4 herdr codex: --kind codex, -m·-c 인자, RD_AGENT 전달" || fail "T7-4: $(cat "$STUB/calls.log")"
+grep -qF '폴더 신뢰 창(Trust this folder?)' "$TMP/t74.err" \
+  && pass "T7-5 신뢰 기록이 없는 codex 세션은 폴더 신뢰 창 안내를 낸다" || fail "T7-5: $(cat "$TMP/t74.err")"
+
+make_hc_launch_stub ok
+: "$(env HERDR_ENV= HC_TERMINAL_ID=t6 RD_CHILD_SESSION= PATH="$STUB:$PATH" \
+  bash -c 'source "$1"; session_launch /tmp/wt alpha /tmp/wt/REQUEST.md gpt-5 hc high codex' _ "$SCRIPT_DIR/session_launch.sh" 2>/dev/null)"
+[[ "$(grep '^run' "$STUB/hc.log")" == *"env RD_CHILD_SESSION=1 RD_AGENT=codex codex -m gpt-5 -c model_reasoning_effort=high -c check_for_update_on_startup=false 작업(FR): alpha"* ]] \
+  && pass "T7-6 hc codex: RD_AGENT 와 codex 인자, 인계문은 첫 위치 인자" || fail "T7-6: $(grep '^run' "$STUB/hc.log")"
+
+d="$TMP/o7"; make_orca_stub "$d"; orca_scn "$d" "agent launch" 0 "$O_CHAT"; orca_scn "$d" "agent read" 0 "$O_READ_DONE"
+: "$(ORCA_AGENT_SESSION_ID=x HERDR_ENV= HC_TERMINAL_ID= RD_CHILD_SESSION= RD_LAUNCH_PROMPT_TIMEOUT=6 PATH="$d:$PATH" \
+  session_launch "$OWT" alpha "$OWT/REQUEST.md" gpt-5 orca high codex 2>/dev/null)"
+[[ "$(grep '^agent launch' "$d/orca.log")" == *"--agent codex "* ]] \
+  && pass "T7-7 orca codex: --agent codex" || fail "T7-7: $(cat "$d/orca.log")"
+
+# 화면 전용 판정은 codex 에 쓰지 않는다 — recheck 는 화면을 읽지 않고 직접 확인을 안내한다.
+make_stub 0 0 0
+rc=0; PATH="$STUB:$PATH" session_handoff_deliver alpha /tmp/wt REQUEST.md herdr recheck codex 2>"$TMP/t78.err" || rc=$?
+[[ "$rc" == 2 && ! -s "$STUB/calls.log" ]] && grep -qF '화면을 직접 확인하십시오' "$TMP/t78.err" \
+  && pass "T7-8 codex recheck 는 herdr 를 부르지 않고 직접 확인을 안내한다" || fail "T7-8: rc=$rc calls=$(cat "$STUB/calls.log") err=$(cat "$TMP/t78.err")"
+
+# 값 판정 — 플래그, 모르는 값 거부
+_agent_core() { local r=0; session_launch_selection --agent "$1" 2>"$TMP/t79.err" || r=$?; echo "rc=$r|$SL_AGENT|$SL_AGENT_LINE"; }
+[[ "$(_run -- _agent_core codex)" == "rc=0|codex|다음 기동에 사용할 실행 AI — codex (출처: flag)" ]] \
+  && pass "T7-9 --agent codex 는 codex 로 정해지고 출처 줄을 낸다" || fail "T7-9: $(_run -- _agent_core codex)"
+[[ "$(_run -- _agent_core "")" == "rc=0|claude|" ]] \
+  && pass "T7-10 고르지 않으면 claude 이고 출처 줄은 비어 있다" || fail "T7-10: $(_run -- _agent_core "")"
+[[ "$(_run -- _agent_core gemini)" == rc=1* ]] \
+  && pass "T7-11 gemini 는 거부한다" || fail "T7-11: $(_run -- _agent_core gemini)"
+
+# T7-12) codex 쓰기 허용 경로(2026-12-14 실측) — linked worktree 는 기본 체크아웃·공통 git 폴더·그 worktree 의 git 폴더를,
+#   기본 체크아웃은 .git 만 넘기고, RD_CODEX_ADD_DIRS=0 이면 넘기지 않는다. 셋 중 하나라도 빠지면 Codex 샌드박스가 커밋을 막는다.
+_ar="$TMP/addrepo"; mkdir -p "$_ar"
+git -C "$_ar" init -q -b main && git -C "$_ar" -c user.name=t -c user.email=t@t commit -q --allow-empty -m init \
+  && git -C "$_ar" worktree add -q "$_ar/.worktrees/w1" -b fr/w1
+_arp="$(cd "$_ar" && pwd -P)"
+_args() { sl_agent_argv codex "" "" "$1"; printf '%s ' "${_SL_ARGS[@]}"; }
+[[ "$(_args "$_ar/.worktrees/w1")" == "-c check_for_update_on_startup=false --add-dir $_arp --add-dir $_arp/.git --add-dir $_arp/.git/worktrees/w1 " ]] \
+  && pass "T7-12 linked worktree 는 기본 체크아웃·.git·그 worktree 의 git 폴더를 쓰기 허용으로 넘긴다" || fail "T7-12: $(_args "$_ar/.worktrees/w1")"
+[[ "$(_args "$_ar")" == "-c check_for_update_on_startup=false --add-dir $_arp/.git " ]] \
+  && pass "T7-13 기본 체크아웃에서는 .git 만 넘긴다" || fail "T7-13: $(_args "$_ar")"
+[[ "$(RD_CODEX_ADD_DIRS=0 _args "$_ar/.worktrees/w1")" == "-c check_for_update_on_startup=false " ]] \
+  && pass "T7-14 RD_CODEX_ADD_DIRS=0 이면 쓰기 허용 경로를 넘기지 않는다" || fail "T7-14: $(RD_CODEX_ADD_DIRS=0 _args "$_ar/.worktrees/w1")"
+# T7-18) --separate-git-dir 저장소는 git 폴더의 부모가 체크아웃이 아니다 — 그 부모(저장소와 무관한 폴더)를 쓰기 허용으로 넘기지 않는다.
+_sg="$TMP/sgrepo"; mkdir -p "$_sg/shared"
+git init -q -b main --separate-git-dir="$_sg/shared/p.git" "$_sg/work" && git -C "$_sg/work" -c user.name=t -c user.email=t@t commit -q --allow-empty -m init \
+  && git -C "$_sg/work" worktree add -q "$_sg/wt" -b fr/sg
+_sgp="$(cd "$_sg" && pwd -P)"
+[[ "$(_args "$_sg/wt")" == "-c check_for_update_on_startup=false --add-dir $_sgp/shared/p.git --add-dir $_sgp/shared/p.git/worktrees/wt " ]] \
+  && pass "T7-18 별도 git 폴더 저장소는 git 폴더의 부모를 넘기지 않고 git 폴더와 worktree 의 git 폴더만 넘긴다" || fail "T7-18: $(_args "$_sg/wt")"
+
+# T7-15) 기동 전 안내 — <Codex 홈>/config.toml 을 읽기만 하고, 기본 체크아웃 신뢰 항목과 hook 신뢰 기록이 있으면 아무것도 내지 않는다.
+mkdir -p "$_ar/.worktrees/w1/.codex"; : > "$_ar/.worktrees/w1/.codex/hooks.json"
+_cx="$TMP/cxh"; mkdir -p "$_cx"; : > "$_cx/config.toml"
+_note() { CODEX_HOME="$_cx" _session_launch_codex_trust_notice "$_ar/.worktrees/w1" 2>&1; }
+[[ "$(_note)" == *"폴더 신뢰 창"*"hook 검토 창"* ]] \
+  && pass "T7-15 신뢰 기록이 없으면 폴더 신뢰 창과 hook 검토 창을 알린다" || fail "T7-15: $(_note)"
+printf '[projects."%s"]\ntrust_level = "trusted"\n' "$_arp" > "$_cx/config.toml"
+[[ "$(_note)" != *"폴더 신뢰 창"* && "$(_note)" == *"hook 검토 창"* ]] \
+  && pass "T7-16 기본 체크아웃이 신뢰돼 있으면 worktree 도 신뢰로 보고 hook 검토 창만 알린다" || fail "T7-16: $(_note)"
+printf '\n[hooks.state."%s/.codex/hooks.json:session_start:0:0"]\ntrusted_hash = "sha256:x"\n' "$_arp" >> "$_cx/config.toml"
+_before="$(cksum < "$_cx/config.toml")"
+[[ -z "$(_note)" && "$(cksum < "$_cx/config.toml")" == "$_before" ]] \
+  && pass "T7-17 둘 다 신뢰돼 있으면 아무것도 내지 않고 config.toml 은 그대로다" || fail "T7-17: $(_note)"
+
 printf 'session_launch: PASS=%d FAIL=%d\n' "$PASS" "$FAIL"
 [[ "$FAIL" -eq 0 ]]

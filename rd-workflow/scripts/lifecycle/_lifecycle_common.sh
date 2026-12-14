@@ -134,7 +134,9 @@ resolve_unique_ref() {
 # 기본 브랜치 결정 — config(default_branch) → origin/HEAD → main/master 유일 매치 → 에러
 # 빈 config 값("")은 미설정으로 간주하고 다음 체인으로 진행한다.
 # stdout: 브랜치명 1줄. 실패/모호 시 stderr 안내 + return 1.
-get_default_branch() {
+# get_repo_default_branch — 저장소 기본 브랜치 자체(목표 루프 문맥과 무관). 승인 정책 읽기처럼 저장소 기본 브랜치를
+#   뜻하는 곳만 직접 부른다. 작업의 기준 브랜치가 필요한 곳은 아래 get_default_branch 를 부른다.
+get_repo_default_branch() {
   local cfg="${project_root:-$PWD}/rd-workflow/config/workflow.json"
   local b=""
   if [[ -f "$cfg" ]]; then
@@ -153,6 +155,91 @@ get_default_branch() {
   fi
   printf 'get_default_branch: 기본 브랜치를 결정할 수 없습니다 — rd-workflow/config/workflow.json 에 "default_branch" 를 설정하세요\n' >&2
   return 1
+}
+
+# --- 목표 루프 문맥 (goal-loop spec D1) ---
+# 루프 기록: <공유 git 디렉터리>/rd-workflow/goal-loop/<이름>/ (state·criteria.tsv·frs.tsv …). 어느 브랜치에도 들어가지 않는다.
+# rd_goal_root [<dir>] — 루프 기록들의 부모 폴더 경로(만들지 않음). rc 1: 공유 git 디렉터리를 찾지 못함.
+rd_goal_root() {
+  local d="${1:-${project_root:-$PWD}}" c
+  c="$(git -C "$d" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || return 1
+  [[ "$c" == /* ]] || return 1
+  printf '%s/rd-workflow/goal-loop\n' "$c"
+}
+# rd_goal_dir <이름> [<dir>] — 그 루프의 기록 폴더 경로(만들지 않음).
+rd_goal_dir() {
+  local r
+  r="$(rd_goal_root "${2:-}")" || return 1
+  printf '%s/%s\n' "$r" "$1"
+}
+# rd_goal_ctx_fill [<dir>] — <dir>(없으면 ${project_root:-$PWD})의 문맥을 판정해 RD_GOAL_KIND·RD_GOAL_NAME·RD_GOAL_BRANCH 를 채운다.
+#   1. task-state 에 target-branch=<b> 가 있으면 루프 작업 worktree: RD_GOAL_KIND=task, 브랜치 <b>.
+#      <b> 가 goal/<이름> 꼴이 아니거나, 그 루프 기록이 없거나, 로컬 브랜치가 없으면 rc 1(기본 브랜치로 넘어가지 않는다).
+#   2. 아니고 현재 브랜치가 goal/<이름> 이며 그 루프 기록이 있으면 루프 체크아웃: RD_GOAL_KIND=checkout.
+#      기록의 branch 값이 현재 브랜치와 다르면 rc 1.
+#   3. 그 밖은 세 변수 모두 빈 값, rc 0. 루프 문맥이 아닐 때 드는 비용은 task-state 한 번 읽기와 git symbolic-ref 한 번이다.
+rd_goal_ctx_fill() {
+  local d="${1:-${project_root:-$PWD}}" ts line t="" b name gd st
+  RD_GOAL_KIND=""; RD_GOAL_NAME=""; RD_GOAL_BRANCH=""
+  ts="$d/rd-workflow-workspace/.lifecycle/task-state"
+  if [[ -f "$ts" ]]; then
+    while IFS= read -r line || [[ -n "$line" ]]; do
+      case "$line" in target-branch=*) t="${line#target-branch=}"; break ;; esac
+    done <"$ts"
+  fi
+  if [[ -n "$t" && "$t" != null ]]; then
+    case "$t" in
+      goal/?*) name="${t#goal/}" ;;
+      *) printf '대상 브랜치 판정 실패: task-state 의 target-branch(%s)가 루프 브랜치(goal/<이름>) 꼴이 아닙니다 (%s)\n' "$t" "$ts" >&2; return 1 ;;
+    esac
+    gd="$(rd_goal_dir "$name" "$d")" || { printf '대상 브랜치 판정 실패: 공유 git 디렉터리를 찾지 못했습니다 (%s)\n' "$d" >&2; return 1; }
+    [[ -f "$gd/state" ]] || { printf '대상 브랜치 판정 실패: task-state 의 target-branch 는 %s 인데 그 루프의 기록이 없습니다 (%s)\n' "$t" "$gd" >&2; return 1; }
+    git -C "$d" show-ref --verify --quiet "refs/heads/$t" 2>/dev/null \
+      || { printf '대상 브랜치 판정 실패: 로컬 브랜치 %s 가 없습니다\n' "$t" >&2; return 1; }
+    RD_GOAL_KIND=task; RD_GOAL_NAME="$name"; RD_GOAL_BRANCH="$t"
+    return 0
+  fi
+  b="$(git -C "$d" symbolic-ref -q --short HEAD 2>/dev/null)" || b=""
+  case "$b" in goal/?*) ;; *) return 0 ;; esac
+  name="${b#goal/}"
+  gd="$(rd_goal_dir "$name" "$d")" || return 0
+  [[ -f "$gd/state" ]] || return 0
+  st="$(sed -n 's/^branch=//p' "$gd/state" | head -1)"
+  [[ "$st" == "$b" ]] || { printf '대상 브랜치 판정 실패: 루프 기록의 branch(%s)가 현재 브랜치(%s)와 다릅니다 (%s)\n' "$st" "$b" "$gd/state" >&2; return 1; }
+  RD_GOAL_KIND=checkout; RD_GOAL_NAME="$name"; RD_GOAL_BRANCH="$b"
+  return 0
+}
+
+# get_default_branch — 이 문맥의 기준 브랜치(작업이 갈라져 나오고 병합·push 되는 브랜치).
+#   목표 루프 문맥(rd_goal_ctx_fill)이면 루프 브랜치, 아니면 저장소 기본 브랜치다. 문맥 판정이 실패하면 rc 1 이다.
+get_default_branch() {
+  rd_goal_ctx_fill || return 1
+  if [[ -n "$RD_GOAL_BRANCH" ]]; then printf '%s\n' "$RD_GOAL_BRANCH"; return 0; fi
+  get_repo_default_branch
+}
+
+# rd_base_checkout [<dir>] — 기준 브랜치를 체크아웃한 worktree 경로. 루프 문맥이면 루프 체크아웃(없으면 rc 1),
+#   아니면 기본 체크아웃(공유 git 디렉터리의 부모)이다.
+rd_base_checkout() {
+  local d="${1:-${project_root:-$PWD}}" c p
+  rd_goal_ctx_fill "$d" || return 1
+  if [[ -z "$RD_GOAL_BRANCH" ]]; then
+    c="$(git -C "$d" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || return 1
+    [[ "$c" == /* ]] || return 1
+    dirname "$c"
+    return 0
+  fi
+  p="$(git -C "$d" worktree list --porcelain 2>/dev/null | awk -v ref="branch refs/heads/$RD_GOAL_BRANCH" '
+    /^worktree /{p=$0; sub(/^worktree /,"",p); next}
+    $0==ref{print p; exit}')"
+  [[ -n "$p" ]] || { printf '기준 체크아웃 판정 실패: 루프 브랜치 %s 를 체크아웃한 worktree 가 없습니다\n' "$RD_GOAL_BRANCH" >&2; return 1; }
+  printf '%s\n' "$p"
+}
+
+# rd_publish_queue_subdir [<dir>] — 발행 큐 폴더 이름(<공유 git 디렉터리>/rd-workflow/ 아래). 루프 문맥이면 대상별 큐다.
+rd_publish_queue_subdir() {
+  rd_goal_ctx_fill "${1:-}" || return 1
+  if [[ -n "$RD_GOAL_NAME" ]]; then printf 'publish-queue-goal/%s\n' "$RD_GOAL_NAME"; else printf 'publish-queue\n'; fi
 }
 
 # --- 발행 승인 주체 (publish_approval) — publish-auto-defect-record spec D1 ---
@@ -231,7 +318,7 @@ rd_publish_approval_mode() {
   if [[ -n "$pub" ]]; then
     ref="$pub"
   else
-    def="$( cd "$root" && project_root="$root" get_default_branch 2>/dev/null )" || def=""
+    def="$( cd "$root" && project_root="$root" get_repo_default_branch 2>/dev/null )" || def=""
     if [[ -z "$def" ]]; then
       printf '경고: publish_approval=auto 를 기본 브랜치에서 확인할 수 없습니다(기본 브랜치를 정할 수 없음) — caller 로 판정합니다\n' >&2
       printf 'caller\n'; return 0
@@ -418,7 +505,7 @@ PATHS
 # 두 값을 baseline 으로 되돌리는데 목록에 없으면 그 차이가 "리뷰되지 않은 내용" 으로
 # 판정됩니다 (change spec §5.3).
 lifecycle_owned_state_keys() {
-  printf '%s\n' 'fr-branch worktree-path source-fr short-title status created-at base-commit review-session'
+  printf '%s\n' 'fr-branch worktree-path source-fr short-title status created-at base-commit review-session target-branch'
 }
 
 # archive_baseline_commit <repo_root> <fr_ref> <head_oid>
@@ -1067,11 +1154,11 @@ metadata_clear() {
   state_file_exists || return 0
   state_write_fields "fr-branch=null" "worktree-path=null" "source-fr=-" \
     "base-commit=null" "review-session=null"
-  # created-at 줄 제거 (fr 비활성 시 부재 계약)
+  # created-at·target-branch 줄 제거 (fr 비활성 시 부재 계약. target-branch 가 남으면 그 체크아웃이 루프 작업으로 판정된다)
   local tmp
   tmp="$(mktemp "$(dirname "$TASK_STATE_PATH")/.task-state.XXXXXX")" || { echo "metadata_clear: 임시 파일 생성 실패 (mktemp rc≠0, TMPDIR='${TMPDIR:-}')" >&2; return 1; }
   [[ -n "$tmp" && -f "$tmp" ]] || { echo "metadata_clear: 임시 파일 경로 검증 실패 (TMPDIR='${TMPDIR:-}')" >&2; return 1; }
-  awk -F'=' '$1!="created-at"' "$TASK_STATE_PATH" > "$tmp" && mv "$tmp" "$TASK_STATE_PATH"
+  awk -F'=' '$1!="created-at" && $1!="target-branch"' "$TASK_STATE_PATH" > "$tmp" && mv "$tmp" "$TASK_STATE_PATH"
   # legacy active-fr 잔재 정리 (archive cleanup 커밋에 자연 포함)
   local _legacy_afr="${project_root:-$PWD}/rd-workflow-workspace/.lifecycle/active-fr"
   [[ -f "$_legacy_afr" ]] && rm -f "$_legacy_afr"

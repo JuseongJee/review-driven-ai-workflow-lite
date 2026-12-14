@@ -230,9 +230,14 @@ case "$_archive_git_common_dir" in
     exit 1
     ;;
 esac
-PUBLISH_WT="$(dirname "$_archive_git_common_dir")"
 CALLER_WT="$(git rev-parse --show-toplevel)" || {
   printf 'archive: git repo 외부에서 실행 불가\n' >&2; exit 1
+}
+# 발행 위치 = 호출 체크아웃 문맥의 기준 체크아웃 (goal-loop spec D3). 평소에는 위 공유 .git 의 부모(기본 체크아웃)이고,
+# 목표 루프의 작업 worktree·루프 체크아웃에서 부르면 루프 브랜치를 체크아웃한 루프 체크아웃이다. 문맥 판정이 실패하면
+# (대상 브랜치 기록은 있는데 루프 기록·브랜치·체크아웃이 없음) 기본 체크아웃으로 넘어가지 않고 멈춘다.
+PUBLISH_WT="$(rd_base_checkout "$CALLER_WT")" || {
+  printf 'archive: 발행 위치(기준 체크아웃)를 정할 수 없습니다 — 중단합니다.\n' >&2; exit 1
 }
 
 # 하위 디렉터리에서의 호출은 **명시적으로** 거부한다. `_state_common.sh` 가
@@ -438,6 +443,69 @@ if [[ "$BRANCH_MODE" == "no-fr" ]]; then
     printf 'archive: no-fr 모드는 기본 브랜치(%s)에서만 호출 가능합니다 — 현재: %s. git switch %s 후 재실행하세요.\n' \
       "$NOFR_DEFAULT_BRANCH" "$NOFR_CURRENT_BRANCH" "$NOFR_DEFAULT_BRANCH" >&2
     exit 1
+  fi
+fi
+
+# 목표 루프 — 대상 대조 (goal-loop spec D3). 병합 전에, 이 발행 위치의 기준 브랜치와 작업의 대상 기록 셋을 견준다.
+#   T: 작업 브랜치 끝 커밋의 task-state target-branch / I: 작업 색인 행의 target-branch /
+#   L: 루프 기록 frs.tsv 에서 그 slug 의 promoted·rolled-back·merged 줄 가운데 마지막이 promoted 인 루프의 브랜치.
+#   기록이 빠졌거나 서로 다르면 저장소 기본 브랜치로 넘어가지 않고 여기서 멈춘다.
+rd_goal_ctx_fill "$PUBLISH_WT" || exit 1
+_ARC_GOAL_BRANCH="$RD_GOAL_BRANCH"
+_arc_goal_stop() { printf 'archive: 대상 브랜치 대조 — %s\n' "$1" >&2; shift; while [[ $# -gt 0 ]]; do printf 'archive:   %s\n' "$1" >&2; shift; done; exit 1; }
+if [[ -n "$_ARC_GOAL_BRANCH" && "$AUTO_PUBLISH" -eq 1 ]]; then
+  _arc_goal_stop "목표 루프 작업은 --auto-publish 로 발행하지 않습니다 (기준 브랜치 ${_ARC_GOAL_BRANCH})" "루프 탭의 허가(rd publish next) 뒤 rd publish run 으로 발행하십시오."
+fi
+if [[ "$BRANCH_MODE" == "no-fr" ]]; then
+  [[ -z "$_ARC_GOAL_BRANCH" ]] || _arc_goal_stop "루프 체크아웃(${PUBLISH_WT})에서는 fr 브랜치 없는(no-fr) 발행을 하지 않습니다" "루프 작업은 promote.sh --target-branch ${_ARC_GOAL_BRANCH} 로 띄운 fr 브랜치로 발행합니다."
+else
+  _arc_gslug="${FR_BRANCH#fr/}"
+  _arc_T="$(git show "${FR_BRANCH}:rd-workflow-workspace/.lifecycle/task-state" 2>/dev/null | awk -F= '$1=="target-branch"{sub(/^[^=]+=/,""); print; exit}')" || _arc_T=""
+  _arc_I="$(tasks_index_get "$_arc_gslug" target-branch 2>/dev/null)" || _arc_I=""
+  _arc_L=""; _arc_Lmulti=""
+  _arc_groot="$(rd_goal_root "$PUBLISH_WT" 2>/dev/null)" || _arc_groot=""
+  if [[ -n "$_arc_groot" && -d "$_arc_groot" ]]; then
+    for _arc_gd in "$_arc_groot"/*/; do
+      [[ -f "${_arc_gd}frs.tsv" && -f "${_arc_gd}state" ]] || continue
+      _arc_last="$(awk -F'\t' -v s="$_arc_gslug" '$2==s && ($3=="promoted" || $3=="rolled-back" || $3=="merged"){e=$3} END{print e}' "${_arc_gd}frs.tsv")"
+      [[ "$_arc_last" == promoted ]] || continue
+      _arc_b="$(sed -n 's/^branch=//p' "${_arc_gd}state" | head -1)"
+      [[ -z "$_arc_L" || "$_arc_L" == "$_arc_b" ]] || _arc_Lmulti="${_arc_L} ${_arc_b}"
+      _arc_L="$_arc_b"
+    done
+  fi
+  _arc_show="task-state=${_arc_T:-없음} · 작업 색인=${_arc_I:-없음} · 루프 기록=${_arc_Lmulti:-${_arc_L:-없음}}"
+  if [[ -z "${_arc_T}${_arc_I}${_arc_L}" ]]; then
+    [[ -z "$_ARC_GOAL_BRANCH" ]] || _arc_goal_stop "대상 브랜치 기록이 없는 작업(${FR_BRANCH})은 루프 체크아웃(${PUBLISH_WT})에서 발행하지 않습니다" "일반 작업은 그 작업 worktree 나 기본 체크아웃에서 발행하십시오."
+    # 구조 검사 — 기록이 모두 사라졌어도, 루프에만 있는 커밋 위에서 갈라진 작업은 기본 브랜치로 발행하지 않는다.
+    _arc_rdef="$(get_repo_default_branch 2>/dev/null)" || _arc_rdef=""
+    if [[ -n "$_arc_groot" && -d "$_arc_groot" && -n "$_arc_rdef" ]]; then
+      for _arc_gd in "$_arc_groot"/*/; do
+        [[ -f "${_arc_gd}state" ]] || continue
+        _arc_b="$(sed -n 's/^branch=//p' "${_arc_gd}state" | head -1)"
+        git show-ref --verify --quiet "refs/heads/$_arc_b" 2>/dev/null || continue
+        _arc_mb="$(git merge-base "$FR_BRANCH" "refs/heads/$_arc_b" 2>/dev/null)" || _arc_mb=""
+        [[ -n "$_arc_mb" ]] || continue
+        # 조상이 아님(rc 1)만 위반이다. 기본 브랜치 ref 가 없거나 판정할 수 없는 경우(그 밖의 rc)는 이 검사로 막지 않는다.
+        _arc_ia=0; git merge-base --is-ancestor "$_arc_mb" "refs/heads/$_arc_rdef" 2>/dev/null || _arc_ia=$?
+        [[ "$_arc_ia" -ne 1 ]] \
+          || _arc_goal_stop "${FR_BRANCH} 는 대상 브랜치 기록이 없는데 루프 브랜치 ${_arc_b} 에만 있는 커밋(${_arc_mb:0:7}) 위에서 갈라졌습니다" "기본 브랜치(${_arc_rdef})로 발행하지 않습니다. 이 작업을 띄운 루프 체크아웃에서 promote.sh --target-branch ${_arc_b} 로 다시 착수했는지 확인하십시오."
+      done
+    fi
+  else
+    [[ -z "$_arc_Lmulti" ]] || _arc_goal_stop "이 작업을 띄웠다고 적은 루프가 둘 이상입니다" "$_arc_show"
+    for _arc_v in "$_arc_I" "$_arc_L"; do
+      [[ -z "$_arc_v" || -z "$_arc_T" || "$_arc_v" == "$_arc_T" ]] || _arc_goal_stop "대상 브랜치 기록이 서로 다릅니다" "$_arc_show"
+    done
+    [[ -z "$_arc_I" || -z "$_arc_L" || "$_arc_I" == "$_arc_L" ]] || _arc_goal_stop "대상 브랜치 기록이 서로 다릅니다" "$_arc_show"
+    [[ -n "$_arc_T" ]] || _arc_goal_stop "작업 브랜치(${FR_BRANCH})의 task-state 에 대상 기록(target-branch)이 없습니다" "$_arc_show" "이 작업은 저장소 기본 브랜치를 기준으로 리뷰·검증됐을 수 있어 발행하지 않습니다."
+    if [[ "$_ARC_GOAL_BRANCH" != "$_arc_T" ]]; then
+      _arc_lwt="$(git worktree list --porcelain 2>/dev/null | awk -v ref="branch refs/heads/$_arc_T" '/^worktree /{p=$0; sub(/^worktree /,"",p); next} $0==ref{print p; exit}')"
+      _arc_goal_stop "이 작업(${FR_BRANCH})의 대상 브랜치는 ${_arc_T} 인데 발행 위치(${PUBLISH_WT})의 기준 브랜치는 ${_ARC_GOAL_BRANCH:-저장소 기본 브랜치} 입니다" \
+        "루프 체크아웃(${_arc_lwt:-찾지 못함})이나 그 작업 worktree 에서 실행하십시오."
+    fi
+    _arc_gmode="$(dpr_archive_mode "$PUBLISH_WT" "$FR_BRANCH" 2>/dev/null)" || _arc_gmode=""
+    [[ "$_arc_gmode" != pr ]] || _arc_goal_stop "목표 루프 작업은 archive_publish: pr 로 발행하지 않습니다" "첫 버전은 push 발행만 지원합니다."
   fi
 fi
 
@@ -1135,7 +1203,8 @@ _archive_via_queue() {
   local d f pg st apg
   _ARCHIVE_Q_DUP_UNVERIFIED=""
   d="$(tasks_shared_dir 2>/dev/null)" || return 1
-  f="$d/publish-queue/${SLUG}.req"
+  # 큐 폴더는 대상별이다(goal-loop spec D4) — 목표 루프 작업의 요청은 그 루프의 큐에 있다.
+  f="$d/$(rd_publish_queue_subdir "$PUBLISH_WT" 2>/dev/null || printf 'publish-queue')/${SLUG}.req"
   [[ -f "$f" ]] || return 1
   st="$(awk 'index($0,"state=")==1{sub(/^[^=]*=/,""); print; exit}' "$f" 2>/dev/null)" || return 1
   apg="$(awk 'index($0,"archive-pgid=")==1{sub(/^[^=]*=/,""); print; exit}' "$f" 2>/dev/null)" || return 1
@@ -2547,7 +2616,19 @@ if [[ "$REMOTE_MODE" == "remote" ]]; then
   fi
 
   # 발행이 확정된 뒤 Source FR 에 연결된 Issue 를 닫는다 (D4-3). 실패는 경고만 한다.
-  _aci_rc=0; archive_close_issues "$PUBLISH_OID" || _aci_rc=$?
+  # 목표 루프 발행은 기본 브랜치에 들어간 것이 아니므로 닫지 않는다(goal-loop spec D3).
+  if [[ -n "${_ARC_GOAL_BRANCH:-}" ]]; then
+    printf 'archive: 목표 루프 발행이라 Issue 를 닫지 않습니다 — 기본 브랜치에 반영한 뒤 닫으십시오\n'
+  else
+    _aci_rc=0; archive_close_issues "$PUBLISH_OID" || _aci_rc=$?
+  fi
+fi
+
+# 목표 루프 작업의 발행이 끝났으면(원격 모드는 위 push 성공 뒤, 로컬 전용은 tag 뒤) 루프 기록에 merged 를 남긴다.
+# 바퀴 보고의 완료 수와 대상 대조의 L 판정이 이 줄을 쓴다. 실패해도 발행은 되돌리지 않는다.
+if [[ -n "${_ARC_GOAL_BRANCH:-}" && "$BRANCH_MODE" == "fr" ]]; then
+  bash "$SCRIPT_DIR/../goal_loop.sh" _event "$_ARC_GOAL_BRANCH" "$SLUG" merged "$PUBLISH_OID" \
+    || printf 'archive: WARNING — 루프 기록에 merged 줄을 남기지 못했습니다 (rd goal status 의 FR 표와 바퀴 보고의 완료 수가 틀릴 수 있습니다)\n' >&2
 fi
 
 # 로컬 tip 이 발행 대상과 다르면 알린다 (차단하지 않는다).

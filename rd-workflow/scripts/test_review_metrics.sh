@@ -58,6 +58,20 @@ echo "=== 단위: append_turn_metric / compute_target_bytes ==="
   append_turn_metric 2 spec-plan-review codex high 1 1 100 160 ok m 500
   eq "$(sed -n 2p "$session_dir/turn_metrics.tsv" | awk -F'\t' '{print NF}')" "11" "11열 옛 헤더 파일의 새 행은 11열"
 
+  # 선택·결과 열 (spec D10): 새 파일에 열을 주면 24열, 옛 헤더 파일은 그 형식대로 이어 쓴다
+  session_dir="$TMP/sess24"; mkdir -p "$session_dir"
+  append_turn_metric 2 diff-review codex high 1 1 100 160 ok m 500 claude "rules[1] (tier full)" tool-default full 120 4 code sig1 no-objection 0 2 1
+  eq "$(head -1 "$session_dir/turn_metrics.tsv" | awk -F'\t' '{print NF}')" "24" "D10 새 파일 헤더 24열"
+  case "$(head -1 "$session_dir/turn_metrics.tsv")" in *$'\t'banned_n) pass "D10 헤더 끝 열 이름 banned_n";; *) fail "D10 헤더 끝 열 이름";; esac
+  eq "$(sed -n 2p "$session_dir/turn_metrics.tsv")" "$(printf '2\tdiff-review\tcodex\thigh\t1\t1\t100\t160\t60\tok\tm\t500\tclaude\trules[1] (tier full)\ttool-default\tfull\t120\t4\tcode\tsig1\tno-objection\t0\t2\t1')" "D10 행 값(작업 AI·근거·tier·diff 크기·content·서명·verdict·남은 이의·메모·금지 범주)"
+  append_turn_metric 3 diff-review codex high 1 1 100 160 ok m 500
+  eq "$(sed -n 3p "$session_dir/turn_metrics.tsv" | awk -F'\t' '{print NF}')" "24" "D10 24열 파일에 열 인자 없이 이어 쓴 행도 24열"
+  eq "$(sed -n 3p "$session_dir/turn_metrics.tsv" | cut -f13)" "-" "D10 빠진 열은 -"
+  session_dir="$TMP/sess12x"; mkdir -p "$session_dir"
+  printf '# turn\treview_type\ttool\teffort\tprompt_bytes\ttarget_bytes\tstart_epoch\tend_epoch\twall_seconds\tstatus\tmodel\ttokens\n' > "$session_dir/turn_metrics.tsv"
+  append_turn_metric 2 diff-review codex high 1 1 100 160 ok m 500 claude b b full 1 1 code s fail - - -
+  eq "$(sed -n 2p "$session_dir/turn_metrics.tsv" | awk -F'\t' '{print NF}')" "12" "D10 12열 옛 헤더 파일에는 열 인자를 줘도 12열"
+
   # review_cost_line: 세션 폴더 이름의 시각, 턴 파일 수, 실행 행 합, 미확인 표시
   session_dir="$TMP/20261120_100000_cost"; mkdir -p "$session_dir/turns"
   : > "$session_dir/turns/001_author.md"; : > "$session_dir/turns/002_reviewer.md"; : > "$session_dir/turns/003_author.md"
@@ -138,7 +152,12 @@ EOF
 
 run_with_mock_adapter() { # $1=session $2=mock-adapter-body — rc 를 echo 하고 출력은 $TMP/last_{out,err}.txt 에 캡처
   local sess="$1" body="$2" fake_dir rc=0
-  fake_dir="$(mktemp -d)" || { echo "test_review_metrics.sh: 임시 디렉터리 생성 실패 (mktemp rc≠0, TMPDIR='${TMPDIR:-}')" >&2; return 1; }
+  if [[ -n "${MOCK_SCRIPT_DIR:-}" ]]; then
+    # 그 위치(임시 프로젝트의 rd-workflow/scripts)에 실행기를 둔다 — project_root 가 그 프로젝트가 된다. 종결 판정에 쓰는 awk 도 함께 둔다.
+    fake_dir="$MOCK_SCRIPT_DIR"; mkdir -p "$fake_dir/hooks" && cp "${script_dir}/hooks/_open_issues.awk" "$fake_dir/hooks/" || return 1
+  else
+    fake_dir="$(mktemp -d)" || { echo "test_review_metrics.sh: 임시 디렉터리 생성 실패 (mktemp rc≠0, TMPDIR='${TMPDIR:-}')" >&2; return 1; }
+  fi
   [[ -n "$fake_dir" && -d "$fake_dir" ]] || { echo "test_review_metrics.sh: 임시 디렉터리 경로 검증 실패 (TMPDIR='${TMPDIR:-}')" >&2; return 1; }
   # run_review_turn.sh 는 script_dir 기준으로 adapter_<tool>.sh 를 찾으므로
   # 스크립트 사본 + mock adapter 를 한 디렉토리에 구성한다.
@@ -163,7 +182,7 @@ run_with_mock_adapter() { # $1=session $2=mock-adapter-body — rc 를 echo 하�
   REVIEW_TOOLS_CONFIG="$fake_dir/tools.json" RD_MODELS_CONFIG="$fake_dir/models.json" PATH="${MOCK_PATH_PREPEND:+$MOCK_PATH_PREPEND:}$PATH" \
     bash "$fake_dir/run_review_turn.sh" "$sess" \
     >"$TMP/last_out.txt" 2>"$TMP/last_err.txt" || rc=$?
-  rm -rf "$fake_dir"
+  [[ -n "${MOCK_SCRIPT_DIR:-}" ]] || rm -rf "$fake_dir"
   printf '%s' "$rc"
 }
 
@@ -192,6 +211,14 @@ eq "$(printf '%s' "$RR_LINE" | cut -f2)" "codex" "RR1: tool"
 eq "$(printf '%s' "$RR_LINE" | cut -f3)" "reviewer" "RR1: mode"
 eq "$(printf '%s' "$RR_LINE" | cut -f5)" "$(git hash-object "$S1/turns/002_reviewer.md")" "RR1: turn-blob 불일치 검사"
 case "$(printf '%s' "$RR_LINE" | cut -f6)" in ok|unresolved|unknown) pass "RR1: open-issues 값";; *) fail "RR1: open-issues 값 ($(printf '%s' "$RR_LINE" | cut -f6))";; esac
+
+# D10: 통합 실행이 남기는 선택·결과 열 — 작업 AI·근거·tier·서명·verdict
+unset RD_AGENT
+eq "$(sed -n 2p "$S1/turn_metrics.tsv" | awk -F'\t' '{print NF}')" "24" "D10 통합: 새 세션의 턴 행은 24열"
+eq "$(sed -n 2p "$S1/turn_metrics.tsv" | cut -f13,16 | tr '\t' ' ')" "claude full" "D10 통합: author_tool·tier"
+eq "$(sed -n 2p "$S1/turn_metrics.tsv" | cut -f21)" "objection" "D10 통합: awaiting-author 로 넘긴 턴의 verdict"
+eq "$(sed -n 2p "$S1/turn_metrics.tsv" | cut -f20)" "$(printf '%s' "$(sed -n 2p "$S1/reviewer_runs.tsv" | cut -f8)")" "D10 통합: turn_metrics 의 target_sig 와 reviewer_runs 의 target-sig 가 같음"
+eq "$(sed -n 2p "$S1/reviewer_runs.tsv" | cut -f9)" "objection" "D10 통합: reviewer_runs 의 verdict 열"
 
 # 경로 1g: ok + 세션 안 중첩 git (경고만, 턴 결과 불변)
 S1g="$TMP/it_ok_git"; mk_full_session "$S1g"
@@ -758,5 +785,31 @@ writer_group: unverified")" "unknown${TABC}unknown" "O7: writer_group 이 verifi
   exit "$FAIL"
 ) || fail "판정 함수 파트 실패 (서브셸 rc 전파)"
 
+echo "=== D10: 종결 때 누적 파일 (reports/review-metrics) ==="
+# 임시 프로젝트(rd-workflow/scripts + rd-workflow-workspace)에서 두 턴을 돌린다: 1턴은 지적 F1·F2, Author 응답 뒤 2턴이 이의 없음.
+PJ="$TMP/pj"; mkdir -p "$PJ/rd-workflow/scripts" "$PJ/rd-workflow-workspace"
+S7="$TMP/it_rep"; mk_full_session "$S7"
+OBJ_BODY='
+tf="${SESSION_PATH}/turns/002_reviewer.md"
+printf "# Turn 002 — Reviewer\n\n## Findings\n- F1 첫 지적\n- F2 둘째 지적\n" > "$tf"
+printf "# Review Checkpoint\n\n## Open Issues\n- F1 (턴 002) — 첫 지적 | 해소 조건: 고침 | 상태: 열림\n- F2 (턴 002) — 둘째 | 해소 조건: x | 상태: 열림\n\n## Suggested Next Owner\nAuthor\n" > "${SESSION_PATH}/CHECKPOINT.md"
+sed -i.bak -e "s/^awaiting-reviewer$/awaiting-author/" -e "s/^Reviewer$/Author/" "${SESSION_PATH}/SESSION.md" && rm -f "${SESSION_PATH}/SESSION.md.bak"'
+NOOBJ_BODY='
+tf="${SESSION_PATH}/turns/004_reviewer.md"
+printf "# Turn 004 — Reviewer\n\n## Findings\n- 없음\n\n메모: 참고 한 줄\n" > "$tf"
+printf "# Review Checkpoint\n\n## Open Issues\n- 없음\n\n## Suggested Next Owner\nUser\n" > "${SESSION_PATH}/CHECKPOINT.md"
+sed -i.bak -e "s/^awaiting-reviewer$/awaiting-user/" -e "s/^Reviewer$/User/" "${SESSION_PATH}/SESSION.md" && rm -f "${SESSION_PATH}/SESSION.md.bak"'
+rc="$(MOCK_SCRIPT_DIR="$PJ/rd-workflow/scripts" run_with_mock_adapter "$S7" "$OBJ_BODY")"
+eq "$rc" "0" "D10 누적: 1턴 성공"
+[ ! -e "$PJ/rd-workflow-workspace/reports/review-metrics/it_rep.tsv" ]; chk $? "D10 누적: 이의가 남은 동안에는 누적 파일을 쓰지 않음"
+printf '# Turn 003 — Author\n\n- F1 — 수용\n- F2 — 금지 범주(주석 문구). 응답 생략\n' > "$S7/turns/003_author.md"
+rc="$(MOCK_SCRIPT_DIR="$PJ/rd-workflow/scripts" run_with_mock_adapter "$S7" "$NOOBJ_BODY")"
+eq "$rc" "0" "D10 누적: 2턴 성공"
+RPT="$PJ/rd-workflow-workspace/reports/review-metrics/it_rep.tsv"
+[ -f "$RPT" ]; chk $? "D10 누적: 종결 때 reports/review-metrics/<세션 폴더 이름>.tsv 를 씀"
+eq "$(awk -F'\t' '$1=="turn"{n++} END{print n+0}' "$RPT")" "2" "D10 누적: turn 행 2개"
+eq "$(awk -F'\t' '$1=="finding" && $6=="F1"{print $2 " " $7}' "$RPT")" "002 수용" "D10 누적: F1 결말은 Author 응답 줄에서 읽음"
+eq "$(awk -F'\t' '$1=="finding" && $6=="F2"{print $7}' "$RPT")" "금지 범주" "D10 누적: F2 결말 금지 범주"
+eq "$(awk -F'\t' '$1=="turn" && $2=="004"{print $22 " " $23 " " $24 " " $25}' "$RPT")" "no-objection 0 1 1" "D10 누적: 종결 턴의 verdict·남은 이의·메모·앞 Author 턴의 금지 범주 응답 수"
 
 [ "$FAIL" -eq 0 ] && echo "OK" || { echo "FAILED"; exit 1; }

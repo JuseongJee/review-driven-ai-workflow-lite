@@ -20,7 +20,7 @@ usage() {
 
 메모:
   - canonical skill source는 `rd-workflow/claude_skills/`입니다.
-  - `project`는 `rd-workflow/claude_skills/`를 `.claude/skills/`로 bootstrap합니다.
+  - `project`는 `rd-workflow/claude_skills/`를 `.claude/skills/`로 bootstrap하고, 같은 상대 링크를 `.agents/skills/`에도 만듭니다.
   - `personal`은 `rd-workflow/claude_skills/`를 `~/.claude/skills/`로 설치합니다.
 EOF
 }
@@ -153,6 +153,19 @@ stamp_version() {
   printf '%s\n' "$src_version" > "$f"
 }
 
+# 폐지된 확장 기능(verify, design-review)이 설치했던 skill 링크는 원본이 사라져 깨진 채 남는다.
+# 원본 목록에 이름이 없어 아래 루프가 지우지 못하므로, 이 설치기가 만들었을 대상(상대 경로 또는 원본 절대 경로)을
+# 그대로 가리키는 깨진 링크만 따로 지운다. 사용자가 다른 곳을 가리키게 만든 같은 이름의 링크는 남긴다.
+for retired_skill in verify design-review; do
+  retired_dst="${dest_base}/${retired_skill}"
+  [[ -L "$retired_dst" && ! -e "$retired_dst" ]] || continue
+  retired_target="$(readlink "$retired_dst")"
+  if [[ "$retired_target" == "$(symlink_target_for "$retired_skill")" || "$retired_target" == "${source_base_real}/${retired_skill}" ]]; then
+    rm "$retired_dst"
+    echo "removed retired skill link: $retired_skill"
+  fi
+done
+
 installed_count=0
 skipped_count=0
 refreshed_count=0
@@ -258,6 +271,33 @@ for skill_name in "${skill_names[@]}"; do
   echo "installed: $skill_name -> $dst"
   installed_count=$((installed_count + 1))
 done
+
+# --- .agents/skills 링크 (Codex 등 Claude 가 아닌 AI 가 읽는 위치) ---
+# project 범위에서만 .claude/skills 와 같은 상대 링크를 만든다. 깨진 링크 정리 규칙도 같다.
+# 이미 있는 항목(올바른 링크, 사용자가 만든 폴더·다른 곳을 가리키는 링크)은 건드리지 않는다.
+if [[ "$scope" == "project" ]]; then
+  agents_base="${dest_root}/.agents/skills"
+  mkdir -p "$agents_base"
+  for retired_skill in verify design-review; do
+    retired_dst="${agents_base}/${retired_skill}"
+    [[ -L "$retired_dst" && ! -e "$retired_dst" ]] || continue
+    retired_target="$(readlink "$retired_dst")"
+    if [[ "$retired_target" == "$(symlink_target_for "$retired_skill")" || "$retired_target" == "${source_base_real}/${retired_skill}" ]]; then
+      rm "$retired_dst"
+      echo "removed retired skill link (.agents): $retired_skill"
+    fi
+  done
+  for skill_name in "${skill_names[@]}"; do
+    dst="${agents_base}/${skill_name}"
+    if [[ -L "$dst" && ! -e "$dst" ]]; then
+      rm "$dst"
+    fi
+    if [[ ! -e "$dst" && ! -L "$dst" ]]; then
+      ln -s "$(symlink_target_for "$skill_name")" "$dst"
+      echo "installed (.agents): $skill_name -> $dst"
+    fi
+  done
+fi
 
 # --- settings.json 설치 ---
 settings_source="${source_root}/.claude/settings.json"

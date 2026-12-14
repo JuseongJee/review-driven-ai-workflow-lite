@@ -15,14 +15,113 @@ _session_launch_build_args() {  # <model> <effort>
   return 0
 }
 
-session_launch_command() {  # <worktree-path> <slug> [<model> [<effort>]]
-  local model="${3-}" effort="${4-}" _a
+# 실행 AI 별 기동 파일과 인자를 정합니다(spec D1): _SL_BIN(claude|codex)과 _SL_ARGS 를 채웁니다.
+#   claude 는 --model/--effort, codex 는 -m <모델> 과 -c model_reasoning_effort=<값> 입니다(칸이 비면 넘기지 않음).
+#   codex 는 늘 -c check_for_update_on_startup=false 를 붙입니다. npm·bun·brew 로 설치한 Codex 는 업데이트 확인이 켜져 있으면
+#   기동 때 업데이트 창을 띄워 입력을 막습니다(codex-cli 0.177.4 tui/src/update_prompt.rs). 사용자의 config.toml 은 바꾸지 않습니다.
+#   <worktree> 를 주면 codex 에 _session_launch_codex_add_dirs 의 쓰기 허용 경로를 더합니다.
+#   호출자는 `_session_launch_build_args` 와 같이 ${_SL_ARGS[@]+"${_SL_ARGS[@]}"} 로 펼칩니다.
+sl_agent_argv() {  # <agent> <model> <effort> [<worktree>]
+  if [[ "${1:-claude}" == codex ]]; then
+    _SL_BIN=codex; _SL_ARGS=()
+    if [[ -n "${2-}" ]]; then _SL_ARGS+=(-m "$2"); fi
+    if [[ -n "${3-}" ]]; then _SL_ARGS+=(-c "model_reasoning_effort=$3"); fi
+    _SL_ARGS+=(-c check_for_update_on_startup=false)
+    if [[ -n "${4-}" ]]; then _session_launch_codex_add_dirs "$4"; fi
+  else
+    _SL_BIN=claude; _session_launch_build_args "${2-}" "${3-}"
+  fi
+  return 0
+}
+
+# codex 줄기에 쓰기 허용 경로를 더합니다(2026-12-14 실측, codex-cli 0.177.4 의 workspace-write 샌드박스).
+#   Codex 는 작업 폴더의 .git 과 linked worktree 의 git 폴더(<기본 체크아웃>/.git/worktrees/<이름>)를 읽기 전용으로 둡니다.
+#   그래서 커밋이 index.lock 에서 막히고, 기본 체크아웃(마감 보고·archive 의 병합)에도 쓰지 못합니다. 공통 git 폴더만 넘기면
+#   worktree 의 git 폴더는 다시 막히므로 셋을 함께 넘깁니다. 그 줄기에서는 Codex 의 .git 보호가 꺼집니다(사용자 결정).
+#   RD_CODEX_ADD_DIRS=0 이면 넘기지 않습니다. git 저장소가 아니면 아무것도 더하지 않습니다.
+#   기본 체크아웃은 공통 git 폴더의 부모가 같은 저장소의 작업 폴더일 때(<체크아웃>/.git 배치)만 넘깁니다. --separate-git-dir·submodule 처럼
+#   git 폴더가 체크아웃 밖에 있으면 git 도 기본 체크아웃을 모르므로 넘기지 않습니다 — 그 부모는 저장소와 무관한 폴더일 수 있습니다.
+_session_launch_codex_add_dirs() {  # <worktree> — _SL_ARGS 에 --add-dir 를 더합니다
+  [[ "${RD_CODEX_ADD_DIRS:-1}" != 0 ]] || return 0
+  local gdir cdir top main mainp mtop mcdir
+  gdir="$(git -C "$1" rev-parse --path-format=absolute --git-dir 2>/dev/null)" || return 0
+  cdir="$(git -C "$1" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || return 0
+  top="$(git -C "$1" rev-parse --show-toplevel 2>/dev/null)" || return 0
+  main="$(dirname "$cdir")"
+  mainp="$(cd "$main" 2>/dev/null && pwd -P)" || mainp=""
+  mcdir="$(git -C "$main" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || mcdir=""
+  mtop="$(git -C "$main" rev-parse --show-toplevel 2>/dev/null)" || mtop=""
+  if [[ -n "$mainp" && -n "$mtop" && "$mcdir" == "$cdir" ]] \
+     && [[ "$(cd "$mtop" 2>/dev/null && pwd -P)" == "$mainp" && "$mainp" != "$(cd "$top" 2>/dev/null && pwd -P)" ]]; then
+    _SL_ARGS+=(--add-dir "$main")
+  fi
+  _SL_ARGS+=(--add-dir "$cdir")
+  [[ "$gdir" == "$cdir" ]] || _SL_ARGS+=(--add-dir "$gdir")
+  return 0
+}
+
+# <Codex 홈>/config.toml 에서 경로 표(<표 이름>."<경로>…")가 <열쇠> = <값으로 시작하는 문자열> 을 갖는지 봅니다. 읽기만 합니다.
+#   <모드> trust: [projects."<경로>"] 의 trust_level = "trusted" 또는 [projects] 아래 "<경로>" = { trust_level = "trusted" }.
+#   <모드> hooks: [hooks.state."<경로>/.codex/hooks.json:…"] 의 trusted_hash.
+_session_launch_codex_toml_has() {  # <config.toml> <trust|hooks> <경로>...
+  local toml="$1" mode="$2"; shift 2
+  [[ -f "$toml" ]] || return 1
+  _SL_TOML_PATHS="$(printf '%s\n' "$@")" awk -v mode="$mode" '
+    BEGIN { n = split(ENVIRON["_SL_TOML_PATHS"], P, "\n") }
+    function want(key,   i, q) {
+      for (i = 1; i <= n; i++) {
+        if (P[i] == "") continue
+        q = "\"" P[i]
+        if (mode == "trust" && key == q "\"") return 1
+        if (mode == "hooks" && index(key, q "/.codex/hooks.json:") == 1) return 1
+      }
+      return 0
+    }
+    /^[[:space:]]*\[/ {
+      h = $0; sub(/^[[:space:]]*\[[[:space:]]*/, "", h); sub(/[[:space:]]*\][[:space:]]*(#.*)?$/, "", h)
+      cur = 0; bare = (h == "projects")
+      if (mode == "trust" && substr(h, 1, 9) == "projects.") cur = want(substr(h, 10))
+      if (mode == "hooks" && substr(h, 1, 12) == "hooks.state.") cur = want(substr(h, 13))
+      next
+    }
+    cur && mode == "trust" && /^[[:space:]]*trust_level[[:space:]]*=[[:space:]]*["\047]trusted["\047]/ { found = 1 }
+    cur && mode == "hooks" && /^[[:space:]]*trusted_hash[[:space:]]*=/ { found = 1 }
+    bare && mode == "trust" && /trust_level[[:space:]]*=[[:space:]]*["\047]trusted["\047]/ {
+      k = $0; sub(/^[[:space:]]*/, "", k); sub(/[[:space:]]*=.*$/, "", k)
+      if (want(k)) found = 1
+    }
+    END { exit !found }' "$toml"
+}
+
+# codex 줄기가 기동 직후 띄울 확인 창을 알립니다(2026-12-14 실측, codex-cli 0.177.4). config.toml 은 읽기만 하고 신뢰를 대신 등록하지 않습니다.
+#   - 폴더 신뢰 창: linked worktree 는 기본 체크아웃의 신뢰 항목을 그대로 씁니다. 항목이 없을 때만 뜨고, worktree 에서 승인해도
+#     저장소 루트(기본 체크아웃)에 저장되므로 저장소마다 한 번입니다.
+#   - hook 검토 창(Hooks need review): 프로젝트 .codex/hooks.json 의 hook 신뢰는 기본 체크아웃 경로 키로 저장되고 worktree 도
+#     그 기록을 씁니다. 기록이 없을 때 뜹니다. hooks.json 내용이 바뀌어도 다시 뜨지만 여기서는 기록 유무만 봅니다.
+#   둘 다 신뢰돼 있으면 아무것도 내지 않습니다.
+_session_launch_codex_trust_notice() {  # <worktree>
+  local wt="$1" toml cdir main mainp wtp
+  toml="$(ms_codex_home)/config.toml"
+  if cdir="$(git -C "$wt" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)"; then main="$(dirname "$cdir")"; else main="$wt"; fi
+  mainp="$(cd "$main" 2>/dev/null && pwd -P)" || mainp="$main"
+  wtp="$(cd "$wt" 2>/dev/null && pwd -P)" || wtp="$wt"
+  if ! _session_launch_codex_toml_has "$toml" trust "$main" "$mainp" "$wt" "$wtp"; then
+    printf 'codex 세션은 이 저장소를 처음 열어 폴더 신뢰 창(Trust this folder?)을 띄웁니다 — 앱 화면에서 「Trust and continue」 를 승인하십시오. 승인은 저장소 루트(%s)에 저장돼 다음 줄기부터는 뜨지 않습니다. rd 는 Codex 신뢰 설정을 고치지 않습니다.\n' "$main" >&2
+  fi
+  if [[ -f "$wt/.codex/hooks.json" ]] && ! _session_launch_codex_toml_has "$toml" hooks "$main" "$mainp"; then
+    printf 'codex 세션은 프로젝트 hook 검토 창(Hooks need review)을 띄웁니다 — 「Trust all and continue」 로 승인해야 rd hook 이 켜집니다. 승인은 기본 체크아웃 경로로 저장돼 다음 줄기부터는 뜨지 않고, .codex/hooks.json 이 바뀌면 다시 뜹니다.\n' >&2
+  fi
+  return 0
+}
+
+session_launch_command() {  # <worktree-path> <slug> [<model> [<effort> [<agent>]]]
+  local model="${3-}" effort="${4-}" agent="${5:-claude}" _a
   if [[ $# -lt 3 ]]; then
     session_launch_selection
     model="$SL_MODEL"; effort="$SL_EFFORT"
   fi
-  _session_launch_build_args "$model" "$effort"
-  printf 'cd %q && claude' "$1"
+  sl_agent_argv "$agent" "$model" "$effort" "$1"
+  if [[ "$agent" == codex ]]; then printf 'cd %q && RD_AGENT=codex %s' "$1" "$_SL_BIN"; else printf 'cd %q && %s' "$1" "$_SL_BIN"; fi
   for _a in ${_SL_ARGS[@]+"${_SL_ARGS[@]}"}; do printf ' %q' "$_a"; done
   printf '\n'
 }
@@ -600,25 +699,36 @@ _session_handoff_submitted_in_history() {  # <agent-name> <slug>
 #     recheck — resolve-launch 가 그 밖의 행(제출 여부 모름·이미 보냄·기록 없음·기록 미완료)에 쓴다.
 #               확인만 하고 `agent prompt` 는 부르지 않는다.
 #   결과: SL_DELIVER_REASON(사유 한 줄 — 성공이면 복구·건너뜀 때만 값), SL_DELIVER_HANDOFF(sent·unsent·uncertain).
-session_handoff_deliver() {  # <slug> <worktree-path> <request-path> [<backend>] [<mode: first|send|recheck>]
-  local slug="$1" wt="$2" req="$3" backend="${4:-herdr}" mode="${5:-send}"
+#   <agent> 를 생략하면 색인의 agent 칸을 읽고, 없으면 claude 입니다. codex 세션은 claude 화면 전용 판정(입력창 잔존·붙여넣기 재전달)을
+#   쓰지 않습니다 — 보낼 때는 `agent prompt` 한 번뿐이고, 제출 여부를 모르면 「화면을 직접 확인하십시오」로 끝납니다.
+session_handoff_deliver() {  # <slug> <worktree-path> <request-path> [<backend>] [<mode: first|send|recheck>] [<agent>]
+  local slug="$1" wt="$2" req="$3" backend="${4:-herdr}" mode="${5:-send}" agent="${6-}"
   SL_DELIVER_REASON=""; SL_DELIVER_HANDOFF="unsent"
+  if [[ -z "$agent" ]] && declare -F tasks_index_get >/dev/null 2>&1; then
+    agent="$(tasks_index_get "$slug" agent 2>/dev/null)" || agent=""
+  fi
+  [[ "$agent" == codex ]] || agent=claude
   if ! session_backend_usable "$backend"; then
     return 1
   fi
   if [[ "$backend" == hc ]]; then
-    _session_handoff_deliver_hc "$slug"
+    _session_handoff_deliver_hc "$slug" "$agent"
     return $?
   fi
   if [[ "$backend" == orca ]]; then
-    _session_handoff_deliver_orca "$slug" "$wt"
+    _session_handoff_deliver_orca "$slug" "$wt" "" "" "$agent"
     return $?
   fi
   local agent_name handoff outfile errfile rc psecs
   agent_name="$(_session_launch_agent_name "$slug")"
   psecs="$(_session_launch_timeout_secs RD_LAUNCH_PROMPT_TIMEOUT 15)"
   SL_HANDOFF_LAST_STATUS=""
-  if [[ "$mode" != first ]]; then
+  if [[ "$agent" == codex && "$mode" == recheck ]]; then
+    _session_handoff_deliver_unknown "codex 세션은 화면으로 제출 여부를 판정하지 않음 — 인계를 다시 보내지 않음"
+    printf 'codex 세션은 인계가 제출됐는지 화면으로 판정하지 않습니다 — %s 탭 화면을 직접 확인하십시오(인계는 다시 보내지 않았습니다).\n' "$slug" >&2
+    return 2
+  fi
+  if [[ "$mode" != first && "$agent" != codex ]]; then
     local pre=0
     _session_handoff_enter_recover "$agent_name" "$slug" "$psecs" || pre=$?
     if [[ "$pre" -eq 0 ]]; then
@@ -703,7 +813,11 @@ session_handoff_deliver() {  # <slug> <worktree-path> <request-path> [<backend>]
   printf '시작 프롬프트가 처리됐는지 확인하지 못했습니다(%s) — 입력창을 확인합니다.\n' "$reason" >&2
   # 확인 실패 뒤 복구 — 문구가 Enter 없이 입력창에 남았으면 Enter 만 보낸다.
   local rec=0
-  _session_handoff_enter_recover "$agent_name" "$slug" "$psecs" || rec=$?
+  if [[ "$agent" == codex ]]; then
+    rec=3; SL_HANDOFF_RECOVER_NOTE="codex 세션은 화면 판정을 하지 않음"
+  else
+    _session_handoff_enter_recover "$agent_name" "$slug" "$psecs" || rec=$?
+  fi
   local why="agent prompt 확인 실패(${reason}, rc=${rc}) / 마지막 상태 ${SL_HANDOFF_LAST_STATUS:-모름} / 복구: ${SL_HANDOFF_RECOVER_NOTE:-시도 안 함}"
   if [[ "$rec" -eq 0 ]]; then
     _session_handoff_deliver_ok "$why"
@@ -715,7 +829,9 @@ session_handoff_deliver() {  # <slug> <worktree-path> <request-path> [<backend>]
   case "$rec" in
     1) printf '세션이 idle 이고 입력창에 인계 문구가 없습니다 — 인계가 입력되지 않았을 수 있습니다.\n' >&2 ;;
     2) printf 'Enter 를 보냈지만 처리 시작을 확인하지 못했습니다.\n' >&2 ;;
-    *) printf '화면으로 판정하지 못했습니다(%s).\n' "${SL_HANDOFF_RECOVER_NOTE:-이유 모름}" >&2 ;;
+    *)
+      if [[ "$agent" == codex ]]; then printf '%s 탭 화면을 직접 확인하십시오(codex 세션은 화면으로 판정하지 않습니다).\n' "$slug" >&2
+      else printf '화면으로 판정하지 못했습니다(%s).\n' "${SL_HANDOFF_RECOVER_NOTE:-이유 모름}" >&2; fi ;;
   esac
   if [[ "$mode" == first ]]; then
     # 이 시점의 launch 는 unknown 이라 resolve-launch 를 실행할 수 있다(호출 세션 AI 도 실행 가능).
@@ -745,8 +861,8 @@ _session_handoff_manual_notice() {  # <slug>
 #   `hc get` 으로 확인합니다. `hc send` 는 쓰지 않습니다(같은 지시가 두 번 들어가는 것을 막기 위함).
 #   return 0 처리 시작(`turn` ≥ 1 또는 `status.state` 가 working·blocked)
 #          2 처리되지 않았거나 확인하지 못함 — 호출부가 `unknown` 으로 두고 resolve-launch 로 다시 확인합니다.
-_session_handoff_deliver_hc() {  # <slug>
-  local slug="$1" outfile rc state turn status name
+_session_handoff_deliver_hc() {  # <slug> [<agent>]
+  local slug="$1" agent="${2:-claude}" outfile rc state turn status name
   name="$(_session_launch_agent_name "$slug")"
   outfile="$(mktemp)" || return 2
   _session_launch_hc_get "$name" "$outfile"
@@ -765,7 +881,7 @@ _session_handoff_deliver_hc() {  # <slug>
   if [[ "$status" == working ]] || { [[ "$turn" =~ ^[0-9]+$ ]] && (( 10#$turn >= 1 )); }; then
     return 0
   fi
-  printf '첫 메시지가 아직 처리되지 않았습니다. 앱 화면의 %s tab(보이지 않으면 hc attach %s)에서 신뢰 확인 등을 승인하면 claude 가 인계문을 스스로 처리합니다. 문구를 붙여 넣지 마십시오. 승인 뒤 다시 resolve-launch 를 실행하십시오.\n' "$slug" "$name" >&2
+  printf '첫 메시지가 아직 처리되지 않았습니다. 앱 화면의 %s tab(보이지 않으면 hc attach %s)에서 신뢰 확인 등을 승인하면 %s 가 인계문을 스스로 처리합니다. 문구를 붙여 넣지 마십시오. 승인 뒤 다시 resolve-launch 를 실행하십시오.\n' "$slug" "$name" "$agent" >&2
   return 2
 }
 
@@ -779,8 +895,8 @@ session_handoff_request_path() {  # <worktree-path>
   printf '%s/REQUEST.md\n' "$1"
 }
 
-session_launch() {  # <worktree-path> <slug> <request-path> [<model>] [<backend>] [<effort>] → stdout: launch 상태
-  local wt="$1" slug="$2" req="$3"
+session_launch() {  # <worktree-path> <slug> <request-path> [<model>] [<backend>] [<effort>] [<agent>] → stdout: launch 상태
+  local wt="$1" slug="$2" req="$3" agent="${7:-claude}"
   local timeout="${RD_LAUNCH_TIMEOUT:-5}"
   local model="${4-}" effort="${6-}"
   if [[ $# -lt 4 ]]; then
@@ -821,7 +937,7 @@ session_launch() {  # <worktree-path> <slug> <request-path> [<model>] [<backend>
 
   if [[ -n "${RD_CHILD_SESSION:-}" || -n "${RD_CHILD_DETECTED:-}" ]]; then
     printf '세션 기동을 건너뜁니다 — 이미 자식 세션입니다(깊이 1 제한).\n' >&2
-    printf '%s\n' "$(session_launch_command "$wt" "$slug" "$model" "$effort")" >&2
+    printf '%s\n' "$(session_launch_command "$wt" "$slug" "$model" "$effort" "$agent")" >&2
     printf 'none\n'; return 0
   fi
   # 5번째 인자가 있으면 판정을 다시 하지 않고 그 백엔드를 씁니다(spec D2) — promote 가 색인에
@@ -830,15 +946,16 @@ session_launch() {  # <worktree-path> <slug> <request-path> [<model>] [<backend>
   [[ -n "$backend" ]] || backend="$(session_launch_backend)"
   if ! session_backend_usable "$backend"; then
     printf '자동 기동을 하지 않았습니다. 아래 명령으로 시작하십시오.\n' >&2
-    printf '%s\n' "$(session_launch_command "$wt" "$slug" "$model" "$effort")" >&2
+    printf '%s\n' "$(session_launch_command "$wt" "$slug" "$model" "$effort" "$agent")" >&2
     printf 'none\n'; return 0
   fi
+  [[ "$agent" != codex ]] || _session_launch_codex_trust_notice "$wt"
   if [[ "$backend" == hc ]]; then
-    _session_launch_hc "$wt" "$slug" "$req" "$model" "$effort"
+    _session_launch_hc "$wt" "$slug" "$req" "$model" "$effort" "$agent"
     return 0
   fi
   if [[ "$backend" == orca ]]; then
-    _session_launch_orca "$wt" "$slug" "$req" "$model" "$effort"
+    _session_launch_orca "$wt" "$slug" "$req" "$model" "$effort" "$agent"
     return 0
   fi
   # herdr 경로: tab create(cwd·env·label 을 인자로 직접 전달) → agent start → agent prompt.
@@ -864,17 +981,19 @@ session_launch() {  # <worktree-path> <slug> <request-path> [<model>] [<backend>
   # stdout 한 줄이므로 exit 로 프로세스를 죽이면 호출부가 빈 값을 색인에 기록한다.
   outfile="$(mktemp)" || {
     printf '자동 기동에 실패했습니다(%s). 아래 명령으로 시작하십시오.\n' "임시 파일 생성 실패 (mktemp rc≠0, TMPDIR='${TMPDIR:-}')" >&2
-    printf '%s\n' "$(session_launch_command "$wt" "$slug" "$model" "$effort")" >&2
+    printf '%s\n' "$(session_launch_command "$wt" "$slug" "$model" "$effort" "$agent")" >&2
     printf 'failed\n'; return 0
   }
+  local -a _envargs=(--env "RD_CHILD_SESSION=1")
+  [[ "$agent" == claude ]] || _envargs+=(--env "RD_AGENT=$agent")
   _session_launch_run_with_timeout "$timeout" "$outfile" \
     herdr tab create --workspace "${HERDR_WORKSPACE_ID:-}" --no-focus \
-      --cwd "$wt" --label "$slug" --env "RD_CHILD_SESSION=1"
+      --cwd "$wt" --label "$slug" "${_envargs[@]}"
   rc=$?
   if [[ $rc -ne 0 ]]; then
     rm -f "$outfile"
     printf '자동 기동에 실패했습니다(tab create, rc=%s). 아래 명령으로 시작하십시오.\n' "$rc" >&2
-    printf '%s\n' "$(session_launch_command "$wt" "$slug" "$model" "$effort")" >&2
+    printf '%s\n' "$(session_launch_command "$wt" "$slug" "$model" "$effort" "$agent")" >&2
     printf 'failed\n'; return 0
   fi
   pane_id="$(_session_launch_parse_pane_id "$outfile")"
@@ -889,7 +1008,7 @@ session_launch() {  # <worktree-path> <slug> <request-path> [<model>] [<backend>
     # 대상을 알 수 없다. tab_id 를 건졌으면 그 tab 은 닫아 빈 tab 을 남기지 않는다.
     [[ -n "$tab_id" ]] && _session_launch_close_tab_best_effort "$tab_id"
     printf '자동 기동에 실패했습니다(pane id 를 응답에서 찾지 못했습니다). 아래 명령으로 시작하십시오.\n' >&2
-    printf '%s\n' "$(session_launch_command "$wt" "$slug" "$model" "$effort")" >&2
+    printf '%s\n' "$(session_launch_command "$wt" "$slug" "$model" "$effort" "$agent")" >&2
     printf 'failed\n'; return 0
   fi
 
@@ -914,17 +1033,17 @@ session_launch() {  # <worktree-path> <slug> <request-path> [<model>] [<backend>
       # tab 은 이미 만들어졌고 agent 는 아직 안 붙었다 — 위 갈래와 같은 정리를 한다.
       _session_launch_close_tab_best_effort "$tab_id"
       printf '자동 기동에 실패했습니다(%s). 아래 명령으로 시작하십시오.\n' "임시 파일 생성 실패 (mktemp rc≠0, TMPDIR='${TMPDIR:-}')" >&2
-      printf '%s\n' "$(session_launch_command "$wt" "$slug" "$model" "$effort")" >&2
+      printf '%s\n' "$(session_launch_command "$wt" "$slug" "$model" "$effort" "$agent")" >&2
       printf 'failed\n'; return 0
     }
     errfile="$(mktemp)" || errfile=""
-    _session_launch_build_args "$model" "$effort"
+    sl_agent_argv "$agent" "$model" "$effort" "$wt"
     if [[ ${#_SL_ARGS[@]} -gt 0 ]]; then
       RD_SL_ERRFILE="${errfile:-/dev/null}" _session_launch_run_with_timeout "$((ssecs + 5))" "$outfile" \
-        herdr agent start "$agent_name" --kind claude --pane "$pane_id" --timeout "$((ssecs * 1000))" -- ${_SL_ARGS[@]+"${_SL_ARGS[@]}"}
+        herdr agent start "$agent_name" --kind "$agent" --pane "$pane_id" --timeout "$((ssecs * 1000))" -- ${_SL_ARGS[@]+"${_SL_ARGS[@]}"}
     else
       RD_SL_ERRFILE="${errfile:-/dev/null}" _session_launch_run_with_timeout "$((ssecs + 5))" "$outfile" \
-        herdr agent start "$agent_name" --kind claude --pane "$pane_id" --timeout "$((ssecs * 1000))"
+        herdr agent start "$agent_name" --kind "$agent" --pane "$pane_id" --timeout "$((ssecs * 1000))"
     fi
     rc=$?
     # 오류 JSON 은 stderr 로 나온다(2026-10-29 실측) — stdout 파일만 읽으면 start_body 가 늘 비어
@@ -978,7 +1097,7 @@ session_launch() {  # <worktree-path> <slug> <request-path> [<model>] [<backend>
     # agent 가 붙지 못한 tab 은 빈 셸만 남으므로 최선을 다해 닫는다(worktree 는 건드리지 않는다).
     _session_launch_close_tab_best_effort "$tab_id"
     printf '자동 기동에 실패했습니다(agent start, rc=%s). 아래 명령으로 시작하십시오.\n' "$rc" >&2
-    printf '%s\n' "$(session_launch_command "$wt" "$slug" "$model" "$effort")" >&2
+    printf '%s\n' "$(session_launch_command "$wt" "$slug" "$model" "$effort" "$agent")" >&2
     printf 'failed\n'; return 0
   fi
 
@@ -986,7 +1105,7 @@ session_launch() {  # <worktree-path> <slug> <request-path> [<model>] [<backend>
   # (`task_resolve_launch`)가 같은 헬퍼를 씁니다.
   # 사유(SL_DELIVER_REASON)와 인계 전달 상태(launch-handoff)를 기동 메타 파일에 남긴다 — promote 가 색인으로 옮기고,
   # resolve-launch 가 그 상태로 재전달 모드를 고른다(unsent 만 다시 보낼 수 있다).
-  if ! session_handoff_deliver "$slug" "$wt" "$req" herdr first; then
+  if ! session_handoff_deliver "$slug" "$wt" "$req" herdr first "$agent"; then
     # agent start 는 이미 성공했다 — 세션이 살아 있을 수 있으므로 tab 을 닫지 않는다.
     printf '세션은 시작됐지만 인계 전달을 확인하지 못했습니다(agent prompt) — 세션이 살아 있을 수 있습니다.\n' >&2
     _session_launch_meta_put launch-reason "${SL_DELIVER_REASON:-agent prompt 실패}"
@@ -1043,13 +1162,13 @@ _session_launch_hc_expose() {  # <address> <space> <slug>
 }
 
 # hc 갈래의 기동 (spec D3) — 결과는 stdout 한 줄(ok|failed|unknown)입니다.
-_session_launch_hc() {  # <worktree-path> <slug> <request-path> <model> [<effort>]
-  local wt="$1" slug="$2" req="$3" model="${4-}" effort="${5-}"
+_session_launch_hc() {  # <worktree-path> <slug> <request-path> <model> [<effort> [<agent>]]
+  local wt="$1" slug="$2" req="$3" model="${4-}" effort="${5-}" agent="${6:-claude}"
   local agent_name outfile rc space address kind reason hfile handoff
   agent_name="$(_session_launch_agent_name "$slug")"
   outfile="$(mktemp)" || {
     printf '자동 기동에 실패했습니다(%s). 아래 명령으로 시작하십시오.\n' "임시 파일 생성 실패 (mktemp rc≠0, TMPDIR='${TMPDIR:-}')" >&2
-    printf '%s\n' "$(session_launch_command "$wt" "$slug" "$model" "$effort")" >&2
+    printf '%s\n' "$(session_launch_command "$wt" "$slug" "$model" "$effort" "$agent")" >&2
     printf 'failed\n'; return 0
   }
   # 1) tab 을 만들 space — 현재 세션의 라벨(M11). 못 읽으면 라벨 없이 기동합니다.
@@ -1061,8 +1180,10 @@ _session_launch_hc() {  # <worktree-path> <slug> <request-path> <model> [<effort
   handoff="$(session_handoff_text "$slug" "$req" "$wt" "$hfile" "$(session_handoff_autopilot "$wt")")"
   local -a run_args=(run --bg --json --no-notify --name "$agent_name" --cwd "$wt" --outlive-parent)
   [[ -n "$space" ]] && run_args+=(--label "herdr.space=$space")
-  run_args+=(env RD_CHILD_SESSION=1 claude)
-  _session_launch_build_args "$model" "$effort"
+  run_args+=(env RD_CHILD_SESSION=1)
+  [[ "$agent" == claude ]] || run_args+=("RD_AGENT=$agent")
+  sl_agent_argv "$agent" "$model" "$effort" "$wt"
+  run_args+=("$_SL_BIN")
   run_args+=(${_SL_ARGS[@]+"${_SL_ARGS[@]}"})
   run_args+=("$handoff")
   _session_launch_hc_call "${RD_LAUNCH_TIMEOUT:-5}" "$outfile" "${run_args[@]}"
@@ -1084,7 +1205,7 @@ _session_launch_hc() {  # <worktree-path> <slug> <request-path> <model> [<effort
   if [[ -n "$kind" ]]; then
     # 터미널이 만들어지지 않았음이 확실한 구조화된 오류뿐입니다.
     printf '자동 기동에 실패했습니다(hc run: %s). 아래 명령으로 시작하십시오.\n' "$kind" >&2
-    printf '%s\n' "$(session_launch_command "$wt" "$slug" "$model" "$effort")" >&2
+    printf '%s\n' "$(session_launch_command "$wt" "$slug" "$model" "$effort" "$agent")" >&2
     printf 'failed\n'; return 0
   fi
   # 3) tab 이름 — 신뢰 다이얼로그처럼 사람이 승인해야 하는 경우에도 slug tab 을 바로 찾게 대기보다 먼저 합니다.
@@ -1112,7 +1233,7 @@ _session_launch_hc() {  # <worktree-path> <slug> <request-path> <model> [<effort
     rm -f "$outfile"
     if [[ "$rc" -eq 0 && "$state" == finished ]]; then
       printf '세션이 바로 종료됐습니다 — 마지막 출력: hc read %s. 아래 명령으로 시작하십시오.\n' "$agent_name" >&2
-      printf '%s\n' "$(session_launch_command "$wt" "$slug" "$model" "$effort")" >&2
+      printf '%s\n' "$(session_launch_command "$wt" "$slug" "$model" "$effort" "$agent")" >&2
       printf 'failed\n'; return 0
     fi
     if [[ "$rc" -eq 0 && "$state" == live ]]; then
@@ -1128,7 +1249,7 @@ _session_launch_hc() {  # <worktree-path> <slug> <request-path> <model> [<effort
     sleep 1
   done
   printf '첫 메시지 처리를 %s초 안에 확인하지 못했습니다 — 신뢰 확인 다이얼로그가 떠 있을 수 있습니다.\n' "$ssecs" >&2
-  printf '앱 화면의 %s 에서 승인하면 claude 가 인계문을 스스로 처리합니다. 승인 뒤: bash rd-workflow/scripts/rd task resolve-launch %s\n' "$tab_ref" "$slug" >&2
+  printf '앱 화면의 %s 에서 승인하면 %s 가 인계문을 스스로 처리합니다. 승인 뒤: bash rd-workflow/scripts/rd task resolve-launch %s\n' "$tab_ref" "$agent" "$slug" >&2
   printf 'unknown\n'; return 0
 }
 
@@ -1183,8 +1304,8 @@ PYEOF5
 # 인계 처리 판정 (spec D4) — 인계문은 기동 호출에 이미 실렸으므로 **보내지 않고** 처리 여부만 조회합니다.
 #   <tab> <pane> 을 주면 색인을 읽지 않습니다(기동 직후에는 색인에 아직 없음). 없으면 색인의 launch-tab·launch-pane 을 씁니다.
 #   return 0 처리 시작 / 2 시간 안에 확인하지 못함(안내는 stderr)
-_session_handoff_deliver_orca() {  # <slug> <worktree-path> [<launch-tab> [<launch-pane>]]
-  local slug="$1" tab="${3-}" pane="${4-}" outfile rc psecs deadline left per mode id found state has
+_session_handoff_deliver_orca() {  # <slug> <worktree-path> [<launch-tab> [<launch-pane> [<agent>]]]
+  local slug="$1" tab="${3-}" pane="${4-}" agent="${5:-claude}" outfile rc psecs deadline left per mode id found state has
   if [[ -z "$tab" ]]; then
     { IFS= read -r tab; IFS= read -r pane; } < <(_session_launch_orca_index_ids "$slug")
   fi
@@ -1219,7 +1340,7 @@ _session_handoff_deliver_orca() {  # <slug> <worktree-path> [<launch-tab> [<laun
     (( deadline - SECONDS > 1 )) || break
     sleep 1
   done
-  printf '첫 메시지가 아직 처리되지 않았습니다. Orca 사이드바의 %s 아래 에이전트에서 확인 창을 승인하면 claude 가 인계문을 스스로 처리합니다. 문구를 붙여 넣지 마십시오. 승인 뒤 bash rd-workflow/scripts/rd task resolve-launch %s 를 실행하십시오.\n' "$(_session_branch_label "$slug")" "$slug" >&2
+  printf '첫 메시지가 아직 처리되지 않았습니다. Orca 사이드바의 %s 아래 에이전트에서 확인 창을 승인하면 %s 가 인계문을 스스로 처리합니다. 문구를 붙여 넣지 마십시오. 승인 뒤 bash rd-workflow/scripts/rd task resolve-launch %s 를 실행하십시오.\n' "$(_session_branch_label "$slug")" "$agent" "$slug" >&2
   return 2
 }
 
@@ -1236,8 +1357,8 @@ _session_launch_orca_parse() {  # <json-file> -- <var>...
 }
 
 # Orca 갈래의 기동 (spec D3). 기동과 인계가 `agent launch --prompt` 한 번이므로 인계문을 따로 보내지 않습니다.
-_session_launch_orca() {  # <worktree-path> <slug> <request-path> <model> [<effort>] → stdout: launch 상태
-  local wt="$1" slug="$2" req="$3" model="${4-}" effort="${5-}"
+_session_launch_orca() {  # <worktree-path> <slug> <request-path> <model> [<effort> [<agent>]] → stdout: launch 상태
+  local wt="$1" slug="$2" req="$3" model="${4-}" effort="${5-}" agent="${6:-claude}"
   local outfile rc hfile handoff ssecs
   local ok handle pane prompt opid code msg
   if [[ -n "$effort" && -z "$model" ]]; then
@@ -1247,7 +1368,7 @@ _session_launch_orca() {  # <worktree-path> <slug> <request-path> <model> [<effo
   hfile="$(session_handoff_file_path "$wt")" || hfile=""
   [[ -n "$hfile" && -f "$hfile" ]] || hfile=""
   handoff="$(session_handoff_text "$slug" "$req" "$wt" "$hfile" "$(session_handoff_autopilot "$wt")")"
-  local -a largs=(agent launch --agent claude --worktree "path:$wt" --prompt "$handoff")
+  local -a largs=(agent launch --agent "$agent" --worktree "path:$wt" --prompt "$handoff")
   _session_launch_build_args "$model" "$effort"
   largs+=(${_SL_ARGS[@]+"${_SL_ARGS[@]}"})
   largs+=(--json)
@@ -1255,7 +1376,7 @@ _session_launch_orca() {  # <worktree-path> <slug> <request-path> <model> [<effo
   printf 'Orca 세션 기동: %s — 기동 응답을 최대 %s초 기다립니다.\n' "$slug" "$((ssecs + 5))" >&2
   outfile="$(mktemp)" || {
     printf '자동 기동에 실패했습니다(%s). 아래 명령으로 시작하십시오.\n' "임시 파일 생성 실패 (mktemp rc≠0, TMPDIR='${TMPDIR:-}')" >&2
-    printf '%s\n' "$(session_launch_command "$wt" "$slug" "$model" "$effort")" >&2
+    printf '%s\n' "$(session_launch_command "$wt" "$slug" "$model" "$effort" "$agent")" >&2
     printf 'failed\n'; return 0
   }
   _session_launch_run_with_timeout "$((ssecs + 5))" "$outfile" orca "${largs[@]}"
@@ -1282,7 +1403,7 @@ _session_launch_orca() {  # <worktree-path> <slug> <request-path> <model> [<effo
     unknown_note=1
   elif [[ "$ok" == false ]]; then
     printf '자동 기동에 실패했습니다(orca agent launch: %s %s). 아래 명령으로 시작하십시오.\n' "${code:-오류}" "$msg" >&2
-    printf '%s\n' "$(session_launch_command "$wt" "$slug" "$model" "$effort")" >&2
+    printf '%s\n' "$(session_launch_command "$wt" "$slug" "$model" "$effort" "$agent")" >&2
     printf 'failed\n'; return 0
   else
     printf '기동 응답을 해석하지 못했습니다(rc=%s) — 세션이 떴을 수 있습니다. Orca 사이드바를 먼저 확인하십시오.\n' "$rc" >&2
@@ -1302,7 +1423,7 @@ _session_launch_orca() {  # <worktree-path> <slug> <request-path> <model> [<effo
     printf '확인·인계: bash rd-workflow/scripts/rd task resolve-launch %s\n' "$slug" >&2
     printf 'unknown\n'; return 0
   fi
-  if _session_handoff_deliver_orca "$slug" "$wt" "$handle" "$pane"; then
+  if _session_handoff_deliver_orca "$slug" "$wt" "$handle" "$pane" "$agent"; then
     printf 'ok\n'; return 0
   fi
   printf 'unknown\n'; return 0
@@ -1543,7 +1664,7 @@ _session_observe_procs_raw() {  # <dir>
   printf '%s\n' "$rc" > "$d/ps.rc"
   [[ $rc -eq 0 ]] || return 0
   while read -r pid comm; do
-    [[ "$pid" =~ ^[0-9]+$ && "${comm##*/}" == "claude" ]] || continue
+    [[ "$pid" =~ ^[0-9]+$ && ( "${comm##*/}" == "claude" || "${comm##*/}" == "codex" ) ]] || continue
     pids="${pids:+$pids,}$pid"
   done < "$d/ps.out"
   printf '%s\n' "$pids" > "$d/pids"
@@ -1836,9 +1957,25 @@ _session_launch_inherited() {  # <model|effort>
 #   SL_LINE(`다음 기동에 사용할 모델 — … · effort — … (출처: …)`, `promote: ` 접두 없음). 경고는 stderr, 항상 rc 0.
 #   칸마다 순서: RD_SESSION_* > models.json session.claude > 부모 세션 상속 > 미지정.
 #   `default`·무효 값·읽지 못한 파일 칸은 상속하지 않는다. 설정 루트는 호출 체크아웃(`project_root`) 이고 대상 worktree 가 아니다(D6).
+#   `--agent <플래그 값>` 을 주면 실행 AI 도 정합니다(spec D1, ms_resolve_session_agent): SL_AGENT(claude|codex)와 SL_AGENT_LINE
+#   (기본값 claude 면 빈 값)을 채우고, codex 면 모델·effort 는 session.codex 칸에서 옵니다. 값이 올바르지 않으면 rc 1 입니다.
+#   인자 없이 부르면 지금과 같이 claude 만 다룹니다(SL_AGENT=claude).
 session_launch_selection() {
   local root="${project_root:-$_MS_PROJECT_ROOT}" kind up st arg src val label
-  SL_MODEL=""; SL_EFFORT=""; SL_MODEL_LABEL=""; SL_EFFORT_LABEL=""; SL_LINE=""
+  SL_MODEL=""; SL_EFFORT=""; SL_MODEL_LABEL=""; SL_EFFORT_LABEL=""; SL_LINE=""; SL_AGENT="claude"; SL_AGENT_LINE=""
+  if [[ "${1-}" == --agent ]]; then
+    ms_resolve_session_agent "${2-}" "$root" || return 1
+    SL_AGENT="$MS_SAG_AGENT"
+    [[ "$MS_SAG_SRC" == default ]] || SL_AGENT_LINE="다음 기동에 사용할 실행 AI — $SL_AGENT (출처: $MS_SAG_SRC)"
+    if [[ "$SL_AGENT" == codex ]]; then
+      SL_MODEL="$MS_SAG_MODEL_ARG"; SL_EFFORT="$MS_SAG_EFFORT_ARG"
+      SL_MODEL_LABEL="models.json"; SL_EFFORT_LABEL="models.json"
+      [[ -n "$SL_MODEL" ]] || SL_MODEL_LABEL="미지정 — CLI 기본값"
+      [[ -n "$SL_EFFORT" ]] || SL_EFFORT_LABEL="미지정 — CLI 기본값"
+      SL_LINE="다음 기동에 사용할 모델 — ${SL_MODEL:-미지정} (출처: ${SL_MODEL_LABEL}) · effort — ${SL_EFFORT:-미지정} (출처: ${SL_EFFORT_LABEL})"
+      return 0
+    fi
+  fi
   ms_resolve_session "$root"
   for kind in model effort; do
     if [[ "$kind" == "model" ]]; then up=MODEL; else up=EFFORT; fi

@@ -7,12 +7,22 @@
       "small_task_effort": "medium",
       "review_types": {
         "spec-plan-review": { "effort": "medium" }
-      }
+      },
+      "rules": []
     },
     "claude": {
       "model": null,
-      "effort": null
+      "effort": null,
+      "rules": []
+    },
+    "agy": {
+      "model": "gemini-4-neon-high",
+      "effort": null,
+      "rules": []
     }
+  },
+  "review_content": {
+    "docs_patterns": ["*.md", "docs/**"]
   },
   "headless": {
     "claude": {
@@ -21,7 +31,12 @@
     }
   },
   "session": {
+    "agent": null,
     "claude": {
+      "model": null,
+      "effort": null
+    },
+    "codex": {
       "model": null,
       "effort": null
     }

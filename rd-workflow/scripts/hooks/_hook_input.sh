@@ -13,7 +13,7 @@
 _RD_HOOK_INPUT_SOURCED=1
 
 # 이 파일과 바이너리 사이의 규약 번호. 바이너리의 `--abi` 와 다르면 바이너리가 78 로 거절한다.
-RD_HOOK_INPUT_ABI=1
+RD_HOOK_INPUT_ABI=2
 
 _hook_input="${_hook_input-}"
 
@@ -57,7 +57,7 @@ hook_input_check() {
 # _hi_clear — 모든 _hi_* 를 빈 값으로 둔다.
 _hi_clear() {
   _hi_agent=""; _hi_cwd=""; _hi_tool_name=""; _hi_session_id=""
-  _hi_command=""; _hi_file_path=""; _hi_model=""; _hi_effort=""
+  _hi_command=""; _hi_file_path=""; _hi_file_paths=""; _hi_model=""; _hi_effort=""
   _hi_run_in_background=0
 }
 
@@ -180,6 +180,7 @@ extract_json_field() {
   fi
   case "$field" in
     file_path) value="$_hi_file_path" ;;
+    file_paths) value="$_hi_file_paths" ;;
     command)   value="$_hi_command" ;;
     *)
       if value="$(printf '%s' "$_hook_input" | rd_core_run hook-input "$RD_HOOK_INPUT_ABI" get "tool_input.${field}" 2>/dev/null)"; then

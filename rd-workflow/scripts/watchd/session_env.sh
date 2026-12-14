@@ -2,6 +2,7 @@
 # 이 세션의 감시 등록 판정을 stdout 두 줄로 냅니다(인자 없음, stream-watch-shared-daemon D8).
 #   stream=0|1        1 이면 줄기 세션이라 공유 데몬에 등록하지 않습니다.
 #   herdr_pane=<ID>   이 세션이 실제로 herdr pane 안에서 돌 때만 pane ID, 아니면 빈 값.
+#                     조상 프로세스로 판정하고, ps 를 실행할 수 없는 세션은 환경 변수로 판정합니다(아래).
 # 판정은 작업 폴더(cwd)의 저장소 기준입니다. 부수 효과가 없습니다.
 set -uo pipefail
 
@@ -28,8 +29,16 @@ fi
 
 herdr_pane=""
 # session_launch_backend 는 orca 명령 설치 여부에 따라 달라지므로 쓰지 않고 조상 프로세스만 봅니다.
-if [[ -n "${HERDR_PANE_ID:-}" && "$(_session_launch_host_by_ancestry)" == herdr ]]; then
-  herdr_pane="$HERDR_PANE_ID"
+if [[ -n "${HERDR_PANE_ID:-}" ]]; then
+  if [[ "$(_session_launch_host_by_ancestry)" == herdr ]]; then
+    herdr_pane="$HERDR_PANE_ID"
+  # 명령을 샌드박스 안에서 실행하는 세션(Codex workspace-write 등)은 ps 실행이 거부되어 조상을 볼 수 없습니다
+  # (2026-12-13 실측: /bin/ps: Operation not permitted). 이때는 HERDR 변수를 물려줄 수 있는 다른 멀티플렉서(Orca·hc)의
+  # 식별 변수가 없을 때만 HERDR 변수를 믿습니다. ps 가 되는 환경은 위 조상 판정만 씁니다.
+  elif [[ -n "${HERDR_ENV:-}" && -z "${ORCA_TERMINAL_HANDLE:-}${ORCA_AGENT_SESSION_ID:-}${HC_TERMINAL_ID:-}" ]] \
+       && ! ps -o pid= -p $$ >/dev/null 2>&1; then
+    herdr_pane="$HERDR_PANE_ID"
+  fi
 fi
 
 printf 'stream=%s\n' "$stream"

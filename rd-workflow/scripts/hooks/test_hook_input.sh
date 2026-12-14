@@ -170,7 +170,7 @@ if [[ "$HAVE_BIN" == 1 ]]; then
   if make_proj 1 && mkdir -p "$PROJ/sub"; then
     got="$(cd "$PROJ" && "$BASH_BIN" -c 'project_root="$PWD"; source rd-workflow/scripts/hooks/_guard_common.sh || exit 9; cd sub || exit 9; _hook_input="{\"tool_input\":{\"file_path\":\"CURRENT_TASK.md\"}}"; printf "<%s>" "$(extract_json_field file_path)"' 2>&1)"
     if [[ "$got" == "<CURRENT_TASK.md>" ]]; then ok; else bad "W5 _guard_common.sh 상대 경로 source → cd → extract_json_field — 기대 <CURRENT_TASK.md> / 실제 ${got:0:300}"; fi
-    got="$(cd "$PROJ" && "$BASH_BIN" -c 'source rd-workflow/scripts/_rd_core_common.sh || exit 9; cd sub || exit 9; rd_core_run hook-input 1 check </dev/null >/dev/null 2>&1; printf "rc=%s" "$?"' 2>&1)"
+    got="$(cd "$PROJ" && "$BASH_BIN" -c 'source rd-workflow/scripts/_rd_core_common.sh || exit 9; cd sub || exit 9; rd_core_run hook-input 2 check </dev/null >/dev/null 2>&1; printf "rc=%s" "$?"' 2>&1)"
     if [[ "$got" == "rc=0" ]]; then ok; else bad "W5 _rd_core_common.sh 상대 경로 source → cd → rd_core_run — 기대 rc=0 / 실제 ${got:0:300}"; fi
   fi
 else
@@ -200,6 +200,17 @@ if [[ "$HAVE_BIN" == 1 ]]; then
   if [[ "$W7_OUT" == "10|10|1|2" ]]; then ok; else bad "W7 숫자 필드·NUL 값 — 기대 10|10|1|2(extract·guard 숫자, bool_true 1, extract 차단 2) / 실제 ${W7_OUT:0:300}"; fi
 else
   skip_nobin "W7 스칼라·거짓·NUL"
+fi
+
+# --- W8 Codex 입력 정규화: apply_patch → Edit, 패치의 모든 경로가 _hi_file_paths 로 온다 ---
+echo "=== W8 Codex apply_patch 정규화 ==="
+if [[ "$HAVE_BIN" == 1 ]]; then
+  W8_OUT="$("$BASH_BIN" -c 'project_root="$1"; source "$1/hooks/_guard_common.sh" || exit 9
+    _hook_input="{\"tool_name\":\"apply_patch\",\"tool_input\":{\"command\":\"*** Begin Patch\\n*** Add File: a.txt\\n+hi\\n*** Update File: b.txt\\n*** Move to: c.txt\\n*** End Patch\"}}"
+    hook_input_load; printf "%s|%s|%s" "$_hi_tool_name" "$_hi_file_path" "$(printf "%s" "$_hi_file_paths" | tr "\n" ",")"' _ "$SCRIPTS_DIR" 2>&1)"
+  if [[ "$W8_OUT" == "Edit|a.txt|a.txt,b.txt,c.txt" ]]; then ok; else bad "W8 apply_patch 정규화 — 기대 Edit|a.txt|a.txt,b.txt,c.txt / 실제 ${W8_OUT:0:300}"; fi
+else
+  skip_nobin "W8 Codex apply_patch 정규화"
 fi
 
 # --- W4 줄바꿈 정규화 (모든 플랫폼) ---
@@ -235,7 +246,7 @@ if make_proj 0; then
   run_hook "$PROJ" implementation_gate.sh "$U1_IN"
   if [[ "$LAST_RC" == 0 && "$LAST_OUT" == "$U1_JSON" ]]; then ok; else bad "U1 알림 — 기대 rc=0 + $U1_JSON / 실제 rc=$LAST_RC 출력: $LAST_OUT"; fi
   if [[ "$HAVE_BIN" == 1 ]]; then
-    got="$(printf '%s' "$LAST_OUT" | rd_core_run hook-input 1 get systemMessage 2>/dev/null)"
+    got="$(printf '%s' "$LAST_OUT" | rd_core_run hook-input 2 get systemMessage 2>/dev/null)"
     if [[ "$got" == "$U1_MSG" ]]; then ok; else bad "U1 알림 JSON 해석 — rd-hook-input get systemMessage 가 알림 문구를 내지 않았습니다: $got"; fi
   else
     skip_nobin "U1 알림 JSON 해석"
@@ -266,14 +277,14 @@ echo "=== U2 규약 번호 불일치 ==="
 if [[ "$HAVE_BIN" == 1 ]]; then
   if make_proj 1; then
     # sed -i.bak + rm 은 BSD(macOS)·GNU 양립 형태다. 접미사 없는 `sed -i` 는 BSD 에서 실패한다.
-    sed -i.bak 's/^RD_HOOK_INPUT_ABI=1$/RD_HOOK_INPUT_ABI=99/' "$PROJ/rd-workflow/scripts/hooks/_hook_input.sh"
+    sed -i.bak 's/^RD_HOOK_INPUT_ABI=2$/RD_HOOK_INPUT_ABI=99/' "$PROJ/rd-workflow/scripts/hooks/_hook_input.sh"
     rm -f "$PROJ/rd-workflow/scripts/hooks/_hook_input.sh.bak"
     if grep -q '^RD_HOOK_INPUT_ABI=99$' "$PROJ/rd-workflow/scripts/hooks/_hook_input.sh"; then ok; else bad "환경: 복사본의 RD_HOOK_INPUT_ABI 를 99 로 바꾸지 못했습니다"; fi
     BIG="$(head -c 200000 /dev/zero | tr '\0' 'x')"
     U2_IN='{"agent_type":"t","session_id":"thi-u2-'"$$"'","tool_name":"Write","tool_input":{"file_path":"'"$PROJ"'/src/x.md","content":"'"$BIG"'"}}'
     run_hook "$PROJ" implementation_gate.sh "$U2_IN"
     if [[ "$LAST_RC" == 0 ]]; then ok; else bad "U2 hook 종료 0 — 실제 $LAST_RC"; fi
-    if [[ "$LAST_OUT" == *'(바이너리 1, 스크립트 99)'* && "$LAST_OUT" == *'템플릿 sync 를 다시 하십시오'* ]]; then ok; else bad "U2 불일치 사유 — systemMessage 에 규약 번호와 sync 안내가 없습니다: ${LAST_OUT:0:300}"; fi
+    if [[ "$LAST_OUT" == *'(바이너리 2, 스크립트 99)'* && "$LAST_OUT" == *'템플릿 sync 를 다시 하십시오'* ]]; then ok; else bad "U2 불일치 사유 — systemMessage 에 규약 번호와 sync 안내가 없습니다: ${LAST_OUT:0:300}"; fi
     got="$(printf '%s' "$U2_IN" | "$BASH_BIN" -c 'source "$1/rd-workflow/scripts/hooks/_hook_input.sh"; _hook_input="$(cat)"; hook_input_load; printf "rc=%s load=%s" "$?" "$_hi_load_rc"' _ "$PROJ" 2>/dev/null)"
     if [[ "$got" == "rc=1 load=78" ]]; then ok; else bad "U2 load 상태 78 — 기대 rc=1 load=78 / 실제 $got"; fi
   fi

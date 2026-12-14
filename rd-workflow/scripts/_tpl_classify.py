@@ -22,18 +22,18 @@ POLICY: list[tuple[str, str, str]] = [
     ('rd-workflow/scripts/lint.sh', '미전파', '프로젝트별 명령이 들어 있어 덮어쓰지도 지우지도 않습니다.'),
     ('rd-workflow/scripts/typecheck.sh', '미전파', '프로젝트별 명령이 들어 있어 덮어쓰지도 지우지도 않습니다.'),
     ('rd-workflow/docs/', '덮어쓰기', '템플릿에 없는 파일은 이전 배포 목록(`rd-workflow/TEMPLATE_FILES`)이나 clone 의 예전 배포 경로 목록(`rd-workflow/TEMPLATE_FILES_REMOVED`)에 있을 때만 3단계 확인 뒤 삭제합니다. 둘 다에 없으면 프로젝트 소유로 보존하고, 두 목록이 모두 없으면 판단 필요(`ask`)입니다.'),
-    ('rd-workflow/claude_skills/', '덮어쓰기', 'extension 으로 설치된 스킬(예: verify, design-review)은 삭제 후보에서 제외하고 보존합니다. 그 스킬의 최신본은 8단계가 다시 설치합니다. 그 밖에 템플릿에 없는 파일은 이전 배포 목록(`rd-workflow/TEMPLATE_FILES`)이나 clone 의 예전 배포 경로 목록(`rd-workflow/TEMPLATE_FILES_REMOVED`)에 있을 때만 삭제 후보입니다.'),
-    ('rd-workflow/extensions/', '덮어쓰기', '템플릿에 없는 파일은 이전 배포 목록(`rd-workflow/TEMPLATE_FILES`)이나 clone 의 예전 배포 경로 목록(`rd-workflow/TEMPLATE_FILES_REMOVED`)에 있을 때만 삭제 후보입니다.'),
-    ('rd-workflow/config/extensions.json.example', '덮어쓰기', '없음.'),
+    ('rd-workflow/claude_skills/', '덮어쓰기', '폐지된 확장 기능이 설치한 스킬(`verify/`·`design-review/`)은 삭제 후보입니다. 그 밖에 템플릿에 없는 파일은 이전 배포 목록(`rd-workflow/TEMPLATE_FILES`)이나 clone 의 예전 배포 경로 목록(`rd-workflow/TEMPLATE_FILES_REMOVED`)에 있을 때만 삭제 후보입니다.'),
+    ('rd-workflow/extensions/', '덮어쓰기', '폐지된 확장 기능 폴더입니다. 템플릿에 없는 파일은 이전 배포 목록(`rd-workflow/TEMPLATE_FILES`)이나 clone 의 예전 배포 경로 목록(`rd-workflow/TEMPLATE_FILES_REMOVED`)에 있을 때만 삭제 후보입니다.'),
+    ('rd-workflow/config/extensions.json.example', '덮어쓰기', '폐지된 확장 기능의 예시입니다. 이전 배포 목록(`rd-workflow/TEMPLATE_FILES`)이나 clone 의 예전 배포 경로 목록(`rd-workflow/TEMPLATE_FILES_REMOVED`)에 있으면 삭제 후보입니다.'),
     ('rd-workflow/config/loop-guard.json.example', '덮어쓰기', '없음.'),
     ('rd-workflow/config/model-strategy.json.example', '덮어쓰기', '템플릿에서 지운 파일입니다. 이전 배포 목록(`rd-workflow/TEMPLATE_FILES`)이나 clone 의 예전 배포 경로 목록(`rd-workflow/TEMPLATE_FILES_REMOVED`)에 있으면 삭제 후보입니다.'),
     ('rd-workflow/config/models.json.example', '덮어쓰기', '없음.'),
     ('rd-workflow/config/review-tools.json.example', '덮어쓰기', '없음.'),
     ('rd-workflow/config/workflow.json.example', '덮어쓰기', '없음.'),
-    ('rd-workflow/config/extensions.json', '미전파', '설치된 extension 이력입니다. 8단계가 읽고 다시 씁니다.'),
+    ('rd-workflow/config/extensions.json', '덮어쓰기', '폐지된 확장 기능의 설치 이력입니다. 프로젝트에 있으면 삭제 후보입니다.'),
     ('rd-workflow/config/models.json', '미전파', '프로젝트별 모델·effort 설정입니다.'),
     ('rd-workflow/config/review-tools.json', '미전파', '프로젝트별 리뷰 도구 설정입니다.'),
-    ('rd-workflow/config/verification.json', '미전파', '프로젝트별 검증 설정입니다. 8.6 절의 verify preset 머지가 verifier 단위로 수정합니다.'),
+    ('rd-workflow/config/verification.json', '미전파', '폐지된 verify 확장 기능의 검증 설정입니다. 사용자 데이터라 덮어쓰지도 지우지도 않습니다.'),
     ('rd-workflow/config/workflow.json', '부재 시 생성', '5.1 절이 `defect_report_upstream` 키 하나만, 값이 비어 있을 때에 한해 씁니다. 다른 키와 경로 종류는 바뀌지 않습니다.'),
     ('rd-workflow/CHANGELOG.md', '덮어쓰기', '없음.'),
     ('rd-workflow/MIGRATIONS.md', '덮어쓰기', '없음.'),
@@ -46,6 +46,8 @@ POLICY: list[tuple[str, str, str]] = [
     ('.gitignore', '부재 항목 머지', '부재한 라인만 파일 끝에 추가합니다. 기존 라인은 바꾸지 않습니다. 이미 추적 중인 파일은 건드리지 않습니다. 새 ignore 패턴에 걸리는 기존 추적 파일의 추적 해제는 해당 마이그레이션의 안내가 처리합니다(예: M014).'),
     ('WORKING_WITH_AI.md', '덮어쓰기', '없음.'),
     ('CLAUDE.md', '부재 시 생성', '조건에 해당하는 기존 프로젝트는 M013 이 템플릿 규칙 절을 정리합니다.'),
+    ('AGENTS.md', '부재 시 생성', '프로젝트 소유 파일입니다. 경로가 있으면 덮어쓰지 않습니다. rd 안내 줄(`.claude/rules/rd-workflow`)이 없으면 M023 이 알립니다.'),
+    ('.codex/hooks.json', '부재 항목 머지', 'Codex 용 hook 등록입니다. 경로가 없으면 템플릿 판을 복사합니다(M022). 템플릿 유래인데 가리키는 스크립트가 없어진 hook 등록은 제거되고 템플릿의 부재 등록은 추가됩니다(M022). 프로젝트 고유 hook 과 프로젝트가 고친 등록은 바꾸지 않습니다.'),
     ('README.md', '미전파', '없음.'),
     ('PROJECT_CONTEXT.md', '부재 시 생성', '경로가 있으면 건드리지 않습니다.'),
     ('REQUEST.md', '조건부 보존', 'CURRENT_TASK.md 와 한 묶음으로 판정합니다. 두 파일 중 하나라도 템플릿 본 외의 줄이 남으면 둘 다 보존합니다(2절 A3). 조건 불충족이면 템플릿 본으로 바뀝니다.'),
@@ -91,6 +93,8 @@ A1_FILES = (
     "rd-workflow-workspace/reports/tier-log.md",
 )
 A3_FILES = ("REQUEST.md", "CURRENT_TASK.md")  # 묶음 판정
+# 부재 항목 머지 경로가 프로젝트에 없을 때의 근거 — 그 파일을 만드는 마이그레이션. 표에 없는 경로는 M003 이 만든다.
+MERGE_CREATE_NOTE = {".codex/hooks.json": "M022 가 만듦"}
 
 # 2026-11-13 까지 archive 가 쓰던 CURRENT_TASK.md 초기본(_lifecycle_common.sh 의
 # emit_current_task_baseline_legacy 와 같은 내용). 배포 템플릿에 없는 세 줄(`[REQUEST.md](REQUEST.md)`,
@@ -115,6 +119,13 @@ NOTE_NO_LIST = "배포 목록 없음 — 템플릿 파일인지 알 수 없음"
 TEMPLATE_FILES_REMOVED = "rd-workflow/TEMPLATE_FILES_REMOVED"
 # 예전 배포 경로 목록(빌드가 dev 저장소 원본 이력으로 만듦)만 근거인 삭제 후보. 실제 배포를 확인한 것이 아니다.
 NOTE_REMOVED = "템플릿 원본 이력에 있던 경로 — 프로젝트 파일일 수 있음"
+# 폐지된 확장 기능(design-review, verify)이 설치 때 프로젝트에 만든 경로. 배포 목록에 없어도 삭제 후보다.
+RETIRED_EXT_PATHS = (
+    "rd-workflow/claude_skills/verify/",
+    "rd-workflow/claude_skills/design-review/",
+    "rd-workflow/config/extensions.json",
+)
+NOTE_RETIRED_EXT = "폐지된 확장 기능의 설치 잔재"
 
 PLAN_NAME = "rd-tpl-plan.tsv"
 PLAN_HEAD = "# rd-tpl-plan v1"
@@ -316,33 +327,6 @@ def _population(clone: str, project: str) -> list:
     return sorted(paths, key=os.fsencode)
 
 
-def _extension_names(clone: str, project: str) -> set:
-    names = set()
-    for root in (clone, project):
-        d = os.path.join(root, "rd-workflow", "extensions")
-        if os.path.isdir(d):
-            names.update(n for n in os.listdir(d) if os.path.isdir(os.path.join(d, n)))
-    text = _read_text(os.path.join(project, "rd-workflow", "config", "extensions.json"))
-    if text is not None:
-        try:
-            ext = json.loads(text).get("extensions")
-        except (ValueError, AttributeError):
-            ext = None
-        if isinstance(ext, dict):
-            names.update(ext.keys())
-        elif isinstance(ext, list):
-            names.update(x for x in ext if isinstance(x, str))
-    return names
-
-
-def _is_extension_skill(path: str, names: set) -> bool:
-    prefix = "rd-workflow/claude_skills/"
-    if not path.startswith(prefix):
-        return False
-    rest = path[len(prefix):]
-    return "/" in rest and rest.split("/", 1)[0] in names
-
-
 def _clean(note: str) -> str:
     return note.replace("\r", "").replace("\t", " ").replace("\n", " ")
 
@@ -372,7 +356,7 @@ def _a3_bundle(clone: str, project: str) -> tuple:
     return False, ""
 
 
-def _classify_path(path: str, clone: str, project: str, ext_names: set, bundle: tuple,
+def _classify_path(path: str, clone: str, project: str, bundle: tuple,
                    deployed: Optional[set], removed: Optional[set] = None) -> Entry:
     pol = policy_of(path)
     policy = pol[1] if pol else ""
@@ -405,8 +389,8 @@ def _classify_path(path: str, clone: str, project: str, ext_names: set, bundle: 
             return overwrite_like()
         if c_has:
             return entry("add", "템플릿에만 있음")
-        if _is_extension_skill(path, ext_names):
-            return entry("keep", "extension 스킬")
+        if any(_hit(p, path) for p in RETIRED_EXT_PATHS):
+            return entry("delete", NOTE_RETIRED_EXT)
         if _kind(pfp) == "link":
             return entry("ask", "symlink — 판단 필요")
         # 템플릿이 배포한 적 있는 파일만 삭제 후보다. 근거는 프로젝트에 깔린 이전 배포 목록, 그다음 clone 의 예전 배포 경로
@@ -419,7 +403,7 @@ def _classify_path(path: str, clone: str, project: str, ext_names: set, bundle: 
             return entry("ask", NOTE_NO_LIST)
         return entry("keep", NOTE_UNDEPLOYED)
     if policy == MERGE:
-        return entry("keep", "마이그레이션이 처리" if p_has else "M003 이 만듦")
+        return entry("keep", "마이그레이션이 처리" if p_has else MERGE_CREATE_NOTE.get(path, "M003 이 만듦"))
     if policy == CREATE:
         return entry("keep", "부재 시 생성: 경로 있음") if p_has else entry("add", "부재 시 생성: 경로 없음")
     if policy == NOSYNC:
@@ -453,11 +437,10 @@ def _classify_path(path: str, clone: str, project: str, ext_names: set, bundle: 
 
 def classify(clone: str, project: str) -> list:
     """모집단 전체(same 포함)를 경로순 Entry 목록으로 돌려준다."""
-    ext_names = _extension_names(clone, project)
     bundle = _a3_bundle(clone, project)
     deployed = deployed_paths(project)
     removed = removed_paths(clone)
-    return [_classify_path(p, clone, project, ext_names, bundle, deployed, removed)
+    return [_classify_path(p, clone, project, bundle, deployed, removed)
             for p in _population(clone, project)]
 
 

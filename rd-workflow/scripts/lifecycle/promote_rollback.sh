@@ -411,6 +411,12 @@ if [[ -n "$_RB_TIP" && "$(detect_remote_mode 2>/dev/null)" == "remote" ]]; then
   esac
 fi
 
+# 목표 루프 작업이면 루프 기록에 되돌린 사실을 남긴다(goal-loop spec D2 — archive 의 대상 대조가 이 줄을 본다).
+_rb_goal_target="$(tasks_index_get "$SLUG" target-branch 2>/dev/null)" || _rb_goal_target=""
+if [[ -n "$_rb_goal_target" ]]; then
+  bash "$SCRIPT_DIR/../goal_loop.sh" _event "$_rb_goal_target" "$SLUG" rolled-back "" || true
+fi
+
 # 색인 행 제거 (대상 slug 만 — 다른 작업의 행은 tasks_index_remove 의 slug 단위 계약으로 보존된다)
 tasks_index_remove "$SLUG"
 

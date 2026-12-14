@@ -279,7 +279,7 @@ _rd_seal_valid_runs() {
     cur="$(git -C "$project_root" hash-object "$tf" 2>/dev/null)" || continue
     [[ -n "$cur" && "$cur" == "$blob" ]] && n=$((n + 1))
   done < <(awk -F'\t' '/^#/ || NF == 0 { next } { last[$1] = $0 }
-    END { for (k in last) { c = split(last[k], v, "\t"); if (c == 7 && k ~ /^[0-9][0-9][0-9]$/) print k "\t" v[5] } }' "$runs" 2>/dev/null)
+    END { for (k in last) { c = split(last[k], v, "\t"); if ((c == 7 || c == 9) && k ~ /^[0-9][0-9][0-9]$/) print k "\t" v[5] } }' "$runs" 2>/dev/null)
   echo "$n"
 }
 
@@ -407,11 +407,11 @@ _rd_seal_run_check() {
       local ncol turn tool mode head blob oi epoch tf cur
       ncol="$(printf '%s' "$line" | awk -F'\t' '{print NF}')"
       turn="${line%%$'\t'*}"
-      if [[ "$ncol" != "7" || ! "$turn" =~ ^[0-9]{3}$ ]]; then
+      if [[ ( "$ncol" != "7" && "$ncol" != "9" ) || ! "$turn" =~ ^[0-9]{3}$ ]]; then
         ninvalid=$((ninvalid + 1)); invalid_list="${invalid_list:+${invalid_list}, }${turn:-?}: 형식 오류"
         continue
       fi
-      IFS=$'\t' read -r turn tool mode head blob oi epoch <<<"$line"
+      IFS=$'\t' read -r turn tool mode head blob oi epoch _tsig _tverdict <<<"$line"
       tf="${sd}/turns/${turn}_reviewer.md"
       cur=""
       [[ -f "$tf" ]] && cur="$(git -C "$project_root" hash-object "$tf" 2>/dev/null)" || cur=""
@@ -627,6 +627,48 @@ _rd_seal_close_sessions() {
   return 0
 }
 
+# _rd_review_converged_sig <session-dir> — 확인 턴이 생긴 형식(reviewer_runs.tsv 머리줄에 target-sig)의 세션만
+# run_review_turn.sh --converged 로 판정한다. 출력은 converged 또는 pending<TAB>사유, 종결이면 rc 0.
+# 옛 형식 세션과 실행기가 없는 배치는 Open Issues 종결(호출부가 이미 확인)만 본다 — 지금 규칙 그대로다.
+_rd_review_converged_sig() {
+  local sd="$1" runs h="" out rc=0
+  # run_review_turn.sh 는 프로젝트 루트로 옮겨 가 경로를 풀므로 호출자 cwd 기준 상대 경로를 절대 경로로 바꾼다.
+  sd="$(cd "$sd" 2>/dev/null && pwd)" || sd="$1"
+  runs="${sd}/reviewer_runs.tsv"
+  if [[ -f "$runs" ]]; then IFS= read -r h < "$runs" || true; fi
+  if [[ "$h" != *$'\t'target-sig* || ! -f "${SCRIPT_DIR}/run_review_turn.sh" ]]; then
+    echo "converged"; return 0
+  fi
+  out="$(bash "${SCRIPT_DIR}/run_review_turn.sh" --converged "$sd" 2>/dev/null)" || rc=$?
+  if [[ "$rc" -eq 0 ]]; then echo "converged"; return 0; fi
+  [[ -n "$out" ]] || out=$'pending\t판정 실패 (run_review_turn.sh --converged rc='"$rc"')'
+  printf '%s\n' "$out"
+  return 1
+}
+
+# rd review converged <session> — 종결 판정 한 곳 (spec D6b). 종결이면 converged, 아니면 pending<TAB>사유 (rc 1).
+# Status 가 awaiting-user·closed 이고 Open Issues 가 종결이며, 확인 턴이 생긴 형식의 세션은 남은 후보의 확인 턴이 없어야 한다.
+rd_review_converged() {
+  local sp="${1:-}"
+  if [[ -z "$sp" || $# -gt 1 ]]; then
+    echo "사용법: bash rd-workflow/scripts/rd review converged <session-path>" >&2
+    return 1
+  fi
+  sp="${sp%/}"
+  if [[ ! -d "$sp" && "$sp" != */* && -d "${project_root}/rd-workflow-workspace/handoffs/review_pipeline/${sp}" ]]; then
+    sp="${project_root}/rd-workflow-workspace/handoffs/review_pipeline/${sp}"
+  fi
+  if [[ ! -d "$sp" ]]; then
+    echo "review converged: 세션 경로가 없습니다: ${sp}" >&2
+    return 1
+  fi
+  if ! is_review_session_resolved "$sp"; then
+    printf 'pending\t%s\n' "${RD_REVIEW_UNRESOLVED_REASON:-사유 불명}"
+    return 1
+  fi
+  _rd_review_converged_sig "$sp"
+}
+
 # ---------------------------------------------------------------------------
 # producer — rd review seal (§3.2, §3.4)
 # ---------------------------------------------------------------------------
@@ -698,6 +740,14 @@ rd_review_seal() {
   if ! is_review_session_resolved "$session_path"; then
     echo "review seal: 세션이 종결되지 않았습니다 (${RD_REVIEW_UNRESOLVED_REASON:-사유 불명})." >&2
     _rd_seal_reason_hint "${RD_REVIEW_UNRESOLVED_REASON:-}" "$session_path"
+    return 1
+  fi
+
+  # 검사 1b — 확인 턴까지 마쳤는가 (rd review converged 와 같은 판정, 확인 턴이 생긴 형식의 세션만)
+  local conv_out
+  if ! conv_out="$(_rd_review_converged_sig "$session_path")"; then
+    echo "review seal: 리뷰어 확인 턴이 남았습니다 (${conv_out#*$'\t'})." >&2
+    echo "  같은 명령으로 run_review_turn.sh 를 다시 실행해 남은 후보의 턴을 받으십시오: $(_rd_seal_script_cmd run_review_turn.sh) ${session_path}" >&2
     return 1
   fi
 
@@ -1039,6 +1089,9 @@ usage() {
 사용법: bash rd-workflow/scripts/rd publish <subcommand> [args...]
   발행 큐 명령. lifecycle/publish_queue.sh 로 그대로 넘기며 종료 코드도 그대로입니다
 
+사용법: bash rd-workflow/scripts/rd goal <start|launch|status|check|gate|round|judge|fr|note|finish> [args...]
+  목표 루프 명령. goal_loop.sh 로 그대로 넘기며 종료 코드도 그대로입니다. 자세한 사용법은 rd goal --help
+
 사용법: bash rd-workflow/scripts/rd pr <open|light-check|sync> [args...]
   open [--dry-run] [--approved] [--approve-push]  submodule 커밋을 팀 저장소에 PR·push 로 반영 (승인 필요 시 종료 코드 10)
   light-check [<base-ref>]                         light 작업의 팀 저장소 반영 대상 판정 (상향이면 종료 코드 3)
@@ -1058,6 +1111,11 @@ ns="${1:-}"; [[ $# -gt 0 ]] && shift
 # publish 네임스페이스 — 발행 큐 (publish_queue.sh 로 위임, 종료 코드 그대로)
 if [[ "$ns" == "publish" ]]; then
   bash "${SCRIPT_DIR}/lifecycle/publish_queue.sh" ${1+"$@"}
+  exit $?
+fi
+# goal 네임스페이스 — 목표 루프 (goal_loop.sh 로 위임, 종료 코드 그대로)
+if [[ "$ns" == "goal" ]]; then
+  bash "${SCRIPT_DIR}/goal_loop.sh" ${1+"$@"}
   exit $?
 fi
 # watch 네임스페이스 — 공유 감시 데몬 (watchd.py 로 위임, 종료 코드 그대로)
@@ -1096,6 +1154,7 @@ cmd="${1:-}"; [[ $# -gt 0 ]] && shift
 if [[ "$ns" == "review" ]]; then
   case "$cmd" in
     seal) rd_review_seal ${1+"$@"}; exit $? ;;
+    converged) rd_review_converged ${1+"$@"}; exit $? ;;
     *) usage; exit 1 ;;
   esac
 fi

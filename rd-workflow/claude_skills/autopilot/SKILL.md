@@ -50,7 +50,7 @@ digraph autopilot {
 autopilot 실행 중에는 **자율 실행 공용 규칙**(`rd-workflow/docs/flows/AUTONOMY.md`)이 모든 하위 skill·prompt·기본 행동보다 우선한다 — "절대 멈추지 않는다"·"자율 판단 기준"·"중단 조건"을 그대로 따른다 (review 턴 한도, 디버깅 3회, loop-guard 등 중단 조건 포함).
 
 **autopilot 특화 예외 게이트 (AUTONOMY.md 공용 규칙보다 우선):**
-- §1의 작업 선택은 AskUserQuestion으로 **사용자가 결정한다**. 실행 모드는 등급 판정이 정하며 사용자는 이의가 있을 때만 바꾼다(하향 조건은 "실행 모드" 섹션). 이 게이트 이후부터 AUTONOMY.md 규칙이 적용된다.
+- §1의 작업 선택은 선택 질문 도구(Claude Code 의 AskUserQuestion)로 **사용자가 결정한다**. 실행 모드는 등급 판정이 정하며 사용자는 이의가 있을 때만 바꾼다(하향 조건은 "실행 모드" 섹션). 이 게이트 이후부터 AUTONOMY.md 규칙이 적용된다.
 
 ## autopilot 적합성 기준
 
@@ -113,12 +113,12 @@ autopilot은 두 실행 모드를 제공한다. 모드는 작업 선택 직후 `
 
 ### 활성화 신호
 
-- 환경변수 `RD_AUTOPILOT_FR` 이 설정되어 있으면 무인 분기로 동작한다. unset 이면 기존 대화형 분기(§1 AskUserQuestion)로 동작한다 (기존 동작 불변).
-- 무인 분기에서는 §1 작업 선택의 `AskUserQuestion` 호출을 전면 금지한다. 헤드리스에는 AskUserQuestion 도구가 존재하지 않으므로, 반드시 환경변수로 대체한다.
+- 환경변수 `RD_AUTOPILOT_FR` 이 설정되어 있으면 무인 분기로 동작한다. unset 이면 기존 대화형 분기(§1 선택 질문)로 동작한다 (기존 동작 불변).
+- 무인 분기에서는 §1 작업 선택에서 선택 질문 도구(Claude Code 의 `AskUserQuestion`) 호출과 대화 글 질문을 전면 금지한다. 헤드리스에는 답할 사람과 선택 질문 도구가 없으므로, 반드시 환경변수로 대체한다.
 
 ### 결과 대기 규율 (백그라운드 금지)
 
-무인 분기의 필수 제약이다 (위 AskUserQuestion 금지와 같은 층위). 이 규율은 Claude Code headless 실행 환경의 도구 계약(Bash `timeout` 기본값·상한, timeout 도달 시 자동 백그라운드 이관)에 근거하므로, 다른 harness 로 이 템플릿을 운용하는 경우에는 동일 동작이 보장되지 않는다.
+무인 분기의 필수 제약이다 (위 선택 질문 금지와 같은 층위). 이 규율은 Claude Code headless 실행 환경의 도구 계약(Bash `timeout` 기본값·상한, timeout 도달 시 자동 백그라운드 이관)에 근거하므로, 다른 harness 로 이 템플릿을 운용하는 경우에는 동일 동작이 보장되지 않는다.
 
 **자멸의 직접 원인은 "세션이 스스로 백그라운드를 시작했는가" 다.** harness 자동 이관은 명령이 timeout 에 닿을 때만 일어난다. 이관되면 재진입은 하지만 이관된 명령이 백그라운드 시간 제한(약 10분)에 걸리면 결과를 잃으므로, wrapper 가 timeout 을 올려 이관 자체를 피한다.
 
@@ -239,13 +239,13 @@ autopilot 이 이 작업을 맡는 동안 `bash rd-workflow/scripts/autopilot_dr
 ### 1. 작업 선택
 
 - `rd-workflow-workspace/backlog/FUTURE_REQUESTS.md`를 읽는다
-- `bash rd-workflow/scripts/fr_relations.sh readiness --root .` 를 먼저 돌린다. `rc=2` 면 판정 없이 진행하되 "관계 판정 불가 — 의존 확인 없이 선택합니다 — <사유>" 를 경고로 보인다. `<사유>` 는 `readiness` stderr 첫 줄(`fr_relations.sh: ` 접두를 뗀 값)이다. `rc=0` 이면 status 화이트리스트를 통과한 `eligible` 중 판정이 `ready` 인 `selectable` 만 AskUserQuestion 목록에 올린다. 나머지는 목록 아래에 `대기 N건(선행 미완) · 확인 필요 M건(선행 dropped) · 오류 K건` 요약 줄과 각 사유로 보여 준다
+- `bash rd-workflow/scripts/fr_relations.sh readiness --root .` 를 먼저 돌린다. `rc=2` 면 판정 없이 진행하되 "관계 판정 불가 — 의존 확인 없이 선택합니다 — <사유>" 를 경고로 보인다. `<사유>` 는 `readiness` stderr 첫 줄(`fr_relations.sh: ` 접두를 뗀 값)이다. `rc=0` 이면 status 화이트리스트를 통과한 `eligible` 중 판정이 `ready` 인 `selectable` 만 선택 목록에 올린다. 나머지는 목록 아래에 `대기 N건(선행 미완) · 확인 필요 M건(선행 dropped) · 오류 K건` 요약 줄과 각 사유로 보여 준다
 - `validated` 또는 `ready-for-request` 상태 항목만 후보로 제시한다
 - 후보가 없으면 `idea` 상태도 포함하되, 사용자에게 알린다
 - 후보 내에서 priority 순으로 정렬한다: P1 → P2 → P3 → unranked(priority가 `-`이거나 필드 없음). 동순위는 날짜 오름차순
 - priority는 후보 자격(status 게이트) 내에서의 정렬에만 사용한다. idea가 P1이라도 validated/ready-for-request 후보가 있으면 그쪽을 먼저 보여준다
 - 각 항목의 priority 는 `FUTURE_REQUESTS.md` 인덱스의 우선순위 컬럼에서 읽는다 (권위는 인덱스다 — `/fr pri` 가 인덱스를 갱신한다). 상세 파일의 `priority` 필드는 선택 필드이며 대조용이다. 읽기/fallback 규칙은 `/fr list` 와 같다: 값 없음/`-` → unranked, malformed 값 → unranked + 경고, 상세 파일 누락 → 건너뜀 + 경고
-- **AskUserQuestion으로 목록을 보여주고 사용자가 선택한다** — 목록에 priority 컬럼을 포함하여 정렬 이유를 사용자에게 보여준다
+- **선택 질문 도구(Claude Code 의 AskUserQuestion)로 목록을 보여주고 사용자가 선택한다** — 목록에 priority 컬럼을 포함하여 정렬 이유를 사용자에게 보여준다. 이 도구가 없는 실행이면 목록에 `1.` 부터 번호를 붙여 응답에 보이고 사용자가 번호로 답할 때까지 기다린다
 - 항목 선택 직후 등급을 판정해 실행 모드를 정한다 — "실행 모드" 섹션의 모드 결정 규칙을 따른다 (시작 보고 블록은 모드 A 는 여기서, 모드 B 는 §3 시작 계약 확인 직후 1회; 사용자는 이의 시만 변경)
 - **선택한 항목의 상세 파일 경로(`rd-workflow-workspace/backlog/items/<파일>.md`)를 기억한다.** 이 값이 §3 승격의 `--source-fr` 인자다. 이 단계가 유일한 producer이고, promote가 REQUEST.md보다 앞서므로 REQUEST 본문에서 추론할 수 없다.
 - **다음은 §3 승격이다** (아래 `REQUEST.md` 생성보다 **앞**). 문서상 §3에 적혀 있으나 실행 순서는 여기가 먼저다.
@@ -275,7 +275,7 @@ bash rd-workflow/scripts/run_review_turn.sh <session-path>
 - **task별 리뷰 생략 (mechanical)**: plan의 review flag가 `mechanical`인 task는 task별 리뷰어 dispatch를 생략하고 final diff review에 위임한다. `needs-review`(또는 flag 부재)인 task만 리뷰어를 dispatch한다. 판정 기준(3조건)과 final diff 불변은 `rd-workflow/docs/guides/plan-parallel-phases.md` 참조. 이 생략은 리뷰에만 적용되며 검증(test/lint/build)과 loop-guard 시그널에는 영향을 주지 않는다.
 
 **수렴 규칙:**
-- 최신 Reviewer 턴이 "이의 없음"을 명시할 때까지 반복한다
+- `rd review converged <세션>` 이 `converged` 를 낼 때까지 반복한다(최신 Reviewer 턴의 "이의 없음"에 더해 남은 후보의 확인 턴이 끝나야 한다)
 - 종결을 막는 이의가 남아 있으면 사람 없이 턴을 잇는다. 결함인지 아닌지에 대한 이견은 코드·실행으로 확인해 고치거나 반박한다
 - 50턴 도달 시 `awaiting-user`로 전환하고 사용자에게 보고한다 (일반 review의 20턴 대신 50턴)
 - 리뷰어의 `범위 밖:` 줄(드문 환경 지적)은 고치지 않는다. 묻지 않고 완료 보고 「정리 후보」 에 목록으로 남긴다
@@ -317,7 +317,7 @@ bash rd-workflow/scripts/run_review_turn.sh <session-path>
 - 구현은 이 세션이 직접 한다. plan 이 파일이 겹치지 않는 task 여럿으로 나뉠 때만 subagent 로 나눈다(`.claude/rules/rd-workflow/core.md` 「Workflow 우선순위」).
 - 테스트 실패, 빌드 에러 발생 시 원인을 재현·확인하며 자율 디버깅한다
 - 디버깅 3회 실패 시 현재 상태를 보고하고 사용자에게 넘긴다
-- **subagent 모델·effort**: 첫 subagent dispatch 전에 `bash rd-workflow/scripts/model_select.sh show subagent` 를 한 번 실행하고, 이 skill 이 하는 모든 subagent dispatch(구현자·task reviewer)에 아래대로 Agent 도구 인자를 넘긴다.
+- **subagent 모델·effort**: 첫 subagent dispatch 전에 `bash rd-workflow/scripts/model_select.sh show subagent` 를 한 번 실행하고, 이 skill 이 하는 모든 subagent dispatch(구현자·task reviewer)에 아래대로 subagent 를 띄우는 도구(Claude Code 의 Agent 도구)의 인자를 넘긴다. 이 값은 Claude Code 모델 별칭이므로, Claude Code 가 아닌 실행(Codex·Gemini 등)에서는 넘기지 않고 그 실행의 기본값으로 띄운다. subagent 를 띄우는 도구가 없으면 task 를 이 세션이 차례로 직접 구현한다.
   - `model=` 줄에 값이 있으면 `model` 인자로 넘긴다. 비어 있으면 `model` 인자를 넘기지 않는다.
   - `effort=` 줄에 값이 있으면 `effort` 인자로 넘긴다. 이 값은 사용자가 `rd-workflow/config/models.json` 의 `subagent.claude.effort` 에 명시한 effort 다. 비어 있으면 `effort` 인자를 넘기지 않는다.
   - 명령이 없거나 실패하면 `model` 은 `sonnet` 으로 넘기고 `effort` 는 넘기지 않는다.
@@ -343,7 +343,7 @@ compact 후에도 한계에 가까워지면:
 
 ### 6. 마무리
 
-- **Final diff review가 완료(Reviewer "이의 없음" 명시)되기 전에는 마무리 단계로 넘어가지 않는다.**
+- **Final diff review가 완료(`rd review converged` 가 `converged`)되기 전에는 마무리 단계로 넘어가지 않는다.**
 - 발행(merge·tag·push)은 자동 선택 대상이 아니다. 승인 주체와 경로는 `rd-workflow/docs/flows/PUBLISH.md` 를 따르고, 무인 실행은 아래 무인 분기의 `RD_FINISH_POLICY` 가 승인이다.
 - REQUEST 아카이브 절차 (아래 5단계를 순서대로 실행):
 

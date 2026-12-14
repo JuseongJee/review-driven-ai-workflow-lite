@@ -1,4 +1,4 @@
-"""migrate 하위 명령 — 마이그레이션 M000~M021 (spec 4.6).
+"""migrate 하위 명령 — 마이그레이션 M000~M024 (spec 4.6).
 
 `migrate pre|post|<Mxxx> [--decide '<제목>=adopt|keep|defer']...`
 항목마다 첫 줄 `<Mxxx><TAB><APPLIED|NOOP|ASK|NOTICE|FAIL><TAB><한 줄 요약>`, 그 아래 세부 줄은 두 칸 들여씁니다.
@@ -534,6 +534,114 @@ def _m015(ctx: Ctx) -> list:
     return [Result("M015", "APPLIED", "permissions.allow %d건 추가" % len(added), details)]
 
 
+# ---------------------------------------------------------------- M022
+
+CODEX_HOOKS = ".codex/hooks.json"
+RD_HOOK_SCRIPT = re.compile(r'rd-workflow/scripts/hooks/[^\s"\']+')
+
+
+def _hooks_of(cfg):
+    """cfg 의 hooks 객체(없으면 빈 객체를 cfg 에 붙여 돌려줌). 객체 → event 별 group 목록 → group(문자열 matcher, hooks 목록) 형식이 아니면 None."""
+    if not isinstance(cfg, dict):
+        return None
+    hooks = cfg.setdefault("hooks", {})
+    if not isinstance(hooks, dict):
+        return None
+    for gs in hooks.values():
+        if not isinstance(gs, list) or any(not isinstance(g, dict) or not isinstance(g.get("hooks", []), list)
+                                           or not isinstance(g.get("matcher", ""), str) for g in gs):
+            return None
+    return hooks
+
+
+def _m022(ctx: Ctx) -> list:
+    """`.codex/hooks.json` 을 템플릿에 맞춘다. `.claude/settings.json` 의 M005(사라진 템플릿 등록 제거)·M003(부재 등록 추가)과 같은 규칙이다.
+
+    프로젝트 고유 hook 과 프로젝트가 고친 등록(command 가 템플릿과 다른 것)은 고치지도 지우지도 않는다."""
+    tpl_p, proj_p = ctx.c(CODEX_HOOKS), ctx.p(CODEX_HOOKS)
+    if not os.path.isfile(tpl_p):
+        return [Result("M022", "NOOP", "해당 없음 (템플릿에 .codex/hooks.json 없음)", ["M022: 해당 없음"])]
+    if not os.path.lexists(proj_p):
+        with open(tpl_p, "rb") as f:
+            data = f.read()
+        os.makedirs(os.path.dirname(proj_p), exist_ok=True)
+        _write_tracked(ctx, CODEX_HOOKS, data)
+        return [Result("M022", "APPLIED", ".codex/hooks.json 복사", ["M022: .codex/hooks.json 없음 — 템플릿 판을 복사했습니다"])]
+    try:
+        tpl = _load_json(tpl_p)
+    except Exception as e:
+        return [_fail("M022", "템플릿 .codex/hooks.json 을 읽지 못했습니다 (%s)" % e)]
+    try:
+        proj = _load_json(proj_p)
+    except Exception as e:
+        return [_fail("M022", "프로젝트 .codex/hooks.json 을 읽지 못했습니다 (%s)" % e)]
+    tpl_hooks = _hooks_of(tpl)
+    if tpl_hooks is None:
+        return [_fail("M022", "템플릿 .codex/hooks.json 의 hooks 형식이 올바르지 않습니다")]
+    hooks = _hooks_of(proj)
+    if hooks is None:
+        return [_fail("M022", "프로젝트 .codex/hooks.json 의 hooks 형식이 올바르지 않습니다")]
+    tpl_entries = _triples(tpl)
+
+    # 1) 제거(M005 규칙): rd hook 스크립트를 가리키는데 그 스크립트가 clone 에 없고, 같은 등록이 템플릿에도 없는 것.
+    removed = []
+    for event in list(hooks):
+        groups = []
+        for g in hooks[event]:
+            kept = []
+            for h in g.get("hooks", []):
+                cmd = h.get("command") if isinstance(h, dict) else None
+                m = RD_HOOK_SCRIPT.search(cmd) if isinstance(cmd, str) else None
+                key = (event, g.get("matcher", ""), cmd)
+                if m and not os.path.exists(os.path.join(ctx.clone, m.group(0))) and key not in tpl_entries:
+                    removed.append(key)
+                else:
+                    kept.append(h)
+            if kept or len(kept) == len(g.get("hooks", [])):  # 제거로 비게 된 group 만 지운다
+                if "hooks" in g:
+                    g["hooks"] = kept
+                groups.append(g)
+        if groups or not hooks[event]:
+            hooks[event] = groups
+        else:
+            del hooks[event]
+
+    # 2) 추가(M003 규칙): 템플릿의 (event, matcher, command) 가운데 프로젝트에 없는 것만 같은 event·matcher 아래에 더한다.
+    have = _triples(proj)
+    added = []
+    for event, gs in tpl_hooks.items():
+        for g in gs:
+            matcher = g.get("matcher", "")
+            for h in g.get("hooks", []):
+                if not (isinstance(h, dict) and isinstance(h.get("command"), str)):
+                    continue
+                key = (event, matcher, h["command"])
+                if key in have:
+                    continue
+                pgs = hooks.setdefault(event, [])
+                tgt = next((pg for pg in pgs if pg.get("matcher", "") == matcher), None)
+                if tgt is None:
+                    tgt = {k: v for k, v in g.items() if k != "hooks"}
+                    tgt["hooks"] = []
+                    pgs.append(tgt)
+                tgt.setdefault("hooks", []).append(dict(h))
+                have.add(key)
+                added.append(key)
+
+    if not removed and not added:
+        return [Result("M022", "NOOP", "해당 없음", ["M022: 해당 없음"])]
+    _write_tracked(ctx, CODEX_HOOKS, _render(proj))
+    details = ["removed: %s / %s / %s" % (ev, mt or "(matcher 없음)", cmd) for ev, mt, cmd in removed]
+    parts = []
+    if removed:
+        parts.append("사라진 hook %d건 제거" % len(removed))
+    if added:
+        details.append("M022: added %d" % len(added))
+        details += ["  + %s / %s / %s" % (ev, mt or "(matcher 없음)", cmd) for ev, mt, cmd in added]
+        parts.append("hook %d건 추가" % len(added))
+    return [Result("M022", "APPLIED", ", ".join(parts), details)]
+
+
 # ---------------------------------------------------------------- 감지 항목 (post)
 
 def _m004(ctx: Ctx) -> list:
@@ -676,6 +784,29 @@ def _m021(ctx: Ctx) -> list:
     ])]
 
 
+def _m023(ctx: Ctx) -> list:
+    """이미 있던 AGENTS.md 에 rd 안내 줄이 없으면 알린다. AGENTS.md 는 프로젝트 소유라 쓰지 않는다.
+
+    판정은 `.claude/rules/rd-workflow` 를 언급하는지다. Claude 가 아닌 AI 는 이 폴더를 스스로 읽지 않으므로 AGENTS.md 가 가리켜야 한다.
+    링크(예: CLAUDE.md 를 가리키는 AGENTS.md)는 가리키는 파일의 내용으로 판정한다."""
+    path = ctx.p("AGENTS.md")
+    if not os.path.lexists(path):
+        return [Result("M023", "NOOP", "해당 없음 (AGENTS.md 없음)", [])]
+    how = [
+        "작업을 시작할 때 CLAUDE.md → .claude/rules/rd-workflow/*.md → rd-workflow/docs/AGENTS.md 를 이 순서로 읽고 따르라는 줄을 AGENTS.md 에 넣으십시오",
+        "본보기: 배포 저장소의 AGENTS.md 「작업을 시작할 때」 절",
+        "Codex 등 Claude 가 아닌 AI 로 이 프로젝트를 쓰지 않으면 넣지 않아도 됩니다. 넣을 때까지 갱신마다 다시 알립니다",
+    ]
+    try:
+        with open(path, "rb") as f:
+            text = f.read().decode("utf-8", "replace")
+    except OSError as e:
+        return [Result("M023", "ASK", "AGENTS.md 를 읽지 못했습니다 (%s) — rd 안내 줄이 있는지 확인하십시오" % e, how)]
+    if ".claude/rules/rd-workflow" in text:
+        return [Result("M023", "NOOP", "AGENTS.md 에 rd 안내 줄이 있습니다", [])]
+    return [Result("M023", "ASK", "AGENTS.md 에 rd 안내 줄이 없습니다 — Claude 가 아닌 AI 가 rd 규칙을 읽지 않습니다", how)]
+
+
 def _m013(ctx: Ctx) -> list:
     # 조건: clone 에 .claude/rules/rd-workflow/ 가 있고 프로젝트에 CLAUDE.md 가 있을 때. 아니면 NOOP.
     if not (os.path.isdir(ctx.c(".claude/rules/rd-workflow")) and os.path.isfile(ctx.p("CLAUDE.md"))):
@@ -688,6 +819,50 @@ def _m013(ctx: Ctx) -> list:
     summary = {"APPLIED": "CLAUDE.md 절 정리", "NOOP": "해당 없음", "ASK": "사용자 선택이 필요한 절이 있습니다",
                "NOTICE": "안내", "FAIL": "실패"}.get(status, status)
     return [Result("M013", status, summary, list(details))]
+
+
+M024_PATH = "rd-workflow/config/workflow.json"
+M024_KEYS = (
+    ("fr_do_auto_register", "/fr do 줄기 마감 때 FR 후보 가운데 기준과 상한(줄기당 1건·회차당 3건)을 통과한 것을 idea 로 등록합니다. "
+                            "끄면 지금처럼 후보 목록만 보입니다"),
+    ("fr_do_auto_push", "/fr do 회차가 끝날 때 호출 세션이 기본 브랜치의 미push 커밋을 origin 에 push 합니다"
+                        "(강제 push 없음, archive_publish 가 pr 이면 하지 않음). 기본 브랜치 push 가 배포를 일으키는 저장소라면 "
+                        "그 배포도 승인하는 것입니다. 끄면 push 는 다음 발행이나 사용자 몫입니다"),
+    ("defect_report_auto_publish", "rd-workflow 결함 보고를 만든 뒤 묻지 않고 전달 대상에 Issue 로 발행합니다"
+                                   "(공개 저장소면 지금처럼 묻습니다). 끄면 발행마다 승인을 묻습니다"),
+)
+M024_HOW = (
+    "설정마다 켤지 사용자에게 묻고, 답대로 rd-workflow/config/workflow.json 에 true 또는 false 를 넣으십시오. "
+    "끄기로 한 것도 false 로 적어야 다음 갱신에서 다시 묻지 않습니다",
+    "이 명령은 workflow.json 을 쓰지 않습니다. 키가 없으면 꺼진 것으로 동작합니다 (MIGRATIONS.md M024)",
+)
+
+
+def _m024(ctx: Ctx) -> list:
+    """/fr do 마감 자동 처리 설정 3개 가운데 정하지 않은 것(키 없음·불리언 아님)을 알린다.
+
+    workflow.json 은 사용자 서식·심링크일 수 있어 쓰지 않는다(M021 과 같은 이유). 키가 없으면 꺼짐으로 동작하므로
+    배포 기본 workflow.json 에는 이 키를 넣지 않는다 — 넣으면 새 설치가 false 를 받아 묻지 않게 된다."""
+    path = ctx.p(M024_PATH)
+    data = {}
+    if os.path.exists(path):
+        try:
+            data = _load_json(path)
+        except (OSError, ValueError):
+            data = None
+        if not isinstance(data, dict):
+            return [Result("M024", "ASK", "workflow.json 을 읽지 못했습니다 — 파일을 고친 뒤 /fr do 마감 자동 처리 설정 3개를 켤지 물으십시오",
+                           [M024_HOW[1]])]
+    pending = []
+    for key, what in M024_KEYS:
+        if key not in data:
+            pending.append("%s (키 없음): %s" % (key, what))
+        elif not isinstance(data[key], bool):
+            pending.append("%s (값이 true·false 가 아님: %s): %s" % (key, json.dumps(data[key], ensure_ascii=False), what))
+    if not pending:
+        return [Result("M024", "NOOP", "/fr do 마감 자동 처리 설정 3개 모두 정해짐", [])]
+    return [Result("M024", "ASK", "/fr do 마감 자동 처리 설정 %d개를 켤지 사용자에게 묻고 답을 workflow.json 에 넣으십시오" % len(pending),
+                   pending + list(M024_HOW))]
 
 
 # ---------------------------------------------------------------- 안내 (NOTICE)
@@ -749,10 +924,13 @@ REGISTRY: dict = {
     "M019": _entry("notice", "post", "2026-11-21", notice=_N019),
     "M020": _entry("mixed", "post", "2026-12-02", detect=_m020_detect, notice=_N020),
     "M021": _entry("ask", "post", None, detect=_m021),
+    "M022": _entry("auto", "pre", None, detect=_m022),
+    "M023": _entry("ask", "post", None, detect=_m023),
+    "M024": _entry("ask", "post", None, detect=_m024),
 }
 
-PRE_ORDER = ["M000", "M001", "M002", "M005", "M008", "M003", "M015", "M009"]
-POST_DETECT = ["M004", "M013", "M011", "M014", "M017", "M020", "M021"]
+PRE_ORDER = ["M000", "M001", "M002", "M005", "M008", "M003", "M015", "M009", "M022"]
+POST_DETECT = ["M004", "M013", "M011", "M014", "M017", "M020", "M021", "M023", "M024"]
 POST_NOTICE = ["M006", "M007", "M010", "M011", "M012", "M016", "M017", "M018", "M019", "M020"]
 
 

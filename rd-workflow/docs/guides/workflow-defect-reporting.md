@@ -66,14 +66,20 @@ rd-workflow 워크플로 템플릿을 사용하는 소비 프로젝트에서, �
 
 ### 2. 전달 시작
 
-보고 파일을 만든 직후 다음 순서로 진행합니다.
+보고 파일을 만든 직후 다음 순서로 진행합니다. `rd-workflow/config/workflow.json` 의 `defect_report_auto_publish` 가 `true` 가 아니면(파일·키가 없거나 다른 값 — 기본) 아래 두 단계입니다.
 
 1. `bash rd-workflow/scripts/defect_reports.sh preview <file>`을 실행해 발행 승인 화면을 사용자에게 보여줍니다.
 2. 사용자가 승인하면 `bash rd-workflow/scripts/defect_reports.sh publish <file> --yes`를 실행해 실제로 발행합니다.
 
+`defect_report_auto_publish` 가 `true` 면 묻지 않고 아래 순서로 발행합니다. 설정을 켠 것이 발행 승인입니다(`rd-workflow/docs/flows/AUTONOMY.md` 중단 조건 6 ④).
+
+1. `bash rd-workflow/scripts/defect_reports.sh preview <file>` 을 실행합니다. 종료 코드가 0 이 아니면 발행하지 않고 출력과 「5. 실패 처리」 의 다음 행동을 보입니다(전달 대상 없음 2, 공개 여부 확인 실패 3, `gh` 없음·미인증 4 등).
+2. 출력 첫 줄 `전달 대상 : <host> / <repo>   [<visibility>]` 의 `<visibility>` 가 `PUBLIC` 이 아니면 `bash rd-workflow/scripts/defect_reports.sh publish <file> --yes` 를 실행하고, 결과(Issue URL, 또는 종료 코드와 「5. 실패 처리」 의 다음 행동)를 사용자에게 보입니다. 실패해도 자동으로 다시 시도하지 않습니다.
+3. `PUBLIC` 이면 자동 발행하지 않고 위의 기본 두 단계(승인 화면을 보이고 묻기)로 돌아갑니다. 「공개 저장소라 자동 발행하지 않았습니다」 를 함께 적습니다. 공개 저장소에는 보고의 경로·프로젝트 이름이 누구나 보는 곳에 남으므로, 설정 하나로 그 공개까지 승인했다고 보지 않습니다.
+
 `--upstream <target>` 옵션으로 config 값 대신 특정 대상을 지정할 수도 있습니다.
 
-비대화형 환경(승인을 받을 사람이 없는 자동화 실행 등)에서는 `--yes` 없이 발행을 시도하지 않습니다. 이 경우 보고 파일은 미전달로 남고, 미전달 건수와 재시도 명령을 출력합니다.
+비대화형 환경(승인을 받을 사람이 없는 자동화 실행 등)에서는 `--yes` 없이 발행을 시도하지 않습니다. 이 경우 보고 파일은 미전달로 남고, 미전달 건수와 재시도 명령을 출력합니다. `defect_report_auto_publish` 가 `true` 면 비대화형에서도 위 자동 발행 순서를 따릅니다(`--yes` 를 붙이는 근거가 그 설정입니다). 공개 저장소 대상은 묻지 못하므로 미전달로 남깁니다.
 
 ### 3. 발행 확인
 

@@ -1,6 +1,6 @@
 # /tpl status
 
-현재 프로젝트의 템플릿 버전, 최신 원격 버전, verify 설정 상태, 앱 실행 절 상태를 표시한다.
+현재 프로젝트의 템플릿 버전, 최신 원격 버전, 앱 실행 절 상태를 표시한다.
 
 ## 절차
 
@@ -12,9 +12,9 @@
 
 ### 2. 원격 버전 확인
 
-`PROJECT_CONTEXT.md`에서 `template_repo` 값을 읽는다. 결과를 `원격` 값으로 정하고 3단계로 간다. 조기 종료하지 않는다.
+`PROJECT_CONTEXT.md`에서 `template_repo` 값을 읽는다. 결과를 `원격` 값으로 정하고 3b단계로 간다. 조기 종료하지 않는다.
 
-- 값이 비어있거나 placeholder면: `원격 = 미설정`. 원격 가져오기를 건너뛰고 3단계로 간다. 안내 문구("원격 비교를 하려면 `PROJECT_CONTEXT.md`에 `template_repo`를 설정하세요")는 4단계에서 함께 낸다.
+- 값이 비어있거나 placeholder면: `원격 = 미설정`. 원격 가져오기를 건너뛰고 3b단계로 간다. 안내 문구("원격 비교를 하려면 `PROJECT_CONTEXT.md`에 `template_repo`를 설정하세요")는 4단계에서 함께 낸다.
 - 값이 있으면: 원격 repo의 `rd-workflow/VERSION` 파일을 가져온다.
 
 ```bash
@@ -31,20 +31,7 @@ cat "$tpl_tmp/rd-workflow/VERSION"
 [[ -n "$tpl_tmp" ]] && rm -rf "$tpl_tmp"
 ```
 
-둘 다 실패하면 `원격 = 확인 불가`로 정하고 3단계로 간다. 위 fallback 블록이 임시 디렉터리를 만들지 못해 비영 종료하는 경우도 "실패" 에 포함된다. 블록의 `exit 1` 은 그 명령 실행만 끝내며 이 절차를 끝내지 않는다.
-
-### 3. verify 설정 상태
-
-- `rd-workflow/claude_skills/verify/SKILL.md` 가 없으면 verify 줄을 만들지 않고 3b 단계로 간다.
-- 있으면 `bash rd-workflow/extensions/verify/verify.sh --check` 를 실행하고, 종료 코드와 `verify-check:` 줄로 한 줄을 만든 뒤 3b 단계로 간다.
-
-| 종료 코드 | 표시 |
-|---|---|
-| 0, attention=0 | `verify: 설정 완료` |
-| 0, attention=M>0 | `verify: 설정 완료, 확인 필요 M건` |
-| 2 | `verify: 설정 미완료 (N건) — bash rd-workflow/extensions/verify/verify.sh --check` |
-| 3 | `verify: 설정 없음` |
-| 1 | `verify: 점검 불가 (<출력 첫 줄>)` |
+둘 다 실패하면 `원격 = 확인 불가`로 정하고 3b단계로 간다. 위 fallback 블록이 임시 디렉터리를 만들지 못해 비영 종료하는 경우도 "실패" 에 포함된다. 블록의 `exit 1` 은 그 명령 실행만 끝내며 이 절차를 끝내지 않는다.
 
 ### 3b. 앱 실행 절 상태
 
@@ -99,7 +86,6 @@ rd-workflow 템플릿 상태:
 - 원격: <원격 버전 | 미설정 | 확인 불가>
 - 상태: 최신 / 업데이트 가능 → /tpl update / 확인 불가
 - 앱 실행: <3b 결과>          ← lite 면 줄 생략
-- verify: <3단계 결과>          ← verify 미설치면 줄 생략
 ```
 
 - 로컬 == 원격 → `최신`

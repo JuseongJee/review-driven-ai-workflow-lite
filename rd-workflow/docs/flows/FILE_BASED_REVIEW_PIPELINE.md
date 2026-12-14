@@ -69,7 +69,7 @@ review kind:
 2. Author가 세션 파일과 검토 대상을 읽습니다
 3. Author가 자기 턴 파일 하나를 쓰고 `CHECKPOINT.md`를 갱신합니다
 4. `run_review_turn.sh ...`를 실행합니다. 세션이 `awaiting-author`이고 최신 턴이 Author 턴이면 스크립트가 Status·Current Owner를 넘긴 뒤 Reviewer 턴을 만듭니다
-5. 최신 Reviewer 턴에 `이의 없음`이 나올 때까지 3~4 단계를 반복합니다
+5. `rd review converged <세션>` 이 `converged` 를 낼 때까지 3~4 단계를 반복합니다. 최신 Reviewer 턴의 `이의 없음` 이 첫 조건이고, 후보가 둘 이상이면 남은 후보의 확인 턴이 더 필요합니다(아래 「리뷰어 선택과 순환」)
 6. 요구사항·범위가 바뀌는 선택이 필요하거나 총 턴 수가 턴 한도(기본 20)에 도달하면 `awaiting-user`로 바꿉니다. 종결을 막는 이의가 남아 있는 동안에는 사람 없이 3~4 단계를 이어 갑니다
 
 ### Author 턴 뒤 상태 넘기기
@@ -130,6 +130,48 @@ Reviewer 턴이 턴 한도에 닿아 `awaiting-user` 로 끝나거나 한도 때
 `run_review_turn.sh` 의 closed 거부 안내와 게이트의 차단 안내는 이 순서와 종결 세션의 `review-head-oid` 를 채운 명령을 함께 냅니다. 이의 없음으로 수렴한 `awaiting-user` 세션이 최신일 때는 게이트가 `--reopen` 경로를 안내합니다. 그 경로도 수정 커밋은 `구현 중` 에서 하고, 검증 뒤 `diff review 대기` 로 옮긴 상태 파일은 seal 뒤 기록 커밋에 넣습니다. `검증 중` 에서 `아카이브 보류` 로 바로 갈 수 없기 때문입니다.
 
 기록 커밋 뒤의 diff review 는 루트 `REQUEST.md` 가 빈 템플릿입니다. 세션 준비와 Reviewer 턴은 리뷰 구간(base..head)에 추가된 `rd-workflow-workspace/backlog/request-archive/*.md` 를 이 작업의 REQUEST 로 씁니다. 리뷰 effort 판정, AC 누락 경고, 리뷰어 프롬프트의 완료 기준 출처가 모두 이 파일을 봅니다. 구간에 보관본이 없으면 루트 `REQUEST.md` 를 씁니다.
+
+## 리뷰어 선택과 순환
+
+리뷰어는 작업 AI 와 모델 계열이 다른 도구가 번갈아 맡습니다. 후보가 하나뿐인 설치(예: `review-tools.json` 이 `["codex","claude"]` 이고 작업 AI 가 claude)는 아래 순환·확인 턴이 일어나지 않고 이전과 같습니다.
+
+### 작업 AI 와 모델 계열
+
+- 작업 AI 는 `review_author_tool`(`review_common.sh`)이 정합니다. 환경 변수 `RD_AGENT`(`claude`·`codex`·`gemini` 값만 받습니다)가 있으면 그 값이고, 없으면 promote 가 작업 색인(`<git-common-dir>/rd-workflow/tasks.local`)에 이 worktree 의 실행 AI 로 남긴 `agent` 값(`codex`), 그것도 없으면 `claude` 입니다. 색인은 환경 변수를 넘기지 못하는 Orca 로 띄운 줄기를 위한 것입니다. Claude Code 세션(`CLAUDECODE=1`)과 판별할 수 없는 환경도 `claude` 라서 따로 보지 않아도 결과가 같습니다. promote 가 띄운 codex 세션은 `RD_AGENT=codex` 를 받습니다.
+- `prepare_review_pipeline.sh` 가 세션을 만들 때 작업 AI 를 `SESSION.md` `## Branch Context` 의 `author-tool` 에 적습니다. `run_review_turn.sh` 는 그 값을 읽고, 없는 옛 세션이면 실행할 때 판별합니다.
+- 리뷰어의 모델 계열은 도구 이름으로 정합니다: `codex` → `codex`, `claude` → `claude`. `agy` 는 최종 모델 값(`config_reference.md` 의 규칙·옛 키·도구 기본을 모두 적용한 값)이 `claude-` 로 시작하면 `claude`, 아니면 `gemini` 입니다. 최종 모델이 비어 있으면 계열을 알 수 없어 추정하지 않고 그 턴의 후보에서 뺍니다(`skipped: agy — 모델 계열 불명(review.agy.model 이나 rules 로 모델을 정하십시오)`).
+
+### 후보와 순서
+
+- 후보는 우선순위(`review-tools.json` 의 `default_priority`, 리뷰 종류별 `overrides` 포함)에서 계열이 작업 AI 와 같은 도구를 뺀 목록입니다. 어댑터(`adapter_<도구>.sh`)나 바이너리가 없는 후보는 건너뜁니다.
+- 순서는 `reviewer_runs.tsv` 에서 마지막으로 성공한 리뷰어의 다음 후보부터 원형으로 돕니다. 첫 턴은 첫 후보입니다.
+- 한 턴에서 후보가 실행에 실패하면 다음 독립 후보로 넘깁니다. 다음 독립 후보가 있고 세션이 깨끗할 때(실패한 턴 파일이 생기지 않음)만 넘기고, 그 밖에는 지금처럼 실패로 끝냅니다. 반쯤 쓴 턴 위에 다른 리뷰어를 돌리지 않기 위해서입니다.
+- 건너뛴 후보는 `SESSION.md` `## Tool History` 에 `skipped: <도구> — <사유>` 줄로 남고, 세션 폴더의 `reviewer_skips.tsv`(열: `turn`·`tool`·`target-sig`·`kind`·`reason`·`epoch`)에도 남습니다. `kind` 는 `unavailable`(어댑터·바이너리 없음)·`exec-fail`(실행 실패)·`same-family`(계열이 작업 AI 와 같음)·`family-unknown`(모델 계열 불명)입니다. 최종 모델 계열이 작업 AI 와 같아 빠진 agy 는 독립 후보가 하나도 없을 때 자기 리뷰 후보로 남아 `self_review_policy` 로 판정합니다.
+- 같은 대상(target-sig)에서 `exec-fail` 로 빠진 후보는 그 대상의 확인 대상과 다음 후보 계산에서 뺍니다. 대상이 바뀌면(Author 가 고침) 다시 후보에 넣습니다. 같은 대상에서 다시 시도하려면 `RD_REVIEW_RETRY_SKIPPED=1` 을 붙여 실행합니다.
+- 독립 후보가 하나도 없으면(작업 AI 계열만 남음) 그 도구로 자기 리뷰를 하고, 「self-review 차단 게이트」 가 그대로 적용됩니다. 게이트가 막지 않아 자기 리뷰 턴이 성공하면 `reviewer_runs.tsv` 에 `mode=self-review` 행이 남습니다.
+
+### 대상 서명과 확인 턴
+
+- 대상 서명(target-sig)은 이 턴이 보는 리뷰 대상의 식별값입니다. diff-review 는 `review-head-oid` 이고, 그 밖의 리뷰는 `## Review Target` 파일들의 `git hash-object` 를 이은 문자열의 해시입니다. 대상이 바뀌지 않으면 같고, Author 가 고치면 달라집니다.
+- `reviewer_runs.tsv` 는 `target-sig`·`verdict` 열을 가집니다. `verdict` 값은 `no-objection`·`objection`·`user-question` 입니다.
+- Reviewer 턴이 `awaiting-user` 로 끝났고 Open Issues 가 종결이면(`--reopen` 이 쓰는 판정과 같음), 같은 target-sig 에서 `no-objection` 을 낸 후보를 구합니다. 아직 내지 않은 사용 가능한 후보가 남았으면 스크립트가 SESSION 을 `awaiting-reviewer`·`Reviewer` 로 되돌리고 `## Reopen History` 에 `confirm: <다음 후보> — 남은 후보 확인 턴` 을 남깁니다. 그리고 「확인 턴이 남았습니다 — 같은 명령을 다시 실행하십시오 (다음 후보: <후보>)」 를 출력하고 exit 0 으로 끝납니다. 같은 `run_review_turn.sh <세션>` 을 다시 실행하면 그 후보가 리뷰합니다. Author 턴은 필요 없습니다.
+- Author 가 고쳐 target-sig 가 바뀌면 앞의 `no-objection` 은 세지 않고, 처음부터 한 바퀴를 다시 돕니다.
+- 확인 턴도 턴 한도에 셉니다. 한도에 닿아 만들 수 없으면 「확인 턴이 남았지만 턴 한도(<N>)에 닿아 만들 수 없습니다 — 남은 후보: …」 를 알리고 세션은 `awaiting-user` 그대로 둡니다.
+- `awaiting-user` 가 사람 질문 대기(Open Issues 미종결)이면 확인 턴을 하지 않습니다. 후보가 하나뿐이면 확인 턴이 없습니다.
+- 이 확인 턴은 아래 「종결 결정 뒤 확인 턴」(사람이 종결을 정한 뒤 바뀐 내용을 확인받는 턴)과 다른 것입니다.
+
+### 종결 판정 — `rd review converged`
+
+종결인지는 `bash rd-workflow/scripts/rd review converged <세션>` 하나로 판정합니다. 출력은 `converged` 또는 `pending<TAB><사유>` 이고, 종결이면 exit 0, 아니면 exit 1 입니다. 「최신 Reviewer 턴이 `이의 없음`」 만으로는 종결이 아닙니다.
+
+종결은 아래를 모두 만족할 때입니다.
+
+1. SESSION Status 가 `awaiting-user` 또는 `closed` 입니다.
+2. Open Issues 가 종결입니다(`- 없음`, `--reopen` 과 같은 판정). `user-override` 로 `closed` 된 세션은 이 조건부터 기존 의미대로 종결입니다.
+3. 같은 target-sig 에서 `no-objection` 을 낸 후보가 「후보 − 그 target-sig 에서 뺀 후보」 를 모두 덮고, 그 집합이 비어 있지 않습니다. 남은 후보가 하나뿐이면 1·2 만 봅니다(후보 하나인 설치는 지금과 같음).
+4. 3 대신, 같은 target-sig 에서 독립 후보가 모두 빠졌고 자기 리뷰 턴(`mode=self-review`)이 성공해 `no-objection` 이면 종결입니다(자기 리뷰로 종결). 게이트가 막았거나 자기 리뷰 실행이 실패했으면 종결이 아닙니다.
+
+`reviewer_runs.tsv` 에 `target-sig` 열이 없는 옛 세션은 1·2 만 봅니다. `rd review seal` 은 종결이 아니면 거부하고, `core.md`·`task-tracking.md` 의 게이트 갱신 시점과 `request-to-reviewed-plan`·`implement-reviewed-plan`·`final-diff-review`·`autopilot` skill 의 종결 확인이 모두 이 판정을 읽습니다.
 
 ## 판정 턴
 
@@ -231,9 +273,22 @@ Reviewer 턴이 `awaiting-author` 로 끝나고 CHECKPOINT `## Open Issues` 에 
   - 현재 PR 본문은 같은 세션에서 `## PR 본문` 절을 실은 가장 최근 Author 턴의 그 절 전체다. 발행될 본문은 `rd-workflow/scripts/lifecycle/team_publish.sh` 의 `tp_extract_pr_body` 가 그 Author 턴에서 추출하는 결과다
 - 이의마다 `경로:` 줄에 그 결함이 현실에서 일어나는 경로(누가 어떤 정상 사용에서 겪는가)를 한 줄 적는다. `맞닿은 곳:` 발견은 그 맞닿은 곳을 지나는 실제 실행 경로를 적는다. 경로를 적지 못하면 이의가 아니다.
 - 문턱 밖 지적은 Findings 에 넣지 않고 Summary 끝에 `메모: <위치> — <내용>` 줄로 적는다. 문구·서식·주석·유지보수성, 기록·증거 형식(`CURRENT_TASK.md` 정합, 변이 결과표의 유무·형식·기준 SHA·「무효」·「생존」 표기, PR 본문 절의 형식, 완료 보고·REQUEST 의 형식, 검증 증거가 최신 트리와 어긋남 — `rd review seal` 이 검증 증거의 종료 코드와 트리를 대조한다, 측정 결과를 문서로 옮기지 않음), 범위 밖의 기존 결함, 실패 주입으로만 재현되는 경로, rd 가 만들지 않는 입력의 경계 사례, 사람이 이미 결정한 사항이 여기에 든다. 이 저장소의 이전 판에서 이의였던 `분할:`·`제거:` 발견도 `제거:`·`메모:` 줄로 적으며 종결을 막지 않는다. 메모는 종결을 막지 않고 Author 는 응답하지 않아도 된다. 다음 턴에 같은 메모를 이의로 올리지 않는다.
+- 쓰지 않는 지적(금지 범주): Reviewer 는 아래 범주를 Findings 에도 `메모:` 줄에도 쓰지 않는다. `run_review_turn.sh` 가 모든 Reviewer 턴의 지시에 이 목록을 넣는다.
+  - 주석 문구·유무
+  - 코드 포맷: 들여쓰기·줄 길이·공백·따옴표·빈 줄
+  - 이름 짓기 취향
+  - 동작이 같은 리팩터·대안 구현
+  - 문서·출력 메시지 문체. 서술이 사실과 틀린 경우는 동작 결함으로 지적할 수 있다
+  - 측정 근거 없는 성능 미세 최적화
+  - import·함수 배치 순서
+  - 테스트 추가 요구
+  - 커밋 메시지·PR 본문·완료 보고·REQUEST 형식
+  - 그래도 Findings 에 오면 Author 는 응답 줄을 `- F2 — 금지 범주(<범주>). 응답 생략` 으로 적는다. 다음 Reviewer 는 그 이의를 Open Issues 에서 빼고, 남길 가치가 있으면 `메모:` 로 옮긴다. 다시 이의로 올리려면 동작 결함 근거가 있어야 한다. 이 응답은 판정 턴 호출 조건에 넣지 않는다.
+- 받아들인 반박은 다시 열지 않는다: 앞 Reviewer 턴이 받아들여 Open Issues 에서 뺀 Author 반박을 새 근거(`경로:줄` 인용이나 실행 결과) 없이 다시 이의로 올리지 않는다. 그래도 올라오면 Author 는 `- F4 — 재제기(턴 NNN 에서 받아들임). 응답 생략` 으로 적고, 다음 Reviewer 는 새 근거가 없으면 그 이의를 Open Issues 에서 뺀다.
 - 범위 규칙: `run_review_turn.sh` 가 모든 Reviewer 턴(첫 턴 포함)의 리뷰어 지시에 이 규칙을 넣는다. 종결을 막는 이의는 작업의 기본 사용 경로 결함, 환경과 상관없는 데이터 손실·보안 문제, 요청·AC·spec 이탈뿐이다. 테스트 공백은 위 이의 문턱대로 `메모:` 다. 이 셋은 드문 환경으로 돌리지 않고 끝까지 간다. 판정 턴의 `알려진 한계` 판정은 이 문장의 예외입니다(위 「판정 턴」).
   - Reviewer 는 문제가 평소 쓰는 방식에서 나는지 판단한다. 판단이 서지 않으면 드문 환경으로 적고 생기는 조건을 쓴다. 드문 환경에서만 생기는 잘못된 결과·불편과 방어 절차 추가 요구는 이의로 내지 않고 Summary 끝에 `범위 밖: <위치> — <내용> — <생기는 조건>` 줄로 적는다. 종결을 막지 않는다.
   - final diff review 에서 PR 본문 「맞닿은 곳」 목록의 곳은 평소 쓰는 경로일 가능성이 높으니 그 점을 감안해 판단한다.
+  - 이번 변경 전부터 있던 결함이고 작업이 바꾼 범위 밖이면 이의도 Author 에게 고치라는 요구도 아니다. Summary 끝에 `범위 밖: <항목> — FR 등록 후보` 한 줄로 적는다. 마감 때 FR 등록 여부를 묻는 아래 흐름이 그대로 받는다.
   - Author 는 `범위 밖:` 줄의 항목을 이 작업에서 고치지 않는다. 한두 줄로 끝나는 수정이라도 고치지 않는다(범위가 늘면 리뷰가 다시 돈다). Author 가 드문 환경이라고 보면 응답 줄을 `- F2 — 범위 밖 요청. 근거: <생기는 조건>` 으로 적습니다. Reviewer 가 받아들이면 그 이의를 Open Issues 에서 빼고 `범위 밖:` 줄로 옮깁니다. 받아들이지 않으면 열어 두고 이유를 적으며, 그 이견은 판정 턴이 정합니다(위 「판정 턴」). 이 이견도 사람에게 넘기지 않습니다.
   - 종결을 막는 이의가 없는 Reviewer 턴에서 끝낸다. 기록·형식 메모, 범위 밖의 기존 결함, 드문 환경 지적만 남으면 Reviewer 가 그 턴에서 `이의 없음` 으로 닫는다.
   - 작업을 마감할 때(발행 뒤 마감 응답) 리뷰 세션들의 `범위 밖:` 줄을 모아 목록으로 보이고 FR 로 등록할지 한 번에 묻는다. 이 질문은 병합·발행을 막지 않는다. 사람이 고른 것만 `/fr add` 로 등록하고, 답이 없으면 등록하지 않는다. 무인 실행(autopilot, `/fr do --headless`)은 묻지 않고 완료 보고에 목록만 남긴다.
@@ -438,7 +493,7 @@ fr 모드 seal 은 전체 보호 트리가 아니라 **fr 브랜치가 바꾼 �
 
 아래 중 하나면 `awaiting-user`로 전환합니다.
 
-1. 최신 Reviewer 턴이 `이의 없음`을 명시했다
+1. 최신 Reviewer 턴이 `이의 없음`을 명시했다. 후보가 둘 이상이면 이 전환 뒤 남은 후보의 확인 턴이 이어질 수 있고, 종결인지는 `rd review converged` 가 정한다(「리뷰어 선택과 순환」)
 2. 요구사항·범위가 바뀌는 선택(사람의 우선순위 결정 포함)이 필요하다. 결함인지 아닌지에 대한 이견은 여기에 들지 않는다
 3. 총 턴 수가 턴 한도(기본 20)에 도달했다
 
@@ -500,6 +555,8 @@ diff-review 세션은 여기에 **reviewed OID 두 줄**을 덧붙입니다. 두
 - review-head-policy: auto|pinned
 ```
 
+모든 리뷰 종류의 세션은 작업 AI 를 `- author-tool: claude|codex|gemini` 한 줄로도 적습니다(`prepare_review_pipeline.sh`). 리뷰어 후보에서 작업 AI 와 같은 계열을 빼는 데 쓰며, 없는 옛 세션은 실행할 때 판별합니다. 5필드 strict 검증의 대상은 아닙니다.
+
 - 이 두 줄이 리뷰 대상의 **기계 판독 권위**입니다. `Review Target` 문자열은 사람이 읽는 표현이며 파싱 대상이 아닙니다.
 - OID 길이를 하드코딩하지 않습니다. 값은 언제나 `git rev-parse --verify <입력>^{commit}` 이 돌려준 **저장소 native full OID** 이며(SHA-256 object-format 저장소를 배제하지 않기 위함), 형식 검증도 같은 명령의 성공 여부로 합니다.
 - `review-head-oid` 는 reviewer 턴마다 갱신됩니다 (위 재snapshot 계약). 단 `review-head-policy: pinned` 세션은 갱신하지 않습니다 (위 정책 절).
@@ -532,6 +589,7 @@ Claude가 CLI를 실행할 수 없을 때만 `rd-workflow/docs/prompts/manual/` 
 - `rd-workflow/scripts/review_common.sh`
 - `rd-workflow/scripts/adapter_codex.sh`
 - `rd-workflow/scripts/adapter_claude.sh`
+- `rd-workflow/scripts/adapter_agy.sh` — Gemini 계열 리뷰어(Antigravity CLI `agy`) 어댑터
 - `rd-workflow/scripts/rd` — `review seal` (종결 마커 생성), `task set-base` (base-commit 설정)
 
 ## 리뷰 도구 설정
@@ -548,7 +606,7 @@ cp rd-workflow/config/review-tools.json.example rd-workflow/config/review-tools.
 
 | 키 | 설명 | 기본값 |
 |----|------|--------|
-| `default_priority` | 도구 우선순위 | `["codex", "claude"]` |
+| `default_priority` | 도구 우선순위 | 예시 파일은 `["codex", "agy", "claude"]`, 설정 파일이 없으면 내장 `codex → claude` |
 | `tools.<name>.bin` | 바이너리 경로 (`null`이면 PATH 탐색) | `null` |
 | `tools.claude.self_review_warning` | 셀프 리뷰 경고 표시 | `true` |
 | `tools.claude.self_review_policy` | self-review 정책 `block`(기본,차단) / `warn`(경고 후 통과) / `off`(무음 통과) | `block` |
@@ -567,14 +625,25 @@ cp rd-workflow/config/review-tools.json.example rd-workflow/config/review-tools.
 
 `<위치>` 는 값을 고른 곳(`env:<변수>`·`file:<경로>#<칸>`·`cli-default`)입니다.
 
+리뷰 턴은 이 줄 바로 뒤에 어느 규칙이 모델·effort 를 정했는지도 stderr 로 냅니다.
+
+```
+리뷰어 모델·effort: <도구> <모델|none>/<effort|none> — 근거: <근거>
+```
+
+`<근거>` 는 `rules[N] (조건 요약)`·`small_task_effort`·`review_types`·`tool-default`·`cli-default` 중 하나입니다. 모델과 effort 의 근거가 다르면 `모델 <근거>, effort <근거>` 로 적습니다. 규칙(`review.<도구>.rules`)의 칸·조건·고르는 순서는 `rd-workflow/docs/guides/config_reference.md` 「models.json」 절에 있습니다.
+
 ### 턴 계측 (turn_metrics.tsv)
 
 `run_review_turn.sh` 는 리뷰어 턴마다 세션 디렉토리의 `turn_metrics.tsv` 에
-`turn / review_type / tool / effort / prompt_bytes / target_bytes / start_epoch / end_epoch / wall_seconds / status(ok|timeout|fail) / model / tokens` 을 append 한다.
+`turn / review_type / tool / effort / prompt_bytes / target_bytes / start_epoch / end_epoch / wall_seconds / status(ok|timeout|fail) / model / tokens` 에 선택·결과 열 12개(`author_tool / model_basis / effort_basis / tier / changed_lines / changed_files / content_kind / target_sig / verdict / blocking_n / memo_n / banned_n`)를 이어 붙인 24열을 append 한다.
 `effort` 는 이번 호출에 요청한 effort 이고(Claude 포함, 넘기지 않았으면 `none`), `model` 은 어댑터 로그에서 관측한 실제 모델이다(관측하지 못하면 `unknown`).
 `tokens` 는 리뷰 도구 토큰이다(Codex 는 로그의 `tokens used` 값, Claude 는 마지막 `result` 이벤트 `usage` 네 값의 합). 실제 모델과 같은 로그 확인 조건일 때만 읽고, 못 읽으면 `-` 이다.
-새 파일은 12열 헤더로 시작한다. 이미 있는 파일은 헤더를 바꾸지 않는다. 첫 줄이 `\ttokens` 로 끝나면 12열, `\tmodel` 로 끝나면 11열, 그 밖(10열 헤더, 계측 확장 이전 세션)이면 10열 행을 이어 쓴다. 그래서 `status` 는 마지막 열이 아니라 10번째 열로 읽는다.
+리뷰어 턴이 새로 만드는 파일은 24열 헤더로 시작한다. 이미 있는 파일은 헤더를 바꾸지 않는다. 첫 줄이 `\tbanned_n` 으로 끝나면 24열, `\ttokens` 로 끝나면 12열, `\tmodel` 로 끝나면 11열, 그 밖(10열 헤더, 계측 확장 이전 세션)이면 10열 행을 이어 쓴다. 그래서 `status` 는 마지막 열이 아니라 10번째 열로 읽는다.
 `status` 는 어댑터 프로세스 종료 상태(0→ok, 124→timeout, 그 외→fail)이며 턴 최종 유효성과는 별개다.
+새 열의 값: `author_tool` 은 작업 AI, `model_basis`·`effort_basis` 는 「리뷰어 모델·effort」 줄의 근거, `tier` 는 작업 등급(`standard`·`full`), `changed_lines`·`changed_files` 는 diff 크기(spec/plan review 는 `-`), `content_kind` 는 `docs-only`·`code`, `target_sig` 는 대상 서명, `verdict` 는 `no-objection`·`objection`·`user-question`·`fail`, `blocking_n` 은 턴 뒤 Open Issues 항목 수, `memo_n` 은 `메모:` 줄 수, `banned_n` 은 앞 Author 턴의 `금지 범주` 응답 수다.
+
+리뷰 세션이 종결될 때(확인 턴까지 끝나 남은 후보가 없는 `awaiting-user` 수렴, 또는 `closed`) `rd-workflow-workspace/reports/review-metrics/<세션 폴더 이름>.tsv` 를 쓴다. 세션마다 파일이 하나라 병렬 worktree 가 같은 파일에 쓰지 않는다. 같은 세션을 다시 열면 덮어쓰고, 기록 커밋에 함께 들어간다. `kind` 열로 행을 가른다: `turn` 행은 `turn_metrics.tsv` 의 24열(토큰·시간 포함), `finding` 행은 `turn`·`tool`·`model`·`effort`·이의 번호·결말이고 결말은 `수용`·`반박`·`보류`·`범위 밖`·`금지 범주`·`재제기`·`판정(<값>)`·`미응답`(뜻을 못 읽으면 `미분류`)이며 그 이의에 대한 마지막 Author 응답 줄 `- F<n> — <말>` 에서 읽는다. 쓰기 실패는 경고만 하고 리뷰를 막지 않는다. 집계·보고 명령은 아직 없고 저장만 한다.
 기록 실패는 턴 실행을 막지 않는다(fail-open — 시간 원천 실패 포함). 단, 기록 실패는 stderr 에 `⚠️ turn metric ...` 경고로 표시되므로, 파일 부재는 계측 도입 이전 세션이거나 **기록 실패**(실행 stderr 의 경고로 구분)일 수 있다.
 턴 완료 시 stdout `turn time: <N>s` 와 stderr `turn time: <N>s (status: <s>) / 실제 모델: <관측값> / 실제 effort: <관측값>` 로도 표시된다.
 Reviewer 턴이 끝나면 stderr 에 `리뷰 비용: 누적 <N>턴 · 세션 경과 <시간> · 리뷰 도구 <시간> · 토큰 이번 턴 <T> / 누적 <U> (리뷰 도구만)` 한 줄이 나온다. 누적 턴 수는 `turns/` 의 턴 파일 수, 세션 경과는 세션 폴더 이름의 시각부터 지금까지(Author 시간 포함, 못 읽으면 `-`), 리뷰 도구 시간과 누적 토큰은 이 파일의 실행 행 합(실패·재시도 포함)이다. 토큰을 못 읽은 행이나 토큰 열 없는 파일이면 누적 토큰 뒤에 `(일부 미확인)` 이 붙는다. Author(메인 세션) 토큰은 들어가지 않는다.
@@ -595,7 +664,7 @@ Claude 실제 effort 가 `미확인` 이면 init 이벤트가 effort 를 담지 
 
 ### self-review 차단 게이트 (safeguard-self-review-block)
 
-독립 reviewer(codex 등)가 없어 reviewer가 `claude`로 fallback되면 generator와 동일 모델이 평가하는 self-review가 된다. `self_review_policy=block`(기본)이면:
+독립 reviewer(codex 등)가 없어 reviewer 의 모델 계열이 작업 AI 와 같아지면(기본은 작업 AI 가 claude 이고 reviewer 가 `claude`) generator와 동일 모델이 평가하는 self-review가 된다. 판정은 도구 이름이 아니라 「리뷰어 선택과 순환」 의 모델 계열 비교다. `self_review_policy=block`(기본)이면:
 
 - **일반 모드**: review turn을 차단한다(reviewer turn 미생성, exit 3). `USER_ACTION.md`에 재개 안내를 남기고 세션 Status는 `awaiting-reviewer`로 유지한다.
 - **autopilot**(`RD_AUTOPILOT=1`): 자율성 보존을 위해 자동 진행하되 `mode=self-review`로 기록한다.

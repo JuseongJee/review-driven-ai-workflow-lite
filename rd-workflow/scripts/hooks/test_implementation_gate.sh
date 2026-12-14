@@ -408,6 +408,17 @@ run_wt_scenario 51 "subagent + cwd=M + 다른 저장소 O/CURRENT_TASK.md → �
   "$WT_M" "$WT_O/CURRENT_TASK.md" 0
 run_scenario 48 "subagent + 여러 줄 JSON·큰 후행 content + 차단 집합 밖 경로 → 통과" \
   "구현 중" "no" "{F}/src/ok.md" 0 "__PRETTYBIG__"
+# 52: Codex apply_patch 는 경로가 여럿이다. 하나라도 보호 경로면 막는다(보호 경로가 두 번째여도).
+_fx52="$(fixture_for "구현 중" "no" "")"
+_p52="*** Begin Patch\n*** Add File: src/ok.md\n+x\n*** Update File: CURRENT_TASK.md\n*** End Patch"
+_rc52=0
+printf '{"agent_type":"worker","cwd":"%s","tool_name":"apply_patch","tool_input":{"command":"%s"}}' "$(json_str "$_fx52")" "$_p52" | \
+  bash "$_fx52/rd-workflow/scripts/hooks/implementation_gate.sh" >/dev/null 2>&1 || _rc52=$?
+if [[ "$_rc52" == 2 ]]; then
+  echo "[PASS] scenario 52: subagent + apply_patch 여러 경로 중 하나가 CURRENT_TASK.md → 차단 (exit=2)"; PASS=$((PASS + 1))
+else
+  echo "[FAIL] scenario 52: apply_patch 여러 경로 — expected exit=2 actual=$_rc52" >&2; FAIL=$((FAIL + 1))
+fi
 }
 
 # 픽스처가 놓이는 볼륨이 대소문자를 구분하는지 남긴다 — case alias 시나리오의 기대값 근거다.

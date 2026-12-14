@@ -29,7 +29,7 @@ clone 의 `sync_template.md` 가 로컬 사본과 다르면 clone 쪽 문서를 
 4. `apply [--delete] [--exclude <경로>]...` — 복사·추가·삭제와 마지막 VERSION 갱신. 「분류 뒤 프로젝트가 바뀌었습니다」 로 멈추면 2번 사용자 확인부터 다시 합니다(`classify` → 확인 → `apply`). 이어서 `sync_template.md` 5.1 절 명령을 실행합니다.
 5. `classify --no-save` — 남은 `update`·`add`·`delete` 가 사용자가 뺀 경로뿐인지 확인합니다.
 6. `migrate post` — 동기화 후 마이그레이션과 안내. M013 의 `modified` 절은 사용자에게 묻고 `migrate M013 --decide '<제목>=adopt|keep|defer'` 로 답을 넘깁니다. 스크립트에 없는 항목(`스크립트에 없는 항목 — MIGRATIONS.md 를 읽고 처리하십시오`)은 건너뛰지 않고 clone 의 `MIGRATIONS.md` 를 읽고 처리합니다.
-7. `reinstall` — skill·extension 재설치. `ask-ext`·`ask-verifier`·`ask-preset` 줄은 사용자에게 묻고 `--declined`·`--failed`·`--verifier-add`·`--verifier-skip`·`--preset` 인자로 다시 실행합니다. extension 신규 안내는 `seen_extensions` 에 없는 extension 만 나옵니다 (`sync_template.md` 8.4·8.7).
+7. `reinstall` — skill 재설치 (`sync_template.md` 7단계).
 
 ### 4. 완료 요약
 

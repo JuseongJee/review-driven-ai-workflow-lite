@@ -46,7 +46,7 @@
 | `base-commit` | full commit OID \| `null` | promote / `rd task set-base` | 작업 시작 커밋 — 아래 'base-commit / review-session 계약' 참조 |
 | `review-session` | diff-review session-id \| `null` | `prepare_review_pipeline.sh diff` / archive | final diff review 세션 포인터 — 같은 절 참조 |
 | `created-at` | `YYYY-MM-DD-HHMM` 형식 | promote | fr 활성 기간에만 기록; 비활성 시 부재 가능 |
-| `extensions.<ext-name>.<key>` | 자유 문자열 (개행 금지) | extension | 아래 규약 참조 |
+| `extensions.<name>.<key>` | 자유 문자열 (개행 금지) | 키를 추가하는 스크립트 | 아래 규약 참조 |
 
 ### stage_metrics.tsv — 상태 전이 시각 로그
 
@@ -234,13 +234,13 @@ task-state와 loop-state를 물리적으로 통합하지 않는 이유:
 
 ## extensions.* 규약
 
-extension은 CURRENT_TASK.md에 임의 섹션을 추가하는 대신 이 네임스페이스만 사용합니다.
+task-state 에 정해진 키 밖의 값을 남겨야 하면 CURRENT_TASK.md 에 임의 섹션을 추가하는 대신 이 네임스페이스를 씁니다. 확장 기능(design-review, verify)은 폐지됐지만 이 네임스페이스는 임의 키를 넣는 일반 장치로 남아 있습니다. lifecycle 의 발행 검사는 이 키도 다른 키와 같이 리뷰된 기준선과 대조합니다.
 
 ```
-extensions.<ext-name>.<key>=<value>
+extensions.<name>.<key>=<value>
 ```
 
-- `<ext-name>` 은 extension 디렉토리명 (`claude_skills/<ext-name>/`)과 일치시킵니다.
+- `<name>` 은 키를 추가하는 기능·스크립트를 알아볼 수 있는 이름으로 짓습니다. 다른 기능과 겹치지 않게 합니다.
 - 예약 키(`schema`, `short-title`, `status`, `fr-branch`, `worktree-path`, `source-fr`, `base-commit`, `review-session`, `created-at`)와 충돌하는 이름은 금지합니다. CLI가 자동 거부하지 않으므로 명명 규칙을 준수해야 합니다.
 - 값에 개행 문자를 포함할 수 없습니다(LC-06).
 

@@ -2,6 +2,7 @@
 # model_select.sh — 단계(리뷰어·무인 세션·작업 세션·subagent·판정 턴)별 모델·effort 를 models.json 하나에서 읽는다.
 #
 # source 용 함수(접두 ms_)와 CLI 를 함께 둔다. CLI 는 이 파일을 직접 실행할 때만 돈다.
+#   (리뷰어 도구는 claude·codex·agy. review.<tool>.rules 로 리뷰 종류·tier·diff 크기·내용별 모델·effort 를 고른다.)
 #   bash model_select.sh show [review [<리뷰 종류>] | headless [--model <값>] [--effort <값>] | session | subagent | judge]
 #
 # 칸마다 models.json 의 그 칸을 쓰고, 없으면 그 단계의 기본값이다. 예외: 작업 세션의 RD_SESSION_*,
@@ -25,13 +26,21 @@ ms_models_path() {
   else printf '%s/%s' "$root" "$p"; fi
 }
 
-# ms_classify <claude|codex> <model|effort> <값> → alias|family|pinned|default|step|invalid
+# ms_classify <claude|codex|agy> <model|effort> <값> → alias|family|pinned|default|step|invalid
 ms_classify() {
   local tool="$1" kind="$2" v="${3:-}"
-  local re_claude='^(claude|fable)-[a-z0-9]+(-[a-z0-9]+)*$' re_codex='^gpt-[0-9]+(\.[0-9]+)*-[a-z]+$' re_fam='^[a-z]+$'
+  local re_claude='^(claude|fable)-[a-z0-9]+(-[a-z0-9]+)*$' re_codex='^gpt-[0-9]+(\.[0-9]+)*-[a-z]+$' re_fam='^[a-z]+$' re_agy='^[a-z0-9][a-z0-9._-]*$'
   if [[ "$v" == "default" ]]; then printf 'default'; return 0; fi
   if [[ "$kind" == "effort" ]]; then
-    case "$v" in low|medium|high|xhigh|max|ultra) printf 'step' ;; *) printf 'invalid' ;; esac
+    if [[ "$tool" == "agy" ]]; then
+      case "$v" in none|low|medium|high|xhigh|max) printf 'step' ;; *) printf 'invalid' ;; esac
+    else
+      case "$v" in low|medium|high|xhigh|max|ultra) printf 'step' ;; *) printf 'invalid' ;; esac
+    fi
+    return 0
+  fi
+  if [[ "$tool" == "agy" ]]; then
+    if [[ "$v" =~ $re_agy ]]; then printf 'pinned'; else printf 'invalid'; fi
     return 0
   fi
   if [[ "$tool" == "claude" ]]; then
@@ -44,8 +53,10 @@ ms_classify() {
   else printf 'invalid'; fi
 }
 
-_ms_allowed_text() { # <claude|codex|subagent> <model|effort>
-  if [[ "$2" == "effort" ]]; then printf 'low·medium·high·xhigh·max·ultra, default'
+_ms_allowed_text() { # <claude|codex|agy|subagent> <model|effort>
+  if [[ "$2" == "effort" && "$1" == "agy" ]]; then printf 'none·low·medium·high·xhigh·max, default'
+  elif [[ "$2" == "effort" ]]; then printf 'low·medium·high·xhigh·max·ultra, default'
+  elif [[ "$1" == "agy" ]]; then printf '모델 이름(소문자·숫자·.·_·-, 예: gemini-4-neon-high), default'
   elif [[ "$1" == "subagent" ]]; then printf 'opus·sonnet·haiku·fable, default'
   elif [[ "$1" == "claude" ]]; then printf 'opus·sonnet·haiku·fable, claude-<이름>·fable-<이름> 고정 이름, default'
   else printf '계열 이름(소문자, 예: sol), gpt-<버전>-<계열> 고정 이름, default'; fi
@@ -114,6 +125,8 @@ ms_convert_effort() {
 
 # ------------------------------------------------------------
 # models.json 읽기 (경로당 jq 한 번, 같은 경로는 다시 읽지 않음). MS_ROWS: <칸>\tok|invalid\t<값> / ?type\t<리뷰 종류> / !bad\t<절> / !corrupt / !nojq
+#   리뷰 규칙: ?rule\t<tool>\t<N>\t<review_type>\t<tier>\t<최소 줄>\t<최소 파일>\t<content>\t<model>\t<effort>(빈 칸은 -) / !rule\t<tool>\t<N>\t<사유>
+#   문서 패턴: ?docpat\t<패턴> / !docpat\t<값>
 #   판정 칸(judge): judge.enabled\tok\ttrue|false / ?jc\t<tool>\t<model>\t<effort>(후보 하나, 빈 칸은 -) / ?jc-empty(빈 배열)
 # ------------------------------------------------------------
 ms_load() {
@@ -129,18 +142,51 @@ ms_load() {
       else [$n, "invalid", ($v | if type == "string" then . else tojson end)] end;
     def sec($n; $v; f): if $v == null then empty elif ($v | type) != "object" then ["!bad", $n] else ($v | f) end;
     def claude2($s): sec("\($s).claude"; .claude; leaf("\($s).claude.model"; .model), leaf("\($s).claude.effort"; .effort));
+    def rule_problems: . as $r
+      | if ($r | type) != "object" then ["객체가 아님"] else
+        (if ($r | has("when")) then $r.when else {} end) as $w
+        | [ ( (($r | keys) - ["when","model","effort"]) | select(length > 0) | "모르는 키 " + join(",") ),
+            ( if ($w | type) != "object" then "when 이 객체가 아님" else
+                ( (($w | keys) - ["review_type","tier","min_changed_lines","min_changed_files","content"]) | select(length > 0) | "when 의 모르는 키 " + join(",") ),
+                ( $w.review_type | select(. != null and ([.] | inside(["spec-plan-review","diff-review"]) | not)) | "when.review_type 값 오류 " + tojson ),
+                ( $w.tier | select(. != null and ([.] | inside(["standard","full"]) | not)) | "when.tier 값 오류 " + tojson ),
+                ( $w.content | select(. != null and ([.] | inside(["docs-only","code"]) | not)) | "when.content 값 오류 " + tojson ),
+                ( ("min_changed_lines","min_changed_files") as $k | $w[$k] | select(. != null and (type != "number" or . < 0 or . != floor)) | "when.\($k) 값 오류 " + tojson )
+              end ),
+            ( ("model","effort") as $k | $r[$k] | select(. != null and (type != "string" or . == "")) | "\($k) 값 오류 " + tojson ),
+            ( select(($r.model == null) and ($r.effort == null)) | "model·effort 둘 다 없음" ) ]
+      end;
+    def rules($t): if .rules == null then empty
+      elif (.rules | type) != "array" then ["!bad", "review.\($t).rules"]
+      else .rules | to_entries[] | .key as $i | .value as $r
+        | ($r | rule_problems) as $p
+        | if ($p | length) > 0 then ["!rule", $t, ($i | tostring), ($p | join("; "))]
+          else (if ($r | has("when")) then $r.when else {} end) as $w
+            | ["?rule", $t, ($i | tostring), ($w.review_type // "-"), ($w.tier // "-"),
+               ($w.min_changed_lines | if . == null then "-" else tostring end),
+               ($w.min_changed_files | if . == null then "-" else tostring end),
+               ($w.content // "-"), ($r.model // "-"), ($r.effort // "-")]
+          end
+      end;
     def jcell: if . == null then "-" elif type == "string" and . != "" then . else tojson end;
     if length != 1 or (.[0] | type) != "object" then ["!corrupt"]
     else .[0] | (
       sec("review"; .review;
         sec("review.codex"; .codex;
           leaf("review.codex.model"; .model), leaf("review.codex.effort"; .effort),
-          leaf("review.codex.small_task_effort"; .small_task_effort),
+          leaf("review.codex.small_task_effort"; .small_task_effort), rules("codex"),
           sec("review.codex.review_types"; .review_types;
             to_entries[] | .key as $k | ["?type", $k],
               sec("review.codex.review_types.\($k)"; .value; leaf("review.codex.review_types.\($k).effort"; .effort)))),
-        claude2("review")),
-      (("headless", "session", "subagent") as $s | sec($s; .[$s]; claude2($s))),
+        sec("review.claude"; .claude; leaf("review.claude.model"; .model), leaf("review.claude.effort"; .effort), rules("claude")),
+        sec("review.agy"; .agy; leaf("review.agy.model"; .model), leaf("review.agy.effort"; .effort), rules("agy"))),
+      sec("review_content"; .review_content;
+        if .docs_patterns == null then empty
+        elif (.docs_patterns | type) != "array" then ["!bad", "review_content.docs_patterns"]
+        else .docs_patterns[] | if type == "string" and . != "" then ["?docpat", .] else ["!docpat", tojson] end end),
+      (("headless", "subagent") as $s | sec($s; .[$s]; claude2($s))),
+      sec("session"; .session; claude2("session"), leaf("session.agent"; .agent),
+        sec("session.codex"; .codex; leaf("session.codex.model"; .model), leaf("session.codex.effort"; .effort))),
       ( .judge as $j
         | if $j == null then empty
           elif ($j | type) != "object" then ["!bad", "judge"]
@@ -255,8 +301,7 @@ _ms_claude_col() {
 }
 
 # ------------------------------------------------------------
-# 리뷰어 — ms_resolve_review <codex|claude> <실행 경로> <리뷰 종류>
-#   → MS_MODEL_{VALUE,RAW,SOURCE,ORIGIN}·MS_EFFORT_{VALUE,RAW,SOURCE,ORIGIN}
+# 리뷰어 — 규칙·모델·effort 선택 (함수 설명은 ms_resolve_review 위)
 # ------------------------------------------------------------
 _ms_review_pick() { # <칸> <도구> <kind> → 유효하면 rc 0 과 _MS_V. 잘못된 값은 경고 후 rc 1.
   _ms_get "$1"
@@ -266,40 +311,141 @@ _ms_review_pick() { # <칸> <도구> <kind> → 유효하면 rc 0 과 _MS_V. 잘
   return 1
 }
 
+# _ms_rule_match <규칙 review_type> <tier> <최소 줄> <최소 파일> <content> <입력 review_type> <입력 tier> <줄> <파일> <입력 content> → 모두 맞으면 rc 0
+#   규칙의 "-" 는 조건 없음. 줄·파일·content 조건은 diff-review 입력에서만 맞는다(spec-plan-review 에서는 맞지 않음).
+_ms_rule_match() {
+  [[ "$1" == "-" || "$1" == "$6" ]] || return 1
+  [[ "$2" == "-" || "$2" == "$7" ]] || return 1
+  if [[ "$3" != "-" ]]; then
+    [[ "$6" == "diff-review" && "$8" =~ ^[0-9]+$ && "$3" =~ ^[0-9]+$ ]] || return 1
+    (( 10#$8 >= 10#$3 )) || return 1
+  fi
+  if [[ "$4" != "-" ]]; then
+    [[ "$6" == "diff-review" && "$9" =~ ^[0-9]+$ && "$4" =~ ^[0-9]+$ ]] || return 1
+    (( 10#$9 >= 10#$4 )) || return 1
+  fi
+  [[ "$5" == "-" ]] || { [[ "$6" == "diff-review" && "$5" == "${10}" ]] || return 1; }
+  return 0
+}
+
+_ms_rule_summary() { # 규칙의 조건 칸 5개 → 한 줄 요약
+  local out=""
+  [[ "$1" == "-" ]] || out+="review_type=$1, "
+  [[ "$2" == "-" ]] || out+="tier=$2, "
+  [[ "$3" == "-" ]] || out+="changed_lines>=$3, "
+  [[ "$4" == "-" ]] || out+="changed_files>=$4, "
+  [[ "$5" == "-" ]] || out+="content=$5, "
+  if [[ -z "$out" ]]; then printf '조건 없음'; else printf '%s' "${out%, }"; fi
+}
+
+# _ms_rules_pick <tool> <review_type> <tier> <줄> <파일> <content>
+#   review.<tool>.rules 를 배열 순서로 훑어 모델·effort 칸을 따로 정한다(그 칸을 정한 처음 맞는 규칙이 이김).
+#   → _MS_RP_{M,E}_{IDX,VAL,SUM} (못 정했으면 IDX 가 빈 값). 잘못된 규칙은 경고하고 건너뛴다.
+_ms_rules_pick() {
+  local tool="$1" a b idx c1 c2 c3 c4 c5 m e bad sum
+  _MS_RP_M_IDX=""; _MS_RP_M_VAL=""; _MS_RP_M_SUM=""; _MS_RP_E_IDX=""; _MS_RP_E_VAL=""; _MS_RP_E_SUM=""
+  while IFS=$'\t' read -r a b idx c1 c2 c3 c4 c5 m e; do
+    case "$a" in
+      "!rule")
+        [[ "$b" == "$tool" ]] && echo "⚠️  ${MS_ROWS_PATH} 의 review.${tool}.rules[${idx}] 규칙을 건너뜁니다: ${c1}" >&2 ;;
+      "?rule")
+        [[ "$b" == "$tool" ]] || continue
+        bad=""
+        if [[ "$m" != "-" && "$(ms_classify "$tool" model "$m")" == "invalid" ]]; then bad="model '${m}' (허용: $(_ms_allowed_text "$tool" model))"
+        elif [[ "$e" != "-" && "$(ms_classify "$tool" effort "$e")" == "invalid" ]]; then bad="effort '${e}' (허용: $(_ms_allowed_text "$tool" effort))"; fi
+        if [[ -n "$bad" ]]; then
+          echo "⚠️  ${MS_ROWS_PATH} 의 review.${tool}.rules[${idx}] 규칙을 건너뜁니다: ${bad}" >&2; continue
+        fi
+        _ms_rule_match "$c1" "$c2" "$c3" "$c4" "$c5" "$2" "$3" "$4" "$5" "$6" || continue
+        sum="$(_ms_rule_summary "$c1" "$c2" "$c3" "$c4" "$c5")"
+        if [[ "$m" != "-" && -z "$_MS_RP_M_IDX" ]]; then _MS_RP_M_IDX="$idx"; _MS_RP_M_VAL="$m"; _MS_RP_M_SUM="$sum"; fi
+        if [[ "$e" != "-" && -z "$_MS_RP_E_IDX" ]]; then _MS_RP_E_IDX="$idx"; _MS_RP_E_VAL="$e"; _MS_RP_E_SUM="$sum"; fi ;;
+    esac
+  done <<<"$MS_ROWS"
+}
+
+_ms_apply_model() { # <tool> <값> <source> <origin> <basis> → MS_MODEL_*
+  MS_MODEL_RAW="$2"; MS_MODEL_SOURCE="$3"; MS_MODEL_ORIGIN="$4"; MS_MODEL_BASIS="$5"
+  case "$(ms_classify "$1" model "$2")" in
+    default) ;;
+    family)
+      if MS_MODEL_VALUE="$(ms_codex_resolve_family "$2")"; then :; else MS_MODEL_VALUE=""; MS_MODEL_SOURCE="unresolved"; fi ;;
+    *) MS_MODEL_VALUE="$2" ;;
+  esac
+}
+
+# ms_review_content <경로...> → stdout docs-only|code
+#   모든 경로가 review_content.docs_patterns(셸 패턴, * 는 / 도 넘음)에 맞으면 docs-only. 패턴이 없거나 경로가 없으면 code.
+ms_review_content() {
+  local a b pats="" p f all=1
+  ms_load "$(ms_models_path)"
+  while IFS=$'\t' read -r a b; do
+    case "$a" in
+      "?docpat") pats+="${b}"$'\n' ;;
+      "!docpat") echo "⚠️  ${MS_ROWS_PATH} 의 review_content.docs_patterns 항목 ${b} 은 문자열이 아니라 건너뜁니다." >&2 ;;
+      "!bad") case "$b" in review_content*) echo "⚠️  ${MS_ROWS_PATH} 의 ${b} 형식이 올바르지 않아(객체·배열이어야 함) 문서 패턴을 비어 있는 것으로 봅니다." >&2 ;; esac ;;
+    esac
+  done <<<"$MS_ROWS"
+  if [[ -z "$pats" || $# -eq 0 ]]; then printf 'code'; return 0; fi
+  for f in "$@"; do
+    local hit=0
+    while IFS= read -r p; do
+      [[ -n "$p" ]] || continue
+      case "$f" in $p) hit=1; break ;; esac
+    done <<<"$pats"
+    [[ "$hit" == 1 ]] || { all=0; break; }
+  done
+  if [[ "$all" == 1 ]]; then printf 'docs-only'; else printf 'code'; fi
+}
+
+# ms_resolve_review <codex|claude|agy> <실행 경로> <리뷰 종류> [<tier> <바뀐 줄> <바뀐 파일> <content>]
+#   → MS_MODEL_{VALUE,RAW,SOURCE,ORIGIN,BASIS}·MS_EFFORT_{VALUE,RAW,SOURCE,ORIGIN,BASIS}
+#   뒤 네 인자(standard|full, 정수, 정수, docs-only|code)는 호출자가 계산해 넘긴다. 빈 값이면 그 조건을 가진 규칙은 맞지 않는다.
+#   고르는 순서(칸마다): review.<tool>.rules 의 처음 맞는 규칙 > 옛 키(small_task_effort·review_types) > 도구 기본 > CLI 기본.
+#   SOURCE 는 규칙이 정했으면 rules, 아니면 이전과 같다. ORIGIN 은 file:<경로>#review.<tool>.rules[N].<model|effort>.
+#   BASIS: rules[N] (조건 요약) | small_task_effort | review_types | tool-default | cli-default
 ms_resolve_review() {
   local tool="$1" exec_path="${2:-unknown}" rt="${3:-}" key stage="" levels target
-  MS_MODEL_VALUE=""; MS_MODEL_RAW=""; MS_MODEL_SOURCE="cli-default"; MS_MODEL_ORIGIN="cli-default"
-  MS_EFFORT_VALUE=""; MS_EFFORT_RAW=""; MS_EFFORT_SOURCE="global"; MS_EFFORT_ORIGIN="cli-default"
+  MS_MODEL_VALUE=""; MS_MODEL_RAW=""; MS_MODEL_SOURCE="cli-default"; MS_MODEL_ORIGIN="cli-default"; MS_MODEL_BASIS="cli-default"
+  MS_EFFORT_VALUE=""; MS_EFFORT_RAW=""; MS_EFFORT_SOURCE="global"; MS_EFFORT_ORIGIN="cli-default"; MS_EFFORT_BASIS="cli-default"
   ms_jq_available || return 0
   ms_load "$(ms_models_path)"
   _ms_section_warn "review.${tool}" || return 0
+  _ms_rules_pick "$tool" "$rt" "${4:-}" "${5:-}" "${6:-}" "${7:-}"
 
   # 모델
   key="review.${tool}.model"
-  if _ms_review_pick "$key" "$tool" model; then
-    MS_MODEL_RAW="$_MS_V"; MS_MODEL_SOURCE="models.json"; MS_MODEL_ORIGIN="file:${MS_ROWS_PATH}#${key}"
-    case "$(ms_classify "$tool" model "$_MS_V")" in
-      default) ;;
-      family)
-        if MS_MODEL_VALUE="$(ms_codex_resolve_family "$_MS_V")"; then :; else MS_MODEL_VALUE=""; MS_MODEL_SOURCE="unresolved"; fi ;;
-      *) MS_MODEL_VALUE="$_MS_V" ;;
-    esac
+  if [[ -n "$_MS_RP_M_IDX" ]]; then
+    _ms_apply_model "$tool" "$_MS_RP_M_VAL" rules "file:${MS_ROWS_PATH}#review.${tool}.rules[${_MS_RP_M_IDX}].model" \
+      "rules[${_MS_RP_M_IDX}] (${_MS_RP_M_SUM})"
+  elif _ms_review_pick "$key" "$tool" model; then
+    _ms_apply_model "$tool" "$_MS_V" models.json "file:${MS_ROWS_PATH}#${key}" "tool-default"
   fi
 
-  # effort — 처음 값 있는 칸. default 는 넘기지 않고 멈춘다.
-  local -a keys=() stages=()
-  if [[ "$tool" == "codex" ]]; then
-    if [[ "$exec_path" == "small-task" ]]; then keys+=("review.codex.small_task_effort"); stages+=("small-task"); fi
-    if [[ -n "$rt" ]]; then keys+=("review.codex.review_types.${rt}.effort"); stages+=("review-type"); fi
-    keys+=("review.codex.effort"); stages+=("tool-default")
+  # effort — 규칙, 그다음 처음 값 있는 칸. default 는 넘기지 않고 멈춘다.
+  if [[ -n "$_MS_RP_E_IDX" ]]; then
+    _MS_V="$_MS_RP_E_VAL"; stage="rules"; key="review.${tool}.rules[${_MS_RP_E_IDX}].effort"
+    MS_EFFORT_BASIS="rules[${_MS_RP_E_IDX}] (${_MS_RP_E_SUM})"
   else
-    keys+=("review.claude.effort"); stages+=("tool-default")
+    local -a keys=() stages=()
+    if [[ "$tool" == "codex" ]]; then
+      if [[ "$exec_path" == "small-task" ]]; then keys+=("review.codex.small_task_effort"); stages+=("small-task"); fi
+      if [[ -n "$rt" ]]; then keys+=("review.codex.review_types.${rt}.effort"); stages+=("review-type"); fi
+      keys+=("review.codex.effort"); stages+=("tool-default")
+    else
+      keys+=("review.${tool}.effort"); stages+=("tool-default")
+    fi
+    local i
+    for ((i = 0; i < ${#keys[@]}; i++)); do
+      if _ms_review_pick "${keys[$i]}" "$tool" effort; then key="${keys[$i]}"; stage="${stages[$i]}"; break; fi
+    done
+    [[ -n "$stage" ]] || return 0
+    case "$stage" in
+      small-task) MS_EFFORT_BASIS="small_task_effort" ;;
+      review-type) MS_EFFORT_BASIS="review_types" ;;
+      *) MS_EFFORT_BASIS="tool-default" ;;
+    esac
   fi
-  local i
-  for ((i = 0; i < ${#keys[@]}; i++)); do
-    if _ms_review_pick "${keys[$i]}" "$tool" effort; then key="${keys[$i]}"; stage="${stages[$i]}"; break; fi
-  done
-  [[ -n "$stage" ]] || return 0
   MS_EFFORT_RAW="$_MS_V"; MS_EFFORT_SOURCE="$stage"; MS_EFFORT_ORIGIN="file:${MS_ROWS_PATH}#${key}"
   [[ "$_MS_V" == "default" ]] && return 0
   levels=""
@@ -308,6 +454,49 @@ ms_resolve_review() {
     [[ -n "$target" ]] && levels="$(ms_codex_levels "$target")"
   fi
   MS_EFFORT_VALUE="$(ms_convert_effort "$tool" "$MS_EFFORT_RAW" "$levels")"
+  return 0
+}
+
+# ms_resolve_session_agent [<플래그 값>] [<루트>] — 줄기 실행 AI.
+#   우선순위: 플래그 --agent > RD_SESSION_AGENT > models.json session.agent > claude.
+#   → MS_SAG_AGENT(claude|codex)·MS_SAG_SRC(flag|env|file|default)·MS_SAG_MODEL_ARG·MS_SAG_EFFORT_ARG
+#   (MODEL·EFFORT 는 codex 일 때만 session.codex.{model,effort} 에서. 빈 값이면 넘기지 않음. claude 의 모델·effort 는 ms_resolve_session.)
+#   claude·codex 가 아닌 값은 rc 1 (이유는 stderr). 값을 읽을 수 없는 파일은 경고 후 claude.
+ms_resolve_session_agent() {
+  local flag="${1:-}" root="${2:-$_MS_PROJECT_ROOT}" v="" what="" unread=0 levels="" target mv=""
+  MS_SAG_AGENT="claude"; MS_SAG_SRC="default"; MS_SAG_MODEL_ARG=""; MS_SAG_EFFORT_ARG=""
+  _MS_ST=""
+  if [[ -n "$flag" ]]; then v="$flag"; MS_SAG_SRC="flag"; what="플래그 --agent"
+  elif [[ -n "${RD_SESSION_AGENT:-}" ]]; then v="$RD_SESSION_AGENT"; MS_SAG_SRC="env"; what="환경 변수 RD_SESSION_AGENT"; fi
+  if [[ -z "$v" || "$v" == "codex" ]]; then
+    ms_load "$(ms_models_path "$root")"
+    _ms_section_warn session "실행 AI 는 claude, codex 의 모델·effort 는 CLI 기본값으로 둡니다." || unread=1
+  fi
+  if [[ -z "$v" && "$unread" == 0 ]]; then
+    _ms_get session.agent
+    if [[ -n "$_MS_ST" ]]; then v="$_MS_V"; MS_SAG_SRC="file"; what="${MS_ROWS_PATH} 의 session.agent"; fi
+  fi
+  if [[ -n "$v" ]]; then
+    if [[ ( "$MS_SAG_SRC" == "file" && "$_MS_ST" != "ok" ) ]] || { [[ "$v" != "claude" && "$v" != "codex" ]]; }; then
+      echo "⚠️  ${what} 값이 올바르지 않습니다: ${v} — 허용: claude·codex. gemini 등 다른 실행 AI 는 이번 범위 밖입니다(후속 작업)." >&2
+      MS_SAG_SRC="default"; return 1
+    fi
+    MS_SAG_AGENT="$v"
+  fi
+  if [[ "$MS_SAG_AGENT" == "codex" && "$unread" == 0 ]]; then
+    if _ms_review_pick session.codex.model codex model; then
+      case "$(ms_classify codex model "$_MS_V")" in
+        default) ;;
+        family)  if mv="$(ms_codex_resolve_family "$_MS_V")"; then MS_SAG_MODEL_ARG="$mv"; fi ;;
+        *)       MS_SAG_MODEL_ARG="$_MS_V"; mv="$_MS_V" ;;
+      esac
+    fi
+    if _ms_review_pick session.codex.effort codex effort && [[ "$_MS_V" != "default" ]]; then
+      target="${MS_SAG_MODEL_ARG:-$(ms_codex_config_model)}"
+      [[ -n "$target" ]] && levels="$(ms_codex_levels "$target")"
+      MS_SAG_EFFORT_ARG="$(ms_convert_effort codex "$_MS_V" "$levels")"
+    fi
+  fi
   return 0
 }
 
@@ -525,11 +714,11 @@ _ms_show_review() {
     [[ -n "$t" ]] || continue
     labels+=("Codex effort (${t})"); keys+=("review.codex.review_types.${t}.effort")
   done <<<"$types"
-  labels+=("Claude 모델" "Claude effort"); keys+=("review.claude.model" "review.claude.effort")
+  labels+=("Claude 모델" "Claude effort" "Agy 모델" "Agy effort"); keys+=("review.claude.model" "review.claude.effort" "review.agy.model" "review.agy.effort")
   cm=""
   local i tool kind
   for ((i = 0; i < ${#keys[@]}; i++)); do
-    case "${keys[$i]}" in review.claude.*) tool=claude ;; *) tool=codex ;; esac
+    case "${keys[$i]}" in review.claude.*) tool=claude ;; review.agy.*) tool=agy ;; *) tool=codex ;; esac
     case "${keys[$i]}" in *.model) kind=model ;; *) kind=effort ;; esac
     if ! _ms_review_pick "${keys[$i]}" "$tool" "$kind"; then printf '%s: 미설정\n' "${labels[$i]}"; continue; fi
     raw="$_MS_V"; cls="$(ms_classify "$tool" "$kind" "$raw")"
@@ -545,6 +734,30 @@ _ms_show_review() {
     if [[ "$shown" == "$raw" ]]; then printf '%s: %s\n' "${labels[$i]}" "$raw"
     else printf '%s: %s → %s\n' "${labels[$i]}" "$raw" "$shown"; fi
   done
+  _ms_show_rules
+}
+
+# 규칙 목록과 판정 순서. 규칙(유효한 것이든 아니든)이 하나도 없으면 아무것도 내지 않는다.
+_ms_show_rules() {
+  local a b idx c1 c2 c3 c4 c5 m e head="" cells
+  while IFS=$'\t' read -r a b idx c1 c2 c3 c4 c5 m e; do
+    case "$a" in
+      "?rule"|"!rule") ;;
+      *) continue ;;
+    esac
+    if [[ -z "$head" ]]; then
+      head=1
+      printf '리뷰 규칙 (review.<도구>.rules — 칸마다 위에서부터 처음 맞는 규칙이 이기고, 없으면 옛 키(small_task_effort·review_types) > 도구 기본 > CLI 기본):\n'
+    fi
+    if [[ "$a" == "!rule" ]]; then
+      printf '  %s rules[%s]: 건너뜀 — %s\n' "$b" "$idx" "$c1"
+    else
+      cells=""
+      [[ "$m" == "-" ]] || cells+="모델 $m, "
+      [[ "$e" == "-" ]] || cells+="effort $e, "
+      printf '  %s rules[%s]: %s → %s\n' "$b" "$idx" "$(_ms_rule_summary "$c1" "$c2" "$c3" "$c4" "$c5")" "${cells%, }"
+    fi
+  done <<<"$MS_ROWS"
 }
 
 _ms_ss_cell() { # <STATE> <ARG> <SRC> <변수 이름>
@@ -558,6 +771,8 @@ _ms_ss_cell() { # <STATE> <ARG> <SRC> <변수 이름>
 
 _ms_show_session() {
   ms_resolve_session "$_MS_PROJECT_ROOT"
+  ms_resolve_session_agent "" "$_MS_PROJECT_ROOT" >/dev/null || true
+  printf '작업 세션 실행 AI: %s (%s)\n' "$MS_SAG_AGENT" "$MS_SAG_SRC"
   printf '작업 세션 모델: %s · effort: %s\n' \
     "$(_ms_ss_cell "$MS_SS_MODEL_STATE" "$MS_SS_MODEL_ARG" "$MS_SS_MODEL_SRC" RD_SESSION_MODEL)" \
     "$(_ms_ss_cell "$MS_SS_EFFORT_STATE" "$MS_SS_EFFORT_ARG" "$MS_SS_EFFORT_SRC" RD_SESSION_EFFORT)"

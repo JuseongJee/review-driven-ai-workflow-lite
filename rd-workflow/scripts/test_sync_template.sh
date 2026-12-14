@@ -823,7 +823,7 @@ check "1회차 M005 APPLIED (stale hook 제거)" "$(c7_has "M005${TAB}APPLIED")"
 check "1회차 M003 APPLIED" "$(c7_has "M003${TAB}APPLIED")" "1"
 check "1회차 M015 APPLIED" "$(c7_has "M015${TAB}APPLIED")" "1"
 tpl_run "$C7_DIR/P1" "$C7_CLONE" migrate pre
-for m in M003 M005 M008 M015; do
+for m in M003 M005 M008 M015 M022; do
   check "2회차 $m NOOP" "$(c7_has "${m}${TAB}NOOP")" "1"
 done
 
@@ -868,6 +868,90 @@ printf '%s\n' '사용자가 확인 뒤 고친 줄' >> "$C7_DIR/R2/$C7_FRP"
 tpl_run "$C7_DIR/R2" "$C7_CLONE" migrate M009
 check "R2 M009 는 적용됨" "$(c7_has "M009${TAB}APPLIED")" "1"
 check "사용자 편집 뒤 계획 지문 그대로" "$(c7_plan_fp R2)" "$c7_fp_before"
+
+# =============================================================================
+# M022: .codex/hooks.json 을 템플릿에 맞춰 병합 — /tpl update 의 classify → migrate pre → apply 순서로 실행한다.
+#   없으면 새는 실수: 이미 있는 Codex hook 등록이 옛 판에 머묾(K1) / 프로젝트 고유 hook 을 지움(K1) / 같은 등록을 두 번 더함(K1 2회차) /
+#   전파 정책과 마이그레이션이 어긋나 apply 가 「분류 뒤 바뀜」 으로 멈춤(K1·K2) / 없는 파일을 만들지 않음(K2) / 깨진 파일을 덮어씀(K3).
+# =============================================================================
+echo "== M022: .codex/hooks.json 병합 =="
+K_DIR="$WORK/m22"; mkdir -p "$K_DIR"
+K_CLONE="$K_DIR/clone"
+tpl_make_clone "$K_CLONE" full
+tpl_put "$K_CLONE" .claude/settings.json "$c7_tpl_settings"
+tpl_put "$K_CLONE" rd-workflow/scripts/hooks/a.sh ':'
+tpl_put "$K_CLONE" rd-workflow/scripts/hooks/b.sh ':'
+K_A='bash "$(git rev-parse --show-toplevel 2>/dev/null || pwd)"/rd-workflow/scripts/hooks/a.sh'
+K_B='bash "$(git rev-parse --show-toplevel 2>/dev/null || pwd)"/rd-workflow/scripts/hooks/b.sh'
+K_GONE='bash "$(git rev-parse --show-toplevel 2>/dev/null || pwd)"/rd-workflow/scripts/hooks/zz_gone.sh'
+K_OWN='bash scripts/own_hook.sh'
+k_json() { # k_json <파일> <command>... — PreToolUse/Bash 한 group 의 hooks.json 을 쓴다
+  local f="$1"; shift; mkdir -p "$(dirname "$f")"
+  python3 -c 'import json,sys; print(json.dumps({"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":c} for c in sys.argv[1:]]}]}}, indent=2))' "$@" > "$f"
+}
+k_cmds() { python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print("\n".join(sorted(h["command"] for gs in d["hooks"].values() for g in gs for h in g["hooks"])))' "$1"; }
+k_flow() { # k_flow <이름> — 3단계 확인을 뺀 /tpl update 2·4·5단계. migrate pre 출력은 K_PRE 에 둔다
+  tpl_run "$K_DIR/$1" "$K_CLONE" classify
+  tpl_run "$K_DIR/$1" "$K_CLONE" migrate pre; K_PRE="$TPL_OUT"
+  tpl_run "$K_DIR/$1" "$K_CLONE" apply
+}
+k_json "$K_CLONE/.codex/hooks.json" "$K_A" "$K_B"
+
+mkdir -p "$K_DIR/K1"; git -C "$K_DIR/K1" init -q
+k_json "$K_DIR/K1/.codex/hooks.json" "$K_A" "$K_GONE" "$K_OWN"
+k_flow K1
+check "K1 옛 판 → M022 APPLIED" "$(printf '%s\n' "$K_PRE" | grep -c "^M022${TAB}APPLIED")" "1"
+check "K1 apply exit 0 (분류 뒤 바뀜으로 멈추지 않음)" "$TPL_RC" "0"
+check "K1 빠진 등록 추가 · 사라진 등록 제거 · 고유 hook 유지" "$(k_cmds "$K_DIR/K1/.codex/hooks.json")" "$(printf '%s\n' "$K_A" "$K_B" "$K_OWN" | LC_ALL=C sort)"
+tpl_run "$K_DIR/K1" "$K_CLONE" migrate pre
+check "K1 2회차 → M022 NOOP" "$(c7_has "M022${TAB}NOOP")" "1"
+
+mkdir -p "$K_DIR/K2"; git -C "$K_DIR/K2" init -q
+k_flow K2
+check "K2 없음 → apply exit 0" "$TPL_RC" "0"
+check "K2 없음 → 템플릿 판과 같은 바이트" "$(cmp -s "$K_CLONE/.codex/hooks.json" "$K_DIR/K2/.codex/hooks.json" && echo same || echo diff)" "same"
+
+mkdir -p "$K_DIR/K3/.codex"; git -C "$K_DIR/K3" init -q
+printf '{"hooks": ' > "$K_DIR/K3/.codex/hooks.json"
+k3_before="$(shasum -a 256 < "$K_DIR/K3/.codex/hooks.json")"
+tpl_run "$K_DIR/K3" "$K_CLONE" migrate pre
+check "K3 깨진 파일 → M022 FAIL" "$(c7_has "M022${TAB}FAIL")" "1"
+check "K3 깨진 파일 → 바이트 불변" "$(shasum -a 256 < "$K_DIR/K3/.codex/hooks.json")" "$k3_before"
+
+# M023: 이미 있던 AGENTS.md 에 rd 안내 줄이 없으면 migrate post 가 알린다. AGENTS.md 는 프로젝트 소유라 쓰지 않는다.
+#   없으면 새는 실수: rd 안내가 빠진 AGENTS.md 를 갱신이 알리지 않음(A1) / 프로젝트 파일을 고쳐 씀(A1) / 안내가 있는데도 매번 물음(A2).
+echo "== M023: rd 안내 줄이 없는 AGENTS.md =="
+c7_proj A1; printf '# 우리 팀 규칙\n\n- 테스트를 먼저 씁니다.\n' > "$C7_DIR/A1/AGENTS.md"
+a1_before="$(shasum -a 256 < "$C7_DIR/A1/AGENTS.md")"
+tpl_run "$C7_DIR/A1" "$C7R_CLONE" migrate post
+check "A1 안내 줄 없음 → M023 ASK" "$(c7_has "M023${TAB}ASK")" "1"
+check "A1 AGENTS.md 불변" "$(shasum -a 256 < "$C7_DIR/A1/AGENTS.md")" "$a1_before"
+c7_proj A2; printf '# AGENTS.md\n\n1. `CLAUDE.md`\n2. `.claude/rules/rd-workflow/*.md`\n' > "$C7_DIR/A2/AGENTS.md"
+tpl_run "$C7_DIR/A2" "$C7R_CLONE" migrate post
+check "A2 안내 줄 있음 → M023 ASK 없음" "$(c7_has "M023${TAB}ASK")" "0"
+
+# M024: /fr do 마감 자동 처리 설정 3개 가운데 정하지 않은 키를 migrate post 가 묻게 한다. workflow.json 은 쓰지 않는다.
+#   없으면 새는 실수: 키 없는 프로젝트에 묻지 않음(W1) / workflow.json 을 고쳐 씀(W1) / 이미 답한 프로젝트에 매번 물음(W2) /
+#   문자열 "true" 를 켜짐으로 오인해 묻지 않음, 정한 키까지 다시 물음(W3).
+echo "== M024: /fr do 마감 자동 처리 설정 =="
+c7_m24() { # c7_m24 <이름> <workflow.json 본문>
+  c7_proj "$1"; mkdir -p "$C7_DIR/$1/rd-workflow/config"; printf '%s\n' "$2" > "$C7_DIR/$1/rd-workflow/config/workflow.json"
+  M24_BEFORE="$(shasum -a 256 < "$C7_DIR/$1/rd-workflow/config/workflow.json")"
+  tpl_run "$C7_DIR/$1" "$C7R_CLONE" migrate post
+}
+c7_m24 W1 '{"default_branch": "main"}'
+check "W1 키 없음 → M024 ASK" "$(c7_has "M024${TAB}ASK")" "1"
+for k in fr_do_auto_register fr_do_auto_push defect_report_auto_publish; do
+  check "W1 $k 설명 줄" "$(printf '%s\n' "$TPL_OUT" | grep -c "^  $k (키 없음): ")" "1"
+done
+check "W1 workflow.json 불변" "$(shasum -a 256 < "$C7_DIR/W1/rd-workflow/config/workflow.json")" "$M24_BEFORE"
+c7_m24 W2 '{"fr_do_auto_register": true, "fr_do_auto_push": false, "defect_report_auto_publish": false}'
+check "W2 세 키 정함 → M024 ASK 없음" "$(c7_has "M024${TAB}ASK")" "0"
+check "W2 세 키 정함 → M024 NOOP" "$(c7_has "M024${TAB}NOOP")" "1"
+c7_m24 W3 '{"fr_do_auto_register": false, "fr_do_auto_push": "true", "defect_report_auto_publish": true}'
+check "W3 문자열 값 → M024 ASK" "$(c7_has "M024${TAB}ASK")" "1"
+check "W3 그 키만 설명 줄" "$(printf '%s\n' "$TPL_OUT" | grep -c '^  fr_do_auto_push (값이 true·false 가 아님: "true"): ')" "1"
+check "W3 정한 키는 묻지 않음" "$(printf '%s\n' "$TPL_OUT" | grep -cE '^  (fr_do_auto_register|defect_report_auto_publish) \(')" "0"
 
 echo "--- acceptance_sync_once.sh: 임시 clone 폐기 가능 판정 (재귀 삭제 방어) ---"
 # 그 스크립트는 `set -e` 없이 진단을 모아 내는 방식이라, `mktemp` 가 실패해 경로가 비거나

@@ -12,6 +12,8 @@ rd-workflow/claude_skills/fr/sync.md
 rd-workflow/docs/prompts/review/output_review.md
 rd-workflow/docs/prompts/review/request_review.md
 rd-workflow/docs/prompts/verify/default.md
+rd-workflow/scripts/__pycache__/_tpl_classify.cpython-315.pyc
+rd-workflow/scripts/__pycache__/_tpl_reinstall.cpython-315.pyc
 rd-workflow/scripts/_edit_provenance_common.sh
 rd-workflow/scripts/_smoke_common.sh
 rd-workflow/scripts/_tpl_changelog.py

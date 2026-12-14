@@ -12,6 +12,8 @@
 #   QUEUE 조회 실패 (rc=N): <오류 첫 줄>       발행 큐를 읽지 못함(그동안 생존 표시를 남기지 않음). 회복하면 처리할 큐 줄을 QUEUE 로 다시 냄
 #   REPORT <절대 경로>                        줄기가 질문(-question.md)·마감 보고(-closing.md)를 새로 씀
 #     같은 체크아웃에서 감시가 여럿 돌면 담당 감시 하나만 CTX 를 냅니다. 담당은 살아 있는 동안 바뀌지 않습니다.
+#   호출 세션이 할 일 없는 사건은 내지 않습니다(do.md 「감시 이벤트 처리」). 질문 파일 첫 줄로 판정합니다:
+#     「답변 완료」 질문의 REPORT(보고 기록은 남김), 「호출 세션은 답하지 않음」 질문이 있는 줄기의 STREAM idle·done(상태 기억은 바꿈).
 # 줄기 목록: <상태 폴더>/active.tsv 첫 열(로컬 브랜치 fr/<slug> 가 없는 낡은 줄은 건너뜀). 보고 폴더: <상태 폴더>/reports/. 컨텍스트 알림 기록: <상태 폴더>/watch-ctx/<slug>.1·.2
 # CTX 담당 감시 기록: <상태 폴더>/watch-owner/owner.<세대>(내용: 그 세대 담당 감시의 PID). 가장 큰 세대가 지금 담당입니다.
 # 발행 큐를 읽은 반복마다 큐에 감시 생존 표시를 남깁니다(작업 세션의 rd publish request·wait 가 감시 없음을 경고하는 근거).
@@ -157,6 +159,11 @@ for n in sorted(os.listdir(d)):
 }
 # 알린 보고는 상태 폴더의 watch-seen.tsv("<이름><TAB><mtime>")에 남깁니다. 감시를 다시 걸면 이 기록과 비교하므로
 # 이미 알린 보고는 다시 알리지 않고, 감시가 꺼져 있던 동안(첫 기동 전·Monitor 재등록 사이) 쓰인 보고는 알립니다.
+# 질문 파일 첫 줄 표시. handoff.py 의 USER_QA_MARKER·USER_QA_DONE 과 같은 문구입니다 — 바꾸면 함께 바꿉니다.
+QA_WAIT="사용자 직접 답변 — 호출 세션은 답하지 않음"
+QA_DONE="사용자 직접 답변 — 답변 완료"
+# qa_first <slug> — reports/<slug>-question.md 의 첫 줄(줄 끝 공백·CR 제외). 파일이 없으면 빈 값입니다.
+qa_first() { [[ -f "$REPORTS/$1-question.md" ]] && head -n 1 "$REPORTS/$1-question.md" 2>/dev/null | sed 's/[[:space:]]*$//'; return 0; }
 SEEN="$STATE/watch-seen.tsv"
 SEEN_W="$SEEN"   # 새로 알린 보고를 덧붙이는 파일(--once 는 묶음 폴더의 것)
 [[ -n "$ONCE" ]] && SEEN_W="$SDW/watch-seen.tsv"
@@ -252,7 +259,8 @@ EOT
       if [[ "$(get "prev.$s")" != "$st" ]]; then
         case "$st" in
           blocked|gone) out "STREAM $s $st"; put "rep.$s" "$st" ;;
-          idle|done) [[ "$(get "rep.$s")" != rest ]] && out "STREAM $s $st"; put "rep.$s" rest ;;
+          # 줄기가 사용자 답을 기다리는 중(질문 파일 대기 표시)이면 호출 세션이 할 일이 없으므로 내지 않습니다.
+          idle|done) [[ "$(get "rep.$s")" != rest && "$(qa_first "$s")" != "$QA_WAIT" ]] && out "STREAM $s $st"; put "rep.$s" rest ;;
           # 다시 일하기 시작하면 휴지 표시를 지워, 일을 마치고 다시 멈출 때 알립니다(idle·done 사이 전환만 억제).
           *) put "rep.$s" "" ;;
         esac
@@ -268,7 +276,9 @@ EOT
   while IFS=$'\t' read -r n m; do
     [[ -n "$n" ]] || continue
     if [[ "$(get "seen.$n")" != "$m" ]]; then
-      out "REPORT $REPORTS/$n"; put "seen.$n" "$m"; printf '%s\t%s\n' "$n" "$m" >> "$SEEN_W" || wfail
+      # 사용자가 탭에서 답을 마친 질문은 호출 세션이 할 일이 없으므로 내지 않고, 다시 세지 않도록 기록만 남깁니다.
+      [[ "$n" == *-question.md && "$(qa_first "${n%-question.md}")" == "$QA_DONE" ]] || out "REPORT $REPORTS/$n"
+      put "seen.$n" "$m"; printf '%s\t%s\n' "$n" "$m" >> "$SEEN_W" || wfail
     fi
   done <<EOT
 $mt

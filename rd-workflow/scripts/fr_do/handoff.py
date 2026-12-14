@@ -27,7 +27,8 @@ model·effort 는 (선택) 그 줄기 작업 세션의 모델·effort 입니다.
 owns 는 인계 파일에 보이는 사람용 문자열이고, owns_paths 는 --launch 성공 시 active.tsv 에 쓰는 경로 배열입니다.
 active.tsv 한 줄은 `<slug>\t<owns_paths 를 ; 로 이음>\t<frs 를 ; 로 이음>` 입니다(pick.sh 가 3번째 칸의 FR 을 재선정에서 보류).
 인계 파일은 <상태 폴더>/waves/<wave>/handoff-<slug>.md 에 씁니다. waves/<wave>/ 가 이미 있으면 rc 2 로 멈춥니다(wave 이름은 회차 식별자).
-상태 폴더는 <기본 체크아웃>/rd-workflow-workspace/.lifecycle/fr-do/ 입니다.
+상태 폴더는 <기준 체크아웃>/rd-workflow-workspace/.lifecycle/fr-do/ 입니다. 기준 체크아웃은 평소에는 기본 체크아웃이고,
+목표 루프의 루프 체크아웃에 놓인 사본으로 부르면 그 루프 체크아웃입니다(그때 promote 에 --target-branch 를 붙입니다).
 """
 import json
 import os
@@ -81,10 +82,52 @@ def design_qa_section():
 """
 
 
+_GOAL_CTX = None
+
+
+def goal_ctx():
+    """이 스크립트가 놓인 체크아웃의 목표 루프 문맥: (종류, 이름, 루프 브랜치, 루프 체크아웃 경로).
+    루프 문맥이 아니면 네 값 모두 빈 문자열입니다. 판정에 실패하면(대상 기록은 있는데 루프 기록이 없음) 멈춥니다 —
+    기본 체크아웃으로 넘어가 줄기를 저장소 기본 브랜치에서 띄우지 않습니다."""
+    global _GOAL_CTX
+    if _GOAL_CTX is None:
+        # goal_loop.sh 를 직접 부릅니다. rd 를 거치면 진입부의 task-state 마이그레이션이 돌아, 읽기만 하려던 이 판정이
+        # 파일을 만들거나 마이그레이션 실패로 끝납니다. 스크립트가 없는 설치(목표 루프 없음)는 루프 문맥이 아닙니다.
+        gl = HERE.parent / "goal_loop.sh"
+        if not gl.is_file():
+            _GOAL_CTX = ["", "", "", ""]
+            return _GOAL_CTX
+        env = {k: v for k, v in os.environ.items() if k not in ("project_root", "TASK_STATE_PATH")}
+        r = subprocess.run(["bash", str(gl), "ctx"], cwd=str(HERE), capture_output=True, text=True, env=env)
+        if r.returncode != 0:
+            sys.exit(f"기준 체크아웃을 판정하지 못했습니다: {r.stderr.strip()}")
+        _GOAL_CTX = (r.stdout.rstrip("\n").split("\t") + ["", "", "", ""])[:4]
+    return _GOAL_CTX
+
+
 def main_checkout() -> pathlib.Path:
+    """기준 체크아웃: 평소에는 기본 체크아웃(worktree 목록 첫 항목), 목표 루프의 루프 체크아웃에서 부르면 그 체크아웃."""
+    _kind, _name, branch, base = goal_ctx()
+    if branch:
+        return pathlib.Path(base)
     out = subprocess.run(["git", "-C", str(HERE), "worktree", "list", "--porcelain"],
                          capture_output=True, text=True, check=True).stdout
     return pathlib.Path(out.splitlines()[0].split(" ", 1)[1])
+
+
+def goal_note(root):
+    """목표 루프 줄기의 인계 「알아 둘 것」 첫머리에 넣는 줄. 루프 문맥이 아니면 빈 문자열."""
+    _kind, name, branch, _base = goal_ctx()
+    if not branch:
+        return ""
+    common = subprocess.run(["git", "-C", str(HERE), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                            capture_output=True, text=True).stdout.strip()
+    crit = f"{common}/rd-workflow/goal-loop/{name}/criteria.tsv"
+    return (f"- **목표 루프 `{name}` 의 작업입니다.** 대상 브랜치는 `{branch}`, 루프 체크아웃은 `{root}` 입니다. "
+            "이 인계의 「기본 브랜치」 는 모두 대상 브랜치를, 「기본 체크아웃」·「메인 체크아웃」 은 루프 체크아웃을 뜻합니다.\n"
+            "- 저장소 기본 브랜치를 이 작업 브랜치에 병합하거나 rebase 하지 않습니다. 발행은 루프 브랜치에만 됩니다.\n"
+            f"- 완료 기준(잠긴 파일): `{crit}`. 이 FR 이 기여하는 기준은 FR 상세의 `related context` 에 있습니다. "
+            "루프 탭이 발행을 허가하기 전에 병합 결과에서 기준 명령을 돌리고, 전에 통과하던 기준이 깨지면 허가하지 않습니다.\n")
 
 
 def state_dir(root: pathlib.Path) -> pathlib.Path:
@@ -191,7 +234,7 @@ def build(spec, root, state):
 {ctx}
 ## 알아 둘 것
 
-{s['notes'].strip()}
+{goal_note(root)}{s['notes'].strip()}
 
 {uq}{qa}## 파일 소유
 
@@ -295,6 +338,9 @@ def launch(spec, root, state, wave):
         for stem in s["frs"]:
             cmd += ["--source-fr", f"rd-workflow-workspace/backlog/items/{stem}.md"]
         cmd += ["--handoff", str(wave / f"handoff-{s['slug']}.md")]
+        # 목표 루프의 루프 체크아웃에서 띄우는 줄기는 대상 브랜치를 명시해 넘깁니다(promote 는 빠지면 착수하지 않습니다).
+        if goal_ctx()[2]:
+            cmd += ["--target-branch", goal_ctx()[2]]
         with log.open("a") as f:
             f.write(f"=== {s['slug']}\n")
             f.flush()

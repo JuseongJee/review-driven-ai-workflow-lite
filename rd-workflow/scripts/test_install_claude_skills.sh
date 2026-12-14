@@ -177,5 +177,16 @@ CLEANUP_DIRS+=("$MOVED")
 grep -q 'alpha v1' "${MOVED}/.claude/skills/alpha/SKILL.md" \
   && ok "T14-c 이동 후 resolve 정상" || fail "T14-c 이동 후 파손"
 
+# --- T15: project 설치는 .agents/skills 에도 같은 상대 링크를 만들고 깨진 링크를 지운다 ---
+setup_sandbox
+mkdir -p "${SANDBOX}/.agents/skills"
+ln -s "../../rd-workflow/claude_skills/verify" "${SANDBOX}/.agents/skills/verify"
+run_install link
+target="$(readlink "${SANDBOX}/.agents/skills/alpha")"
+[[ "$target" == "../../rd-workflow/claude_skills/alpha" ]] && grep -q 'alpha v1' "${SANDBOX}/.agents/skills/alpha/SKILL.md" \
+  && ok "T15-a .agents/skills 상대 링크" || fail "T15-a target: $target"
+[[ ! -e "${SANDBOX}/.agents/skills/verify" && ! -L "${SANDBOX}/.agents/skills/verify" ]] \
+  && ok "T15-b 폐지 skill 의 깨진 링크 정리" || fail "T15-b 깨진 링크 남음"
+
 [[ "$FAIL" == 0 ]] && echo "test_install_claude_skills: ALL PASS" || echo "test_install_claude_skills: FAIL"
 exit "$FAIL"

@@ -104,15 +104,17 @@ run_core() {
   if [ "$MODE" = interactive ]; then
     apath=""; [ "$ACTIVE_SET" = 0 ] || apath="$ACTIVE"
     if [ "$ACTIVE_SET" = 0 ]; then
-      gout="$(git -C "$SCRIPT_DIR" worktree list --porcelain 2>/dev/null)"; gc=$?
-      case "$gout" in
-        "worktree "*)
-          if [ "$gc" -eq 0 ]; then
-            gout="${gout%%$'\n'*}"
-            main="$(rd_json_str "${gout#worktree }")"
-            apath="${gout#worktree }/rd-workflow-workspace/.lifecycle/fr-do/active.tsv"
-          fi ;;
-      esac
+      # 기준 체크아웃: 평소에는 기본 체크아웃(worktree 목록 첫 항목), 목표 루프의 루프 체크아웃에서는 그 체크아웃이다.
+      # _state.sh 의 fr_do_main_root 가 그 판정을 한다. 그 파일이 없는 배치에서는 종전대로 worktree 목록 첫 항목을 쓴다.
+      if [ -f "${SCRIPT_DIR}/_state.sh" ]; then
+        gout="$( source "${SCRIPT_DIR}/_state.sh" 2>/dev/null && fr_do_main_root 2>/dev/null )"; gc=$?
+      else
+        gout="$(git -C "$SCRIPT_DIR" worktree list --porcelain 2>/dev/null | sed -n '1s/^worktree //p')"; gc=$?
+      fi
+      if [ "$gc" -eq 0 ] && [ -n "$gout" ]; then
+        main="$(rd_json_str "$gout")"
+        apath="${gout}/rd-workflow-workspace/.lifecycle/fr-do/active.tsv"
+      fi
     fi
     # 감시 목록을 브랜치 목록보다 먼저 읽어 사본 경로로 넘긴다(이관 전 pick.py 와 같은 순서). handoff.py 는 브랜치를
     # 만든 뒤 감시 줄을 덧붙이므로(첫 줄이면 파일을 만들므로), 이 순서면 사본에 있는 줄의 브랜치는 아래 목록에 있다.

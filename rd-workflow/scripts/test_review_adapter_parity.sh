@@ -43,7 +43,7 @@ unset REVIEW_TOOLS_CONFIG RD_MODELS_CONFIG RD_AUTOPILOT RD_SELF_REVIEW_APPROVE \
 TRIPWIRE_LOG="$TMP/real_cli_calls.log"
 : > "$TRIPWIRE_LOG"
 mkdir -p "$TMP/pathguard"
-for _real in codex claude; do
+for _real in codex claude agy; do
   cat > "$TMP/pathguard/$_real" <<TRIPEOF
 #!/usr/bin/env bash
 printf '%s\n' "$_real" >> "$TRIPWIRE_LOG"
@@ -74,7 +74,7 @@ assert_no_real_cli() { # assert_no_real_cli <라벨>
 mkdir -p "$TMP/rd-workflow/scripts" "$TMP/rd-workflow/config" \
          "$TMP/rd-workflow/docs/flows" "$TMP/rd-workflow/docs/prompts/review" \
          "$TMP/sess/turns" "$TMP/cap"
-for f in run_review_turn.sh review_common.sh review_wait.sh adapter_codex.sh adapter_claude.sh model_select.sh; do
+for f in run_review_turn.sh review_common.sh review_wait.sh adapter_codex.sh adapter_claude.sh adapter_agy.sh model_select.sh; do
   cp "${script_dir}/$f" "$TMP/rd-workflow/scripts/$f"
 done
 
@@ -105,6 +105,22 @@ STUBEOF
 }
 mk_stub "$TMP/stub_codex"  "$TMP/cap/codex"
 mk_stub "$TMP/stub_claude" "$TMP/cap/claude"
+# agy 는 stdin 을 읽지 않고 지시문을 -p 인자로 받는다 — 인자를 capture 한다.
+mk_agy_stub() { # mk_agy_stub <경로> <capture 파일>
+  cat > "$1" <<STUBEOF
+#!/usr/bin/env bash
+if [ "\$1" = "-p" ]; then printf '%s' "\$2" > "$2"; fi
+printf '%s\n' "\$@" | grep -v -x -F -e "\$2" > "$2.args"
+printf '# Turn 002 · Reviewer\n\n이의 없음\n' > "\$EXPECTED_TURN_FILE"
+sed -e 's/^awaiting-reviewer\$/awaiting-author/' -e 's/^Reviewer\$/Author/' \\
+  "\$SESSION_PATH/SESSION.md" > "\$SESSION_PATH/SESSION.md.tmp"
+mv "\$SESSION_PATH/SESSION.md.tmp" "\$SESSION_PATH/SESSION.md"
+printf '{"status":"SUCCESS","response":"DONE"}\n'
+exit 0
+STUBEOF
+  chmod +x "$1"
+}
+mk_agy_stub "$TMP/stub_agy" "$TMP/cap/agy"
 
 # --- 세션 fixture ---
 # `## Branch Context` 는 두지 않는다 (legacy 취급 → strict 검증 skip).
@@ -143,14 +159,17 @@ EOF
 # self_review_policy=warn 으로 두어 claude 경로가 게이트에 막히지 않게 한다.
 write_cfg() { # write_cfg <priority tool> <codex effort 값|""> — effort 는 models.json 의 review.codex.effort
   local tool="$1" effort="$2"
-  if [ -n "$effort" ]; then printf '{"review":{"codex":{"effort":"%s"}}}' "$effort" > "$TMP/rd-workflow/config/models.json"
+  # agy 는 최종 모델이 비면 계열 불명으로 후보에서 빠지므로(spec D7) Gemini 모델을 정해 둔다.
+  if [ "$tool" = agy ]; then printf '{"review":{"agy":{"model":"gemini-test"}}}' > "$TMP/rd-workflow/config/models.json"
+  elif [ -n "$effort" ]; then printf '{"review":{"codex":{"effort":"%s"}}}' "$effort" > "$TMP/rd-workflow/config/models.json"
   else rm -f "$TMP/rd-workflow/config/models.json"; fi
   cat > "$TMP/rd-workflow/config/review-tools.json" <<EOF
 {
   "default_priority": ["$tool"],
   "tools": {
     "codex": { "bin": "$TMP/stub_codex" },
-    "claude": { "bin": "$TMP/stub_claude", "self_review_policy": "warn", "self_review_warning": false }
+    "claude": { "bin": "$TMP/stub_claude", "self_review_policy": "warn", "self_review_warning": false },
+    "agy": { "bin": "$TMP/stub_agy" }
   }
 }
 EOF
@@ -158,7 +177,7 @@ EOF
 
 run_turn() { # run_turn <tool> <cap 파일 접미사> <효과 effort> <cap bytes>
   reset_session
-  rm -f "$TMP/cap/codex" "$TMP/cap/claude" "$TMP/cap/codex.env" "$TMP/cap/claude.env"
+  rm -f "$TMP/cap/codex" "$TMP/cap/claude" "$TMP/cap/agy" "$TMP/cap/codex.env" "$TMP/cap/claude.env" "$TMP/cap/agy.args"
   write_cfg "$1" "$3"
   (
     cd "$TMP"
@@ -211,10 +230,17 @@ eq "$(grep '^EFFORT_SOURCE=' "$TMP/cap/codex.env")"      "EFFORT_SOURCE=SET"    
 eq "$(grep '^EFFORT_RESULT_FILE=' "$TMP/cap/codex.env")" "EFFORT_RESULT_FILE=" \
    "결과 채널은 제거됨 — 자동 재시도가 없으므로 부모가 상태를 전부 계산한다"
 
+echo "=== 케이스 4: agy — 지시문을 -p 인자로 받고 고정 옵션을 붙이는가 ==="
+r="$(run_turn agy c4_agy '' 200000)"
+eq "$r" "rc=0" "agy 경로 정상 완료 (독립 리뷰어 — self-review 게이트 없음)"
+# stdin 은 후행 개행이 있고 -p 인자는 $(cat) 이라 후행 개행이 없다 — 개행을 뗀 본문으로 비교한다.
+eq "$(cat "$TMP/cap/agy")" "$(cat "$TMP/cap/c1_codex")" "agy 가 -p 인자로 받은 지시문이 codex 의 stdin 과 같은 본문"
+eq "$(tr '\n' ' ' < "$TMP/cap/agy.args")" "-p --model gemini-test --mode accept-edits --output-format json " "agy 고정 옵션과 정한 모델 (effort 가 비면 붙이지 않음)"
+
 echo "=== 케이스 5: stub 고정 — 실 CLI 에 닿지 않았는가 ==="
 # 위 세 케이스는 stub 이 걷히면 결국 실패하지만, 실패하기까지 호출당 워치독 만료(600초)를
 # 기다립니다. 그 대기 자체가 결함이므로 "실 CLI 를 부르려 했다" 를 별도로 단언합니다.
-assert_no_real_cli "케이스 1~3 전 구간에서 실제 codex·claude CLI 가 호출되지 않음 (stub 만 사용)"
+assert_no_real_cli "케이스 1~4 전 구간에서 실제 codex·claude·agy CLI 가 호출되지 않음 (stub 만 사용)"
 
 echo "=== 케이스 6: 가드 자체가 살아 있는가 ==="
 # 이 결함의 본질은 "stub 이 걷혔는데도 테스트가 조용히 기다린 것" 입니다. 그래서 가드가

@@ -623,6 +623,9 @@ else
   CTX_REMOTE_MODE="local-only"
 fi
 
+# 작업 AI — 리뷰어 후보에서 같은 모델 계열을 빼고 자기 리뷰를 판정하는 기준이다 (run_review_turn.sh, spec D5).
+CTX_AUTHOR_TOOL="$(review_author_tool)"
+
 cat >> "${session_path}/SESSION.md" <<EOF
 
 ## Branch Context
@@ -631,6 +634,7 @@ cat >> "${session_path}/SESSION.md" <<EOF
 - short-title: $CTX_SHORT_TITLE
 - lifecycle-stage: $CTX_STAGE
 - remote-mode: $CTX_REMOTE_MODE
+- author-tool: $CTX_AUTHOR_TOOL
 EOF
 
 # reviewed OID (change-spec §3.2.1) — Review Target 문자열을 파싱하는 계약을 만들지 않기 위해

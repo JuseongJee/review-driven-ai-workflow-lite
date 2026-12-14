@@ -10,6 +10,22 @@
 
 <!-- 관리 규칙(템플릿 개발 저장소): 발행 전에 마지막 VERSION 이후 완료 보고의 「사용자에게 달라진 것」 절에서 골라 `## 다음 발행` 절에 적습니다. 발행 스크립트가 이 제목을 새 VERSION 으로 바꿉니다. -->
 
+## 2026-12-14-134853
+
+- **줄기를 Codex 로 띄울 수 있음**: `promote.sh --agent codex`(light 줄기는 `rd light start … --agent codex`, 또는 `RD_SESSION_AGENT`·`models.json` 의 `session.agent`)로 작업 줄기를 Codex 로 돌립니다. 모델·effort 는 `session.codex` 칸입니다. 저장소마다 처음 한 번 Codex 의 폴더 신뢰 창과 hook 검토 창을 화면에서 승인해야 프로젝트 hook 이 켜지고(worktree 는 기본 체크아웃의 신뢰를 씀, promote 가 기동 전에 필요한 창만 알림), `rd task list` 가 `실행 AI: codex` 를 보입니다. Codex 줄기는 기동 때 업데이트 확인을 끄고, 커밋·마감 보고를 위해 기본 체크아웃·`.git`·그 worktree 의 git 폴더를 쓰기 허용(`--add-dir`)으로 받습니다. 그 줄기에서는 Codex 의 `.git` 보호가 꺼지며 `RD_CODEX_ADD_DIRS=0` 으로 끕니다. 호출 세션(FR 관리·감시·발행 허가)은 여전히 Claude 입니다.
+- **Codex 용 규칙·hook·skill 위치**: 루트 `AGENTS.md`(없을 때만 만들어지는 프로젝트 소유 파일), `.codex/hooks.json`(없으면 만들어지고, 있으면 `/tpl update` 가 템플릿의 hook 등록에 맞춰 병합 — 프로젝트 고유 hook 은 그대로), `.agents/skills/`(`install_claude_skills.sh project` 가 `.claude/skills/` 와 같은 링크를 만듦)가 새로 생깁니다. `AGENTS.md` 가 이미 있는 프로젝트는 `CLAUDE.md` 와 `.claude/rules/rd-workflow/` 를 읽으라는 안내 줄을 손으로 넣어야 하며, 빠져 있으면 `/tpl update` 가 알립니다. hook 입력 규약 번호가 2 로 올랐고 Codex `apply_patch` 입력이 `Edit` 로 정규화됩니다(`rd-hook-input` 바이너리가 새 판이라 템플릿 sync 를 다시 해야 합니다).
+- **리뷰어가 작업 AI 외 AI 로 번갈아 돌고 확인 턴이 생김**: 우선순위 기본값이 `["codex","agy","claude"]` 이고(새 예시 파일 기준, 기존 `review-tools.json` 은 그대로), Gemini 계열 리뷰어 `agy`(Antigravity CLI)가 추가됩니다. 후보가 둘 이상이면 작업 AI 와 계열이 같은 도구를 빼고 번갈아 리뷰하며, 한 리뷰어가 이의 없음을 내도 남은 후보가 같은 대상을 한 번 더 확인해야 종결합니다. 종결 판정은 `rd review converged <세션>` 으로 모였고 `rd review seal` 이 종결이 아니면 거부합니다. 후보가 하나뿐이면 이전과 같습니다.
+- **리뷰어 지시에 쓰지 않는 지적 목록**: 주석·포맷·이름 취향·동작 같은 리팩터·문서 문체·성능 미세 최적화·import 순서·테스트 추가 요구·커밋 메시지와 PR 본문 형식은 Findings 에도 `메모:` 에도 쓰지 않습니다. 받아들인 반박을 새 근거 없이 다시 올리는 것도 막고, 이번 변경 전부터 있던 결함은 `범위 밖: … — FR 등록 후보` 줄로만 적습니다.
+- **리뷰어 모델·effort 를 조건으로 고름**: `models.json` 의 `review.<도구>.rules`(리뷰 종류·등급·바뀐 줄·파일 수·문서 여부 조건)와 `review_content.docs_patterns`, `review.agy` 칸이 새로 생겼고, 리뷰 턴마다 `리뷰어 모델·effort: … — 근거: …` 줄이 나옵니다.
+- **목표 루프(새 skill `goal-loop`, 명령 `rd goal`)**: 「목표 루프: <주제>」 로 시작하면 완료 기준(검증 명령과 기대 결과)을 한 번 문답으로 잠근 뒤, 기준이 찰 때까지 FR 발굴 → groom → `/fr do` 를 되풀이합니다. 결과는 루프 브랜치 `goal/<이름>` 에만 병합·push 하고 기본 브랜치는 바꾸지 않습니다. FR 은 독립 검증(`rd goal gate` — 병합 결과에서 기준 명령을 돌려 통과하던 기준이 깨지지 않는지 확인)을 통과해야 루프 브랜치에 들어가고, 목표 완료는 작업 도구와 다른 판정 도구가 확인했을 때만 선언합니다. 멈춤 조건은 바퀴 수 상한·두 바퀴 연속 진전 없음·시간 상한·실행할 FR 없음입니다. `promote.sh --target-branch`, `rd publish next --expect <slug> --head <커밋>`, task-state·작업 색인·발행 큐 요청의 `target-branch` 칸, 대상별 발행 큐 폴더(`publish-queue-goal/<이름>`)가 새로 생겼습니다. 터미널 herdr 에서, push 발행·`publish_approval: caller` 저장소에서만 돕니다.
+- **리뷰 측정 기록**: `turn_metrics.tsv` 에 열이 늘었고, 세션이 종결되면 `rd-workflow-workspace/reports/review-metrics/<세션 폴더>.tsv` 에 턴과 이의 결말이 저장됩니다(집계 명령은 아직 없음).
+- **`/fr do` 자동 처리 설정 3개**: `workflow.json` 에 `fr_do_auto_register`(마감 보고의 FR 후보를 기준으로 걸러 `idea` 로 등록, 줄기당 1건·회차당 3건까지), `fr_do_auto_push`(회차 끝에 기본 브랜치의 미push 커밋을 push, 강제 push 없음), `defect_report_auto_publish`(결함 보고를 묻지 않고 Issue 로 발행, 공개 저장소면 여전히 물음)가 생겼습니다. 키가 없거나 `true` 가 아니면 꺼짐이고 이전과 같습니다. `/tpl update` 의 `migrate post` 가 정하지 않은 키가 있으면 M024 `ASK` 로 알립니다.
+- **`/fr do` 감시 알림이 줄어듦**: 답변이 끝난 사용자 직접 답변 질문의 `REPORT` 와, 사용자 직접 답변을 기다리는 줄기의 `STREAM idle`·`done` 이 호출 세션에 오지 않습니다.
+- **Codex 세션의 감시 등록**: herdr pane 안의 Codex 세션에서도 `rd watch register` 가 `herdr-prompt` 통로로 등록됩니다. 샌드박스 안이라 데몬을 띄울 수 없으면 5초를 기다리지 않고 샌드박스 밖에서 다시 실행하라고 알립니다. Claude Code 가 아닌 호출 세션의 절차는 `PUBLISH.md` 「Claude Code 가 아닌 호출 세션」 에 있습니다(Codex 로 `/fr do` 전 과정을 도는 것은 아직 확인하지 않음).
+- **diff 리뷰가 슬롭 패턴을 이름으로 짚음**: final diff review 리뷰어가 AI 코드에 흔한 슬롭 패턴을 이름과 위험도로 짚습니다. 동작 결함으로 이어질 때만 종결을 막는 이의가 되고, 그 밖에는 `제거:`(이의로 세지 않음)나 `메모:`(턴당 3줄 상한)로 나옵니다.
+
+- **확장 기능(design-review, verify) 폐지**: `rd-workflow/extensions/` 와 `config/extensions.json.example` 이 없어지고, setup·`/tpl update` 가 확장 기능 설치·재설치·verify preset 머지를 더 묻거나 하지 않습니다. `/tpl update` 의 `reinstall` 은 skill 재설치만 하며 답 인자(`--declined` 등)를 받지 않습니다. 이미 설치한 프로젝트는 다음 `/tpl update` 확인 단계에서 `rd-workflow/extensions/`·`rd-workflow/claude_skills/verify/`·`rd-workflow/claude_skills/design-review/`·`rd-workflow/config/extensions.json` 이 삭제 후보로 나옵니다. `rd-workflow/config/verification.json` 은 사용자 데이터라 남깁니다. 그 뒤 skill 재설치가 `.claude/skills/verify`·`.claude/skills/design-review` 에 깨진 채 남은 링크를 지웁니다. `/tpl status` 의 verify 줄도 없어집니다. (full)
+
 ## 2026-12-12-213851
 
 - **brainstorming skill 본문이 한국어**: brainstorming skill 의 본문과 빌더 점검 프롬프트를 합니다체 한국어로 옮겼습니다. 해석 한 줄, 「내가 설계한다면」 기본 설계, 「맞으면 그대로 진행하겠다」는 제안도 영어 고정 문구 대신 사용자가 쓰는 언어로 말합니다. 뜻과 절차(질문 순서, 설계 문서, 관문)는 그대로입니다.

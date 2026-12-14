@@ -13,7 +13,7 @@
    - PARKED 인덱스에 있으면 "이미 parked 상태입니다" 출력 후 종료.
    - 어디에도 없으면 "'{short-title}' 항목을 찾을 수 없습니다" 출력 후 종료.
 3. 해당 항목의 status가 활성 상태(`idea`/`validated`/`ready-for-request`)인지 검증합니다. `done`/`dropped` 등 비활성 상태이면 "활성 상태의 항목만 park할 수 있습니다 (현재: {status})" 출력 후 종료.
-4. AskUserQuestion으로 재평가 조건을 묻습니다: "재평가 조건을 입력해주세요 (언제 다시 검토할지)"
+4. 재평가 조건을 묻습니다: "재평가 조건을 입력해주세요 (언제 다시 검토할지)". 선택 질문 도구(Claude Code 의 AskUserQuestion)가 있으면 그 자유 입력 칸으로 받고, 없으면 대화 글로 묻고 답을 기다립니다.
 5. `rd-workflow-workspace/backlog/FUTURE_REQUESTS_PARKED.md` 읽기 (Step 2에서 이미 읽었으면 재사용).
 6. 다음을 순서대로 실행합니다:
    a. `FUTURE_REQUESTS.md` 인덱스에서 해당 행을 삭제합니다.

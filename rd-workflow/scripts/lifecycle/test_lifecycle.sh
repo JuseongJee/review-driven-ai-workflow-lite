@@ -109,14 +109,14 @@ assert_eq "$(printf '%s\n' "$_lmp" | sed -n 1p)" "rd-workflow-workspace/.lifecyc
 assert_eq "$(printf '%s\n' "$_lmp" | sed -n 2p)" "CURRENT_TASK.md" "허용 경로 2행 = CURRENT_TASK.md"
 assert_eq "$(printf '%s\n' "$_lmp" | sed -n 3p)" "rd-workflow-workspace/.lifecycle/active-fr" "허용 경로 3행 = legacy active-fr"
 
-# 소유 키 목록 — 공백 구분 한 줄, 8개
+# 소유 키 목록 — 공백 구분 한 줄, 9개
 #
 # `base-commit`·`review-session` 이 목록에 있어야 합니다 (change spec §5.3). metadata_clear 가
 # 두 값을 baseline 으로 되돌리는데 목록에서 빠지면 그 차이를 archive_publish_content_check 가
 # "리뷰되지 않은 내용" 으로 판정해 **정상 아카이브가 차단**됩니다.
 _lok="$(lifecycle_owned_state_keys)"
-assert_eq "$(printf '%s' "$_lok" | wc -w | tr -d ' ')" "8" "lifecycle_owned_state_keys 8개"
-for _k in fr-branch worktree-path source-fr short-title status created-at base-commit review-session; do
+assert_eq "$(printf '%s' "$_lok" | wc -w | tr -d ' ')" "9" "lifecycle_owned_state_keys 9개"
+for _k in fr-branch worktree-path source-fr short-title status created-at base-commit review-session target-branch; do
   case " $_lok " in
     *" $_k "*) PASS=$((PASS+1)); echo "  PASS: 소유 키 $_k 포함" ;;
     *) FAIL=$((FAIL+1)); echo "  FAIL: 소유 키 $_k 누락" >&2 ;;
@@ -137,7 +137,7 @@ _ok_ts="$_ok_repo/rd-workflow-workspace/.lifecycle/task-state"
 # **초기값은 writer 가 되돌릴 값과 달라야 한다.** `source-fr=-` 로 두면 metadata_clear 가
 # 같은 `-` 를 쓰므로 값이 변하지 않고, 아래 역방향 검사가 그 키를 "실제로 안 바뀐 키" 로
 # 판정해 **올바른 구현도 FAIL** 한다.
-printf 'schema=1\nshort-title=x\nstatus=구현 중\nfr-branch=fr/x\nworktree-path=/p\nsource-fr=rd-workflow-workspace/backlog/items/x.md\ncreated-at=2026-01-01-0000\nextensions.foo.bar=v\n' > "$_ok_ts"
+printf 'schema=1\nshort-title=x\nstatus=구현 중\nfr-branch=fr/x\nworktree-path=/p\nsource-fr=rd-workflow-workspace/backlog/items/x.md\ncreated-at=2026-01-01-0000\ntarget-branch=goal/x\nextensions.foo.bar=v\n' > "$_ok_ts"
 cp "$_ok_ts" "$_ok_ts.before"
 (
   TASK_STATE_PATH="$_ok_ts" project_root="$_ok_repo"

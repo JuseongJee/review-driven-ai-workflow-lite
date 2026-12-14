@@ -1,7 +1,10 @@
 {
-  "default_priority": ["codex", "claude"],
+  "default_priority": ["codex", "agy", "claude"],
   "tools": {
     "codex": {
+      "bin": null
+    },
+    "agy": {
       "bin": null
     },
     "claude": {
@@ -10,9 +13,5 @@
       "self_review_policy": "block"
     }
   },
-  "overrides": {
-    "diff-review": {
-      "priority": ["codex"]
-    }
-  }
+  "overrides": {}
 }

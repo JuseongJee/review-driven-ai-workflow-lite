@@ -9,6 +9,7 @@
 | promote 가 체크아웃에 커밋되지 않은 REQUEST·spec·plan 을 fr 브랜치로 옮긴다, 문서 이관이 실패했다(`exit 4`) | 「문서 이관 (promote 단계)」 |
 | promote 가 작업 세션을 띄운다 — 백엔드, 모델과 effort, 인계 제출 확인, launch 상태별 호출 세션의 거취, 깊이 1 제한 | 「세션 기동」 |
 | 띄울 세션의 모델을 정한다 | 「세션 기동」 의 「작업 세션 모델 기준」 |
+| 줄기를 Codex 로 띄운다(`--agent codex`) | 「세션 기동」 의 「줄기 실행 AI」 |
 | launch 결과를 기동한 백엔드로 조회할 수 없다 | 「기동한 백엔드로 조회할 수 없을 때」 |
 | 여러 작업이 진행 중이다 — `rd task`·`archive.sh` 가 어느 작업을 대상으로 삼는가(`--task`) | 「대상 선택 규칙」 |
 | `--no-worktree` 로 시작한 작업을 마감하거나 취소한다 | 「`--no-worktree` 작업의 마감 경로」 |
@@ -62,7 +63,7 @@ Orca 에서 띄운 작업 세션은 Orca 사이드바의 `fr/<slug>` 아래 에�
 
 기동은 **현재 workspace 안에 tab 을 새로 만들어** 그 안에 세션을 띄웁니다(화면을 분할하지 않습니다). tab 의 이름은 작업 slug 이고, herdr 의 agents 패널은 행마다 그 tab 이름을 보여주므로 **동시에 여러 작업이 떠 있어도 목록에서 바로 구분됩니다.** 사용자의 focus 는 가져오지 않습니다.
 
-**기동되는 세션의 모델과 effort.** 설정이 없으면 작업 탭은 **현재 세션과 같은 모델과 effort** 로 뜹니다. 별도 설정 없이도 부모를 따라갑니다. 칸마다 높은 것부터 아래 순서로 정합니다.
+**기동되는 Claude 세션의 모델과 effort.** 설정이 없으면 작업 탭은 **현재 세션과 같은 모델과 effort** 로 뜹니다. 별도 설정 없이도 부모를 따라갑니다. 칸마다 높은 것부터 아래 순서로 정합니다.
 
 | 순서 | 모델 | effort |
 | --- | --- | --- |
@@ -78,6 +79,31 @@ Orca 에서 띄운 작업 세션은 Orca 사이드바의 `fr/<slug>` 아래 에�
 설정 파일 위치는 호출한 체크아웃 기준입니다. `models.json` 은 `RD_MODELS_CONFIG` 가 있으면 그 경로를 씁니다. 상대 경로는 호출 체크아웃 루트 기준입니다. 없으면 호출 체크아웃의 `rd-workflow/config/models.json` 을 씁니다. 수동 기동 안내 명령은 안내를 만드는 시점의 설정으로 다시 계산합니다.
 
 어느 값이 쓰였는지는 promote 출력의 `promote: 다음 기동에 사용할 모델 — <모델> (출처: <출처>) · effort — <effort> (출처: <출처>)` 한 줄로 확인합니다.
+
+**줄기 실행 AI (Claude 또는 Codex).** 줄기를 돌릴 AI 는 `claude`(기본)와 `codex` 입니다. 높은 것부터 아래 순서로 정합니다.
+
+| 순서 | 출처 |
+| --- | --- |
+| 1 | `promote.sh --agent <값>` |
+| 2 | 환경 변수 `RD_SESSION_AGENT` |
+| 3 | `models.json` 의 `session.agent` |
+| 4 | `claude` |
+
+- `gemini` 나 모르는 값은 worktree 를 만들기 전에 거부하고, 이번 범위 밖(후속 작업)이라고 알립니다.
+- light 줄기(`rd light start <slug> --handoff <파일> --agent <값>`)도 같은 순서로 정하고 light 기록에 같은 `agent` 칸을 남깁니다. `rd light upgrade` 로 올리면 그 줄기의 값을 promote 에 넘겨 작업 색인에 그대로 남깁니다.
+- codex 의 모델·effort 는 `models.json` 의 `session.codex.model`·`session.codex.effort` 에서 읽어 `-m <모델>`·`-c model_reasoning_effort=<값>` 으로 넘깁니다. 비어 있으면 넘기지 않습니다. `RD_SESSION_MODEL`·`RD_SESSION_EFFORT` 와 아래 「작업 세션 모델 기준」 은 Claude 줄기에만 적용됩니다.
+- 백엔드별 기동: 터미널 herdr 는 `herdr agent start --kind codex`, herdr app 은 `hc run … env RD_CHILD_SESSION=1 RD_AGENT=codex codex …`, Orca 는 `orca agent launch --agent codex` 입니다. 인계문은 각 백엔드가 Claude 때와 같은 방식으로 넘깁니다(herdr 는 agent prompt, hc 는 `codex` 의 첫 위치 인자, Orca 는 `--prompt`). 수동 안내 명령은 `cd <worktree> && RD_AGENT=codex codex …` 입니다. Orca 는 이 머신에 없어 `--agent codex` 는 실측하지 못했습니다.
+- codex 로 띄운 세션에는 herdr·hc·수동 명령이 `RD_AGENT=codex` 를 넘깁니다. Orca 는 환경 변수를 넘기지 않으므로, 리뷰 세션은 `RD_AGENT` 가 없으면 작업 색인에 남은 이 worktree 의 `agent=codex` 를 읽습니다. 리뷰 세션이 이 값으로 작업 AI 를 알아 리뷰어 후보에서 같은 계열을 뺍니다(`FILE_BASED_REVIEW_PIPELINE.md` 「리뷰어 선택과 순환」). Claude 줄기에는 넘기지 않습니다(`CLAUDECODE` 로 판별되고, 기동 명령이 이전과 같습니다).
+- **확인 창은 저장소마다 처음 한 번 사람이 승인합니다** (2026-12-14 실측, codex-cli 0.177.4). linked worktree 는 기본 체크아웃의 Codex 신뢰를 그대로 씁니다. rd 는 신뢰를 대신 등록하지 않습니다 — 신뢰하면 프로젝트 hook 이 샌드박스 밖에서 돌기 때문입니다. promote 는 기동 전에 `<Codex 홈>/config.toml`(`${CODEX_HOME:-~/.codex}`)을 읽기만 하고, 아래 창이 뜰 때만 알립니다. 창이 뜨면 결과는 `unknown` 이고 승인 뒤 아래 「resolve-launch」 로 인계합니다.
+  - 폴더 신뢰 창(Trust this folder?): 기본 체크아웃이 신뢰돼 있지 않을 때 뜹니다. worktree 에서 「Trust and continue」 를 승인해도 저장소 루트(기본 체크아웃)에 저장돼 다음 줄기부터는 뜨지 않습니다.
+  - hook 검토 창(Hooks need review): 프로젝트 `.codex/hooks.json` 을 아직 신뢰하지 않았거나 내용이 바뀌었을 때 뜹니다. 「Trust all and continue」 로 승인해야 rd hook 이 켜집니다. 승인은 기본 체크아웃 경로로 저장되고 worktree 도 그 기록을 씁니다. 내용이 바뀐 경우는 promote 가 미리 알리지 못합니다(기록이 있는지만 봅니다).
+  - 업데이트 창: codex 줄기에는 `-c check_for_update_on_startup=false` 를 넘겨 기동 때 업데이트 확인을 끕니다. npm·bun·brew 로 설치한 Codex 는 이 확인이 켜져 있으면 업데이트 창이 입력을 막습니다. 사용자의 `config.toml` 은 바꾸지 않습니다.
+- **샌드박스 쓰기 경로.** Codex 의 `workspace-write` 샌드박스는 작업 폴더의 `.git` 과 linked worktree 의 git 폴더를 읽기 전용으로 둬 커밋이 막히고, 기본 체크아웃(마감 보고·archive 의 병합)에도 쓰지 못합니다. promote 는 codex 줄기에 `--add-dir <기본 체크아웃> --add-dir <기본 체크아웃>/.git --add-dir <기본 체크아웃>/.git/worktrees/<이름>` 을 넘깁니다(`--no-worktree` 면 `--add-dir <기본 체크아웃>/.git` 만). `.git` 만 넘기면 worktree 의 git 폴더가 다시 막혀 셋을 함께 넘깁니다. git 폴더가 체크아웃 밖에 있는 저장소(`git init --separate-git-dir`)는 git 이 기본 체크아웃 위치를 알려 주지 않아 기본 체크아웃을 넘기지 않고 git 폴더와 worktree 의 git 폴더만 넘깁니다. 이때 Codex 줄기는 기본 체크아웃에 쓰지 못합니다.
+  - 그 줄기에서는 Codex 의 `.git` 보호가 꺼져 `.git/hooks`·`.git/config` 도 고칠 수 있습니다. 넘기지 않으려면 promote 앞에 `RD_CODEX_ADD_DIRS=0` 을 붙입니다. 그러면 Codex 줄기는 커밋할 때 승인 창을 띄우거나 커밋하지 못합니다.
+  - Codex 의 `sandbox_mode` 가 `workspace-write` 가 아니면 Codex 가 「Ignoring --add-dir … Switch to workspace-write」 를 알리고 이 인자를 무시합니다.
+  - Orca 백엔드는 `orca agent launch` 가 codex 인자를 받지 않아 업데이트 끄기·쓰기 경로가 가지 않습니다.
+- codex 세션은 Claude 화면 전용 판정을 쓰지 않습니다. 입력창 잔존 판정과 붙여넣기 재전달을 하지 않고, `resolve-launch` 는 「<slug> 탭 화면을 직접 확인하십시오」 로 끝납니다. 프로세스 확인은 `codex` 프로세스도 받습니다.
+- 고른 값은 색인에 `agent=codex` 로 남고(claude 이면 남기지 않아 색인 모양이 이전과 같음), `rd task list` 가 그 작업 줄에 `→ 실행 AI: codex` 를 보입니다. 고르지 않으면 이전과 같은 명령이 나옵니다.
 
 **작업 세션 모델 기준.** 위 표는 promote 가 값을 읽는 순서입니다. 어떤 모델로 띄울지는 promote 를 부르는 세션이 묻지 않고 정합니다. 아래에서 처음 맞는 것을 씁니다.
 
@@ -125,7 +151,11 @@ Orca 에서 띄운 작업 세션은 Orca 사이드바의 `fr/<slug>` 아래 에�
 경우, promote 출력의 `worktree <path>` 로 `cd` 한 뒤에 이후 단계를 진행해야 원래
 디렉터리의 파일을 건드리지 않습니다.
 
+**대상 브랜치(`--target-branch goal/<이름>`).** 목표 루프의 루프 체크아웃에서 promote 를 부를 때는 그 체크아웃의 기준 브랜치(루프 브랜치)를 `--target-branch` 로 넘깁니다. 루프 체크아웃에서 빠뜨리거나 값이 기준 브랜치와 다르면 기본 브랜치로 넘어가지 않고 중단합니다. 루프 체크아웃이 아닌 곳에서 쓰거나 `--no-worktree` 와 함께 쓰면 거부합니다. 값은 task-state 의 `target-branch` 로 남아 archive·발행 큐가 같은 브랜치를 대상으로 씁니다. 목표 루프의 정본은 `claude_skills/goal-loop/` 입니다.
+
 **깊이 1 제한.** 기동된 자식 세션은 또 다른 세션을 기동하지 않습니다(`RD_CHILD_SESSION=1` 이 상속됩니다). 자식 세션에서 `promote.sh` 를 부르면 worktree 는 정상적으로 만들어지고 기동만 건너뛰며, 수동 기동 명령이 나옵니다.
+
+예외는 목표 루프의 루프 탭입니다. 루프 탭은 `/fr do` 로 줄기를 띄워야 하므로 `rd goal` 이 `RD_CHILD_SESSION` 을 넘기지 않고 띄웁니다(`scripts/goal_loop.sh`). 루프 탭이 띄운 줄기에는 이 제한이 그대로 걸립니다.
 
 무인(headless) 경로도 같은 제한을 받습니다. `autopilot_headless.sh` 가 스스로 `RD_CHILD_SESSION=1` 을 export 하므로, 그 아래의 `promote.sh` 는 herdr 환경에서도 탭을 띄우지 않고 `none` 을 반환합니다. 호출자가 변수를 붙이지 않아도 됩니다. 무인 세션은 위 「이어서 진행할 때는 대상 worktree 로 먼저 이동합니다」 규칙을 그대로 따릅니다.
 

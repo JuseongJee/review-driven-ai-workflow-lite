@@ -1165,6 +1165,55 @@ sec_i5="$(awk 'index($0,"NOT inlined — read these from disk")>0{f=1;next} f&&/
 printf '%s' "$sec_i5" | grep -q 'review-type:bogus-review'; [ $? -ne 0 ]
 chk $? "표시5 unmapped 는 disk-read 목록에 나타나지 않음"
 
+echo "=== 리뷰 규칙·실행 AI (spec D9·D1) ==="
+
+# rr <models.json 본문> <tool> <exec-path> <리뷰 종류> [<tier> <줄> <파일> <content>] → "모델값|모델근거|effort값|effort근거" (경고는 $TMP/ms.err)
+rr() {
+  local f; f="$(mj rr "$1")"; shift
+  ( export HOME="$MSH" RD_MODELS_CONFIG="$f"; source "$MS"; ms_resolve_review "$@"
+    printf '%s|%s|%s|%s' "$MS_MODEL_VALUE" "$MS_MODEL_BASIS" "$MS_EFFORT_VALUE" "$MS_EFFORT_BASIS" ) 2>"$TMP/ms.err"
+}
+RJ='{"review":{"codex":{"model":"gpt-6.1-sol","effort":"low","small_task_effort":"medium","review_types":{"diff-review":{"effort":"high"}},"rules":[
+ {"when":{"review_type":"diff-review","tier":"full","min_changed_lines":800},"effort":"xhigh"},
+ {"when":{"content":"docs-only"},"model":"gpt-6.2-sol","effort":"low"},
+ {"effort":"medium"}]}}}'
+eq "$(rr "$RJ" codex other diff-review full 900 3 code)" "gpt-6.1-sol|tool-default|xhigh|rules[0] (review_type=diff-review, tier=full, changed_lines>=800)" "규칙 순서 — 조건이 모두 맞는 첫 규칙이 effort 를 정함"
+eq "$(rr "$RJ" codex other diff-review full 100 3 docs-only)" "gpt-6.2-sol|rules[1] (content=docs-only)|low|rules[1] (content=docs-only)" "첫 규칙은 줄 수가 모자라 건너뛰고 둘째 규칙이 모델·effort 를 정함"
+eq "$(rr "$RJ" codex other diff-review standard 900 3 code)" "gpt-6.1-sol|tool-default|medium|rules[2] (조건 없음)" "조건 없는 규칙은 늘 맞음 — 모델은 규칙이 정하지 못하므로 도구 기본"
+eq "$(rr "$RJ" codex other spec-plan-review full 900 3 docs-only)" "gpt-6.1-sol|tool-default|medium|rules[2] (조건 없음)" "diff 크기·content 조건 규칙은 spec-plan-review 에서 맞지 않음"
+eq "$(rr '{"review":{"codex":{"model":"gpt-6.1-sol","effort":"low","small_task_effort":"medium","review_types":{"diff-review":{"effort":"high"}}}}}' codex small-task diff-review full 900 3 code)" \
+   "gpt-6.1-sol|tool-default|medium|small_task_effort" "rules 가 없으면 옛 키 그대로(small_task_effort)"
+eq "$(rr '{"review":{"codex":{"effort":"low","review_types":{"diff-review":{"effort":"high"}}}}}' codex other diff-review)" "|cli-default|high|review_types" "rules 가 없으면 옛 키 그대로(review_types), 모델은 CLI 기본"
+eq "$(rr '{"review":{"agy":{"model":"gemini-4-neon-high","effort":"max","rules":[{"when":{"tier":"standard"},"effort":"none"}]}}}' agy other diff-review standard 5 1 code)" \
+   "gemini-4-neon-high|tool-default|none|rules[0] (tier=standard)" "agy — 모델 이름·effort none 을 받음"
+eq "$(rr '{"review":{"agy":{"effort":"ultra"}}}' agy other diff-review)" "|cli-default||cli-default" "agy 는 ultra 를 받지 않음"
+has_err "review.agy.effort"; chk $? "agy 잘못된 effort 경고"
+out="$(rr '{"review":{"codex":{"effort":"low","rules":[{"when":{"bogus":1},"effort":"high"},{"effort":"nope"},{"when":{"min_changed_lines":"x"},"effort":"high"},{"effort":"medium"}]}}}' codex other diff-review full 9 1 code)"
+eq "$out" "|cli-default|medium|rules[3] (조건 없음)" "잘못된 규칙(모르는 키·값 오류)은 건너뛰고 다음 규칙을 씀"
+has_err "rules[0]" && has_err "rules[1]" && has_err "rules[2]"; chk $? "잘못된 규칙마다 경고"
+
+# review_content
+RC='{"review_content":{"docs_patterns":["*.md","docs/**"]}}'
+f="$(mj rc "$RC")"
+eq "$( ( export HOME="$MSH" RD_MODELS_CONFIG="$f"; source "$MS"; ms_review_content README.md docs/a/b.txt ) 2>/dev/null )" "docs-only" "모든 경로가 문서 패턴이면 docs-only"
+eq "$( ( export HOME="$MSH" RD_MODELS_CONFIG="$f"; source "$MS"; ms_review_content README.md src/a.sh ) 2>/dev/null )" "code" "하나라도 패턴 밖이면 code"
+
+# 실행 AI
+sag() { # sag <models.json 본문|-> <플래그> [VAR=값...] → "agent|src|model|effort"
+  local body="$1" flag="$2" f; shift 2
+  if [ "$body" = "-" ]; then f="$TMP/no_models.json"; else f="$(mj sag "$body")"; fi
+  ( export HOME="$MSH" RD_MODELS_CONFIG="$f"; unset RD_SESSION_AGENT; for kv in "$@"; do export "$kv"; done
+    source "$MS"; ms_resolve_session_agent "$flag" "$TMP"; rc=$?
+    printf '%s|%s|%s|%s|%s' "$MS_SAG_AGENT" "$MS_SAG_SRC" "$MS_SAG_MODEL_ARG" "$MS_SAG_EFFORT_ARG" "$rc" ) 2>"$TMP/ms.err"
+}
+SJ='{"session":{"agent":"codex","codex":{"model":"sol","effort":"high"}}}'
+eq "$(sag - "")" "claude|default|||0" "session.agent 우선순위 — 아무것도 없으면 claude"
+eq "$(sag "$SJ" "")" "codex|file|gpt-6.2-sol|high|0" "session.agent 우선순위 — models.json (계열 해석·effort)"
+eq "$(sag "$SJ" "" RD_SESSION_AGENT=claude)" "claude|env|||0" "session.agent 우선순위 — 환경 변수가 파일을 이김"
+eq "$(sag "$SJ" claude RD_SESSION_AGENT=codex)" "claude|flag|||0" "session.agent 우선순위 — 플래그가 환경 변수를 이김"
+eq "$(sag "$SJ" gemini)" "claude|default|||1" "gemini 는 거부(rc 1)"
+has_err "범위 밖"; chk $? "거부 안내에 범위 밖 문구"
+
 echo "=== 구현 subagent 칸 ==="; subagent_cli_case
 
 echo "=== 예시 복사 ==="
