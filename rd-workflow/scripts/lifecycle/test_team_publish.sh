@@ -7,7 +7,10 @@
 # set-status 가 submodule 내용 해시를 계산), 케이스마다 같은 절대 경로에 복사해 씁니다(케이스당 1초 안팎).
 # worktree·submodule 의 절대 경로가 그대로 맞으므로 복사본이 원본과 같이 동작합니다.
 # 케이스를 고르지 않고 실행하면 틀 단위 묶음을 병렬로 돌립니다(아래 「병렬 실행」).
-# 다른 테스트(T6 의 check)가 이 파일의 공용 함수(mk_overlay_with_team·setup_fake_gh·seal_and_hold)를 씁니다.
+# 시간은 제품 명령 호출 횟수에 비례합니다(rd pr open·check --apply 한 번이 promote 의 절반쯤). 그래서
+#   - 묶음은 틀 하나(프로세스마다 한 번 만듦)를 같이 쓰는 케이스끼리 묶고,
+#   - 한 프로세스의 둘째 틀은 첫 틀의 promote 직후 상태를 복사해 만들고(_base_overlay),
+#   - 준비 단계일 뿐인 rd pr open 은 open 까지 마친 틀(mk_opened·mk_nofr_opened)을 복사해 대신합니다.
 # bash 3.2 호환.
 set -uo pipefail
 
@@ -44,6 +47,19 @@ W="$TMP/w"; SLUG=demo
 R="$W/repo"; WT="$R/.worktrees/$SLUG"
 FR_ITEM="rd-workflow-workspace/backlog/items/2026-11-16-demo.md"
 
+# _snap <원본> <대상> — 디렉터리를 통째로 복사합니다(APFS clone, 안 되면 일반 복사). 대상이 있으면 먼저 지웁니다.
+_snap() {
+  rm -rf "${2:?}"
+  cp -cR "$1" "$2" 2>/dev/null || { rm -rf "${2:?}"; cp -R "$1" "$2"; }
+}
+
+# _save_opened <설정 이름> — 지금 $W(rd pr open 까지 마친 상태)와 가짜 gh 의 PR 목록을 mk_opened·mk_nofr_opened 가 복사해 쓸
+# 틀로 남깁니다(이미 있으면 그대로 둠).
+_save_opened() {
+  [[ -d "$TMP/opened-$1" ]] && return 0
+  _snap "$W" "$TMP/opened-$1"; cp "$FAKE/prs" "$TMP/opened-$1.prs"; cp "$FAKE/n" "$TMP/opened-$1.n"
+}
+
 # seal_and_hold <wt> <session> — 세션을 종결(리뷰어 이의 없음 턴)하고 검증 증거·seal 을 만든 뒤
 # Status 를 아카이브 보류 로 옮겨 커밋합니다. 실패 rc 1.
 seal_and_hold() {
@@ -62,7 +78,7 @@ seal_and_hold() {
 }
 
 # 틀 설정. `rd pr open` 과 archive 게이트는 작업 브랜치에 커밋된 workflow.json 을 읽고, 그 파일은 seal 이 보호하는
-# 트리에 듭니다. 그래서 설정마다 틀을 따로 만듭니다(처음 쓸 때 한 번, 약 20초).
+# 트리에 듭니다. 그래서 설정마다 틀을 따로 만듭니다(처음 쓸 때 한 번, 약 20초 — 같은 프로세스의 둘째 틀부터는 seed·promote 를 건너뜀).
 cfg_json() {
   case "$1" in
     a_pr)   echo '{"publish_approval":"caller","team_publish":{"base":"main","submodules":{"libs/b":{"mode":"manual"},"libs/c":{"mode":"manual"}}}}' ;;
@@ -119,13 +135,34 @@ _author_turn() {
 #   other_push: promote 뒤 기본 브랜치가 submodule other 를 바꾸고(팀 원격에도 push) 작업 브랜치가 그 커밋을 병합한 뒤 구현합니다.
 #   other_late: other_push 와 같은 변경이지만, 기본 브랜치 병합을 리뷰 세션을 만든 뒤·seal 앞에 합니다(리뷰한 끝 ≠ seal 시점 HEAD).
 #   nofr: promote 없이 기본 브랜치에서 fr-branch=null 작업으로 구현·리뷰·seal 합니다(spec D3-1).
-_build_template() {
-  local name="$1" n ses base
-  [[ "$name" == nofr ]] && { _build_nofr_template; return; }
+# _base_overlay <설정 이름> — promote 와 작업 worktree 의 submodule 초기화까지 마친 overlay 를 $W 에 둡니다.
+#   same_br·manual·other_late 는 이 프로세스에서 같은 종류(submodule other 유무)의 틀을 이미 만들었으면 seed·promote 를 다시
+#   하지 않고 그때의 promote 직후 상태를 복사한 뒤, 설정(workflow.json)만 작업 worktree 에 써 둡니다 — 호출부의 구현 커밋에
+#   들어갑니다. 이 세 틀의 케이스는 작업 worktree 에서만 명령을 부르고, rd pr open 은 작업 브랜치에 커밋된 설정을 읽으므로
+#   설정이 seed 커밋에 있든 작업 브랜치 커밋에 있든 같습니다(other_late 의 설정은 other_push 와 같아 바뀌는 것이 없습니다).
+#   그 밖의 틀은 기본 체크아웃에서 부르는 케이스(--task, 발행)가 있어 종전대로 설정을 seed 커밋에 둡니다.
+_base_overlay() {
+  local name="$1" kind=std
+  [[ "$name" == other_push || "$name" == other_late ]] && kind=other
+  case "$name" in
+    same_br|manual|other_late)
+      if [[ -d "$TMP/base-$kind" ]]; then
+        _snap "$TMP/base-$kind" "$W" || return 1
+        cfg_json "$name" >"$WT/rd-workflow/config/workflow.json" || return 1
+        return 0
+      fi ;;
+  esac
   _seed_overlay "$name" || return 1
   ( cd "$R" && bash rd-workflow/scripts/lifecycle/promote.sh --short-title "$SLUG" --size large --source-fr "$FR_ITEM" ) \
     >"$TMP/promote.log" 2>&1 || { cat "$TMP/promote.log" >&2; return 1; }
   git -C "$WT" submodule update -q --init || return 1
+  [[ -d "$TMP/base-$kind" ]] || _snap "$W" "$TMP/base-$kind"
+}
+
+_build_template() {
+  local name="$1" n ses base
+  [[ "$name" == nofr ]] && { _build_nofr_template; return; }
+  _base_overlay "$name" || return 1
   if [[ "$name" == other_push ]]; then
     echo main-other >>"$R/other/f.txt"; git -C "$R/other" commit -q -am "main other"; git -C "$R/other" push -q origin HEAD:main
     git -C "$R" add other; git -C "$R" commit -q -m "main: other 변경"
@@ -147,7 +184,7 @@ _build_template() {
     git -C "$WT" submodule update -q other || return 1
   fi
   seal_and_hold "$WT" "$ses" || return 1
-  cp -R "$W" "$TMP/tpl-$name"
+  _snap "$W" "$TMP/tpl-$name"
 }
 
 # _build_nofr_template — 기본 브랜치(main)에서 fr-branch=null 작업으로 libs/a·b·c 를 바꾸고 리뷰·seal 해 아카이브 보류로 둡니다.
@@ -166,7 +203,7 @@ _build_nofr_template() {
   [[ -n "$ses" ]] || { cat "$TMP/prep.log" >&2; return 1; }
   _author_turn "$ses"
   seal_and_hold "$R" "$ses" || return 1
-  cp -R "$W" "$TMP/tpl-nofr"
+  _snap "$W" "$TMP/tpl-nofr"
 }
 
 # mk_overlay_with_team <설정 이름> — 그 설정의 틀을 $W 에 새로 복사합니다(처음 부를 때 틀을 만듭니다).
@@ -176,8 +213,7 @@ mk_overlay_with_team() {
   if [[ ! -d "$TMP/tpl-$name" ]]; then
     _build_template "$name" || { echo "fixture 생성 실패: $name" >&2; exit 1; }
   fi
-  rm -rf "${W:?}"
-  cp -cR "$TMP/tpl-$name" "$W" 2>/dev/null || cp -R "$TMP/tpl-$name" "$W"
+  _snap "$TMP/tpl-$name" "$W"
   CUR_TPL="$name"
   SES="$(ls -d "$WT"/rd-workflow-workspace/handoffs/review_pipeline/*final-diff-review | tail -1)"
   HEAD_A="$(git -C "$WT" rev-parse HEAD:libs/a)"
@@ -290,19 +326,23 @@ want() {
 # 병렬 실행. 케이스 고르기(TP_TEST_CASES·TP_SKIP_CASES)도 TP_SERIAL=1 도 없으면, 이 파일을 묶음마다 자식 프로세스로
 # 동시에 돌리고 결과를 모읍니다. 틀은 프로세스마다 따로 만들므로 같은 틀을 쓰는 케이스를 한 묶음에 둡니다.
 # 마지막 묶음은 앞 묶음에 없는 케이스를 모두 돌립니다 — 새 케이스는 묶음에 넣지 않아도 빠지지 않습니다.
-# 실측(2026-11-17, load 평균 10~21 인 10코어 머신): 직렬 852초 → 7묶음 241초(4묶음은 274초). 직렬로 보려면 TP_SERIAL=1.
+# 직렬로 보려면 TP_SERIAL=1.
 if [[ -z "${TP_TEST_CASES:-}${TP_SKIP_CASES:-}${TP_SERIAL:-}" ]]; then
+  # 묶음마다 틀을 하나씩 만듭니다(같은 프로세스의 둘째 틀은 promote 직후 상태에서 이어 만듦).
+  #   1·2: a_pr (1 은 t_open_creates_pr 가 남긴 open 상태를 이어 씀)   3~5: a_pr + open   6·7: ab_pr + open
+  #   8: a_push → same_br   9: mixed → manual   10: other_push → other_late   11: nofr   나머지: a_pr
   TP_GROUPS=(
-    "t_open_closed_pr_stops t_open_lost_url_rerun t_open_two_open_prs t_open_existing_base_mismatch_recorded t_open_existing_base_mismatch_listed t_open_record_commit_scoped t_open_pr_push_non_ff"
-    "t_open_partial_then_merged_retry t_check_states t_apply_partial t_apply_interrupted_waits_for_checks t_apply_interrupted_foreign_change_kept t_apply_resume_interrupted t_apply_rollback_on_second_checkout t_check_task_other_root t_check_rows_cd"
+    "t_open_creates_pr t_open_closed_pr_stops t_open_existing_base_mismatch_recorded t_open_after_apply_keeps_status"
+    "t_open_lost_url_rerun t_open_record_commit_scoped t_open_body_closes t_open_pr_push_non_ff"
+    "t_apply_dirty_index_refused t_apply_rollback_on_commit_failure t_apply_rollback_keeps_foreign_edit t_apply_rollback_keeps_foreign_head t_apply_gitlink_not_head_refused t_apply_merge_commit t_apply_pointer_moved_by_hand"
+    "t_apply_resume_after_status_commit_failure t_apply_resume_mirror_only t_apply_conflict_resolution_blocks t_apply_head_mismatch"
+    "t_apply_squash_team_ahead_publish t_apply_record_outside_scope"
+    "t_open_partial_then_merged_retry t_check_rows_cd t_check_states t_apply_partial t_apply_interrupted_waits_for_checks t_apply_interrupted_foreign_change_kept"
+    "t_apply_resume_interrupted t_apply_rollback_on_second_checkout"
     "t_open_push_mode t_open_push_non_ff t_open_branch_equals_base"
     "t_open_mixed_modes_table t_apply_mixed_modes t_open_manual_skip"
-    "t_apply_dirty_index_refused t_apply_rollback_on_commit_failure t_apply_rollback_keeps_foreign_edit t_apply_rollback_keeps_foreign_head t_apply_gitlink_not_head_refused t_apply_merge_commit t_apply_pointer_moved_by_hand"
-    "t_apply_resume_after_status_commit_failure t_apply_resume_mirror_only t_apply_conflict_resolution_blocks t_apply_head_mismatch t_apply_squash_team_ahead_publish"
-    "t_open_nofr_accepted t_open_nofr_refusals t_apply_nofr_refused t_nofr_full_publish t_closed_choice_rollback t_nofr_with_index"
-    "t_target_base_main_merged"
-    "t_target_merge_before_seal"
-    "t_apply_record_outside_scope"
+    "t_target_base_main_merged t_target_merge_before_seal"
+    "t_nofr_full_publish t_closed_choice_rollback t_apply_nofr_refused t_open_nofr_refusals t_nofr_with_index"
   )
   tp_all="${TP_GROUPS[*]}"; tp_pids=(); tp_n=${#TP_GROUPS[@]}
   # 자식의 stdout·stderr 를 따로 받아 그대로 돌려줍니다 — self_test 는 stderr 에서 `command not found` 를 찾습니다.
@@ -324,7 +364,7 @@ if [[ -z "${TP_TEST_CASES:-}${TP_SKIP_CASES:-}${TP_SERIAL:-}" ]]; then
       tp_seen="$tp_seen$tp_i "; tp_k=$((tp_k + 1))
       echo "  묶음 $((tp_i + 1)) 끝남 ($tp_k/$((tp_n + 1)), 경과 $((SECONDS - T0))초)"
     done
-    [[ "$tp_k" -le "$tp_n" ]] && sleep 2
+    [[ "$tp_k" -le "$tp_n" ]] && sleep 1
   done
   tp_rc=0
   for ((tp_i = 0; tp_i <= tp_n; tp_i++)); do
@@ -368,6 +408,26 @@ team_advance() {
 RD_REC="rd-workflow-workspace/.lifecycle/team-prs.tsv"
 commit_record() { git -C "$WT" add -A && git -C "$WT" commit -q -m "$1"; }
 
+# 시간: open 까지 마친 틀(설정마다 한 번)을 복사해 쓰고, 상태를 되돌릴 수 있는 케이스는 한 fixture 에서 이어 씁니다.
+# mk_opened <설정 이름> [open 인자...] — seal 틀을 복사해 rd pr open 까지 마친 overlay 를 $W 에, 가짜 gh 상태를 $FAKE 에 둡니다.
+#   open 까지 마친 틀은 프로세스마다 한 번 만듭니다. 같은 묶음의 open 케이스(t_open_creates_pr·t_open_mixed_modes_table)가
+#   먼저 돌았으면 그 케이스가 남긴 상태(_save_opened)를 씁니다.
+mk_opened() {
+  local name="$1"; shift
+  if [[ ! -d "$TMP/opened-$name" ]]; then
+    mk_overlay_with_team "$name"; setup_fake_gh
+    run_open --approved "$@"
+    [[ "$RC" == 0 ]] || { echo "fixture 생성 실패(open): $name — $OUT" >&2; exit 1; }
+    _save_opened "$name"
+  fi
+  _snap "$TMP/opened-$name" "$W"
+  setup_fake_gh
+  cp "$TMP/opened-$name.prs" "$FAKE/prs"; cp "$TMP/opened-$name.n" "$FAKE/n"
+  CUR_TPL="opened-$name"
+  SES="$(ls -d "$WT"/rd-workflow-workspace/handoffs/review_pipeline/*final-diff-review | tail -1)"
+  HEAD_A="$(git -C "$WT" rev-parse HEAD:libs/a)"; HEAD_B="$(git -C "$WT" rev-parse HEAD:libs/b)"; HEAD_C="$(git -C "$WT" rev-parse HEAD:libs/c)"
+}
+
 echo "== open: PR 생성·재실행 =="
 
 t_open_creates_pr() {
@@ -383,6 +443,7 @@ t_open_creates_pr() {
   eq "t_open_creates_pr: worktree 깨끗" "$(git -C "$WT" status --porcelain)" ""
   ok "t_open_creates_pr: 결과 줄" "libs/a: PR 생성 https://github.com/o/team-a/pull/1" "$OUT"
   eq "t_open_creates_pr: 설정 있으면 첫 실행 안내 없음" "$ERR" ""
+  [[ "$RC" == 0 ]] && _save_opened a_pr   # 같은 묶음의 mk_opened a_pr 가 이 상태를 이어 씁니다
 
   # t_open_rerun_from_pr_review — Status 를 건드리지 않고 바로 재실행 → 본문 갱신만
   run_open --approved
@@ -422,12 +483,11 @@ want t_open_partial_then_merged_retry && t_open_partial_then_merged_retry
 echo "== open: 기존 PR 상태별 =="
 
 t_open_closed_pr_stops() {
-  mk_overlay_with_team a_pr; setup_fake_gh
-  run_open --approved
+  mk_opened a_pr
   set_pr_state o/team-a CLOSED
   run_open --approved
   eq "t_open_closed_pr_stops: rc 1" "$RC" "1"
-  eq "t_open_closed_pr_stops: create 총 1회" "$(ghn 'pr create')" "1"
+  eq "t_open_closed_pr_stops: 닫힌 PR 을 두고 새로 만들지 않음(create 0)" "$(ghn 'pr create')" "0"
   ok "t_open_closed_pr_stops: 다시 올리기 선택지" "gh pr reopen https://github.com/o/team-a/pull/1" "$OUT"
   ok "t_open_closed_pr_stops: dropped 선택지" "/fr status demo dropped" "$OUT"
   # t_closed_choice_rollback(fr) — 없으면 새는 실수: 지우려는 worktree 안에서 실행해 멈추는 취소 명령, 또는 호출한 셸의
@@ -482,9 +542,8 @@ base_mismatch_common() {  # <케이스 이름> <url> <기대 Status>
 
 t_open_existing_base_mismatch_recorded() {
   local c=t_open_existing_base_mismatch_recorded u=https://github.com/o/team-a/pull/1 pre
-  mk_overlay_with_team a_pr; setup_fake_gh
-  run_open --approved
-  eq "$c: 준비 — 첫 실행 rc 0" "$RC" "0"
+  mk_opened a_pr
+  eq "$c: 준비 — open 이 남긴 기록 URL" "$(rec libs/a 5)" "$u"
   # 기록 URL 경로로 재실행합니다. push 를 감지하려고 팀 브랜치를 main 으로 되돌리고, PR 의 base 를 release 로 바꿉니다.
   git --git-dir="$W/team-a.git" update-ref refs/heads/demo "$(git --git-dir="$W/team-a.git" rev-parse main)"
   pre="$(team_ref a demo)"
@@ -520,9 +579,14 @@ want t_open_existing_base_mismatch_listed && t_open_existing_base_mismatch_liste
 
 # 기록 커밋은 기록 경로만 커밋합니다. 원격 처리 중 stage 된 무관한 파일은 staged 로 남습니다.
 # 없으면 새는 실수: 원격 응답을 기다리는 동안 stage 된 사용자 코드가 lifecycle 기록 커밋에 조용히 섞입니다.
+# 같은 open 에서 t_open_body_bad_issue 도 봅니다: github-issue 에 설명이 붙으면 Closes 줄을 하나도 넣지 않고 틀린 조각을
+# 알립니다. PR 은 그대로 올립니다.
+# 없으면 새는 실수: 「Closes (중복」 같은 줄이 팀 저장소 PR 에 오르고 Issue 는 경고 없이 열린 채 남습니다.
 t_open_record_commit_scoped() {
   local c=t_open_record_commit_scoped
   mk_overlay_with_team a_pr; setup_fake_gh
+  sed -i.bak 's|^- github-issue: -$|- github-issue: o/r#7 (중복 보고: o/r#3)|' "$WT/$FR_ITEM" && rm -f "$WT/$FR_ITEM.bak"
+  commit_record "FR 에 설명 붙은 Issue 연결"
   export FAKE_GH_WT="$WT"
   : >"$FAKE/stage_on_create"
   run_open --approved
@@ -533,14 +597,16 @@ t_open_record_commit_scoped() {
   ok "$c: 기록 파일은 HEAD 에 들어감" "team-prs.tsv" "$(git -C "$WT" show --format= --name-only HEAD)"
   ok "$c: app.txt 는 여전히 staged" "app.txt" "$(git -C "$WT" diff --cached --name-only)"
   ok "$c: 알림 한 줄" "app.txt: 기록 커밋에 넣지 않았습니다(staged 상태 그대로)" "$OUT"
+  no "t_open_body_bad_issue: Closes 없음" "Closes" "$(cat "$FAKE/body")"
+  ok "t_open_body_bad_issue: 틀린 조각" "'o/r#7 (중복 보고: o/r#3)'" "$OUT"
+  ok "t_open_body_bad_issue: Closes 생략 안내" "Closes 줄을 넣지 않았습니다" "$OUT"
 }
 want t_open_record_commit_scoped && t_open_record_commit_scoped
 
 echo "== open: merge 뒤 재실행 · 이전 PR · 미커밋 설정 =="
 
 t_open_after_apply_keeps_status() {
-  mk_overlay_with_team a_pr; setup_fake_gh
-  run_open --approved
+  mk_opened a_pr
   # check --apply 뒤 상태를 만듭니다: PR merge, 기록 state=merged(merged-oid=리뷰한 커밋 — fast-forward merge), Status 아카이브 보류.
   set_pr_state o/team-a MERGED
   awk -F'\t' -v OFS='\t' -v h="$HEAD_A" '$1=="libs/a"{$7="merged"; $8=h; $9="1"} {print}' \
@@ -552,7 +618,7 @@ t_open_after_apply_keeps_status() {
   eq "t_open_after_apply_keeps_status: rc 0" "$RC" "0"
   eq "t_open_after_apply_keeps_status: Status 불변(아카이브 보류)" "$(status_of)" "아카이브 보류"
   ok "t_open_after_apply_keeps_status: 반영 완료 줄" "libs/a: 반영 완료" "$OUT"
-  eq "t_open_after_apply_keeps_status: create·edit 없음" "$(ghn 'pr create')/$(ghn 'pr edit')" "1/0"
+  eq "t_open_after_apply_keeps_status: create·edit 없음" "$(ghn 'pr create')/$(ghn 'pr edit')" "0/0"
   eq "t_open_after_apply_keeps_status: 기록 state=merged 유지" "$(rec libs/a 7)" "merged"
 }
 want t_open_after_apply_keeps_status && t_open_after_apply_keeps_status
@@ -592,28 +658,20 @@ t_open_body_closes() {
   # 적힌 Issue URL 은 스킴(http)까지 그대로 씁니다.
   sed -i.bak 's|^- github-issue: -$|- github-issue: ghe.example.com/o/r#7, o/r#9, http://ghe.example.com/o/r/issues/8|' "$WT/$FR_ITEM" && rm -f "$WT/$FR_ITEM.bak"
   commit_record "FR 에 Issue 연결"
+  # 같은 open 에서 t_open_no_follow_tags(pr) 도 봅니다: push.followTags=true 와 로컬 주석 태그가 있어도 팀 저장소에는
+  # 팀 브랜치 하나만 바뀝니다(_tp_do_pr 의 push). push 방식 쪽(_tp_do_push)은 t_open_push_mode 가 봅니다.
+  git -C "$WT/libs/a" config push.followTags true
+  git -C "$WT/libs/a" tag -a ft-old -m ft-old "$HEAD_A" || { fail "t_open_no_follow_tags(pr): 준비 — ft-old 태그 생성 실패"; return; }
   run_open --approved
   eq "t_open_body_closes: rc 0" "$RC" "0"
+  eq "t_open_no_follow_tags(pr): 팀 demo 가 리뷰한 커밋 (push 가 돌았음)" "$(team_ref a demo)" "$HEAD_A"
+  eq "t_open_no_follow_tags(pr): 팀 저장소에 로컬 태그 없음" "$(git --git-dir="$W/team-a.git" rev-parse -q --verify refs/tags/ft-old)" ""
   ok "t_open_body_closes: 본문에 Summary" "### Summary" "$(cat "$FAKE/body")"
   eq "t_open_body_closes: 끝 네 줄(빈 줄 + Closes 3)" "$(tail -4 "$FAKE/body")" "$(printf '\nCloses https://ghe.example.com/o/r/issues/7\nCloses o/r#9\nCloses http://ghe.example.com/o/r/issues/8')"
   no "t_open_body_closes: 다른 절은 넣지 않음" "Questions For Reviewer" "$(cat "$FAKE/body")"
   ok "t_open_body_closes: 제목은 FR summary" "--title 데모 작업 요약 --body-file" "$(cat "$FAKE/log")"
 }
 want t_open_body_closes && t_open_body_closes
-
-# github-issue 에 설명이 붙으면 Closes 줄을 하나도 넣지 않고 틀린 조각을 알립니다. PR 은 그대로 올립니다.
-# 없으면 새는 실수: 「Closes (중복」 같은 줄이 팀 저장소 PR 에 오르고 Issue 는 경고 없이 열린 채 남습니다.
-t_open_body_bad_issue() {
-  mk_overlay_with_team a_pr; setup_fake_gh
-  sed -i.bak 's|^- github-issue: -$|- github-issue: o/r#7 (중복 보고: o/r#3)|' "$WT/$FR_ITEM" && rm -f "$WT/$FR_ITEM.bak"
-  commit_record "FR 에 설명 붙은 Issue 연결"
-  run_open --approved
-  eq "t_open_body_bad_issue: rc 0" "$RC" "0"
-  no "t_open_body_bad_issue: Closes 없음" "Closes" "$(cat "$FAKE/body")"
-  ok "t_open_body_bad_issue: 틀린 조각" "'o/r#7 (중복 보고: o/r#3)'" "$OUT"
-  ok "t_open_body_bad_issue: Closes 생략 안내" "Closes 줄을 넣지 않았습니다" "$OUT"
-}
-want t_open_body_bad_issue && t_open_body_bad_issue
 
 t_open_no_pr_body() {
   mk_overlay_with_team a_pr; setup_fake_gh
@@ -738,6 +796,9 @@ echo "== open: push 방식 =="
 t_open_push_mode() {
   local m0
   mk_overlay_with_team a_push; setup_fake_gh
+  # t_open_no_follow_tags(push): push.followTags=true 와 로컬 주석 태그가 있어도 팀 저장소에는 대상 브랜치 하나만 바뀝니다(_tp_do_push 의 push).
+  git -C "$WT/libs/a" config push.followTags true
+  git -C "$WT/libs/a" tag -a ft-old -m ft-old "$HEAD_A" || { fail "t_open_no_follow_tags(push): 준비 — ft-old 태그 생성 실패"; return; }
   m0="$(team_ref a main)"
   run_open --approved
   eq "t_open_push_mode: --approve-push 없으면 rc 10" "$RC" "10"
@@ -750,24 +811,9 @@ t_open_push_mode() {
   eq "t_open_push_mode: 기록 pushed" "$(rec libs/a 7)" "pushed"
   eq "t_open_push_mode: merged-oid" "$(rec libs/a 8)" "$HEAD_A"
   eq "t_open_push_mode: 기록 커밋" "$(git -C "$WT" status --porcelain)" ""
+  eq "t_open_no_follow_tags(push): 팀 저장소에 로컬 태그 없음" "$(git --git-dir="$W/team-a.git" rev-parse -q --verify refs/tags/ft-old)" ""
 }
 want t_open_push_mode && t_open_push_mode
-
-# push.followTags=true 와 로컬 주석 태그가 있어도 팀 저장소에는 지정한 브랜치 하나만 바뀝니다 (_tp_do_pr·_tp_do_push 의 push).
-t_open_no_follow_tags() {
-  local mode br extra
-  for mode in pr push; do
-    if [[ "$mode" == pr ]]; then br=demo; extra=""; else br=main; extra="--approve-push"; fi
-    mk_overlay_with_team "a_${mode}"; setup_fake_gh
-    git -C "$WT/libs/a" config push.followTags true
-    git -C "$WT/libs/a" tag -a ft-old -m ft-old "$HEAD_A" || { fail "t_open_no_follow_tags(${mode}): 준비 — ft-old 태그 생성 실패"; return; }
-    run_open --approved $extra
-    eq "t_open_no_follow_tags(${mode}): rc 0" "$RC" "0"
-    eq "t_open_no_follow_tags(${mode}): 팀 ${br} 가 리뷰한 커밋 (push 가 돌았음)" "$(team_ref a "$br")" "$HEAD_A"
-    eq "t_open_no_follow_tags(${mode}): 팀 저장소에 로컬 태그 없음" "$(git --git-dir="$W/team-a.git" rev-parse -q --verify refs/tags/ft-old)" ""
-  done
-}
-want t_open_no_follow_tags && t_open_no_follow_tags
 
 t_open_push_non_ff() {
   local m1
@@ -807,20 +853,23 @@ t_open_manual_skip() {
 }
 
 # PATH 에서 gh 만 뺀 PATH 를 만듭니다. gh 가 있는 디렉터리는 gh 를 뺀 링크 디렉터리로 바꿉니다.
+# t_open_no_gh 만 쓰므로 그 케이스가 부를 때 만듭니다. 디렉터리마다 ln 한 번으로 링크합니다 — 파일마다 basename·ln 을
+# 부르면 Homebrew bin 처럼 파일이 수천 개인 디렉터리에서 프로세스 수천 개가 생깁니다(묶음 프로세스마다 수십 초).
 nogh_path() {
-  local d out="" k=0 e IFS=:
+  local d out="" k=0 IFS=:
   for d in $PATH; do
     [[ "$d" == "$FAKEBIN" || -z "$d" ]] && continue
     if [[ -e "$d/gh" ]]; then
       k=$((k + 1)); mkdir -p "$TMP/nogh-$k"
-      for e in "$d"/*; do [[ "$(basename "$e")" == gh ]] || ln -sf "$e" "$TMP/nogh-$k/" 2>/dev/null; done
+      ln -sf "$d"/* "$TMP/nogh-$k/" 2>/dev/null
+      rm -f "$TMP/nogh-$k/gh"
       d="$TMP/nogh-$k"
     fi
     out="${out:+$out:}$d"
   done
   printf '%s\n' "$out"
 }
-NOGH_PATH="$(nogh_path)"
+NOGH_PATH=""
 
 pre_reject_common() {  # <케이스 이름> <원인 조각>
   eq "$1: rc 1" "$RC" "1"
@@ -833,6 +882,7 @@ pre_reject_common() {  # <케이스 이름> <원인 조각>
 t_open_no_gh() {
   local fh
   reuse_overlay a_pr; setup_fake_gh
+  [[ -n "$NOGH_PATH" ]] || NOGH_PATH="$(nogh_path)"
   fh="$(git -C "$WT/libs/a" rev-parse --path-format=absolute --git-path FETCH_HEAD)"
   [[ ! -e "$fh" ]] || fail "t_open_no_gh: 준비 — FETCH_HEAD 가 이미 있음"
   RC=0
@@ -870,27 +920,26 @@ t_open_mixed_modes_table() {
   ok "t_open_mixed: 결과 c" "libs/c: 건너뜀 (manual)" "$OUT"
   eq "t_open_mixed: 팀 b main 전진" "$(team_ref b main)" "$HEAD_B"
   eq "t_open_mixed: Status PR 검토 중" "$(status_of)" "PR 검토 중"
+  [[ "$RC" == 0 ]] && _save_opened mixed   # t_apply_mixed_modes 의 mk_opened mixed 가 이어 씁니다
 }
 want t_open_mixed_modes_table && t_open_mixed_modes_table
 
 echo "== light-check =="
 
 t_light_check_cli() {
-  local exp exprc out rc
+  local out rc
   reuse_overlay a_pr
   rc=0; out="$( cd "$WT" && bash rd-workflow/scripts/rd pr light-check "$BASE_COMMIT" 2>&1 )" || rc=$?
-  exprc=0; exp="$( cd "$WT" && project_root="$WT" bash -c '
-    source rd-workflow/scripts/lifecycle/_lifecycle_common.sh; source rd-workflow/scripts/_state_common.sh
-    source rd-workflow/scripts/_submodule_common.sh; source rd-workflow/scripts/lifecycle/_tasks_index.sh
-    source rd-workflow/scripts/lifecycle/_team_publish_common.sh; tp_light_check "$PWD" "$1"' _ "$BASE_COMMIT" 2>&1 )" || exprc=$?
-  eq "t_light_check_cli: 출력이 tp_light_check 와 같음" "$out" "$exp"
-  eq "t_light_check_cli: rc 가 tp_light_check 와 같음(3)" "$rc/$exprc" "3/3"
+  eq "t_light_check_cli: rc 3" "$rc" "3"
   eq "t_light_check_cli: 상향 문구" "$out" "standard 로 상향 — libs/a (반영 방식 pr, team_publish.light=pr)"
   rc=0; out="$( cd "$WT" && bash rd-workflow/scripts/rd pr light-check 2>&1 )" || rc=$?
   eq "t_light_check_cli: 기본 HEAD → 반영 대상 없음 rc 0" "$out/$rc" "반영 대상 없음/0"
 }
 
 echo "== 원격·기록을 바꾸지 않는 케이스 (틀 하나를 이어 씀) =="
+# 앞 케이스가 요약(_fixture_sig)에 잡히지 않는 변경(ignore 된 세션 파일, skip-worktree 설정)을 남겼을 수 있으므로
+# 이어 쓰기는 새 복사에서 시작합니다.
+CUR_TPL=""
 want t_open_dry_run && t_open_dry_run
 want t_open_requires_approval && t_open_requires_approval
 want t_open_no_gh && t_open_no_gh
@@ -911,25 +960,6 @@ want t_light_check_cli && t_light_check_cli
 want t_open_manual_skip && t_open_manual_skip
 
 echo "== check · check --apply =="
-
-# 시간: open 까지 마친 틀(설정마다 한 번)을 복사해 쓰고, 상태를 되돌릴 수 있는 케이스는 한 fixture 에서 이어 씁니다.
-# mk_opened <설정 이름> [open 인자...] — seal 틀을 복사해 rd pr open 까지 마친 overlay 를 $W 에, 가짜 gh 상태를 $FAKE 에 둡니다.
-mk_opened() {
-  local name="$1"; shift
-  if [[ ! -d "$TMP/opened-$name" ]]; then
-    mk_overlay_with_team "$name"; setup_fake_gh
-    run_open --approved "$@"
-    [[ "$RC" == 0 ]] || { echo "fixture 생성 실패(open): $name — $OUT" >&2; exit 1; }
-    cp -R "$W" "$TMP/opened-$name"; cp "$FAKE/prs" "$TMP/opened-$name.prs"; cp "$FAKE/n" "$TMP/opened-$name.n"
-  fi
-  rm -rf "${W:?}"
-  cp -cR "$TMP/opened-$name" "$W" 2>/dev/null || cp -R "$TMP/opened-$name" "$W"
-  setup_fake_gh
-  cp "$TMP/opened-$name.prs" "$FAKE/prs"; cp "$TMP/opened-$name.n" "$FAKE/n"
-  CUR_TPL="opened-$name"
-  SES="$(ls -d "$WT"/rd-workflow-workspace/handoffs/review_pipeline/*final-diff-review | tail -1)"
-  HEAD_A="$(git -C "$WT" rev-parse HEAD:libs/a)"; HEAD_B="$(git -C "$WT" rev-parse HEAD:libs/b)"; HEAD_C="$(git -C "$WT" rev-parse HEAD:libs/c)"
-}
 
 # team_merge <n> <kind> — 팀 저장소 n 에서 팀 브랜치 demo 를 main 에 merge 해 push 하고 merge 결과 OID 를 냅니다.
 #   merge    --no-ff merge commit (둘째 부모가 리뷰한 커밋)
@@ -1360,6 +1390,7 @@ t_apply_mixed_modes() {
   eq "t_apply_mixed_modes: push gitlink 불변" "$(gl libs/b)" "$gb"
   eq "t_apply_mixed_modes: manual gitlink 불변" "$(gl libs/c)" "$gc"
   eq "t_apply_mixed_modes: push 기록 줄 불변" "$(awk -F'\t' '$1=="libs/b"' "$WT/$RD_REC")" "$rb"
+  # pr·push·manual 이 섞인 기록에서 반영을 마친 뒤 다시 불러도 커밋을 더 만들지 않는다(단일 pr 의 재실행은 다른 케이스가 본다).
   pre="$(git -C "$WT" rev-parse HEAD)"
   run_check --apply
   eq "t_apply_mixed_modes: 재실행 rc 0" "$RC" "0"
@@ -1369,23 +1400,12 @@ want t_apply_mixed_modes && t_apply_mixed_modes
 
 echo "== check --task · no-fr 수용 =="
 
-# 다른 작업 root(기본 체크아웃 R)에서 --task demo 로 부르면 demo worktree 의 기록을 판정합니다.
-# 없으면 새는 실수: rd 가 export 한 project_root 를 위임받은 자식이 물려받아 호출한 쪽(R) 작업을 판정합니다.
-t_check_task_other_root() {
-  mk_opened ab_pr
-  RC=0
-  ( cd "$R" && bash rd-workflow/scripts/rd pr check --task demo ) >"$TMP/out" 2>"$TMP/err" || RC=$?
-  OUT="$(cat "$TMP/out")"
-  eq "t_check_task_other_root: rc 0" "$RC" "0"
-  ok "t_check_task_other_root: demo 의 기록 줄(libs/a)" "$(printf 'libs/a\thttps://github.com/o/team-a/pull/1')" "$OUT"
-  no "t_check_task_other_root: 호출한 쪽의 빈 기록이 아님" "PR 기록 없음" "$OUT"
-}
-want t_check_task_other_root && t_check_task_other_root
-
 # 기본 체크아웃(R)에서 --task demo 로 조회한 표의 명령이 `cd '<demo worktree>' &&` 로 시작하고, 그 명령을 R 의 셸에서
 # 그대로 실행하면 demo 만 바뀝니다. R 은 fr 브랜치 없는 진행 중 작업(PR 검토 중)으로 두어, 접두가 빠진 명령이면
 # R 의 작업이 대신 바뀌도록 합니다(R 이 작업 없는 위치면 자동 선택 거부로 멈춰 차이가 보이지 않습니다).
 # 없으면 새는 실수: 다른 worktree 에서 조회한 표의 명령을 복사하면 호출한 쪽 작업이 바뀜.
+# 같은 조회에서 t_check_task_other_root 도 봅니다: 다른 작업 root(R)에서 --task demo 로 부르면 demo worktree 의 기록을 판정합니다.
+# 없으면 새는 실수: rd 가 export 한 project_root 를 위임받은 자식이 물려받아 호출한 쪽(R) 작업을 판정합니다(R 에는 PR 기록이 없음).
 t_check_rows_cd() {
   local c=t_check_rows_cd rts="$R/rd-workflow-workspace/.lifecycle/task-state" sv="$TMP/rows-cd-save" line cmd r_before MA MB
   mk_opened ab_pr
@@ -1396,6 +1416,8 @@ t_check_rows_cd() {
   pr_set o/team-b OPEN "$HEAD_B" "" 1 CHANGES_REQUESTED "kim:이름을 바꿔 주세요"
   RC=0; ( cd "$R" && bash rd-workflow/scripts/rd pr check --task demo ) >"$TMP/out" 2>"$TMP/err" || RC=$?; OUT="$(cat "$TMP/out")"
   eq "$c: 수정 요청 조회 rc 0" "$RC" "0"
+  ok "t_check_task_other_root: demo 의 기록 줄(libs/a)" "$(printf 'libs/a\thttps://github.com/o/team-a/pull/1')" "$OUT"
+  no "t_check_task_other_root: 호출한 쪽의 빈 기록이 아님" "PR 기록 없음" "$OUT"
   line="$(printf '%s\n' "$OUT" | grep "$(printf '\t수정 요청\t')")"
   ok "$c: 수정 요청 줄의 명령" "/ 고치려면 cd '$WT' && bash rd-workflow/scripts/rd task set-status \"구현 중\"" "$line"
   cmd="${line#*/ 고치려면 }"
@@ -1422,9 +1444,24 @@ mk_nofr() {
   if [[ ! -d "$TMP/tpl-nofr" ]]; then
     _build_template nofr || { echo "fixture 생성 실패: nofr" >&2; exit 1; }
   fi
-  rm -rf "${W:?}"
-  cp -cR "$TMP/tpl-nofr" "$W" 2>/dev/null || cp -R "$TMP/tpl-nofr" "$W"
+  _snap "$TMP/tpl-nofr" "$W"
   CUR_TPL="nofr"
+  NF_HEAD="$(git -C "$R" rev-parse HEAD)"; NF_A="$(git -C "$R" rev-parse HEAD:libs/a)"
+}
+# mk_nofr_opened — no-fr 틀에서 rd pr open --approved 까지 마친 상태를 $W 에, 가짜 gh 상태를 $FAKE 에 둡니다.
+#   open 까지 마친 틀은 프로세스마다 한 번 만듭니다(t_nofr_full_publish 가 먼저 돌았으면 그 open 이 남긴 상태를 씁니다).
+#   전역: R NF_HEAD(open 의 기록 커밋) NF_A(리뷰한 libs/a gitlink)
+mk_nofr_opened() {
+  if [[ ! -d "$TMP/opened-nofr" ]]; then
+    mk_nofr; setup_fake_gh
+    run_open_r --approved
+    [[ "$RC" == 0 ]] || { echo "fixture 생성 실패(no-fr open): $OUT" >&2; exit 1; }
+    _save_opened nofr
+  fi
+  _snap "$TMP/opened-nofr" "$W"
+  setup_fake_gh
+  cp "$TMP/opened-nofr.prs" "$FAKE/prs"; cp "$TMP/opened-nofr.n" "$FAKE/n"
+  CUR_TPL="opened-nofr"
   NF_HEAD="$(git -C "$R" rev-parse HEAD)"; NF_A="$(git -C "$R" rev-parse HEAD:libs/a)"
 }
 # run_open_r / run_check_r [args...] — 기본 체크아웃(R)에서 rd pr open·check. stdout OUT, stderr ERR, rc RC.
@@ -1453,33 +1490,6 @@ nf_open_unchanged() {
   eq "$1: gh 호출 없음" "$(wc -l <"$FAKE/log" | tr -d ' ')" "0"
   eq "$1: 기본 브랜치 커밋 불변" "$(git -C "$R" rev-parse HEAD)" "$2"
   eq "$1: Status 불변" "$(nf_status)" "아카이브 보류"
-}
-
-# no-fr 에서 rd pr open 이 PR 을 만들고 기록 커밋을 기본 브랜치에 남기고, merge 뒤 --apply 가 포인터·Status 커밋을 남깁니다.
-# main·master 커밋을 막는 pre-commit hook(lifecycle/README.md 「pre-commit·commit-msg hook 우회」)을 둔 채 돌립니다.
-# 없으면 새는 실수: no-fr 거부가 남거나, 기본 브랜치의 lifecycle 커밋이 그 hook 에 막혀 반영이 중간에 멈춥니다.
-t_open_nofr_accepted() {
-  local MA
-  mk_nofr; setup_fake_gh
-  printf '#!/bin/sh\ncase "$(git rev-parse --abbrev-ref HEAD)" in main|master) echo "main 직접 커밋 금지" >&2; exit 1 ;; esac\n' >"$R/.git/hooks/pre-commit"
-  chmod +x "$R/.git/hooks/pre-commit"
-  run_open_r --approved
-  eq "t_open_nofr_accepted: rc 0" "$RC" "0"
-  eq "t_open_nofr_accepted: pr create 1회" "$(ghn 'pr create --repo o/team-a --base main --head demo')" "1"
-  eq "t_open_nofr_accepted: 팀 브랜치가 리뷰한 커밋" "$(team_ref a demo)" "$NF_A"
-  eq "t_open_nofr_accepted: 기록 커밋이 기본 브랜치에" "$(git -C "$R" log -1 --format=%s main)" "chore(lifecycle): demo 팀 저장소 반영 기록"
-  eq "t_open_nofr_accepted: 기록 커밋의 부모가 이전 HEAD" "$(git -C "$R" rev-parse main~1)" "$NF_HEAD"
-  eq "t_open_nofr_accepted: Status PR 검토 중" "$(nf_status)" "PR 검토 중"
-  ok "t_open_nofr_accepted: 다음 행동 줄" "다음: PR merge 를 기다립니다 — bash rd-workflow/scripts/rd pr check" "$OUT"
-  ok "t_open_nofr_accepted: hook 우회 안내" "pre-commit·commit-msg hook 을 건너뛰고 커밋했습니다" "$OUT"
-  MA="$(team_merge a merge)"
-  pr_set o/team-a MERGED "$NF_A" "$MA" 1
-  run_check_r --apply
-  eq "t_open_nofr_accepted: apply rc 0" "$RC" "0"
-  eq "t_open_nofr_accepted: apply 포인터가 기본 브랜치에" "$(git -C "$R" rev-parse main:libs/a)" "$MA"
-  eq "t_open_nofr_accepted: apply 뒤 Status 아카이브 보류(커밋됨)" \
-    "$(git -C "$R" show main:rd-workflow-workspace/.lifecycle/task-state | awk -F= '$1=="status"{print $2}')" "아카이브 보류"
-  rm -f "$R/.git/hooks/pre-commit"
 }
 
 # no-fr open 거부 4건. 각 거부는 기록 파일·팀 원격·HEAD·Status 를 바꾸지 않습니다.
@@ -1539,9 +1549,7 @@ t_open_nofr_refusals() {
 # 없으면 새는 실수: Status·포인터 커밋을 기본 브랜치에 쌓은 뒤 archive 가 발행을 거부합니다.
 t_apply_nofr_refused() {
   local c v MA b_rec b_ref b_head b_st b_ix
-  mk_nofr; setup_fake_gh
-  run_open_r --approved
-  eq "t_apply_nofr_refused: 준비 — open rc 0" "$RC" "0"
+  mk_nofr_opened
   MA="$(team_merge a merge)"
   pr_set o/team-a MERGED "$NF_A" "$MA" 1
   for v in pr pul; do
@@ -1567,16 +1575,29 @@ t_apply_nofr_refused() {
 }
 
 # AC5: no-fr 전체 흐름 — 기본 브랜치에서 open → 팀 main 이 앞선 상태로 squash merge → check → --apply → archive 발행.
-# open·--apply 자체의 단언(기록 커밋 위치, hook 우회, 포인터)은 t_open_nofr_accepted 가 봅니다. 여기서는 merge 전후의
-# check 표, --apply 뒤 Status·포인터 커밋, archive rc 와 태그 커밋의 gitlink 를 봅니다.
+# merge 전후의 check 표, --apply 뒤 Status·포인터 커밋, archive rc 와 태그 커밋의 gitlink 를 봅니다.
 # 없으면 새는 실수: archive 의 no-fr rebind 가 기록 커밋(정리 전 HEAD)을 넘기지 않아 PR merge 로 옮긴 포인터를
 # merged 커밋 내용으로 세고 tag 전에 멈춥니다 — no-fr 지원의 목표(발행까지 이어짐)를 확인할 곳이 없습니다.
+# 같은 흐름에서 t_open_nofr_accepted 도 봅니다: no-fr 에서 rd pr open 이 PR 을 만들고 기록 커밋을 기본 브랜치에 남기고,
+# merge 뒤 --apply 가 포인터·Status 커밋을 남깁니다. open·--apply 는 main·master 커밋을 막는 pre-commit hook
+# (lifecycle/README.md 「pre-commit·commit-msg hook 우회」)을 둔 채 돌리고, archive 앞에서 hook 을 치웁니다.
+# 없으면 새는 실수: no-fr 거부가 남거나, 기본 브랜치의 lifecycle 커밋이 그 hook 에 막혀 반영이 중간에 멈춥니다.
 t_nofr_full_publish() {
   local c=t_nofr_full_publish MA URL pre tag
   mk_nofr; setup_fake_gh
+  printf '#!/bin/sh\ncase "$(git rev-parse --abbrev-ref HEAD)" in main|master) echo "main 직접 커밋 금지" >&2; exit 1 ;; esac\n' >"$R/.git/hooks/pre-commit"
+  chmod +x "$R/.git/hooks/pre-commit"
   run_open_r --approved
   eq "$c: open rc 0" "$RC" "0"
   ok "$c: open 다음 행동 줄" "다음: PR merge 를 기다립니다 — bash rd-workflow/scripts/rd pr check" "$OUT"
+  eq "t_open_nofr_accepted: pr create 1회" "$(ghn 'pr create --repo o/team-a --base main --head demo')" "1"
+  eq "t_open_nofr_accepted: 팀 브랜치가 리뷰한 커밋" "$(team_ref a demo)" "$NF_A"
+  eq "t_open_nofr_accepted: 기록 커밋이 기본 브랜치에" "$(git -C "$R" log -1 --format=%s main)" "chore(lifecycle): demo 팀 저장소 반영 기록"
+  eq "t_open_nofr_accepted: 기록 커밋의 부모가 이전 HEAD" "$(git -C "$R" rev-parse main~1)" "$NF_HEAD"
+  eq "t_open_nofr_accepted: Status PR 검토 중" "$(nf_status)" "PR 검토 중"
+  ok "t_open_nofr_accepted: hook 우회 안내" "pre-commit·commit-msg hook 을 건너뛰고 커밋했습니다" "$OUT"
+  # 같은 묶음의 mk_nofr_opened 가 이 상태를 이어 씁니다(hook 은 이 케이스 것이라 남긴 틀에서는 뺍니다).
+  if [[ "$RC" == 0 && ! -d "$TMP/opened-nofr" ]]; then _save_opened nofr; rm -f "$TMP/opened-nofr/repo/.git/hooks/pre-commit"; fi
   URL="https://github.com/o/team-a/pull/1"
   eq "$c: open 의 PR URL 이 기록에" "$(awk -F'\t' '$1=="libs/a"{print $5}' "$R/$RD_REC")" "$URL"
   # 팀 merge 전 — 기본 체크아웃의 check 는 검토 중 행(다음 행동 -)을 냅니다.
@@ -1598,6 +1619,8 @@ t_nofr_full_publish() {
   eq "$c: apply 뒤 Status 아카이브 보류(커밋됨)" \
     "$(git -C "$R" show HEAD:rd-workflow-workspace/.lifecycle/task-state | awk -F= '$1=="status"{print $2}')" "아카이브 보류"
   eq "$c: apply 포인터 커밋 1개" "$(git -C "$R" log --format=%s "$pre..HEAD" | grep -c '포인터 이동' | tr -d ' ')" "1"
+  eq "t_open_nofr_accepted: apply 포인터가 기본 브랜치에" "$(git -C "$R" rev-parse main:libs/a)" "$MA"
+  rm -f "$R/.git/hooks/pre-commit"
   RC=0; OUT="$( cd "$R" && bash rd-workflow/scripts/lifecycle/archive.sh --no-remote 2>&1 )" || RC=$?
   eq "$c: archive rc 0" "$RC" "0"
   [[ "$RC" == 0 ]] || printf '%s\n' "$OUT" | tail -15 >&2
@@ -1610,9 +1633,7 @@ t_nofr_full_publish() {
 # 없으면 새는 실수: 기본 체크아웃 작업에 실행하면 멈추는 취소 명령, 또는 호출한 셸의 다른 작업을 바꾸는 명령을 안내.
 t_closed_choice_rollback() {
   local c="t_closed_choice_rollback(no-fr)" line
-  mk_nofr; setup_fake_gh
-  run_open_r --approved
-  eq "$c: 준비 — open rc 0" "$RC" "0"
+  mk_nofr_opened
   set_pr_state o/team-a CLOSED
   run_check_r
   line="$(printf '%s\n' "$OUT" | grep '1) dropped 로 닫기')"
@@ -1639,8 +1660,8 @@ nf_ot_sum() { printf '%s/%s' "$(cksum <"$NF_OT/rd-workflow-workspace/.lifecycle/
 
 # AC6: 색인에 다른 진행 중 작업이 1건인 저장소에서 기본 체크아웃 작업의 rd pr open·--apply 가 R 의 Status 만 옮깁니다.
 # 두 명령을 따로 준비합니다(open 결과에 기대지 않음): open 은 색인 작업을 아카이브 보류(→ PR 검토 중 허용)로,
-# --apply 는 색인 작업 없이 open·merge 를 마친 뒤 색인 작업을 PR 검토 중(→ 아카이브 보류 허용)으로 더해 실행합니다.
-# 실행 시간: no-fr open 두 번과 apply 한 번(수 초). 사유: 내부 set-status 가 다른 작업을 바꾸고도 명령은 성공하므로,
+# --apply 는 색인 작업 없이 open(mk_nofr_opened)·merge 를 마친 뒤 색인 작업을 PR 검토 중(→ 아카이브 보류 허용)으로 더해 실행합니다.
+# 실행 시간: no-fr open 한 번과 apply 한 번(수 초). 사유: 내부 set-status 가 다른 작업을 바꾸고도 명령은 성공하므로,
 # 두 PR 명령을 실제로 돌려 양쪽 파일을 보지 않으면 원래 결함이 샙니다.
 # 없으면 새는 실수: rd pr open·--apply 의 내부 Status 전이가 색인의 다른 작업을 바꿈.
 t_nofr_with_index() {
@@ -1652,15 +1673,16 @@ t_nofr_with_index() {
   eq "$c: open 뒤 R Status PR 검토 중" "$(nf_status)" "PR 검토 중"
   eq "$c: open 뒤 색인 작업 task-state·CURRENT_TASK.md 불변" "$(nf_ot_sum)" "$NF_OT_SUM"
 
-  mk_nofr; setup_fake_gh
-  run_open_r --approved
-  eq "$c: 준비 — apply 용 open rc 0" "$RC" "0"
+  mk_nofr_opened
   MA="$(team_merge a merge)"
   pr_set o/team-a MERGED "$NF_A" "$MA" 1
   nf_add_index_task "PR 검토 중"
   run_check_r --apply
   eq "$c: apply rc 0" "$RC" "0"
   eq "$c: apply 뒤 R Status 아카이브 보류" "$(nf_status)" "아카이브 보류"
+  # no-fr 에서 일반 병합(merge commit)으로 합쳐진 PR 도 포인터가 병합 커밋으로 옮겨져 기본 브랜치에 커밋됩니다.
+  #   t_nofr_full_publish 는 squash 병합만 봅니다. 없으면 새는 실수: 일반 병합 뒤 --apply 가 포인터를 리뷰한 head 에 둔 채 성공으로 끝남.
+  eq "$c: 일반 병합 뒤 apply 포인터가 기본 브랜치의 병합 커밋" "$(git -C "$R" rev-parse main:libs/a)" "$MA"
   eq "$c: apply 뒤 색인 작업 task-state·CURRENT_TASK.md 불변" "$(nf_ot_sum)" "$NF_OT_SUM"
   rm -rf "${W:?}"; CUR_TPL=""
 }
@@ -1703,11 +1725,10 @@ t_target_merge_before_seal() {
   rm -rf "${W:?}"; CUR_TPL=""
 }
 want t_target_merge_before_seal && t_target_merge_before_seal
-want t_open_nofr_accepted && t_open_nofr_accepted
-want t_open_nofr_refusals && t_open_nofr_refusals
-want t_apply_nofr_refused && t_apply_nofr_refused
 want t_nofr_full_publish && t_nofr_full_publish
 want t_closed_choice_rollback && t_closed_choice_rollback
+want t_apply_nofr_refused && t_apply_nofr_refused
+want t_open_nofr_refusals && t_open_nofr_refusals
 want t_nofr_with_index && t_nofr_with_index
 
 echo

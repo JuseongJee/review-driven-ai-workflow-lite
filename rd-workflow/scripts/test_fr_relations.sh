@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # test_fr_relations.sh — fr_relations.sh 진입점의 셸 배선 테스트.
 # 판정 규칙은 rd-fr-index 바이너리의 Rust 표 테스트(rd-core/fr-index/)가 지킨다. 여기서는 셸이 결과를 쓰는 갈래마다 하나씩 본다.
-#   rc 0·1·3 의 stdout·stderr 전달, `--slugs` 를 JSON 으로 넘김, 쓸 수 없을 때(W1~W3), in-progress, add.md 명령, _fr_status.sh.
+#   rc 0·1·3 의 stdout·stderr 전달, `--slugs` 를 JSON 으로 넘김, 쓸 수 없을 때(W1~W3), in-progress, 인덱스 명령(fr_cmd.sh index-row·index-migrate), _fr_status.sh.
 # 케이스마다 fixture 를 리셋한다. 오류를 누적하면 어느 검사가 걸렸는지 가려진다.
 # 실제 backlog 는 보지 않는다 (그쪽은 self_test 의 validate 스텝이 본다).
 #
 # 지원 밖 플랫폼: 시작할 때 rd-fr-index 의 check 로 쓸 수 있는지 한 번 정한다. 쓸 수 없고 플랫폼이 darwin-arm64 면 FAIL 하나를 내고,
-#   그 밖의 플랫폼이면 바이너리 결과를 보는 단언마다 env-skip 을 낸다. W1~W3·in-progress·add.md·_fr_status.sh 단언은 건너뛰지 않는다.
+#   그 밖의 플랫폼이면 바이너리 결과를 보는 단언마다 env-skip 을 낸다. W1~W3·in-progress·인덱스 명령·_fr_status.sh 단언은 건너뛰지 않는다.
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -191,13 +191,10 @@ check "fr_status_scan 탭 레코드" $'0\034done\034inactive' "$(printf '%s\n' "
 check "fr_status_scan 파일 수" $'#N\0343' "$(printf '%s\n' "$scan" | sed -n 4p)"
 
 
-# ---------------------------------------------------------------- add.md 인덱스 행 추가 명령
+# ---------------------------------------------------------------- 인덱스 행 추가 명령 (fr_cmd.sh index-row)
 
-row_cmd() { # add.md 의 fr-index-row 블록을 뽑아 실행한다. 환경 변수는 호출자가 넘긴다.
-  local blk
-  blk="$(awk '/fr-index-row:begin/{f=1} f&&/^ *```bash/{g=1;next} g&&/^ *```/{exit} g{print}' "${SCRIPT_DIR}/../claude_skills/fr/add.md" | sed 's/^   //')"
-  if [ -z "$blk" ]; then echo "  FAIL: 명령 블록 없음" >&2; FAIL=1; return 9; fi
-  bash -c "$blk"
+row_cmd() { # fr_cmd.sh index-row 를 실행한다. 환경 변수는 호출자가 넘긴다.
+  bash "${SCRIPT_DIR}/fr_cmd.sh" index-row
 }
 
 echo "== 케이스 32: 종류 없는 머리행에 칸 이름대로 행 추가 =="   # R1
@@ -224,13 +221,10 @@ FR_DATE=2026-04-03 FR_TITLE=p FR_SUMMARY='a | b \| c' FR_KIND=bug FR_STATUS=idea
 check_contains "이스케이프" "| a \| b \| c |" "$(tail -n1 "$INDEX")"
 check "칸 수 유지" "$(sed -n 3p "$INDEX" | awk -F' [|] ' '{print NF}')" "$(tail -n1 "$INDEX" | sed 's/\\|/X/g' | awk -F' [|] ' '{print NF}')"
 
-# ---------------------------------------------------------------- add.md 6-a 이관 명령
+# ---------------------------------------------------------------- 머리행 이관 명령 (fr_cmd.sh index-migrate)
 
-migrate_cmd() { # add.md 의 fr-index-migrate 블록을 뽑아 실행한다.
-  local blk
-  blk="$(awk '/fr-index-migrate:begin/{f=1} f&&/^ *```bash/{g=1;next} g&&/^ *```/{exit} g{print}' "${SCRIPT_DIR}/../claude_skills/fr/add.md" | sed 's/^   //')"
-  if [ -z "$blk" ]; then echo "  FAIL: 이관 명령 블록 없음" >&2; FAIL=1; return 9; fi
-  bash -c "$blk"
+migrate_cmd() { # fr_cmd.sh index-migrate 를 실행한다.
+  bash "${SCRIPT_DIR}/fr_cmd.sh" index-migrate
 }
 
 echo "== 케이스 35: 6-a 이관 — 옛 머리행 변환, 재실행 불변, 잔존물 없음 =="

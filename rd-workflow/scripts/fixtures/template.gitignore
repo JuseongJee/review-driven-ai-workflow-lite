@@ -2,11 +2,23 @@
 rd-workflow-workspace/.lifecycle/migration-backup/
 # promote --handoff 가 기록하는 런타임 인계 파일 (작업별 — 커밋 불필요)
 rd-workflow-workspace/.lifecycle/handoff.md
-# 주의 — `rd-workflow-workspace/.lifecycle/review-seals/` 는 **추적 대상**입니다.
-# final diff review 종결 마커(`<session-id>.seal`)가 들어가는 디렉터리이고, 발행 게이트는
-# 워킹트리가 아니라 **판정 대상 commit** 에서 마커를 읽습니다 (change-spec §3.3.1).
-# 즉 마커는 커밋되어야 효력이 생기므로, 이 디렉터리나 `.lifecycle/` 을 통째로 제외하면
-# 정상 작업이 발행 시점에 `마커 없음` 으로 차단됩니다. 제외 규칙을 추가하지 마십시오.
+# `.lifecycle/` 는 기본으로 추적하지 않고, 커밋하는 기록만 아래 `!` 줄로 되살립니다.
+# 발행 큐·archive 는 기본 체크아웃의 `git status --porcelain` 이 비어야 진행하므로, 이 폴더에 새로 생긴
+# 런타임 파일·폴더가 무시 목록에 없으면 모든 작업의 발행을 막습니다. 그래서 항목마다 무시하지 않고 통째로 무시합니다.
+# 되살리는 기록:
+#   review-seals/ — final diff review 종결 마커(`<session-id>.seal`)와 검증 증거. 발행 게이트는 워킹트리가 아니라
+#                   **판정 대상 commit** 에서 마커를 읽으므로(change-spec §3.3.1) 커밋되어야 효력이 생깁니다.
+#   task-state — 작업 상태의 권위 파일. stage_metrics.tsv — 단계 소요 기록. team-prs.tsv — 팀 저장소 PR 기록.
+#   active-fr — task-state 이전의 옛 상태 파일(남은 저장소의 이관 커밋이 다룹니다).
+# 폴더째(`rd-workflow-workspace/.lifecycle/`) 무시하면 git 은 그 아래를 `!` 로 되살리지 못합니다. `/*` 로 두고,
+# `!` 줄은 `/*` 줄 뒤에 둡니다. 커밋할 기록을 이 폴더에 새로 두면 여기에 `!` 줄을 더하십시오.
+# 이 폴더의 항목별 무시 줄(loop-state·handoff.md·verify-cache 등)은 이 규칙 전부터 있던 것이고, 이 규칙이 함께 덮습니다.
+rd-workflow-workspace/.lifecycle/*
+!rd-workflow-workspace/.lifecycle/review-seals/
+!rd-workflow-workspace/.lifecycle/task-state
+!rd-workflow-workspace/.lifecycle/stage_metrics.tsv
+!rd-workflow-workspace/.lifecycle/team-prs.tsv
+!rd-workflow-workspace/.lifecycle/active-fr
 # 제거된 커밋 게이트(pre_commit_verify)가 남긴 staged hash 캐시.
 # 새로 생기지는 않지만, 기존 저장소에 남은 파일이 untracked 로 잡혀 아카이브 게이트를
 # 막지 않도록 항목은 유지합니다 (직접 지워도 무방합니다).

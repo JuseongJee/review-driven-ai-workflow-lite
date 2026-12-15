@@ -38,7 +38,7 @@
 | 1 | final diff review 가 `이의 없음` 으로 종결 | — |
 | 2 | `bash rd-workflow/scripts/rd review seal <세션>` — 종결 마커 생성 (워킹트리) | — |
 | 3 | `bash rd-workflow/scripts/rd task set-status "아카이브 보류"` | — |
-| 4 | 마커 + archive content commit (REQUEST 아카이브·FR done·completion report) | 보류 상태이고 변경이 전부 워크플로 기록 경로 안이면 **통과** |
+| 4 | 마커 + archive content commit (REQUEST 아카이브·FR done·completion report — 내용은 `WORKFLOW.md` 「REQUEST 아카이브」 절) | 보류 상태이고 변경이 전부 워크플로 기록 경로 안이면 **통과** |
 | 5 | `bash rd-workflow/scripts/rd publish request` → 아래 종료 코드별 행동(발행은 `archive.sh`) | 마커 strict 검증 통과 시 발행 |
 
 5번의 종료 코드별 행동입니다(승인 주체는 아래 「발행 승인 주체」).
@@ -169,16 +169,16 @@
 
 Codex 처럼 Claude Code 가 아닌 AI 로 호출 세션을 돌릴 때 달라지는 점입니다. 2026-12-13 에 codex-cli 0.172.0·0.177.4(`sandbox_mode = "workspace-write"`)로 잰 결과입니다.
 
-- **알림 통로**: Claude 세션 소켓이 없으므로 herdr pane 안에서만 공유 데몬에 등록됩니다(통로 `herdr-prompt`). herdr 밖이면 `rd watch register` 가 종료 코드 4 로 끝납니다.
-- **알림 글의 형식**: `herdr-prompt` 통로의 사건은 `herdr agent prompt` 가 입력창에 넣는 한 줄입니다. 머리(`[rd-watch] <저장소> 감시 사건 N건 — …`)와 사건 줄들이 ` ; `(앞뒤에 공백이 있는 세미콜론)로 이어져 옵니다. ` ; ` 로 나눈 조각 하나가 위의 줄 하나입니다. `QUEUE` 조각 안에서 큐 줄을 나누는 것은 공백 없는 `;` 입니다.
+- **알림 통로**: Claude 세션 소켓이 없으므로 herdr pane(통로 `herdr-prompt`)이나 herdr app 터미널(통로 `hc-prompt`) 안에서만 공유 데몬에 등록됩니다. 둘 다 아니면 `rd watch register` 가 종료 코드 4 로 끝납니다.
+- **알림 글의 형식**: 두 통로의 사건은 `herdr agent prompt` 나 `hc send` 가 입력창에 넣는 한 줄입니다. 머리(`[rd-watch] <저장소> 감시 사건 N건 — …`)와 사건 줄들이 ` ; `(앞뒤에 공백이 있는 세미콜론)로 이어져 옵니다. ` ; ` 로 나눈 조각 하나가 위의 줄 하나입니다. `QUEUE` 조각 안에서 큐 줄을 나누는 것은 공백 없는 `;` 입니다.
 - **작업 중에 온 알림**: Codex 는 입력 대기 중이면 이 글을 새 턴으로 받고, 작업 중이면 진행 중인 턴에 끼워 받습니다. 작업 중에 들어온 `[rd-watch]` 글은 하던 일을 마친 뒤 같은 턴에서 처리합니다. 데몬은 전달을 마친 사건을 다시 보내지 않습니다.
 - **샌드박스 밖 실행**: 명령을 샌드박스 안에서 실행하는 AI 는 `.git` 아래 쓰기(커밋, worktree·브랜치 생성, 발행 큐, 작업 색인)와 프로세스 조회(`ps`)가 거부됩니다. 호출 세션이 실행하는 promote, `rd publish next`·`approve`·`tidy`, `rd task list`, 커밋은 샌드박스 밖 실행으로 돌립니다. 승인 창이 뜨면 사용자가 승인합니다. `rd watch register`·`status`·`poke` 는 데몬이 떠 있으면 샌드박스 안에서도 됩니다. 데몬이 꺼져 있으면 「데몬 홈에 쓸 수 없어 데몬을 띄우지 못했습니다」 로 종료 코드 5 가 나오므로 샌드박스 밖에서 다시 실행합니다.
-- **백그라운드로 두는 명령**: 백그라운드 실행과 완료 알림이 없는 세션은 `rd publish watch` 를 걸어 둘 수 없습니다. 등록이 0 이 아니면 register 가 낸 줄을 사용자에게 보이고, 원인(herdr 밖, 샌드박스)을 없앤 뒤 다시 등록합니다. 끝내 등록하지 못하면 「이 세션은 발행 요청을 자동으로 받지 못합니다 — 요청이 오면 알려 주십시오」 를 알리고, 사용자가 요청할 때 `bash rd-workflow/scripts/rd publish status` 로 큐를 보고 위 처리를 합니다. 그동안 작업 세션은 감시 없음 경고를 냅니다.
+- **백그라운드로 두는 명령**: 백그라운드 실행과 완료 알림이 없는 세션은 `rd publish watch` 를 걸어 둘 수 없습니다. 등록이 0 이 아니면 register 가 낸 줄을 사용자에게 보이고, 원인(herdr·herdr app 밖, 샌드박스)을 없앤 뒤 다시 등록합니다. 끝내 등록하지 못하면 「이 세션은 발행 요청을 자동으로 받지 못합니다 — 요청이 오면 알려 주십시오」 를 알리고, 사용자가 요청할 때 `bash rd-workflow/scripts/rd publish status` 로 큐를 보고 위 처리를 합니다. 그동안 작업 세션은 감시 없음 경고를 냅니다.
 - **탭 정리**: 아래 「발행을 마친 작업의 탭 정리」 의 `rd publish tidy <slug>` 를 백그라운드로 둘 수 없으면 `--timeout 60` 을 붙여 그 자리에서 실행합니다. 종료 코드 4 면 「`<slug>` 탭 정리가 남았습니다」 를 알립니다. 남은 정리는 같은 명령을 다시 실행하거나 `rd task list` 로 합니다.
 
 ### 발행을 마친 작업의 탭 정리
 
-발행을 마친 작업의 탭·worktree·로컬 브랜치는 기본 체크아웃의 `rd task list --close-tab-only <slug>` 가 정리합니다. 탭을 닫는 조건은 정리 규칙(pane 하나, 탭 안 세션이 모두 입력 대기, 입력창이 빔) 그대로입니다. 호출 세션은 `rd task list` 를 직접 치지 않고 아래 경로로 부릅니다. 기다렸다가 부르는 대상은 herdr 탭을 기록한 작업(색인 `launch-backend=herdr`, `launch-tab` 있음)이고, 그 밖의 작업은 전처럼 `rd task list` 로 정리합니다.
+발행을 마친 작업의 탭·worktree·로컬 브랜치는 기본 체크아웃의 `rd task list --close-tab-only <slug>` 가 정리합니다. 탭을 닫는 조건은 정리 규칙(pane 하나, 탭 안 세션이 모두 입력 대기, 입력창이 빔) 그대로입니다. 호출 세션은 `rd task list` 를 직접 치지 않고 아래 경로로 부릅니다. 기다렸다가 부르는 대상은 herdr 탭을 기록한 작업(색인 `launch-backend=herdr`, `launch-tab` 있음)과 herdr app 에서 띄운 작업(`launch-backend=hc`)이고, 그 밖의 작업은 전처럼 `rd task list` 로 정리합니다.
 
 - `rd publish watch` 를 쓰는 호출 세션: 감시가 `발행 결과 <slug>: 성공` 줄 아래 `탭 정리:` 줄을 냈으면 따로 할 일이 없습니다. 다시 띄운 감시가 작업 세션이 입력 대기가 된 때 정리를 한 번 부르고, 그 결과를 사건으로 내고 끝납니다. 입력 대기가 아니면(작업 중·승인 창·상태 판정 불가) 다음 주기(10초, `RD_PQ_TIDY_POLL`)에 다시 봅니다.
 - 공유 데몬에 등록한 호출 세션: `[rd-watch]` 글의 `발행 결과 <slug>: 성공` 줄을 처리할 때 `bash rd-workflow/scripts/rd publish tidy <slug>` 를 백그라운드로 실행합니다. 감시와 같은 판정으로 기다렸다가 정리를 한 번 부르고 종료 코드 0 으로 끝납니다(`--timeout <초>` 를 넘기면 종료 코드 4). `/fr do` 줄기는 마감의 `close.sh` 가 같은 정리를 하므로 부르지 않아도 됩니다.

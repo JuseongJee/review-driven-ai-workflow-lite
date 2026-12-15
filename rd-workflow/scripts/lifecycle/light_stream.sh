@@ -633,8 +633,8 @@ sweep_one() {  # <slug> <탭을 닫을 작업|빈 값>
     if [[ "$orc" -eq 0 ]]; then
       if [[ -n "$2" && "$2" != "$s" ]]; then NOTE="다른 작업의 마감 정리라 탭을 닫지 않음"; return 1; fi
       rc=0; why="$(session_tab_close_if_ended "$s")" || rc=$?
-      # hc 는 탭을 자동으로 닫지 못한다. 닫을 곳(앱의 탭 이름, 보이지 않으면 hc attach 대상)을 알린다.
-      [[ "$(row "$s" launch-backend)" != hc ]] || why="herdr app 의 $s 탭(보이지 않으면 hc attach $(_session_launch_agent_name "$s"))을 직접 닫아 주십시오"
+      # hc 탭을 닫지 못했으면 사유와 함께 닫을 곳(앱의 탭 이름, 보이지 않으면 hc attach 대상)을 알린다.
+      [[ "$(row "$s" launch-backend)" != hc ]] || why="${why%% — *}. herdr app 의 $s 탭(보이지 않으면 hc attach $(_session_launch_agent_name "$s"))을 직접 닫아 주십시오"
       if [[ "$rc" -eq 1 ]]; then NOTE="세션이 열려 있음 — $why. 닫은 뒤 $RD task list 를 다시 실행"; return 1; fi
       for ((i = 0; i < 10; i++)); do sleep 0.5; orc=0; tasks_path_occupied "$wt" || orc=$?; [[ "$orc" -eq 0 ]] || break; done
     fi

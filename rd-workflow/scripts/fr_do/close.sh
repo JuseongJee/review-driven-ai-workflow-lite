@@ -8,12 +8,13 @@
 # 이 스크립트는 탭을 직접 닫지 않습니다. 이 줄기의 작업 탭은 rd task list --close-tab-only <slug> 의 지연 정리가 lifecycle/session_launch.sh 의
 #   session_tab_close_if_ended 규칙으로 닫습니다 — 발행을 마친 작업의 탭이 pane 하나이고, 탭 안 세션이 모두 입력 대기(idle·done)이며,
 #   입력창에 보내지 않은 글이 없을 때. 작업 중·승인·질문 창인 세션의 탭은 닫히지 않고 rd task list 의 보류 줄에 사유가 붙습니다.
-# 마감 보고를 쓴 줄기가 아직 마지막 응답을 쓰는 중(working)이면 rd task list 전에 herdr agent wait 로 기다립니다.
+# 마감 보고를 쓴 줄기가 아직 마지막 응답을 쓰는 중(working)이면 rd task list 전에 기다립니다(herdr 는 herdr agent wait, herdr app 은 hc wait — _backend.sh).
 #   상한은 RD_FR_DO_CLOSE_WAIT 초(기본 60, 0 이면 기다리지 않음). 에이전트 이름은 fr_do_agent_name <slug>(32자 초과 slug 는 잘린 이름).
 set -u
 slug="${1:?slug 필요}"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$HERE/_state.sh"
+source "$HERE/_backend.sh"
 ROOT="$(fr_do_main_root)" || exit 1
 cd "$ROOT" || exit 1
 STATE="$(fr_do_state_dir)" || exit 1
@@ -28,21 +29,17 @@ fi
 if [[ "${2:-}" == --stale ]]; then
   echo "탭 건드리지 않음: $slug (낡은 줄 정리)"
 else
-  name="$(fr_do_agent_name "$slug")"
-  st="$(herdr agent get "$name" </dev/null 2>/dev/null | python3 -I -c 'import sys,json
-try: print(json.load(sys.stdin)["result"]["agent"]["agent_status"])
-except Exception: pass')"
-  if [[ "$st" == working ]]; then
+  name="$(fr_do_agent_name "$slug")"; be="$(frb_of "$slug")"
+  frb_get "$be" "$name" || :
+  if [[ "$FRB_ST" == working ]]; then
     wait_s="${RD_FR_DO_CLOSE_WAIT:-60}"
     [[ "$wait_s" =~ ^[0-9]+$ ]] && wait_s=$((10#$wait_s)) || wait_s=60
     if [[ "$wait_s" -eq 0 ]]; then
       echo "세션을 기다리지 않음: $slug — 세션이 작업 중 (RD_FR_DO_CLOSE_WAIT=0)"
     else
       echo "세션을 기다림: $slug — 세션이 작업 중 (최대 ${wait_s}초)"
-      # herdr 가 상태를 지켜보다 idle·done·blocked 가 되면 rc 0, 상한이 지나면 rc 1(오류 코드 timeout)로 끝납니다.
-      wrc=0; herdr agent wait "$name" --until idle --until done --until blocked --timeout "$((wait_s * 1000))" </dev/null >/dev/null 2>&1 || wrc=$?
       # 탭을 닫을지는 이어지는 rd task list 가 그때 상태로 정하고 그 출력으로 알립니다. 이 줄은 기다림이 어떻게 끝났는지만 알립니다.
-      [[ "$wrc" -eq 0 ]] || echo "세션을 더 기다리지 않음: $slug — herdr agent wait 종료 코드 $wrc (최대 ${wait_s}초)"
+      frb_wait "$be" "$name" "$wait_s" || echo "세션을 더 기다리지 않음: $slug — $FRB_WHY (최대 ${wait_s}초)"
     fi
   fi
 fi

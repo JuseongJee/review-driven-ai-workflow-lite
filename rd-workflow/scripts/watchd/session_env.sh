@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# 이 세션의 감시 등록 판정을 stdout 두 줄로 냅니다(인자 없음, stream-watch-shared-daemon D8).
+# 이 세션의 감시 등록 판정을 stdout 세 줄로 냅니다(인자 없음, stream-watch-shared-daemon D8).
 #   stream=0|1        1 이면 줄기 세션이라 공유 데몬에 등록하지 않습니다.
 #   herdr_pane=<ID>   이 세션이 실제로 herdr pane 안에서 돌 때만 pane ID, 아니면 빈 값.
 #                     조상 프로세스로 판정하고, ps 를 실행할 수 없는 세션은 환경 변수로 판정합니다(아래).
+#   hc_terminal=<주소>  herdr pane 이 아니고 herdr app 터미널일 때만 그 주소(HC_TERMINAL_ID), 아니면 빈 값.
 # 판정은 작업 폴더(cwd)의 저장소 기준입니다. 부수 효과가 없습니다.
 set -uo pipefail
 
@@ -41,5 +42,12 @@ if [[ -n "${HERDR_PANE_ID:-}" ]]; then
   fi
 fi
 
+# herdr app 터미널이 물려준 변수가 Orca 터미널에 샐 수 있으므로, Orca 안이면 쓰지 않습니다.
+hc_terminal=""
+if [[ -z "$herdr_pane" && -n "${HC_TERMINAL_ID:-}" && -z "${ORCA_TERMINAL_HANDLE:-}${ORCA_AGENT_SESSION_ID:-}" ]] && command -v hc >/dev/null 2>&1; then
+  hc_terminal="$HC_TERMINAL_ID"
+fi
+
 printf 'stream=%s\n' "$stream"
 printf 'herdr_pane=%s\n' "$herdr_pane"
+printf 'hc_terminal=%s\n' "$hc_terminal"

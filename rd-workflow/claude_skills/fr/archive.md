@@ -4,19 +4,14 @@
 
 ### 절차
 
-1. `rd-workflow-workspace/backlog/FUTURE_REQUESTS.md` 읽기.
-2. 인덱스에서 status가 `done`·`dropped`·`handed-off` 인 행을 모두 찾습니다.
-3. 대상이 0건이면 "삭제할 종료 항목이 없습니다" 출력 후 종료.
-4. 대상 행을 인덱스에서 일괄 삭제합니다.
-5. 완료 메시지 출력: "archive 완료: done {N}건, dropped {M}건, handed-off {K}건 인덱스에서 삭제"
-6. archive 대상 항목들의 short-title 을 모읍니다 — Step 2 에서 식별한 done/dropped 대상 행의 두 번째 컬럼 (short-title) 을 수집. **Step 4 의 인덱스 행 삭제 전에 추출하거나 임시 보관해 두어야 함** (삭제 후에는 행 데이터 접근 불가).
-7. 각 short-title에 대해 `fr` stage 캡처를 `rd-workflow-workspace/raw-captures/archive/` 로 이동합니다 — 인덱스에서 삭제한 각 항목(`done`·`dropped`·`handed-off`)의 `${SHORT_TITLE}` 에 대해 아래 호출을 반복:
+1. 프로젝트 루트에서 실행하고 출력을 그대로 보입니다.
+
    ```bash
-   bash rd-workflow/scripts/rd task archive-captures --stages fr --title "${SHORT_TITLE}"
+   bash rd-workflow/scripts/fr_cmd.sh archive
    ```
-   - `request`/`spec`/`plan` stage 캡처는 이동 안 함 (REQUEST archive 책임)
-   - 매칭 0건이면 skip (경고 없음)
-8. 완료 메시지에 "raw capture 이동: {N}건" 추가
+
+2. 스크립트가 하는 일: 인덱스에서 상태가 `done`·`dropped`·`handed-off` 인 행을 한 번에 지우고, 지운 항목마다 `fr` stage raw capture 를 `rd-workflow-workspace/raw-captures/archive/` 로 옮깁니다(`rd task archive-captures --stages fr --title <short-title>`). `request`/`spec`/`plan` stage 캡처는 옮기지 않습니다(REQUEST archive 책임).
+3. 출력은 `archive 완료: done {N}건, dropped {M}건, handed-off {K}건 인덱스에서 삭제` 와 `raw capture 이동: {N}건` 입니다. 대상이 없으면 `삭제할 종료 항목이 없습니다` 입니다. 종료 코드가 0 이 아니면 stderr 안내를 그대로 보이고 멈춥니다.
 
 ### 규칙
 

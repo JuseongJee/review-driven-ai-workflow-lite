@@ -953,6 +953,31 @@ check "W3 문자열 값 → M024 ASK" "$(c7_has "M024${TAB}ASK")" "1"
 check "W3 그 키만 설명 줄" "$(printf '%s\n' "$TPL_OUT" | grep -c '^  fr_do_auto_push (값이 true·false 가 아님: "true"): ')" "1"
 check "W3 정한 키는 묻지 않음" "$(printf '%s\n' "$TPL_OUT" | grep -cE '^  (fr_do_auto_register|defect_report_auto_publish) \(')" "0"
 
+# .lifecycle/ 기본 무시 + 기록 예외 — 템플릿 .gitignore 가 M003 으로 옛 규칙을 가진 프로젝트에 붙은 뒤의 판정.
+#   없으면 새는 실수: .lifecycle/ 아래 새 런타임 폴더·파일이 미추적으로 잡혀 발행 큐(git status --porcelain)를 막음 /
+#   커밋하는 기록이 무시돼 git add 가 거부됨 / M003 이 줄을 파일 끝에 더할 때 `!` 줄이 `/*` 줄 앞에 놓여 예외가 꺼짐.
+echo "== .lifecycle/ 기본 무시 + 기록 예외 (템플릿 .gitignore → M003) =="
+# shellcheck source=_template_gitignore.sh
+source "$SCRIPT_DIR/_template_gitignore.sh"
+if LC_TPL="$(rd_template_gitignore "$SCRIPT_DIR" 2>/dev/null)"; then
+  LC_CLONE="$WORK/lc/clone"; LC_P="$WORK/lc/P1"; LC_L="rd-workflow-workspace/.lifecycle"
+  tpl_make_clone "$LC_CLONE" full
+  tpl_put "$LC_CLONE" .claude/settings.json '{"hooks":{}}'
+  cp "$LC_TPL" "$LC_CLONE/.gitignore"
+  mkdir -p "$LC_P/.claude" "$LC_P/$LC_L/new-dir" "$LC_P/$LC_L/review-seals"; git -C "$LC_P" init -q
+  printf '{}\n' > "$LC_P/.claude/settings.json"
+  printf '%s\n' "$LC_L/handoff.md" "$LC_L/fr-do/" > "$LC_P/.gitignore"
+  mig "$LC_P" "$LC_CLONE" M003 > /dev/null
+  lc_st() { git -c core.excludesFile=/dev/null -C "$LC_P" status --porcelain --untracked-files=all -- "$LC_L" | LC_ALL=C sort; }
+  : > "$LC_P/$LC_L/new-runtime.json"; : > "$LC_P/$LC_L/new-dir/run.log"; : > "$LC_P/$LC_L/handoff.md"
+  check "M003 뒤 새 런타임 파일·폴더는 git status 에 잡히지 않음" "$(lc_st)" ""
+  lc_rec=(active-fr review-seals/verify-evidence review-seals/x.seal stage_metrics.tsv task-state team-prs.tsv)
+  for f in "${lc_rec[@]}"; do : > "$LC_P/$LC_L/$f"; done
+  check "M003 뒤 커밋하는 기록은 모두 잡힘" "$(lc_st)" "$(printf "?? $LC_L/%s\n" "${lc_rec[@]}")"
+else
+  ok "템플릿 .gitignore 없음 — 건너뜀"
+fi
+
 echo "--- acceptance_sync_once.sh: 임시 clone 폐기 가능 판정 (재귀 삭제 방어) ---"
 # 그 스크립트는 `set -e` 없이 진단을 모아 내는 방식이라, `mktemp` 가 실패해 경로가 비거나
 # 예상 밖 값이 와도 스스로 멈추지 않는다. 그대로 가면 `/proj`·`/remote` 에 파일을 만들고

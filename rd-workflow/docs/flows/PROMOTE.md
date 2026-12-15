@@ -54,7 +54,7 @@ worktree 를 만든 뒤 `promote.sh` 는 **그 worktree 에서 작업할 에이�
 | tab 이름 | 작업 slug | 번호로 생긴 tab 을 기동 직후 작업 slug 로 바꿈 | 이름을 붙이지 않음. 사이드바의 `fr/<slug>` worktree 아래에 나타남 |
 | 인계 전달 | 세션이 뜬 뒤 인계 문구를 입력으로 보냄 | 인계 문구를 기동 인자로 넘기고, 첫 턴이 시작됐는지로 처리를 확인 | 인계 문구를 기동 인자(`--prompt`)로 넘기고, 첫 턴이 시작됐는지로 처리를 확인 |
 | 생존 조회 | `herdr` 의 agent 상태 | `hc get` 의 상태(`finished` 면 종료) | 채팅은 `orca agent show`, 터미널은 `orca terminal show` 로 그 worktree 에 붙어 있는지 확인 |
-| 세션 종료 시 tab | 발행을 마친 작업의 tab 은 pane 하나이고 세션이 입력 대기(`idle`·`done`)이며 입력창이 비어 있으면 기본 체크아웃의 `rd task list` 가 닫음. `/fr do` 마감의 `close.sh` 는 `rd task list --close-tab-only <slug>` 로 그 줄기 tab 만 닫음. 그 밖에는 남음(사람이 닫음) | 저절로 사라짐 | 남음(사람이 닫음). 채팅은 CLI 로 닫을 수 없음 |
+| 세션 종료 시 tab | 발행을 마친 작업의 tab 은 pane 하나이고 세션이 입력 대기(`idle`·`done`)이며 입력창이 비어 있으면 기본 체크아웃의 `rd task list` 가 닫음. `/fr do` 마감의 `close.sh` 는 `rd task list --close-tab-only <slug>` 로 그 줄기 tab 만 닫음. 그 밖에는 남음(사람이 닫음) | 저절로 사라짐. 발행을 마친 작업은 세션이 입력 대기(`idle`·`done`)이고 입력창이 비어 있으면 기본 체크아웃의 `rd task list` 가 그 세션을 끝냄(같은 tab 에 나눠 둔 다른 pane 은 남음) | 남음(사람이 닫음). 채팅은 CLI 로 닫을 수 없음 |
 | 확인한 OS | macOS | macOS | macOS 에서 확인함(Orca 1.4.271) |
 
 herdr app 에서 띄운 작업 세션은 앱 왼쪽 Agents 패널에 부모 세션의 하위 항목으로 나타납니다. Claude Code 의 Agent 도구 subagent 는 같은 프로세스 안에서 돌므로 이 패널에 나타나지 않습니다. 진행 상황은 Claude Code 하단 표시줄에서 확인합니다.

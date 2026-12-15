@@ -428,16 +428,16 @@ add_fr "$R" ni1
 out="$(reg "$R" ni1)"; rc=$?
 [[ "$rc" == 3 && "$out" == *"reason=git-error"* && "$out" != *"index-format"* ]] && pass "기본 브랜치 인덱스 없음: skipped git-error (index-format 아님)" || fail "기본 브랜치 인덱스 없음 — rc=$rc $out"
 
-# 기본 브랜치 머리행에 `관계` 칸이 없고 워킹트리는 6-a 로 이관된 상태 → 칸 수 검사(shape-mismatch) 전에 알기 쉬운 사유로 건너뛴다
+# 기본 브랜치 머리행에 `관계` 칸이 없고 워킹트리는 이관(fr_cmd.sh index-migrate)된 상태 → 칸 수 검사(shape-mismatch) 전에 알기 쉬운 사유로 건너뛴다
 R="$T/r-hdr"; mk_repo "$R"; in_fr "$R" fr/hd
-( cd "$R" && blk="$(awk '/fr-index-migrate:begin/{f=1} f&&/^ *```bash/{g=1;next} g&&/^ *```/{exit} g{print}' "$SCRIPT_DIR/../claude_skills/fr/add.md" | sed 's/^   //')" && [[ -n "$blk" ]] && bash -c "$blk" )
+( cd "$R" && bash "$SCRIPT_DIR/fr_cmd.sh" index-migrate --root "$R" )
 ( cd "$R" && printf '| %s | hd1 | 요약 hd1 | tooling | idea | - | - | [상세](items/%s-hd1.md) |\n' "$D" "$D" >> "$IDX" && detail_of hd1 > "$ITEMS/$D-hd1.md" )
 [[ "$(cd "$R" && sed -n '/^| 날짜/p' "$IDX")" == *"우선순위 | 관계 | 상세"* ]] && pass "사전조건: 워킹트리 인덱스가 이관됨" || fail "사전조건 — 이관 안 됨"
 old_h="$(cd "$R" && git rev-parse main)"
 out="$(reg "$R" hd1)"; rc=$?
 [[ "$rc" == 3 && "$(line1 "$out")" == "result=skipped branch=main commit=- reason=index-header-mismatch" ]] && pass "머리행 불일치: 첫 줄 skipped index-header-mismatch" || fail "머리행 불일치 첫 줄 — rc=$rc $out"
 [[ "$(printf '%s\n' "$out" | grep -c '^result=')" == 1 ]] && pass "머리행 불일치: result= 줄 1개" || fail "result= 줄 수 — $out"
-[[ "$out" == *"6-a"* && "$out" == *"rd task fr-register --slug hd1"* ]] && pass "머리행 불일치: 6-a 와 재실행 명령 안내" || fail "안내 문장 — $out"
+[[ "$out" == *"fr_cmd.sh index-migrate"* && "$out" == *"rd task fr-register --slug hd1"* ]] && pass "머리행 불일치: 이관 명령과 재실행 명령 안내" || fail "안내 문장 — $out"
 [[ "$(cd "$R" && git rev-parse main)" == "$old_h" ]] && pass "머리행 불일치: main ref 불변 (회귀 확인)" || fail "main ref 가 움직임"
 tmp_clean "머리행 불일치"
 

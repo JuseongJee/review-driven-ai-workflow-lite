@@ -2033,6 +2033,7 @@ run_step skills consumer "FR 인덱스/상세 정합성 (fr_index_detail_consist
 run_step skills consumer "FR 인덱스/상세 정합성 검사기 단위 테스트 (test_fr_index_detail_consistency.sh)" bash "${SCRIPT_DIR}/test_fr_index_detail_consistency.sh"
 run_step skills consumer "FR 관계 무결성 (fr_relations_validate_check)" fr_relations_validate_check
 run_step skills consumer "FR 관계 헬퍼 테스트 (test_fr_relations.sh)" bash "${SCRIPT_DIR}/test_fr_relations.sh"
+run_step skills consumer "fr 하위 명령 스크립트 테스트 (test_fr_cmd.sh)" bash "${SCRIPT_DIR}/test_fr_cmd.sh"
 run_step skills consumer "FR related files 변경 이력 테스트 (test_fr_related_history.sh)" bash "${SCRIPT_DIR}/test_fr_related_history.sh"
 run_step skills consumer "팀 Issue 집어 가기·넘기기 테스트 (test_issue_queue.sh)" bash "${SCRIPT_DIR}/test_issue_queue.sh"
 run_step skills consumer "skill 참조 경로 검사 단위 테스트" bash "${SCRIPT_DIR}/test_skill_reference_existence.sh"
@@ -2066,6 +2067,7 @@ run_step skills consumer "ralph_drain supervisor 테스트 (test_ralph_drain.sh)
 run_step skills consumer "/fr do 줄기 고르기 테스트 (fr_do/test_pick.sh)" bash "${SCRIPT_DIR}/fr_do/test_pick.sh"
 run_step skills consumer "/fr do 지휘 스크립트 테스트 (fr_do/test_stream_ops.sh)" bash "${SCRIPT_DIR}/fr_do/test_stream_ops.sh"
 run_step skills consumer "/fr batch 별칭 이관 안내 테스트 (fr_do/test_batch_legacy.sh)" bash "${SCRIPT_DIR}/fr_do/test_batch_legacy.sh"
+run_step skills consumer "경쟁·수렴 도우미 테스트 (compete/test_compete.sh)" bash "${SCRIPT_DIR}/compete/test_compete.sh"
 run_step skills consumer "blocked status 어휘 일관성 (test_fr_blocked_status.sh)" bash "${SCRIPT_DIR}/test_fr_blocked_status.sh"
 run_step skills consumer "autopilot blocked 계약 회귀 (test_autopilot_blocked_contract.sh)" bash "${SCRIPT_DIR}/test_autopilot_blocked_contract.sh"
 run_step skills consumer "sync_template 타입 가드 테스트 (test_sync_template.sh)" bash "${SCRIPT_DIR}/test_sync_template.sh"

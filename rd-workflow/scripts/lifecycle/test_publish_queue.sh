@@ -2243,6 +2243,23 @@ test_tidy_busy_states() {
   done
   [[ "$r" == " working=wait blocked=wait unknown=wait idle,done=go none=go fail=wait" ]] \
     && pass "작업 중·승인 창·판정 불가·조회 실패면 기다리고, 입력 대기·에이전트 없음이면 정리로 넘김" || fail "세션 상태 판정:$r"
+  # herdr app 작업은 탭 기록이 없어도 대상이고, 에이전트 이름으로 hc get 의 상태를 본다.
+  printf '#!/usr/bin/env bash\n[[ "$*" == "get th --json" ]] || exit 1\ncat "%s"\n[[ ! -s "%s" ]] || ! grep -q error "%s"\n' "$f" "$f" "$f" >"$b/hc"; chmod +x "$b/hc"
+  pqf "$M" "tasks_index_upsert th launch=ok launch-backend=hc" >/dev/null
+  r="$(PATH="$b:$PATH" pqf "$M" '_pq_tidy_eligible th && echo 대상')"
+  for s in working blocked null idle done finished gone fail; do
+    case "$s" in
+      null) row='{"state":"live","status":null}' ;;
+      finished) row='{"state":"finished","status":null}' ;;
+      gone) row='{"error":{"kind":"not_found"}}' ;;
+      fail) row='' ;;
+      *) row="{\"state\":\"live\",\"status\":{\"state\":\"$s\"}}" ;;
+    esac
+    printf '%s' "$row" >"$f"
+    r="$r $s=$(PATH="$b:$PATH" pqf "$M" '_pq_tidy_busy th && echo wait || echo go')"
+  done
+  [[ "$r" == "대상 working=wait blocked=wait null=wait idle=go done=go finished=go gone=go fail=wait" ]] \
+    && pass "herdr app 작업도 탭 정리 대상이고, 입력 대기·끝남·없음이면 정리로 넘기고 그 밖은 기다림" || fail "hc 세션 상태 판정:$r"
 }
 # 정리 호출은 대역 없이 실제 _pq_tidy_tasks_list 로 본다. 기본 체크아웃에 받은 위치·인자를 남기는 가짜 rd 를 두고, 작업 worktree 에서
 #   부른다. 세션 상태는 herdr 대역이 unknown 에서 idle 로 바뀐다 — unknown 주기는 부르지 않고 idle 주기에 한 번만 불러야 한다.

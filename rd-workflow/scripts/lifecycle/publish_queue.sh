@@ -1962,7 +1962,7 @@ _pq_watch_scan() {
           # 이 감시가 알릴지는 큐 락 안에서 다시 확인해 정한다 — 다른 감시가 먼저 알렸거나 읽은 뒤 요청이 바뀌었으면
           #   알리지 않는다(_pq_claim_result).
           action="$(_pq_next_action "$s" "$st")"
-          # 발행을 마친 herdr 작업은 알림을 확정하는 같은 락 안에서 탭 정리 대기(tidy)에 올린다 — 아래 「탭 정리」 절.
+          # 발행을 마친 herdr·herdr app 작업은 알림을 확정하는 같은 락 안에서 탭 정리 대기(tidy)에 올린다 — 아래 「탭 정리」 절.
           tidy=0; [[ "$st" == done ]] && _pq_tidy_eligible "$s" && tidy=1
           pq_lock || continue
           if [[ "$(cksum <"$d/$s.req" 2>/dev/null)" != "$c1" ]] || ! _pq_claim_result "$s" "$st" "$sq"; then pq_unlock; continue; fi
@@ -2026,16 +2026,21 @@ pq_cmd_watch() {
 #   작업 탭의 세션이 입력 대기가 된 때 기본 체크아웃의 rd task list --close-tab-only <slug> 를 한 번 부른다. 탭을 닫을지는
 #   session_tab_close_if_ended 의 정리 규칙(pane 하나, 모두 입력 대기, 입력창이 빔)이 그대로 정한다. 공유 감시 데몬을 쓰는
 #   호출 세션은 rd publish tidy <slug> 로 같은 정리를 부른다(PUBLISH.md 「호출 세션의 몫」).
-#   herdr 탭을 기록한 작업만 올린다 — 그 밖의 백엔드는 세션 상태를 볼 수 없어 지금처럼 사람·호출 세션의 rd task list 가 정리한다.
+#   herdr 탭을 기록한 작업과 herdr app(hc)으로 띄운 작업만 올린다 — 그 밖의 백엔드는 세션 상태를 볼 수 없어 사람·호출 세션의
+#   rd task list 가 정리한다. hc 작업은 탭을 기록하지 않고 에이전트 이름으로 세션을 찾는다.
 
 # 정수 초 값 검증. 비었거나 정수가 아니면 기본값.
 _pq_int() {  # <값> <기본>
   case "$1" in ''|*[!0-9]*) printf '%s\n' "$2" ;; *) printf '%s\n' "$1" ;; esac
 }
 
-# 탭 정리 대상인지: 색인에 herdr 탭이 기록돼 있으면 rc 0.
+# 탭 정리 대상인지: 색인에 herdr 탭이 기록돼 있거나 herdr app 으로 띄운 작업이면 rc 0.
 _pq_tidy_eligible() {  # <slug>
-  [[ "$(tasks_index_get "$1" launch-backend 2>/dev/null)" == herdr && -n "$(tasks_index_get "$1" launch-tab 2>/dev/null)" ]]
+  case "$(tasks_index_get "$1" launch-backend 2>/dev/null)" in
+    herdr) [[ -n "$(tasks_index_get "$1" launch-tab 2>/dev/null)" ]] ;;
+    hc)    return 0 ;;
+    *)     return 1 ;;
+  esac
 }
 
 # tidy 파일에 그 작업의 줄이 있는지. <slug> 가 비면 아무 줄이나. rc 0 있음 / 1 없음.
@@ -2070,8 +2075,10 @@ _pq_tidy_take() {  # <slug>
 # 작업 탭의 세션이 아직 입력 대기가 아닌지. 입력 대기(idle·done)가 아닌 에이전트(작업 중 working, 승인·질문 창 blocked,
 #   판정할 수 없는 unknown·빈 상태)가 하나라도 있거나 에이전트 목록을 읽지 못하면 rc 0(다음 반복에 다시 본다). 모두 입력
 #   대기이거나 그 탭에 에이전트가 없으면 rc 1 — 닫을지는 정리 규칙이 정한다. herdr 명령이 없으면 기다려도 달라지지 않으므로 rc 1.
+#   herdr app 작업은 hc get 의 상태로 같은 판정을 한다(_pq_tidy_busy_hc).
 _pq_tidy_busy() {  # <slug>
   local tab f line busy=1
+  if [[ "$(tasks_index_get "$1" launch-backend 2>/dev/null)" == hc ]]; then _pq_tidy_busy_hc "$1"; return $?; fi
   command -v herdr >/dev/null 2>&1 || return 1
   tab="$(tasks_index_get "$1" launch-tab 2>/dev/null)"
   [[ -n "$tab" ]] || return 1
@@ -2082,6 +2089,19 @@ _pq_tidy_busy() {  # <slug>
   done < <(tail -n +2 "$f")
   rm -f "$f"
   return "$busy"
+}
+
+# _pq_tidy_busy 의 herdr app 갈래. 세션이 끝났거나 없거나(finished·not_found) 입력 대기면 rc 1, 그 밖(조회 실패 포함)은 rc 0.
+_pq_tidy_busy_hc() {  # <slug>
+  local f state st kind
+  command -v hc >/dev/null 2>&1 || return 1
+  f="$(mktemp)" || return 0
+  _session_launch_hc_get "$(session_agent_name "$1")" "$f" || :
+  _session_launch_hc_read "$f" state status.state error.kind -- state st kind
+  rm -f "$f"
+  [[ "$kind" == not_found || "$state" == finished ]] && return 1
+  case "$state:$st" in live:idle|live:done) return 1 ;; esac
+  return 0
 }
 
 # 기본 체크아웃에서 rd task list --close-tab-only <slug> 를 부른다. stdout 에 출력 전부, rc 는 그 명령의 종료 코드.
@@ -2151,8 +2171,8 @@ _pq_tidy_pass() {  # [<slug>]
 }
 
 # rd publish tidy [<slug>] [--timeout 초] — 공유 감시 데몬을 쓰는 호출 세션이 발행 결과 「성공」 줄을 처리할 때 부른다.
-#   <slug> 를 주면 그 작업을 tidy 파일에 올리고, 감시와 같은 판정으로 기다렸다가 정리를 한 번 부른다. herdr 탭을 기록하지
-#   않은 작업은 세션 상태를 볼 수 없으므로 기다리지 않고 바로 부른다. <slug> 가 없으면 tidy 파일에 남은 작업을 모두 처리한다.
+#   <slug> 를 주면 그 작업을 tidy 파일에 올리고, 감시와 같은 판정으로 기다렸다가 정리를 한 번 부른다. 탭 정리 대상이 아닌
+#   작업(_pq_tidy_eligible)은 세션 상태를 볼 수 없으므로 기다리지 않고 바로 부른다. <slug> 가 없으면 tidy 파일에 남은 작업을 모두 처리한다.
 #   rc 0 끝남 / 4 --timeout 초과(남은 작업은 tidy 파일에 그대로) / 2 사용 오류 / 1 큐 락 실패
 pq_cmd_tidy() {
   local slug="" timeout="" tsleep start any=0 use='사용법: rd publish tidy [<slug>] [--timeout 초]'

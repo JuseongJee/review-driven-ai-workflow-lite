@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # 호출 세션 자기 압축. 줄기를 지휘하는 호출 세션이 안전한 때에 스스로 /compact 를 보냅니다. bash 3.2 호환.
 # 사용(턴을 끝내기 직전 run_in_background): bash rd-workflow/scripts/fr_do/self_compact.sh [기준%=80] [최대 대기초=600] [회차]
-# 동작: 이 세션(HERDR_PANE_ID)이 idle·done 이고, 입력줄이 「비었다」 고 확인되고, 컨텍스트가 기준 이상일 때만
+# 동작: 이 세션(터미널 herdr 는 HERDR_PANE_ID, herdr app 은 HC_TERMINAL_ID)이 idle·done 이고, 입력줄이 「비었다」 고 확인되고, 컨텍스트가 기준 이상일 때만
 # `/compact` 를 보냅니다. 안 맞으면 대기 상한까지 RD_FR_DO_COMPACT_POLL(기본 5)초마다 다시 보고, 끝내 안 맞으면 보내지 않습니다.
-# 빈 입력의 증거: pane read 가 성공(rc 0)하고, ❯ 로 시작하는 입력줄이 있고, 그 뒤가 공백뿐일 때만입니다.
+# 빈 입력의 증거: 화면 읽기가 성공(rc 0)하고, ❯ 로 시작하는 입력줄이 있고, 그 뒤가 공백뿐일 때만입니다.
 # 판독 실패·입력줄 부재는 빈 입력이 아닙니다(그 회차에는 보내지 않음). 첫 판독과 보내기 직전 재확인 모두 같은 기준입니다.
 # 컨텍스트 비율의 증거: 마지막 입력줄 아래 상태줄의 `N% Nk/` 입니다. 재확인 화면에서도 기준 이상이어야 보냅니다.
 # 출력: SENT <N>% / SKIP <사유> (마지막 한 줄). rc 는 항상 0. [회차] 를 주면 줄 끝에 ` 회차=<값>` 을 붙입니다.
@@ -18,13 +18,14 @@ limit="${1:-80}"; wait_max="${2:-600}"; round="${3:-}"
 # out <결과>: 마지막 줄을 내고 끝냅니다.
 out() { if [[ -n "$round" ]]; then echo "$1 회차=$round"; else echo "$1"; fi; exit 0; }
 poll="${RD_FR_DO_COMPACT_POLL:-5}"
-pane="${HERDR_PANE_ID:-}"
-[[ -n "$pane" ]] || out "SKIP herdr pane 아님(HERDR_PANE_ID 없음)"
+source "$(dirname "${BASH_SOURCE[0]}")/_backend.sh"
+frb_self || out "SKIP herdr pane 아님(HERDR_PANE_ID·HC_TERMINAL_ID 없음)"
+be="$FRB_BE"; pane="$FRB_PANE"
 
 # read_screen: 화면을 SCREEN 에 담고, 입력줄 상태를 INPUT_STATE(empty|typing|unknown)에, 상태줄 비율을 PCT(없으면 빈 값)에 둡니다.
 read_screen() {
   local line
-  SCREEN="$(herdr pane read "$pane" --source visible --lines 8 </dev/null 2>/dev/null)" || { SCREEN=""; INPUT_STATE=unknown; PCT=""; return; }
+  SCREEN="$(frb_screen "$be" "$pane")" || { SCREEN=""; INPUT_STATE=unknown; PCT=""; return; }
   line="$(printf '%s\n' "$SCREEN" | grep '^❯' | tail -1)"
   if [[ -z "$line" ]]; then INPUT_STATE=unknown
   elif [[ -z "$(printf '%s' "${line#❯}" | tr -d '[:space:]')" ]]; then INPUT_STATE=empty
@@ -36,7 +37,8 @@ read_screen() {
 
 start=$(date +%s); pct=""; seen=""
 while :; do
-  st="$(herdr agent get "$pane" </dev/null 2>/dev/null | grep -o '"agent_status":"[a-z]*"' | head -1 | cut -d'"' -f4)"
+  frb_get "$be" "$pane" || :
+  st="$FRB_ST"
   read_screen
   pct="$PCT"; [[ -n "$pct" ]] && seen=1
   if [[ -n "$pct" && "$pct" -lt "$limit" ]]; then out "SKIP 컨텍스트 ${pct}% < ${limit}%"; fi
@@ -46,8 +48,8 @@ while :; do
     # 재확인에서 기준 아래를 읽었으면 압축할 필요가 없습니다. 첫 판독과 같은 결과로 끝냅니다.
     if [[ -n "$PCT" && "$PCT" -lt "$limit" ]]; then out "SKIP 컨텍스트 ${PCT}% < ${limit}%"; fi
     if [[ "$INPUT_STATE" == empty && -n "$PCT" && "$PCT" -ge "$limit" ]]; then
-      herdr agent prompt "$pane" "/compact" </dev/null >/dev/null 2>&1 && out "SENT ${PCT}%"
-      out "SKIP /compact 입력 실패(herdr agent prompt) — 컨텍스트 ${PCT}%"
+      frb_send "$be" "$pane" "/compact" && out "SENT ${PCT}%"
+      out "SKIP /compact 입력 실패($FRB_WHY) — 컨텍스트 ${PCT}%"
     fi
   fi
   if (( $(date +%s) - start >= wait_max )); then

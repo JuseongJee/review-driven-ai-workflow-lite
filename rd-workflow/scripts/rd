@@ -1120,7 +1120,7 @@ if [[ "$ns" == "goal" ]]; then
 fi
 # watch 네임스페이스 — 공유 감시 데몬 (watchd.py 로 위임, 종료 코드 그대로)
 #   register 는 넘기기 전에 줄기 판정(session_env.sh)을 거칩니다: 줄기 세션은 등록하지 않고(종료 코드 3),
-#   쓸 수 있는 herdr pane 이 있으면 --herdr-pane 으로 넘깁니다.
+#   쓸 수 있는 herdr pane 이 있으면 --herdr-pane, herdr app 터미널이면 --hc-terminal 로 넘깁니다.
 if [[ "$ns" == "watch" ]]; then
   _w_py="${SCRIPT_DIR}/watchd/watchd.py"
   command -v python3 >/dev/null 2>&1 || { echo "감시: python3 가 없어 공유 감시 데몬을 쓸 수 없습니다" >&2; exit 5; }
@@ -1132,12 +1132,14 @@ if [[ "$ns" == "watch" ]]; then
     _w_out="$(bash "$_w_env" 2>/dev/null </dev/null)" || { echo "감시: 줄기 판정에 실패했습니다" >&2; exit 5; }
     _w_stream="$(printf '%s\n' "$_w_out" | sed -n 's/^stream=//p' | head -1)"
     _w_pane="$(printf '%s\n' "$_w_out" | sed -n 's/^herdr_pane=//p' | head -1)"
+    _w_hc="$(printf '%s\n' "$_w_out" | sed -n 's/^hc_terminal=//p' | head -1)"
     case "$_w_stream" in
       1) echo "감시: 줄기 세션은 감시 데몬에 등록하지 않습니다" >&2; exit 3 ;;
       0) ;;
       *) echo "감시: 줄기 판정 결과를 읽지 못했습니다" >&2; exit 5 ;;
     esac
-    [[ -n "$_w_pane" ]] && _w_extra=(--herdr-pane "$_w_pane")
+    if [[ -n "$_w_pane" ]]; then _w_extra=(--herdr-pane "$_w_pane")
+    elif [[ -n "$_w_hc" ]]; then _w_extra=(--hc-terminal "$_w_hc"); fi
   fi
   _w_cmd="${1:-}"; [[ $# -gt 0 ]] && shift
   python3 -I "$_w_py" $_w_cmd ${_w_extra[@]+"${_w_extra[@]}"} "$@"

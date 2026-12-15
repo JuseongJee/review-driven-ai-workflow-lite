@@ -6,18 +6,54 @@ set -uo pipefail
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SRC_DIR="${RD_HANDOFF_TEST_SRC_DIR:-$script_dir}"
 
+# 케이스는 서로 다른 세션 폴더를 쓰므로 묶음(아래 job_* 함수) 여러 개를 서브셸에서 동시에 돌린다 — 실행기(run_review_turn.sh)
+# 한 번이 프로세스 수백 개라 차례로 돌리면 파일 하나에 몇 분이 걸린다. 같은 임시 저장소를 쓰는 케이스는 한 묶음에 둔다.
+# 묶음마다 실행기 출력(last_out·last_err)을 자기 폴더($LASTD)에 받고, 묶음의 출력은 끝난 뒤 정해진 순서로 찍는다.
+# RD_TEST_SERIAL=1 이면 묶음을 하나씩 차례로 돌린다(실패 원인을 좁힐 때).
+# RD_TEST_JOBS="job_basic job_cycle" 처럼 묶음 이름을 주면 그 묶음만 돌린다(공백 구분, 비면 전부 — 고친 케이스만 다시 볼 때).
 FAIL=0
 pass() { printf '  PASS  %s\n' "$1"; }
 fail() { printf '  FAIL  %s\n' "$1"; FAIL=1; }
 eq()   { if [ "$1" = "$2" ]; then pass "$3"; else fail "$3 (기대=[$2] 실제=[$1])"; fi; }
-has()  { if grep -qF -- "$2" "$TMP/last_err.txt"; then pass "$3"; else fail "$3 (stderr 에 [$2] 없음)"; fi; }
-hasnt(){ if grep -qF -- "$2" "$TMP/last_err.txt"; then fail "$3 (stderr 에 [$2] 있음)"; else pass "$3"; fi; }
+has()  { if grep -qF -- "$2" "$LASTD/last_err.txt"; then pass "$3"; else fail "$3 (stderr 에 [$2] 없음)"; fi; }
+hasnt(){ if grep -qF -- "$2" "$LASTD/last_err.txt"; then fail "$3 (stderr 에 [$2] 있음)"; else pass "$3"; fi; }
 same() { if cmp -s "$1" "$2"; then pass "$3"; else fail "$3 (바이트 불일치)"; fi; }
 
 TMP="$(mktemp -d)" || { echo "test_review_turn_handoff.sh: 임시 디렉터리 생성 실패" >&2; exit 1; }
 [[ -n "$TMP" && -d "$TMP" ]] || { echo "test_review_turn_handoff.sh: 임시 디렉터리 검증 실패" >&2; exit 1; }
-cleanup() { chmod -R u+w "$TMP" 2>/dev/null; rm -rf "$TMP"; }
+JOB_NAMES=(); JOB_PIDS=()
+cleanup() {
+  local p
+  for p in ${JOB_PIDS[@]+"${JOB_PIDS[@]}"}; do [[ -z "$p" ]] || kill "$p" 2>/dev/null; done
+  chmod -R u+w "$TMP" 2>/dev/null; rm -rf "$TMP"
+}
 trap cleanup EXIT
+LASTD="$TMP"   # 실행기 출력 폴더 — 묶음 안에서는 묶음 폴더로 바뀐다
+
+# job <묶음 함수> — 묶음을 서브셸에서 돌리고 출력을 묶음 폴더에 받는다. 끝까지 돌면 done 표시를 남긴다.
+job() {
+  local fn="$1" d="$TMP/$1"
+  mkdir -p "$d" || { echo "test_review_turn_handoff.sh: 묶음 폴더 생성 실패 ($d)" >&2; exit 1; }
+  JOB_NAMES+=("$fn")
+  if [[ "${RD_TEST_SERIAL:-0}" == 1 ]]; then
+    ( LASTD="$d"; "$fn"; : > "$d/done" ) >"$d/out.txt" 2>"$d/err.txt"
+    JOB_PIDS+=("")
+  else
+    ( LASTD="$d"; "$fn"; : > "$d/done" ) >"$d/out.txt" 2>"$d/err.txt" &
+    JOB_PIDS+=("$!")
+  fi
+}
+# collect — 묶음을 띄운 순서대로 기다려 출력을 찍고 FAIL 줄·중단을 모은다.
+collect() {
+  local i fn d
+  for ((i = 0; i < ${#JOB_NAMES[@]}; i++)); do
+    fn="${JOB_NAMES[$i]}"; d="$TMP/$fn"
+    [[ -z "${JOB_PIDS[$i]}" ]] || { wait "${JOB_PIDS[$i]}" 2>/dev/null; JOB_PIDS[$i]=""; }   # 거둔 PID 는 지워 cleanup 이 다시 건드리지 않게 한다
+    cat "$d/out.txt"; cat "$d/err.txt" >&2
+    if grep -q '^  FAIL  ' "$d/out.txt"; then FAIL=1; fi
+    [[ -e "$d/done" ]] || fail "묶음 $fn 이 끝까지 돌지 못했습니다 (위 마지막 PASS 줄 다음을 보십시오)"
+  done
+}
 
 # mk_session <dir> <status> <owner> [limit] [branch-context-extra]
 # Review Goal 본문에 `awaiting-author`·`Author` 가 한 줄씩 있어 절 밖 치환을 잡는다.
@@ -36,7 +72,7 @@ mk_session() {
   : > "$d/USER_ACTION.md"
 }
 
-run_with_mock_adapter() { # $1=session $2=mock body [추가 인자…] — rc 를 echo, 출력은 $TMP/last_{out,err}.txt
+run_with_mock_adapter() { # $1=session $2=mock body [추가 인자…] — rc 를 echo, 출력은 $LASTD/last_{out,err}.txt
   local sess="$1" body="$2" fake_dir rc=0
   shift 2
   # MOCK_SCRIPT_DIR 를 주면 그 위치(임시 git 저장소의 rd-workflow/scripts)에 실행기를 둡니다 — project_root 가 그 저장소가 됩니다.
@@ -56,7 +92,7 @@ run_with_mock_adapter() { # $1=session $2=mock body [추가 인자…] — rc �
   cp "$fake_dir/adapter_codex.sh" "$fake_dir/adapter_claude.sh"
   printf '{"default_priority":["%s"],"tools":{"codex":{"bin":"bash","effort_default":"high"},"claude":{"bin":"bash"}},"_comment":"handoff test"}' "${MOCK_PRIORITY_TOOL:-codex}" > "$fake_dir/tools.json"
   REVIEW_TOOLS_CONFIG="$fake_dir/tools.json" bash "$fake_dir/run_review_turn.sh" "$sess" ${1+"$@"} \
-    >"$TMP/last_out.txt" 2>"$TMP/last_err.txt" || rc=$?
+    >"$LASTD/last_out.txt" 2>"$LASTD/last_err.txt" || rc=$?
   [[ -n "${MOCK_SCRIPT_DIR:-}" ]] || rm -rf "$fake_dir"
   printf '%s' "$rc"
 }
@@ -74,6 +110,84 @@ sec_line() { # $1=file $2=section — 절의 첫 비공백 줄
 
 author_turn() { printf '# 001 Author\n본문\n' > "$1/turns/${2:-001_author.md}"; }
 
+# 거부 케이스 공통 검증: rc 1, SESSION 불변, mock 미실행
+reject() { # $1=이름 $2=세션
+  eq "$RC" "1" "$1 rc 1"
+  same "$2/SESSION.md" "$2/SESSION.orig" "$1 SESSION 바이트 불변"
+  [[ ! -e "$2/seen_session.md" ]] && pass "$1 mock 미실행" || fail "$1 mock 미실행"
+}
+run_reject() { cp "$1/SESSION.md" "$1/SESSION.orig"; RC="$(run_with_mock_adapter "$1" "$OK_BODY")"; }
+
+# 재개 케이스: 001 Author → 002 Reviewer(이의 없음) → awaiting-user 로 수렴한 세션
+mk_converged() { # $1=세션 — CHECKPOINT Open Issues 는 mk_session 기본값 "- 없음"
+  mk_session "$1" awaiting-user User; author_turn "$1"; printf '# 002 Reviewer\n이의 없음\n' > "$1/turns/002_reviewer.md"
+}
+run_reopen_reject() { cp "$1/SESSION.md" "$1/SESSION.orig"; RC="$(run_with_mock_adapter "$1" "$OK_BODY" --reopen "$2")"; }
+
+# 결정 대기 세션: 001 Author → 002 Reviewer(이의 유지) → awaiting-user, CHECKPOINT 에 미해결 이의
+mk_pending() { # $1=세션 [$2=Turn Limit 줄] [$3=Review Type] [$4=Branch Context 추가 줄]
+  mk_session "$1" awaiting-user User "${2:-20 total turns in \`turns/*.md\`}" "${3:-spec-plan-review}" "${4:-}"; author_turn "$1"
+  printf '# 002 Reviewer\nF1 유지\n' > "$1/turns/002_reviewer.md"
+  printf '# Review Checkpoint\n\n## Open Issues\n- F1 (턴 002) — 사람 결정 필요 | 해소 조건: 선택 | 상태: 대기\n' > "$1/CHECKPOINT.md"
+  printf '# User Action\n\n## Question For User\nF1 을 어떻게 할지\n' > "$1/USER_ACTION.md"
+}
+run_opt_reject() { local s="$1"; shift; cp "$s/SESSION.md" "$s/SESSION.orig"; RC="$(run_with_mock_adapter "$s" "$OK_BODY" "$@")"; }
+
+# ===== 리뷰어 후보 순환·확인 턴·종결 판정 (spec D5·D6·D6b) 의 헬퍼 =====
+hasout() { if grep -qF -- "$2" "$LASTD/last_out.txt"; then pass "$3"; else fail "$3 (stdout 에 [$2] 없음)"; fi; }
+hasnout() { if grep -qF -- "$2" "$LASTD/last_out.txt"; then fail "$3 (stdout 에 [$2] 있음)"; else pass "$3"; fi; }
+hasin() { if grep -qF -- "$2" "$1"; then pass "$3"; else fail "$3 ($1 에 [$2] 없음)"; fi; }
+MULTI_MODELS_DEFAULT='{"review":{"agy":{"model":"gemini-4-neon-high"}}}'
+# 가짜 어댑터 본문: 돈 도구를 세션의 ran.log 에 남기고, MULTI_MODE_<도구> 로 동작을 정한다 (noobj 기본·obj·fail).
+multi_body() { # $1=환경 변수 접미(대문자) $2=도구 이름
+  cat <<BODY
+echo $2 >> "\${SESSION_PATH}/ran.log"
+case "\${MULTI_MODE_$1:-noobj}" in
+  fail) printf 'log_preserved: yes\nwriter_group: verified\n' > "\${SESSION_PATH}/.review_wait_status"; exit 1 ;;
+  obj)
+    printf '# Turn Reviewer\n## Findings\n- F1 문제\n' > "\${EXPECTED_TURN_FILE}"
+    printf '# Review Checkpoint\n\n## Open Issues\n- F1 (턴 002) — 문제 | 해소 조건: 고침 | 상태: 열림\n\n## Suggested Next Owner\nAuthor\n' > "\${SESSION_PATH}/CHECKPOINT.md"
+    sed -i.bak -e 's/^awaiting-reviewer\$/awaiting-author/' -e 's/^Reviewer\$/Author/' "\${SESSION_PATH}/SESSION.md" && rm -f "\${SESSION_PATH}/SESSION.md.bak" ;;
+  *)
+    printf '# Turn Reviewer\n## Findings\n- 없음\n' > "\${EXPECTED_TURN_FILE}"
+    printf '# Review Checkpoint\n\n## Open Issues\n- 없음\n\n## Suggested Next Owner\nUser\n' > "\${SESSION_PATH}/CHECKPOINT.md"
+    sed -i.bak -e 's/^awaiting-reviewer\$/awaiting-user/' -e 's/^Reviewer\$/User/' "\${SESSION_PATH}/SESSION.md" && rm -f "\${SESSION_PATH}/SESSION.md.bak" ;;
+esac
+BODY
+}
+# run_multi <세션> <우선순위(쉼표)> — 호출자가 MOCK_SCRIPT_DIR(임시 프로젝트의 rd-workflow/scripts)를 정한다. rc 를 echo.
+run_multi() {
+  local sess="$1" prio="$2" fd="${MOCK_SCRIPT_DIR:?}" rc=0 pj f
+  mkdir -p "$fd/hooks" || return 1
+  cp "${SRC_DIR}/run_review_turn.sh" "${SRC_DIR}/review_common.sh" "${SRC_DIR}/model_select.sh" "$fd/"
+  for f in _state_common.sh _submodule_common.sh; do [[ -f "${SRC_DIR}/$f" ]] && cp "${SRC_DIR}/$f" "$fd/"; done
+  cp "${SRC_DIR}/hooks/_open_issues.awk" "$fd/hooks/"
+  printf '#!/usr/bin/env bash\n%s\n' "$(multi_body CODEX codex)" > "$fd/adapter_codex.sh"
+  printf '#!/usr/bin/env bash\n%s\n' "$(multi_body AGY agy)" > "$fd/adapter_agy.sh"
+  printf '#!/usr/bin/env bash\n%s\n' "$(multi_body CLAUDE claude)" > "$fd/adapter_claude.sh"
+  pj="\"${prio//,/\",\"}\""
+  printf '{"default_priority":[%s],"tools":{"codex":{"bin":"bash"},"agy":{"bin":"bash","self_review_policy":"%s"},"claude":{"bin":"bash","self_review_policy":"%s"}}}' "$pj" "${MULTI_SELF_POLICY:-block}" "${MULTI_SELF_POLICY:-block}" > "$fd/tools.json"
+  printf '%s' "${MULTI_MODELS-$MULTI_MODELS_DEFAULT}" > "$fd/models.json"
+  REVIEW_TOOLS_CONFIG="$fd/tools.json" RD_MODELS_CONFIG="$fd/models.json" bash "$fd/run_review_turn.sh" "$sess" \
+    >"$LASTD/last_out.txt" 2>"$LASTD/last_err.txt" || rc=$?
+  printf '%s' "$rc"
+}
+multi_conv() { # <세션> — 같은 실행기의 종결 판정(--converged). 출력은 한 줄, rc 는 종결이면 0
+  REVIEW_TOOLS_CONFIG="$MOCK_SCRIPT_DIR/tools.json" RD_MODELS_CONFIG="$MOCK_SCRIPT_DIR/models.json" bash "$MOCK_SCRIPT_DIR/run_review_turn.sh" --converged "$1" 2>/dev/null
+}
+# mk_msession <이름> [status owner limit bc_extra] — 임시 프로젝트 $TMP/<이름>/ 와 그 안의 세션을 만든다. MOCK_SCRIPT_DIR·S 를 정한다.
+mk_msession() {
+  local n="$1" st="${2:-awaiting-author}" ow="${3:-Author}" dl='20 total turns in `turns/*.md`' limit bc="${5:-}"
+  limit="${4:-$dl}"
+  MOCK_SCRIPT_DIR="$TMP/$n/rd-workflow/scripts"; S="$TMP/$n/rd-workflow-workspace/sess"
+  mkdir -p "$MOCK_SCRIPT_DIR"; printf 'v1\n' > "$TMP/$n/REQUEST.md"
+  mk_session "$S" "$st" "$ow" "$limit" spec-plan-review "$bc"
+  sed -i.bak "s/^handoff-test$/sess/" "$S/SESSION.md" && rm -f "$S/SESSION.md.bak"
+  author_turn "$S"
+}
+runs_col() { grep -v '^#' "$1/reviewer_runs.tsv" | awk -F'\t' -v c="$2" '{printf "%s%s", (NR>1?",":""), $c} END{print ""}'; }
+
+job_basic() { # H1~H4, R1~R4
 echo "=== H1 awaiting-author·Author + 정상 Author 턴 ==="
 S="$TMP/h1"; mk_session "$S" awaiting-author Author; author_turn "$S"
 mk_session "$TMP/h1_expect" awaiting-reviewer Reviewer
@@ -100,14 +214,6 @@ eq "$rc" "0" "H1b rc 0"
 eq "$(sec_line "$S/seen_session.md" Status)" "awaiting-reviewer" "H1b Status"
 eq "$(sec_line "$S/seen_session.md" "Current Owner")" "Reviewer" "H1b Owner"
 
-# 거부 케이스 공통 검증: rc 1, SESSION 불변, mock 미실행
-reject() { # $1=이름 $2=세션
-  eq "$RC" "1" "$1 rc 1"
-  same "$2/SESSION.md" "$2/SESSION.orig" "$1 SESSION 바이트 불변"
-  [[ ! -e "$2/seen_session.md" ]] && pass "$1 mock 미실행" || fail "$1 mock 미실행"
-}
-run_reject() { cp "$1/SESSION.md" "$1/SESSION.orig"; RC="$(run_with_mock_adapter "$1" "$OK_BODY")"; }
-
 echo "=== H2 최신 턴이 Reviewer ==="
 S="$TMP/h2"; mk_session "$S" awaiting-author Author; author_turn "$S"; printf '# 002 Reviewer\nx\n' > "$S/turns/002_reviewer.md"
 run_reject "$S"; reject H2 "$S"; has x "turns/003_author.md" "H2 안내 경로"
@@ -128,12 +234,6 @@ echo "=== H4 awaiting-user ==="
 S="$TMP/h4"; mk_session "$S" awaiting-user User; author_turn "$S"
 run_reject "$S"; reject H4 "$S"; has x "USER_ACTION.md" "H4 안내"; has x "--reopen" "H4 재개 안내"
 has x "--decision" "H4 결정 재개 안내"; has x "--override" "H4 종결 안내"
-
-# 재개 케이스: 001 Author → 002 Reviewer(이의 없음) → awaiting-user 로 수렴한 세션
-mk_converged() { # $1=세션 — CHECKPOINT Open Issues 는 mk_session 기본값 "- 없음"
-  mk_session "$1" awaiting-user User; author_turn "$1"; printf '# 002 Reviewer\n이의 없음\n' > "$1/turns/002_reviewer.md"
-}
-run_reopen_reject() { cp "$1/SESSION.md" "$1/SESSION.orig"; RC="$(run_with_mock_adapter "$1" "$OK_BODY" --reopen "$2")"; }
 
 echo "=== R1 수렴 세션 --reopen + 새 Author 턴 ==="
 S="$TMP/r1"; mk_converged "$S"; author_turn "$S" 003_author.md
@@ -165,16 +265,9 @@ run_reopen_reject "$S" "재확인"; reject R3 "$S"; has x "turns/003_author.md" 
 echo "=== R4 빈 사유 ==="
 S="$TMP/r4"; mk_converged "$S"; author_turn "$S" 003_author.md
 run_reopen_reject "$S" "  "; reject R4 "$S"; has x "사유가 필요합니다" "R4 안내"
-
-# 결정 대기 세션: 001 Author → 002 Reviewer(이의 유지) → awaiting-user, CHECKPOINT 에 미해결 이의
-mk_pending() { # $1=세션 [$2=Turn Limit 줄] [$3=Review Type] [$4=Branch Context 추가 줄]
-  mk_session "$1" awaiting-user User "${2:-20 total turns in \`turns/*.md\`}" "${3:-spec-plan-review}" "${4:-}"; author_turn "$1"
-  printf '# 002 Reviewer\nF1 유지\n' > "$1/turns/002_reviewer.md"
-  printf '# Review Checkpoint\n\n## Open Issues\n- F1 (턴 002) — 사람 결정 필요 | 해소 조건: 선택 | 상태: 대기\n' > "$1/CHECKPOINT.md"
-  printf '# User Action\n\n## Question For User\nF1 을 어떻게 할지\n' > "$1/USER_ACTION.md"
 }
-run_opt_reject() { local s="$1"; shift; cp "$s/SESSION.md" "$s/SESSION.orig"; RC="$(run_with_mock_adapter "$s" "$OK_BODY" "$@")"; }
 
+job_decision() { # D1~D8, L1·L2, T1·T2
 echo "=== D1 미해결 이의 세션 --decision + 새 Author 턴 ==="
 S="$TMP/d1"; mk_pending "$S"; author_turn "$S" 003_author.md
 rc="$(run_with_mock_adapter "$S" "$OK_BODY" --decision 'F1 은 값 복구 후 재확인')"
@@ -250,7 +343,9 @@ echo "=== T2 턴 한도 도달 + --extend-turns 없음 ==="
 S="$TMP/t2"; mk_pending "$S" '2 total turns in `turns/*.md`'; author_turn "$S" 003_author.md
 run_opt_reject "$S" --decision "더 이어 감"; reject T2 "$S"; has x "--extend-turns" "T2 연장 안내"
 grep -qF '## User Decision' "$S/USER_ACTION.md" && fail "T2 USER_ACTION 불변" || pass "T2 USER_ACTION 불변"
+}
 
+job_limit_override() { # T3~T6, O1~O6, R5
 echo "=== T4 턴 한도 거부에 지적 추세 표 ==="
 S="$TMP/t4"; mk_pending "$S" '4 total turns in `turns/*.md`'
 printf '# 002 Reviewer\n\n## Findings\n- F1 첫 지적\n- F2 둘째 지적\n\n## Agreement\n- 없음\n' > "$S/turns/002_reviewer.md"
@@ -258,8 +353,8 @@ author_turn "$S" 003_author.md
 printf '# 004 Reviewer\n\n## Findings\n- F2 둘째 지적 유지\n- F3 새 지적\n\n## Summary\n범위 밖: a.sh — 드문 형태 — 사유\n' > "$S/turns/004_reviewer.md"
 author_turn "$S" 005_author.md
 run_opt_reject "$S" --decision "더 이어 감"; reject T4 "$S"; has x "지적 추세" "T4 추세 표 머리"
-grep -qE '^  002 +2 +2 +0 +F1 F2$' "$TMP/last_err.txt" && pass "T4 첫 턴 행" || fail "T4 첫 턴 행"
-grep -qE '^  004 +2 +1 +1 +F3$' "$TMP/last_err.txt" && pass "T4 새 지적·범위 밖 행" || fail "T4 새 지적·범위 밖 행"
+grep -qE '^  002 +2 +2 +0 +F1 F2$' "$LASTD/last_err.txt" && pass "T4 첫 턴 행" || fail "T4 첫 턴 행"
+grep -qE '^  004 +2 +1 +1 +F3$' "$LASTD/last_err.txt" && pass "T4 새 지적·범위 밖 행" || fail "T4 새 지적·범위 밖 행"
 
 echo "=== T4b 옛 이름(codex)과 새 이름이 섞인 세션의 추세 순서 ==="
 S="$TMP/t4b"; mk_pending "$S" '4 total turns in `turns/*.md`'; rm -f "$S/turns/002_reviewer.md"
@@ -268,8 +363,8 @@ author_turn "$S" 003_author.md
 printf '# 004 Reviewer\n\n## Findings\n- F1 같은 지적\n' > "$S/turns/004_reviewer.md"
 author_turn "$S" 005_author.md
 run_opt_reject "$S" --decision "더 이어 감"; eq "$RC" "1" "T4b rc 1"
-grep -qE '^  002 +1 +1 +0 +F1$' "$TMP/last_err.txt" && pass "T4b 옛 이름 턴이 첫 등장" || fail "T4b 옛 이름 턴이 첫 등장"
-grep -qE '^  004 +1 +0 +0 +-$' "$TMP/last_err.txt" && pass "T4b 뒤 턴은 새 지적 0" || fail "T4b 뒤 턴은 새 지적 0"
+grep -qE '^  002 +1 +1 +0 +F1$' "$LASTD/last_err.txt" && pass "T4b 옛 이름 턴이 첫 등장" || fail "T4b 옛 이름 턴이 첫 등장"
+grep -qE '^  004 +1 +0 +0 +-$' "$LASTD/last_err.txt" && pass "T4b 뒤 턴은 새 지적 0" || fail "T4b 뒤 턴은 새 지적 0"
 
 echo "=== T5 Reviewer 턴이 한도에 닿으면 지적 추세 표 ==="
 S="$TMP/t5"; mk_session "$S" awaiting-author Author '2 total turns in `turns/*.md`'; author_turn "$S"
@@ -278,7 +373,7 @@ printf "# 002 Reviewer\n\n## Findings\n- F1 남은 지적\n" > "${EXPECTED_TURN_
 sed -i.bak -e "s/^awaiting-reviewer$/awaiting-user/" -e "s/^Reviewer$/User/" "${SESSION_PATH}/SESSION.md" && rm -f "${SESSION_PATH}/SESSION.md.bak"'
 rc="$(run_with_mock_adapter "$S" "$LIMIT_BODY")"
 eq "$rc" "0" "T5 rc 0"
-grep -qE '^  002 +1 +1 +0 +F1$' "$TMP/last_err.txt" && pass "T5 추세 표 행" || fail "T5 추세 표 행"
+grep -qE '^  002 +1 +1 +0 +F1$' "$LASTD/last_err.txt" && pass "T5 추세 표 행" || fail "T5 추세 표 행"
 
 echo "=== T6 한도 전 Reviewer 턴에는 추세 표 없음 ==="
 S="$TMP/t6"; mk_session "$S" awaiting-author Author; author_turn "$S"
@@ -370,7 +465,9 @@ S="$TMP/o6"; mk_pending "$S" "" diff-review "- review-base-oid: 0123456789abcdef
 - review-head-oid: 0123456789abcdef0123456789abcdef01234567"; cp "$S/CHECKPOINT.md" "$S/CHECKPOINT.orig"
 run_opt_reject "$S" --override "x — y"; reject O6 "$S"; has x "실행된 리뷰어 턴 기록이 없어" "O6 안내"
 same "$S/CHECKPOINT.md" "$S/CHECKPOINT.orig" "O6 CHECKPOINT 불변"
+}
 
+job_repo() { # O7·O8·O11, L3·L4 — 임시 git 저장소 $TMP/repo 를 함께 쓴다
 echo "=== O7·O8 마지막 리뷰 뒤 보호 경로 변경 (임시 git 저장소) ==="
 R="$TMP/repo"; G=(git -C "$R" -c user.name=t -c user.email=t@t -c commit.gpgsign=false)
 mkdir -p "$R" && git -C "$R" init -q && echo a > "$R/app.txt" && "${G[@]}" add app.txt && "${G[@]}" commit -qm a
@@ -433,6 +530,25 @@ rc="$(MOCK_SCRIPT_DIR="$R/rd-workflow/scripts" run_with_mock_adapter "$S" "$OK_B
 eq "$rc" "0" "O8 리뷰한 HEAD 그대로면 종결 rc 0"
 eq "$(sec_line "$S/SESSION.md" Status)" "closed" "O8 Status"
 
+echo "=== L3 재snapshot 뒤 전환이 거부되면 SESSION 되돌림 (임시 git 저장소) ==="
+# 리뷰한 커밋(A)과 현재 HEAD(B)가 달라 재snapshot 이 SESSION 을 바꾸는 세션. Current Owner 절이 없어 전환 검증이 거부한다.
+S="$R/rd-workflow-workspace/handoffs/review_pipeline/l3"; mk_repo_pending "$S" "$A"; author_turn "$S" 003_author.md
+awk '$0=="## Current Owner"{skip=1;next} skip&&/^## /{skip=0} !skip' "$S/SESSION.md" > "$S/SESSION.tmp" && mv "$S/SESSION.tmp" "$S/SESSION.md"
+MOCK_SCRIPT_DIR="$R/rd-workflow/scripts" run_opt_reject "$S" --decision "x"; reject L3 "$S"
+has x "전환 결과 검증 실패" "L3 거부 사유"
+hasnt x "review head 재snapshot:" "L3 거부 실행에 재snapshot 완료 안내 없음"
+[[ -z "$(find "$S" -name '.SESSION.work.*')" ]] && pass "L3 작업 사본 정리" || fail "L3 작업 사본 정리"
+
+echo "=== L4 재snapshot 과 전환을 한 번에 (임시 git 저장소) ==="
+S="$R/rd-workflow-workspace/handoffs/review_pipeline/l4"; mk_repo_pending "$S" "$A"; author_turn "$S" 003_author.md
+rc="$(MOCK_SCRIPT_DIR="$R/rd-workflow/scripts" run_with_mock_adapter "$S" "$OK_BODY" --decision "재확인")"
+eq "$rc" "0" "L4 rc 0"
+eq "$(sec_line "$S/seen_session.md" Status)" "awaiting-reviewer" "L4 실행 시점 Status"
+grep -qxF -- "- review-head-oid: $B" "$S/seen_session.md" && pass "L4 실행 시점 head 갱신" || fail "L4 실행 시점 head 갱신"
+has x "review head 재snapshot:" "L4 재snapshot 완료 안내"; has x "넘겼습니다" "L4 인계 완료 안내"
+}
+
+job_repo23() { # O12·O13($TMP/repo3), O9·O10($TMP/repo2)
 echo "=== O12 확인 턴 뒤 보호 경로가 다시 바뀌면 옵션 없는 인계로 다시 확인하고 같은 근거로 종결 (별도 저장소) ==="
 R3="$TMP/repo3"; G3=(git -C "$R3" -c user.name=t -c user.email=t@t -c commit.gpgsign=false)
 mkdir -p "$R3" && git -C "$R3" init -q && echo a > "$R3/app.txt" && "${G3[@]}" add app.txt && "${G3[@]}" commit -qm a
@@ -447,7 +563,7 @@ rc="$(MOCK_SCRIPT_DIR="$R3/rd-workflow/scripts" run_with_mock_adapter "$S" "$OK_
 eq "$rc" "0" "O12 첫 확인 턴 rc 0"
 echo c > "$R3/app.txt" && "${G3[@]}" commit -qam c
 MOCK_SCRIPT_DIR="$R3/rd-workflow/scripts" run_opt_reject "$S" --override "x — y"; eq "$RC" "1" "O12 재변경 뒤 --override 거부"
-grep -qxF "    2. bash rd-workflow/scripts/run_review_turn.sh 'rd-workflow-workspace/handoffs/review_pipeline/o12'" "$TMP/last_err.txt" && pass "O12 옵션 없는 인계 명령" || fail "O12 옵션 없는 인계 명령"
+grep -qxF "    2. bash rd-workflow/scripts/run_review_turn.sh 'rd-workflow-workspace/handoffs/review_pipeline/o12'" "$LASTD/last_err.txt" && pass "O12 옵션 없는 인계 명령" || fail "O12 옵션 없는 인계 명령"
 hasnt x "--decision \"x — y (종결 결정" "O12 --decision 안내 없음"
 author_turn "$S" 005_author.md; rm -f "$S/seen_session.md"
 rc="$(MOCK_SCRIPT_DIR="$R3/rd-workflow/scripts" run_with_mock_adapter "$S" "$OK_BODY")"
@@ -479,23 +595,6 @@ eq "$(sec_line "$S/SESSION.md" Status)" "awaiting-author" "O13 재개 뒤 awaiti
 rm -f "$S/seen_session.md"
 MOCK_SCRIPT_DIR="$R3/rd-workflow/scripts" run_opt_reject "$S" --override "x — y"; reject O13 "$S"
 
-echo "=== L3 재snapshot 뒤 전환이 거부되면 SESSION 되돌림 (임시 git 저장소) ==="
-# 리뷰한 커밋(A)과 현재 HEAD(B)가 달라 재snapshot 이 SESSION 을 바꾸는 세션. Current Owner 절이 없어 전환 검증이 거부한다.
-S="$R/rd-workflow-workspace/handoffs/review_pipeline/l3"; mk_repo_pending "$S" "$A"; author_turn "$S" 003_author.md
-awk '$0=="## Current Owner"{skip=1;next} skip&&/^## /{skip=0} !skip' "$S/SESSION.md" > "$S/SESSION.tmp" && mv "$S/SESSION.tmp" "$S/SESSION.md"
-MOCK_SCRIPT_DIR="$R/rd-workflow/scripts" run_opt_reject "$S" --decision "x"; reject L3 "$S"
-has x "전환 결과 검증 실패" "L3 거부 사유"
-hasnt x "review head 재snapshot:" "L3 거부 실행에 재snapshot 완료 안내 없음"
-[[ -z "$(find "$S" -name '.SESSION.work.*')" ]] && pass "L3 작업 사본 정리" || fail "L3 작업 사본 정리"
-
-echo "=== L4 재snapshot 과 전환을 한 번에 (임시 git 저장소) ==="
-S="$R/rd-workflow-workspace/handoffs/review_pipeline/l4"; mk_repo_pending "$S" "$A"; author_turn "$S" 003_author.md
-rc="$(MOCK_SCRIPT_DIR="$R/rd-workflow/scripts" run_with_mock_adapter "$S" "$OK_BODY" --decision "재확인")"
-eq "$rc" "0" "L4 rc 0"
-eq "$(sec_line "$S/seen_session.md" Status)" "awaiting-reviewer" "L4 실행 시점 Status"
-grep -qxF -- "- review-head-oid: $B" "$S/seen_session.md" && pass "L4 실행 시점 head 갱신" || fail "L4 실행 시점 head 갱신"
-has x "review head 재snapshot:" "L4 재snapshot 완료 안내"; has x "넘겼습니다" "L4 인계 완료 안내"
-
 echo "=== O9 fr 세션: 리뷰 뒤 기본 브랜치의 무관한 파일만 병합 ==="
 R2="$TMP/repo2"; G2=(git -C "$R2" -c user.name=t -c user.email=t@t -c commit.gpgsign=false)
 mkdir -p "$R2" && git -C "$R2" init -q -b main && echo a > "$R2/app.txt" && "${G2[@]}" add app.txt && "${G2[@]}" commit -qm a
@@ -523,7 +622,9 @@ mk_pending "$S" "" diff-review "- review-base-oid: $A2
 sed -i.bak 's/^- fr-branch: null$/- fr-branch: fr\/x/' "$S/SESSION.md" && rm -f "$S/SESSION.md.bak"
 printf '002\tcodex\treviewer\t%s\t%s\tunresolved\t1\n' "$B2" "$(git hash-object "$S/turns/002_reviewer.md")" > "$S/reviewer_runs.tsv"
 MOCK_SCRIPT_DIR="$R2/rd-workflow/scripts" run_opt_reject "$S" --override "x — y"; reject O10 "$S"; has x "보호 경로가 바뀌어" "O10 전체 보호 트리로 판정"
+}
 
+job_misc() { # H5~H10, C1·C1b·C9
 echo "=== H5 closed ==="
 S="$TMP/h5"; mk_session "$S" closed User; author_turn "$S"
 run_reject "$S"; reject H5 "$S"; has x "prepare_review_pipeline.sh" "H5 안내"
@@ -570,61 +671,7 @@ echo "=== H9 diff-review 재snapshot 거부 ==="
 S="$TMP/h9"; mk_session "$S" awaiting-author Author '20 total turns in `turns/*.md`' diff-review "- review-head-oid: 0123456789abcdef0123456789abcdef01234567"; author_turn "$S"
 run_reject "$S"; reject H9 "$S"; has x "한쪽만" "H9 안내"
 
-
-# ===== 리뷰어 후보 순환·확인 턴·종결 판정 (spec D5·D6·D6b) =====
 unset RD_AGENT RD_REVIEW_RETRY_SKIPPED MULTI_MODE_CODEX MULTI_MODE_AGY MULTI_MODE_CLAUDE MULTI_SELF_POLICY MULTI_MODELS
-hasout() { if grep -qF -- "$2" "$TMP/last_out.txt"; then pass "$3"; else fail "$3 (stdout 에 [$2] 없음)"; fi; }
-hasnout() { if grep -qF -- "$2" "$TMP/last_out.txt"; then fail "$3 (stdout 에 [$2] 있음)"; else pass "$3"; fi; }
-hasin() { if grep -qF -- "$2" "$1"; then pass "$3"; else fail "$3 ($1 에 [$2] 없음)"; fi; }
-MULTI_MODELS_DEFAULT='{"review":{"agy":{"model":"gemini-4-neon-high"}}}'
-# 가짜 어댑터 본문: 돈 도구를 세션의 ran.log 에 남기고, MULTI_MODE_<도구> 로 동작을 정한다 (noobj 기본·obj·fail).
-multi_body() { # $1=환경 변수 접미(대문자) $2=도구 이름
-  cat <<BODY
-echo $2 >> "\${SESSION_PATH}/ran.log"
-case "\${MULTI_MODE_$1:-noobj}" in
-  fail) printf 'log_preserved: yes\nwriter_group: verified\n' > "\${SESSION_PATH}/.review_wait_status"; exit 1 ;;
-  obj)
-    printf '# Turn Reviewer\n## Findings\n- F1 문제\n' > "\${EXPECTED_TURN_FILE}"
-    printf '# Review Checkpoint\n\n## Open Issues\n- F1 (턴 002) — 문제 | 해소 조건: 고침 | 상태: 열림\n\n## Suggested Next Owner\nAuthor\n' > "\${SESSION_PATH}/CHECKPOINT.md"
-    sed -i.bak -e 's/^awaiting-reviewer\$/awaiting-author/' -e 's/^Reviewer\$/Author/' "\${SESSION_PATH}/SESSION.md" && rm -f "\${SESSION_PATH}/SESSION.md.bak" ;;
-  *)
-    printf '# Turn Reviewer\n## Findings\n- 없음\n' > "\${EXPECTED_TURN_FILE}"
-    printf '# Review Checkpoint\n\n## Open Issues\n- 없음\n\n## Suggested Next Owner\nUser\n' > "\${SESSION_PATH}/CHECKPOINT.md"
-    sed -i.bak -e 's/^awaiting-reviewer\$/awaiting-user/' -e 's/^Reviewer\$/User/' "\${SESSION_PATH}/SESSION.md" && rm -f "\${SESSION_PATH}/SESSION.md.bak" ;;
-esac
-BODY
-}
-# run_multi <세션> <우선순위(쉼표)> — 호출자가 MOCK_SCRIPT_DIR(임시 프로젝트의 rd-workflow/scripts)를 정한다. rc 를 echo.
-run_multi() {
-  local sess="$1" prio="$2" fd="${MOCK_SCRIPT_DIR:?}" rc=0 pj f
-  mkdir -p "$fd/hooks" || return 1
-  cp "${SRC_DIR}/run_review_turn.sh" "${SRC_DIR}/review_common.sh" "${SRC_DIR}/model_select.sh" "$fd/"
-  for f in _state_common.sh _submodule_common.sh; do [[ -f "${SRC_DIR}/$f" ]] && cp "${SRC_DIR}/$f" "$fd/"; done
-  cp "${SRC_DIR}/hooks/_open_issues.awk" "$fd/hooks/"
-  printf '#!/usr/bin/env bash\n%s\n' "$(multi_body CODEX codex)" > "$fd/adapter_codex.sh"
-  printf '#!/usr/bin/env bash\n%s\n' "$(multi_body AGY agy)" > "$fd/adapter_agy.sh"
-  printf '#!/usr/bin/env bash\n%s\n' "$(multi_body CLAUDE claude)" > "$fd/adapter_claude.sh"
-  pj="\"${prio//,/\",\"}\""
-  printf '{"default_priority":[%s],"tools":{"codex":{"bin":"bash"},"agy":{"bin":"bash","self_review_policy":"%s"},"claude":{"bin":"bash","self_review_policy":"%s"}}}' "$pj" "${MULTI_SELF_POLICY:-block}" "${MULTI_SELF_POLICY:-block}" > "$fd/tools.json"
-  printf '%s' "${MULTI_MODELS-$MULTI_MODELS_DEFAULT}" > "$fd/models.json"
-  REVIEW_TOOLS_CONFIG="$fd/tools.json" RD_MODELS_CONFIG="$fd/models.json" bash "$fd/run_review_turn.sh" "$sess" \
-    >"$TMP/last_out.txt" 2>"$TMP/last_err.txt" || rc=$?
-  printf '%s' "$rc"
-}
-multi_conv() { # <세션> — 같은 실행기의 종결 판정(--converged). 출력은 한 줄, rc 는 종결이면 0
-  REVIEW_TOOLS_CONFIG="$MOCK_SCRIPT_DIR/tools.json" RD_MODELS_CONFIG="$MOCK_SCRIPT_DIR/models.json" bash "$MOCK_SCRIPT_DIR/run_review_turn.sh" --converged "$1" 2>/dev/null
-}
-# mk_msession <이름> [status owner limit bc_extra] — 임시 프로젝트 $TMP/<이름>/ 와 그 안의 세션을 만든다. MOCK_SCRIPT_DIR·S 를 정한다.
-mk_msession() {
-  local n="$1" st="${2:-awaiting-author}" ow="${3:-Author}" dl='20 total turns in `turns/*.md`' limit bc="${5:-}"
-  limit="${4:-$dl}"
-  MOCK_SCRIPT_DIR="$TMP/$n/rd-workflow/scripts"; S="$TMP/$n/rd-workflow-workspace/sess"
-  mkdir -p "$MOCK_SCRIPT_DIR"; printf 'v1\n' > "$TMP/$n/REQUEST.md"
-  mk_session "$S" "$st" "$ow" "$limit" spec-plan-review "$bc"
-  sed -i.bak "s/^handoff-test$/sess/" "$S/SESSION.md" && rm -f "$S/SESSION.md.bak"
-  author_turn "$S"
-}
-runs_col() { grep -v '^#' "$1/reviewer_runs.tsv" | awk -F'\t' -v c="$2" '{printf "%s%s", (NR>1?",":""), $c} END{print ""}'; }
 
 echo "=== C1 작업 AI 는 후보에서 빠진다 (SESSION 의 author-tool) ==="
 mk_msession c1 awaiting-author Author '20 total turns in `turns/*.md`' "- author-tool: codex"
@@ -645,6 +692,33 @@ printf 'schema=1\nslug=c1b\tworktree-path=%s\n' "$top" > "$R1/.git/rd-workflow/t
 out="$(cd "$R1" && env -u RD_AGENT -u project_root bash -c 'source "$1" >/dev/null 2>&1; review_author_tool' _ "$SRC_DIR/review_common.sh")"
 eq "$out" "claude" "C1b 색인에 agent 가 없으면 claude"
 
+echo "=== C9 rd review converged·seal 이 확인 턴이 남은 세션을 거부 (턴 한도에 닿아 확인 턴을 만들지 못한 경우) ==="
+mk_msession c9 awaiting-author Author '2 total turns in `turns/*.md`'
+# rd 는 시작하면서 프로젝트 상태를 옮기는 일이 있어 정본 폴더가 아니라 임시 프로젝트의 사본으로 돌린다.
+cp -R "${SRC_DIR}/." "$MOCK_SCRIPT_DIR/"
+rc="$(run_multi "$S" codex,agy)"; eq "$rc" "0" "C9 한도 턴 rc 0"
+eq "$(sec_line "$S/SESSION.md" Status)" "awaiting-user" "C9 턴 한도라 확인 턴으로 되돌리지 않음"
+has x "턴 한도(2)에 닿아 만들 수 없습니다" "C9 한도 안내"
+export REVIEW_TOOLS_CONFIG="$MOCK_SCRIPT_DIR/tools.json" RD_MODELS_CONFIG="$MOCK_SCRIPT_DIR/models.json"
+out="$(bash "$MOCK_SCRIPT_DIR/rd" review converged "$S" 2>/dev/null)"; rc=$?
+eq "$rc" "1" "C9 rd review converged rc 1"
+case "$out" in pending*"확인 턴이 남았습니다"*) pass "C9 pending 사유에 남은 확인 턴";; *) fail "C9 pending 사유 ($out)";; esac
+bash "$MOCK_SCRIPT_DIR/rd" review seal "$S" >"$LASTD/last_out.txt" 2>"$LASTD/last_err.txt"; rc=$?
+eq "$rc" "1" "C9 seal 거부"
+has x "리뷰어 확인 턴이 남았습니다" "C9 seal 거부 사유"
+# 남은 후보가 같은 대상에서 이의 없음을 남기면 종결로 판정한다(여기서는 기록만 더해 판정을 본다).
+sig="$(grep -v '^#' "$S/reviewer_runs.tsv" | awk -F'\t' '{print $8}' | tail -1)"
+printf '003\tagy\treviewer\t-\tabc\tok\t1\t%s\tno-objection\n' "$sig" >> "$S/reviewer_runs.tsv"
+out="$(bash "$MOCK_SCRIPT_DIR/rd" review converged "$S" 2>/dev/null)"; rc=$?
+eq "$rc" "0" "C9 남은 후보가 이의 없음을 내면 rd review converged 가 종결로 판정"
+eq "$out" "converged" "C9 converged 출력"
+bash "$MOCK_SCRIPT_DIR/rd" review seal "$S" >"$LASTD/last_out.txt" 2>"$LASTD/last_err.txt"
+hasnt x "리뷰어 확인 턴이 남았습니다" "C9 종결이면 seal 이 확인 턴 사유로 거부하지 않음"
+unset REVIEW_TOOLS_CONFIG RD_MODELS_CONFIG
+}
+
+job_cycle() { # C2~C5
+unset RD_AGENT RD_REVIEW_RETRY_SKIPPED MULTI_MODE_CODEX MULTI_MODE_AGY MULTI_MODE_CLAUDE MULTI_SELF_POLICY MULTI_MODELS
 echo "=== C2 원형 순서 + 확인 턴 전환 → 다음 실행이 다음 후보 ==="
 mk_msession c2
 rc="$(run_multi "$S" codex,agy)"
@@ -698,6 +772,10 @@ hasin "$S/SESSION.md" "skipped: codex — 실행 실패" "C5 Tool History 에 sk
 eq "$(awk -F'\t' '!/^#/{print $2 "/" $4}' "$S/reviewer_skips.tsv")" "codex/exec-fail" "C5 같은 target-sig 에서 뺀 후보 기록"
 eq "$(sec_line "$S/SESSION.md" Status)" "awaiting-user" "C5 실패 후보는 확인 대상에서 빠져 확인 턴 없음"
 eq "$(multi_conv "$S")" "converged" "C5 성공한 후보만으로 종결"
+}
+
+job_family() { # C6~C8c, C10
+unset RD_AGENT RD_REVIEW_RETRY_SKIPPED MULTI_MODE_CODEX MULTI_MODE_AGY MULTI_MODE_CLAUDE MULTI_SELF_POLICY MULTI_MODELS
 
 echo "=== C6 옛 세션(target-sig 열 없음)은 지금 판정 그대로 ==="
 mk_msession c6
@@ -736,35 +814,17 @@ rc="$(MULTI_MODELS='{"review":{"agy":{"model":"claude-opus-4-8"}}}' MULTI_SELF_P
 eq "$(tr '\n' ' ' < "$S/ran.log")" "agy " "C8c 작업 AI 와 같은 계열의 agy 뿐이면 자기 리뷰 정책으로 agy 를 돌림"
 eq "$(runs_col "$S" 3)" "self-review" "C8c mode=self-review"
 
-echo "=== C9 rd review converged·seal 이 확인 턴이 남은 세션을 거부 (턴 한도에 닿아 확인 턴을 만들지 못한 경우) ==="
-mk_msession c9 awaiting-author Author '2 total turns in `turns/*.md`'
-# rd 는 시작하면서 프로젝트 상태를 옮기는 일이 있어 정본 폴더가 아니라 임시 프로젝트의 사본으로 돌린다.
-cp -R "${SRC_DIR}/." "$MOCK_SCRIPT_DIR/"
-rc="$(run_multi "$S" codex,agy)"; eq "$rc" "0" "C9 한도 턴 rc 0"
-eq "$(sec_line "$S/SESSION.md" Status)" "awaiting-user" "C9 턴 한도라 확인 턴으로 되돌리지 않음"
-has x "턴 한도(2)에 닿아 만들 수 없습니다" "C9 한도 안내"
-export REVIEW_TOOLS_CONFIG="$MOCK_SCRIPT_DIR/tools.json" RD_MODELS_CONFIG="$MOCK_SCRIPT_DIR/models.json"
-out="$(bash "$MOCK_SCRIPT_DIR/rd" review converged "$S" 2>/dev/null)"; rc=$?
-eq "$rc" "1" "C9 rd review converged rc 1"
-case "$out" in pending*"확인 턴이 남았습니다"*) pass "C9 pending 사유에 남은 확인 턴";; *) fail "C9 pending 사유 ($out)";; esac
-bash "$MOCK_SCRIPT_DIR/rd" review seal "$S" >"$TMP/last_out.txt" 2>"$TMP/last_err.txt"; rc=$?
-eq "$rc" "1" "C9 seal 거부"
-has x "리뷰어 확인 턴이 남았습니다" "C9 seal 거부 사유"
-# 남은 후보가 같은 대상에서 이의 없음을 남기면 종결로 판정한다(여기서는 기록만 더해 판정을 본다).
-sig="$(grep -v '^#' "$S/reviewer_runs.tsv" | awk -F'\t' '{print $8}' | tail -1)"
-printf '003\tagy\treviewer\t-\tabc\tok\t1\t%s\tno-objection\n' "$sig" >> "$S/reviewer_runs.tsv"
-out="$(bash "$MOCK_SCRIPT_DIR/rd" review converged "$S" 2>/dev/null)"; rc=$?
-eq "$rc" "0" "C9 남은 후보가 이의 없음을 내면 rd review converged 가 종결로 판정"
-eq "$out" "converged" "C9 converged 출력"
-bash "$MOCK_SCRIPT_DIR/rd" review seal "$S" >"$TMP/last_out.txt" 2>"$TMP/last_err.txt"
-hasnt x "리뷰어 확인 턴이 남았습니다" "C9 종결이면 seal 이 확인 턴 사유로 거부하지 않음"
-unset REVIEW_TOOLS_CONFIG RD_MODELS_CONFIG
-
 echo "=== C10 모델 규칙 근거 표시 (spec D9 연결) ==="
 mk_msession c10
 rc="$(MULTI_MODELS='{"review":{"codex":{"rules":[{"when":{"tier":"full"},"effort":"low"}]}}}' run_multi "$S" codex)"; eq "$rc" "0" "C10 rc 0"
 has x "리뷰어 모델·effort: codex" "C10 선택 줄"
-grep -q '근거: .*rules\[' "$TMP/last_err.txt"; [[ $? -eq 0 ]] && pass "C10 tier 규칙이 맞으면 근거가 rules[N]" || fail "C10 tier 규칙이 맞으면 근거가 rules[N] ($(grep '리뷰어 모델·effort' "$TMP/last_err.txt"))"
+grep -q '근거: .*rules\[' "$LASTD/last_err.txt"; [[ $? -eq 0 ]] && pass "C10 tier 규칙이 맞으면 근거가 rules[N]" || fail "C10 tier 규칙이 맞으면 근거가 rules[N] ($(grep '리뷰어 모델·effort' "$LASTD/last_err.txt"))"
+}
+
+for j in job_basic job_decision job_limit_override job_repo job_repo23 job_misc job_cycle job_family; do
+  if [[ -z "${RD_TEST_JOBS:-}" || " ${RD_TEST_JOBS} " == *" $j "* ]]; then job "$j"; fi
+done
+collect
 
 echo
 if [[ "$FAIL" == "0" ]]; then echo "ALL PASS"; else echo "FAILED"; fi

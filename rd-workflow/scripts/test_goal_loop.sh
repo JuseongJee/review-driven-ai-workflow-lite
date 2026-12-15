@@ -2,11 +2,16 @@
 # test_goal_loop.sh — 목표 루프(rd goal)와 대상 브랜치 전달(promote·archive·발행 큐·작업 목록·/fr do 스크립트) 테스트.
 #   Spec: rd-workflow-workspace/specs/base/2026-12-13-2355-goal-loop-spec.md 「검증 기준」 T1~T11.
 #   임시 저장소와 로컬 bare 원격만 쓴다. herdr·판정 도구는 대역이다. 실제 원격·세션·모델을 부르지 않는다.
+#   본 줄기(목표 루프 demo 를 끝까지 따라가는 한 시나리오)와 서로 기대지 않는 두 부분(T8 바퀴와 멈춤 / T5 의 첫 루프 FR·T9 판정과 보고)은
+#   seed 상태의 저장소 사본에서 곁줄기(서브셸)로 동시에 돌린다 — rd goal·promote·archive 한 번이 프로세스 수백 개라 차례로 돌리면 몇 분이 걸린다.
+#   곁줄기의 출력은 본 줄기가 끝난 뒤 이어 찍고 PASS·FAIL 수에 더한다. RD_TEST_SERIAL=1 이면 곁줄기를 먼저 차례로 돌린다(실패 원인을 좁힐 때).
 set -uo pipefail
 DONE=0
 _gt_cleanup=()
+SIDE_NAMES=(); SIDE_PIDS=()
 _gt_on_exit() {
   local ec=$? d
+  for d in ${SIDE_PIDS[@]+"${SIDE_PIDS[@]}"}; do [[ -z "$d" ]] || kill "$d" 2>/dev/null; done
   for d in ${_gt_cleanup[@]+"${_gt_cleanup[@]}"}; do [[ -z "$d" ]] || rm -rf "$d"; done
   [[ "$DONE" == 1 ]] || echo "  FAIL: 스위트가 결과줄 없이 rc=${ec} 로 중단됐습니다 (조용한 중단 — 마지막 PASS 줄 다음을 보십시오)" >&2
 }
@@ -20,6 +25,9 @@ TEMPLATE_GITIGNORE="$(rd_template_gitignore "$SCRIPT_DIR")" || exit 1
 export HERDR_ENV= HC_TERMINAL_ID= ORCA_AGENT_SESSION_ID= ORCA_TERMINAL_HANDLE=
 export RD_CHILD_SESSION=1 RD_WATCHD_DISABLE=1 RD_WATCHD_HOME="${TMPDIR:-/tmp}/rd-watchd-test-unused"
 export RD_GH=/usr/bin/false
+# 이 테스트를 띄운 Claude 세션의 기록(~/.claude/projects/…/<세션>.jsonl)을 promote 가 읽지 않게 한다 — 기동 모델 상속은
+# 여기서 보는 대상이 아니고, 읽으면 호출한 세션의 기록 크기만큼 promote 마다 시간이 더 든다(test_lifecycle.sh 머리와 같은 처리).
+export CLAUDE_CODE_SESSION_ID=
 unset project_root TASK_STATE_PATH RD_AGENT RD_GOAL_JUDGE_CMD RD_GOAL_JUDGE_PRIORITY
 
 # 실제 ps 를 쓸 수 없는 환경에서만 대역 ps 를 둔다(지연 정리의 점유 판정용 — _test_fake_ps.sh).
@@ -94,6 +102,7 @@ work() {  # work <slug> <파일> [<내용>] — 작업 worktree 에 파일 하�
 archive() { a_rc=0; a_out="$( cd "$1" && shift && bash rd-workflow/scripts/lifecycle/archive.sh "$@" "${ARC[@]}" 2>&1 )" || a_rc=$?; }
 tsfield() { sed -n "s/^$2=//p" "$1/rd-workflow-workspace/.lifecycle/task-state" | head -1; }
 has() { [[ "$1" == *"$2"* ]]; }
+mkloop() { gout "$R" start "$1" --criteria "$2" ${3:+--max-rounds "$3"}; LW="$R/.worktrees/goal-$1"; LD="$COMMON/rd-workflow/goal-loop/$1"; }
 
 # 완료 기준: C1 lf1 결과물, C2 marker(끝까지 미충족), C3·C4 보호 검사.
 CR="$T/crit.tsv"
@@ -103,6 +112,138 @@ CR="$T/crit.tsv"
   printf 'C3\tguard\texit:0\t30\ttest -f keep.txt\tkeep.txt 가 남아 있다\n'
   printf 'C4\tguard\texit:0\t30\t! grep -q "^<<<<<<<" rd-workflow-workspace/.lifecycle/stage_metrics.tsv\t단계 기록에 충돌 표시가 없다\n'
 } > "$CR"
+
+# ---- 곁줄기: seed 상태의 저장소 사본에서 본 줄기와 동시에 돈다 ----
+# side_copy <이름> — 지금(seed 상태)의 저장소와 bare 원격을 $T/<이름>/ 에 복사한다. 저장소에 든 절대 경로는 원격 주소뿐이라 그것만 고친다.
+side_copy() {
+  local d="$T/$1"
+  mkdir -p "$d" || return 1
+  cp -cR "$R" "$d/repo" 2>/dev/null || { rm -rf "$d/repo"; cp -R "$R" "$d/repo"; } || return 1
+  cp -cR "$B" "$d/repo.git" 2>/dev/null || { rm -rf "$d/repo.git"; cp -R "$B" "$d/repo.git"; } || return 1
+  git -C "$d/repo" remote set-url origin "$d/repo.git"
+}
+# side_use <이름> — 곁줄기 서브셸 안에서 R·B·COMMON 을 그 사본으로 돌린다.
+side_use() { R="$T/$1/repo"; B="$T/$1/repo.git"; COMMON="$(git -C "$R" rev-parse --path-format=absolute --git-common-dir)"; }
+# side_start <이름> <함수> — 사본을 만들고 함수를 서브셸에서 돌린다. 출력은 $T/<이름>/out·err, 끝까지 돌면 done 표시.
+side_start() {
+  local n="$1" fn="$2"
+  side_copy "$n" || { fail "곁줄기 $n: 저장소 사본을 만들지 못했습니다"; return; }
+  SIDE_NAMES+=("$n")
+  if [[ "${RD_TEST_SERIAL:-0}" == 1 ]]; then
+    ( side_use "$n"; "$fn"; : > "$T/$n/done" ) >"$T/$n/out" 2>"$T/$n/err"
+    SIDE_PIDS+=("")
+  else
+    ( side_use "$n"; "$fn"; : > "$T/$n/done" ) >"$T/$n/out" 2>"$T/$n/err" &
+    SIDE_PIDS+=("$!")
+  fi
+}
+# side_collect — 곁줄기를 기다려 출력을 찍고 PASS·FAIL 수를 더한다.
+side_collect() {
+  local i n
+  for ((i = 0; i < ${#SIDE_NAMES[@]}; i++)); do
+    n="${SIDE_NAMES[$i]}"
+    [[ -z "${SIDE_PIDS[$i]}" ]] || { wait "${SIDE_PIDS[$i]}" 2>/dev/null; SIDE_PIDS[$i]=""; }   # 거둔 PID 는 지워 종료 처리가 다시 건드리지 않게 한다
+    cat "$T/$n/out"; cat "$T/$n/err" >&2
+    PASS=$((PASS + $(grep -c '^  PASS: ' "$T/$n/out")))
+    FAIL=$((FAIL + $(grep -c '^  FAIL: ' "$T/$n/err")))
+    [[ -e "$T/$n/done" ]] || fail "곁줄기 $n 이 끝까지 돌지 못했습니다 (위 마지막 PASS 줄 다음을 보십시오)"
+  done
+}
+
+side_rounds() {
+echo "== T8 바퀴와 멈춤 — rd goal round =="
+# 없으면 새는 실수: 루프가 멈추지 않음.
+RC2="$T/crit2.tsv"; printf 'C1\tgoal\texit:0\t30\ttest -f r1.txt\tr1\nC2\tgoal\texit:0\t30\ttest -f r2.txt\tr2\n' > "$RC2"
+mkloop rr "$RC2" 5
+gout "$LW" round begin; b_rc=$g_rc
+printf 'x\n' > "$LW/r1.txt"; git -C "$LW" add -A && git -C "$LW" commit -q -m r1
+gout "$LW" round end
+[[ "$b_rc" -eq 0 && "$g_rc" -eq 0 ]] && has "$g_out" "바퀴 1: 기준 2개 중 1개 충족, 이번 바퀴 FR 0개 완료 → 계속"
+ok $(( $? == 0 )) "진전이 있으면 계속(한 줄 보고)" "rc=$g_rc out=$g_out"
+gout "$LW" round begin; gout "$LW" round end; e2=$g_rc
+gout "$LW" round begin; gout "$LW" round end
+[[ "$e2" -eq 0 && "$g_rc" -eq 3 ]] && has "$g_out" "멈춤(no-progress)" && [[ "$(sed -n 's/^stop-reason=//p' "$LD/state")" == no-progress ]]
+ok $(( $? == 0 )) "두 바퀴 연속 충족 기준 수가 늘지 않으면 멈춤(no-progress)" "e2=$e2 rc=$g_rc out=$g_out"
+mkloop rc1 "$RC2" 1
+gout "$LW" round begin; gout "$LW" round end
+[[ "$g_rc" -eq 3 ]] && has "$g_out" "멈춤(round-cap)"
+ok $(( $? == 0 )) "바퀴 수 상한에 닿으면 멈춤(round-cap)" "rc=$g_rc out=$g_out"
+mkloop tc "$RC2"
+awk '{ if (index($0,"created-at=")==1) print "created-at=1"; else print }' "$LD/state" > "$T/st" && cp "$T/st" "$LD/state"
+gout "$LW" status --stop-check; s_rc=$g_rc
+gout "$LW" round begin
+[[ "$s_rc" -eq 3 && "$g_rc" -eq 3 ]] && has "$g_out" "멈춤(time-cap)"
+ok $(( $? == 0 )) "시간 상한에 닿으면 status --stop-check 와 round begin 이 멈춤(time-cap)" "s_rc=$s_rc rc=$g_rc out=$g_out"
+mkloop nr "$RC2"
+gout "$LW" round begin; gout "$LW" round end --no-runnable
+[[ "$g_rc" -eq 3 ]] && has "$g_out" "멈춤(no-runnable-fr)"
+ok $(( $? == 0 )) "실행 가능한 FR 이 없으면 멈춤(no-runnable-fr)" "rc=$g_rc out=$g_out"
+}
+
+side_judge() {
+echo "== T5 대상 대조(이어서) — 첫 루프 FR =="
+LM1="$(git -C "$R" rev-parse main)"
+# 첫 루프 FR: 루프 브랜치가 아직 기본 브랜치와 같은 커밋이라 커밋 그래프로는 구분되지 않는다 — 색인·루프 기록이 잡는다.
+gout "$R" start fresh --criteria "$CR"; FRESH="$R/.worktrees/goal-fresh"
+promote "$FRESH" --short-title lf3 --size small --source-fr - --target-branch goal/fresh >/dev/null 2>&1; W3="$R/.worktrees/lf3"
+awk -F= '$1!="target-branch"' "$W3/rd-workflow-workspace/.lifecycle/task-state" > "$T/ts" && cp "$T/ts" "$W3/rd-workflow-workspace/.lifecycle/task-state"
+work lf3 src-lf3.txt
+mb_ok=0; git -C "$R" merge-base --is-ancestor "$(git -C "$R" merge-base fr/lf3 goal/fresh)" main && mb_ok=1
+archive "$W3"
+[[ "$mb_ok" -eq 1 && "$a_rc" -ne 0 ]] && has "$a_out" "task-state 에 대상 기록(target-branch)이 없습니다" && has "$a_out" "작업 색인=goal/fresh" \
+  && [[ "$(git -C "$R" rev-parse main)" == "$LM1" && "$(git -C "$R" rev-parse goal/fresh)" == "$(sed -n 's/^start-commit=//p' "$COMMON/rd-workflow/goal-loop/fresh/state")" ]]
+ok $(( $? == 0 )) "첫 루프 FR 의 task-state 에서 target-branch 가 빠져도 색인·루프 기록 대조로 중단" "mb_ok=$mb_ok rc=$a_rc out=$a_out"
+
+echo "== T9 판정·보고·상태 — rd goal judge·finish·status =="
+# 없으면 새는 실수: 판정 없이 완료 선언, 이어 가기에 필요한 값 누락.
+RC3="$T/crit3.tsv"; printf 'C1\tgoal\texit:0\t30\ttest -f keep.txt\tkeep 이 있다\n' > "$RC3"
+mkloop ap "$RC3"
+gout "$LW" round begin; gout "$LW" round end
+[[ "$g_rc" -eq 10 ]] && has "$g_out" "→ 판정"
+ok $(( $? == 0 )) "모든 기준이 통과하면 판정 단계로(종료 코드 10)" "rc=$g_rc out=$g_out"
+FAKEBIN="$T/judge/bin"; mkdir -p "$FAKEBIN"; printf '#!/usr/bin/env bash\nexit 0\n' > "$FAKEBIN/fakejudge"; chmod +x "$FAKEBIN/fakejudge"
+printf '#!/usr/bin/env bash\nprintf "## Verdicts\\n- C1 — 미충족 | 근거: 설명한 결과가 없음\\n\\n판정: 미완료\\n" > "$2"\n' > "$T/judge-no.sh"
+printf '#!/usr/bin/env bash\nprintf "## Verdicts\\n- C1 — 충족 | 근거: 확인함\\n\\n판정: 완료\\n" > "$2"\n' > "$T/judge-yes.sh"
+chmod +x "$T/judge-no.sh" "$T/judge-yes.sh"
+j_rc=0; j_out="$( cd "$LW" && PATH="$FAKEBIN:$PATH" RD_GOAL_JUDGE_PRIORITY="fakejudge" RD_GOAL_JUDGE_CMD="$T/judge-no.sh" bash "$RD" goal judge 2>&1 )" || j_rc=$?
+[[ "$j_rc" -eq 1 ]] && has "$j_out" "미완료" && has "$j_out" "C1" && [[ "$(sed -n 's/^phase=//p' "$LD/state")" == between ]]
+ok $(( $? == 0 )) "판정자가 미충족이라고 답하면 완료를 선언하지 않고 다음 바퀴로" "rc=$j_rc out=$j_out"
+# 없으면 새는 실수: 판정자의 미충족 기록이 같은 커밋의 기계 검사 기준선을 덮어, 통과하던 기준을 깨는 작업이 GATE-OK 를 받음.
+git -C "$LW" checkout -q -b fr/apbad && git -C "$LW" rm -q keep.txt && git -C "$LW" commit -q -m "구현: keep 삭제" && git -C "$LW" checkout -q goal/ap
+gout "$LW" gate apbad
+[[ "$g_rc" -eq 1 ]] && has "$g_out" "GATE-FAIL apbad" && has "$g_out" "회귀: C1"
+ok $(( $? == 0 )) "gate: 판정자가 거절한 뒤에도 기준선은 기계 검사 결과 — 통과하던 기준을 깨면 GATE-FAIL" "rc=$g_rc out=$g_out"
+gout "$LW" round begin; gout "$LW" round end
+j_rc=0; j_out="$( cd "$LW" && PATH="$FAKEBIN:$PATH" RD_GOAL_JUDGE_PRIORITY="fakejudge" RD_GOAL_JUDGE_CMD="$T/judge-yes.sh" bash "$RD" goal judge 2>&1 )" || j_rc=$?
+[[ "$g_rc" -eq 10 && "$j_rc" -eq 0 ]] && has "$j_out" "판정: 완료" && [[ "$(sed -n 's/^phase=//p' "$LD/state")" == complete ]]
+ok $(( $? == 0 )) "판정자가 모두 충족·완료라고 답할 때만 완료" "round rc=$g_rc judge rc=$j_rc out=$j_out"
+goal "$LW" note "FR 묶음은 기준 단위로 정함" >/dev/null
+gout "$LW" finish
+[[ "$g_rc" -eq 0 && -f "$LD/report.md" ]] && grep -q "^- 결과: 완료" "$LD/report.md" && grep -q "^## 완료 기준" "$LD/report.md" && grep -q "^## FR" "$LD/report.md" \
+  && grep -q "FR 묶음은 기준 단위로 정함" "$LD/report.md" && grep -q "^## 시간" "$LD/report.md" && grep -q "^## 다음 행동" "$LD/report.md" \
+  && git -C "$R" show-ref --verify --quiet refs/heads/goal/ap && [[ -d "$LW" ]]
+ok $(( $? == 0 )) "finish: 정리 보고의 절과 결정 기록, 루프 브랜치·체크아웃은 남김" "rc=$g_rc out=$g_out"
+# 없으면 새는 실수: 앞선 판정의 미충족이 다음 판정의 충족으로 풀리지 않아, 완료한 루프의 보고가 그 기준을 남은 일로 적음.
+grep -q "^| C1 | goal | pass | 충족 |" "$LD/report.md" && grep -q "^남은 기준.*: 없음$" "$LD/report.md"
+ok $(( $? == 0 )) "finish: 판정자 칸은 기준별 마지막 답이고, 완료한 루프의 남은 기준은 없음" "$(grep -n -E '^\| C1 |^남은 기준' "$LD/report.md" | tr '\n' ';')"
+# 없으면 새는 실수: 바퀴 도중 멈춘 루프의 보고가 병합하지 않은 시험 병합(gate)이나 옛 커밋의 검사 결과를 끝 상태로 적어 남은 기준이 틀림.
+mkloop fx "$RC3"
+gout "$LW" round begin
+git -C "$LW" checkout -q -b fr/fxbad && git -C "$LW" rm -q keep.txt && git -C "$LW" commit -q -m "구현: keep 삭제" && git -C "$LW" checkout -q goal/fx
+gout "$LW" gate fxbad; fx_gate=$g_rc
+printf 'x\n' > "$LW/more.txt"; git -C "$LW" add -A && git -C "$LW" commit -q -m more
+gout "$LW" finish --reason "테스트 중단"
+[[ "$fx_gate" -eq 1 && "$g_rc" -eq 0 ]] && grep -q "^| C1 | goal | pass | - |" "$LD/report.md" && grep -q "^남은 기준.*: 없음$" "$LD/report.md"
+ok $(( $? == 0 )) "finish: 기준 표는 루프 브랜치 끝의 검사 결과(시험 병합의 실패나 옛 커밋의 결과가 아님)" "gate rc=$fx_gate finish rc=$g_rc $(grep -n -E '^\| C1 |^남은 기준' "$LD/report.md" | tr '\n' ';')"
+mkloop ju "$RC3"
+gout "$LW" round begin; gout "$LW" round end
+j_rc=0; j_out="$( cd "$LW" && RD_AGENT=claude RD_GOAL_JUDGE_PRIORITY="claude" bash "$RD" goal judge 2>&1 )" || j_rc=$?
+[[ "$j_rc" -eq 3 ]] && has "$j_out" "판정자 없음" && [[ "$(sed -n 's/^stop-reason=//p' "$LD/state")" == judge-unavailable ]]
+ok $(( $? == 0 )) "작업 도구와 다른 판정 도구가 없으면 완료를 선언하지 않고 멈춤(judge-unavailable)" "rc=$j_rc out=$j_out"
+}
+
+side_start rounds side_rounds
+side_start judge side_judge
 
 echo "== T2 시작 — rd goal start =="
 # 없으면 새는 실수: 지원하지 않는 설정에서 거부한 뒤 브랜치·worktree·기록이 남는 것.
@@ -276,16 +417,6 @@ git -C "$R" branch fr/orphan goal/demo
 archive "$R" --fr-branch fr/orphan
 [[ "$a_rc" -ne 0 ]] && has "$a_out" "루프 브랜치 goal/demo 에만 있는 커밋" && [[ "$(git -C "$R" rev-parse main)" == "$LM1" ]]
 ok $(( $? == 0 )) "기록 없이 루프 브랜치에서 갈라진 작업을 기본 브랜치로 발행 → 구조 검사로 중단" "rc=$a_rc out=$a_out"
-# 첫 루프 FR: 루프 브랜치가 아직 기본 브랜치와 같은 커밋이라 커밋 그래프로는 구분되지 않는다 — 색인·루프 기록이 잡는다.
-gout "$R" start fresh --criteria "$CR"; FRESH="$R/.worktrees/goal-fresh"
-promote "$FRESH" --short-title lf3 --size small --source-fr - --target-branch goal/fresh >/dev/null 2>&1; W3="$R/.worktrees/lf3"
-awk -F= '$1!="target-branch"' "$W3/rd-workflow-workspace/.lifecycle/task-state" > "$T/ts" && cp "$T/ts" "$W3/rd-workflow-workspace/.lifecycle/task-state"
-work lf3 src-lf3.txt
-mb_ok=0; git -C "$R" merge-base --is-ancestor "$(git -C "$R" merge-base fr/lf3 goal/fresh)" main && mb_ok=1
-archive "$W3"
-[[ "$mb_ok" -eq 1 && "$a_rc" -ne 0 ]] && has "$a_out" "task-state 에 대상 기록(target-branch)이 없습니다" && has "$a_out" "작업 색인=goal/fresh" \
-  && [[ "$(git -C "$R" rev-parse main)" == "$LM1" && "$(git -C "$R" rev-parse goal/fresh)" == "$(sed -n 's/^start-commit=//p' "$COMMON/rd-workflow/goal-loop/fresh/state")" ]]
-ok $(( $? == 0 )) "첫 루프 FR 의 task-state 에서 target-branch 가 빠져도 색인·루프 기록 대조로 중단" "mb_ok=$mb_ok rc=$a_rc out=$a_out"
 
 echo "== T6b 큐 경유 한 바퀴 — request → grant_check → gate → next → run =="
 # 없으면 새는 실수: 큐를 거친 루프 발행이 기본 브랜치를 건드리거나, 발행 결과 판정이 기본 브랜치를 봐서 실패로 기록됨.
@@ -348,81 +479,7 @@ has "$tl_out" "정리 보류: reg1 — 기본 체크아웃이 아닌 worktree �
   && git -C "$R" show-ref --verify --quiet refs/heads/fr/reg1
 ok $(( $? == 0 )) "루프 체크아웃의 rd task list 는 발행을 마친 일반 작업을 지우지 않음" "out=$(printf '%s' "$tl_out" | tail -6)"
 
-echo "== T8 바퀴와 멈춤 — rd goal round =="
-# 없으면 새는 실수: 루프가 멈추지 않음.
-RC2="$T/crit2.tsv"; printf 'C1\tgoal\texit:0\t30\ttest -f r1.txt\tr1\nC2\tgoal\texit:0\t30\ttest -f r2.txt\tr2\n' > "$RC2"
-mkloop() { gout "$R" start "$1" --criteria "$2" ${3:+--max-rounds "$3"}; LW="$R/.worktrees/goal-$1"; LD="$COMMON/rd-workflow/goal-loop/$1"; }
-mkloop rr "$RC2" 5
-gout "$LW" round begin; b_rc=$g_rc
-printf 'x\n' > "$LW/r1.txt"; git -C "$LW" add -A && git -C "$LW" commit -q -m r1
-gout "$LW" round end
-[[ "$b_rc" -eq 0 && "$g_rc" -eq 0 ]] && has "$g_out" "바퀴 1: 기준 2개 중 1개 충족, 이번 바퀴 FR 0개 완료 → 계속"
-ok $(( $? == 0 )) "진전이 있으면 계속(한 줄 보고)" "rc=$g_rc out=$g_out"
-gout "$LW" round begin; gout "$LW" round end; e2=$g_rc
-gout "$LW" round begin; gout "$LW" round end
-[[ "$e2" -eq 0 && "$g_rc" -eq 3 ]] && has "$g_out" "멈춤(no-progress)" && [[ "$(sed -n 's/^stop-reason=//p' "$LD/state")" == no-progress ]]
-ok $(( $? == 0 )) "두 바퀴 연속 충족 기준 수가 늘지 않으면 멈춤(no-progress)" "e2=$e2 rc=$g_rc out=$g_out"
-mkloop rc1 "$RC2" 1
-gout "$LW" round begin; gout "$LW" round end
-[[ "$g_rc" -eq 3 ]] && has "$g_out" "멈춤(round-cap)"
-ok $(( $? == 0 )) "바퀴 수 상한에 닿으면 멈춤(round-cap)" "rc=$g_rc out=$g_out"
-mkloop tc "$RC2"
-awk '{ if (index($0,"created-at=")==1) print "created-at=1"; else print }' "$LD/state" > "$T/st" && cp "$T/st" "$LD/state"
-gout "$LW" status --stop-check; s_rc=$g_rc
-gout "$LW" round begin
-[[ "$s_rc" -eq 3 && "$g_rc" -eq 3 ]] && has "$g_out" "멈춤(time-cap)"
-ok $(( $? == 0 )) "시간 상한에 닿으면 status --stop-check 와 round begin 이 멈춤(time-cap)" "s_rc=$s_rc rc=$g_rc out=$g_out"
-mkloop nr "$RC2"
-gout "$LW" round begin; gout "$LW" round end --no-runnable
-[[ "$g_rc" -eq 3 ]] && has "$g_out" "멈춤(no-runnable-fr)"
-ok $(( $? == 0 )) "실행 가능한 FR 이 없으면 멈춤(no-runnable-fr)" "rc=$g_rc out=$g_out"
-
-echo "== T9 판정·보고·상태 — rd goal judge·finish·status =="
-# 없으면 새는 실수: 판정 없이 완료 선언, 이어 가기에 필요한 값 누락.
-RC3="$T/crit3.tsv"; printf 'C1\tgoal\texit:0\t30\ttest -f keep.txt\tkeep 이 있다\n' > "$RC3"
-mkloop ap "$RC3"
-gout "$LW" round begin; gout "$LW" round end
-[[ "$g_rc" -eq 10 ]] && has "$g_out" "→ 판정"
-ok $(( $? == 0 )) "모든 기준이 통과하면 판정 단계로(종료 코드 10)" "rc=$g_rc out=$g_out"
-FAKEBIN="$T/bin"; mkdir -p "$FAKEBIN"; printf '#!/usr/bin/env bash\nexit 0\n' > "$FAKEBIN/fakejudge"; chmod +x "$FAKEBIN/fakejudge"
-printf '#!/usr/bin/env bash\nprintf "## Verdicts\\n- C1 — 미충족 | 근거: 설명한 결과가 없음\\n\\n판정: 미완료\\n" > "$2"\n' > "$T/judge-no.sh"
-printf '#!/usr/bin/env bash\nprintf "## Verdicts\\n- C1 — 충족 | 근거: 확인함\\n\\n판정: 완료\\n" > "$2"\n' > "$T/judge-yes.sh"
-chmod +x "$T/judge-no.sh" "$T/judge-yes.sh"
-j_rc=0; j_out="$( cd "$LW" && PATH="$FAKEBIN:$PATH" RD_GOAL_JUDGE_PRIORITY="fakejudge" RD_GOAL_JUDGE_CMD="$T/judge-no.sh" bash "$RD" goal judge 2>&1 )" || j_rc=$?
-[[ "$j_rc" -eq 1 ]] && has "$j_out" "미완료" && has "$j_out" "C1" && [[ "$(sed -n 's/^phase=//p' "$LD/state")" == between ]]
-ok $(( $? == 0 )) "판정자가 미충족이라고 답하면 완료를 선언하지 않고 다음 바퀴로" "rc=$j_rc out=$j_out"
-# 없으면 새는 실수: 판정자의 미충족 기록이 같은 커밋의 기계 검사 기준선을 덮어, 통과하던 기준을 깨는 작업이 GATE-OK 를 받음.
-git -C "$LW" checkout -q -b fr/apbad && git -C "$LW" rm -q keep.txt && git -C "$LW" commit -q -m "구현: keep 삭제" && git -C "$LW" checkout -q goal/ap
-gout "$LW" gate apbad
-[[ "$g_rc" -eq 1 ]] && has "$g_out" "GATE-FAIL apbad" && has "$g_out" "회귀: C1"
-ok $(( $? == 0 )) "gate: 판정자가 거절한 뒤에도 기준선은 기계 검사 결과 — 통과하던 기준을 깨면 GATE-FAIL" "rc=$g_rc out=$g_out"
-gout "$LW" round begin; gout "$LW" round end
-j_rc=0; j_out="$( cd "$LW" && PATH="$FAKEBIN:$PATH" RD_GOAL_JUDGE_PRIORITY="fakejudge" RD_GOAL_JUDGE_CMD="$T/judge-yes.sh" bash "$RD" goal judge 2>&1 )" || j_rc=$?
-[[ "$g_rc" -eq 10 && "$j_rc" -eq 0 ]] && has "$j_out" "판정: 완료" && [[ "$(sed -n 's/^phase=//p' "$LD/state")" == complete ]]
-ok $(( $? == 0 )) "판정자가 모두 충족·완료라고 답할 때만 완료" "round rc=$g_rc judge rc=$j_rc out=$j_out"
-goal "$LW" note "FR 묶음은 기준 단위로 정함" >/dev/null
-gout "$LW" finish
-[[ "$g_rc" -eq 0 && -f "$LD/report.md" ]] && grep -q "^- 결과: 완료" "$LD/report.md" && grep -q "^## 완료 기준" "$LD/report.md" && grep -q "^## FR" "$LD/report.md" \
-  && grep -q "FR 묶음은 기준 단위로 정함" "$LD/report.md" && grep -q "^## 시간" "$LD/report.md" && grep -q "^## 다음 행동" "$LD/report.md" \
-  && git -C "$R" show-ref --verify --quiet refs/heads/goal/ap && [[ -d "$LW" ]]
-ok $(( $? == 0 )) "finish: 정리 보고의 절과 결정 기록, 루프 브랜치·체크아웃은 남김" "rc=$g_rc out=$g_out"
-# 없으면 새는 실수: 앞선 판정의 미충족이 다음 판정의 충족으로 풀리지 않아, 완료한 루프의 보고가 그 기준을 남은 일로 적음.
-grep -q "^| C1 | goal | pass | 충족 |" "$LD/report.md" && grep -q "^남은 기준.*: 없음$" "$LD/report.md"
-ok $(( $? == 0 )) "finish: 판정자 칸은 기준별 마지막 답이고, 완료한 루프의 남은 기준은 없음" "$(grep -n -E '^\| C1 |^남은 기준' "$LD/report.md" | tr '\n' ';')"
-# 없으면 새는 실수: 바퀴 도중 멈춘 루프의 보고가 병합하지 않은 시험 병합(gate)이나 옛 커밋의 검사 결과를 끝 상태로 적어 남은 기준이 틀림.
-mkloop fx "$RC3"
-gout "$LW" round begin
-git -C "$LW" checkout -q -b fr/fxbad && git -C "$LW" rm -q keep.txt && git -C "$LW" commit -q -m "구현: keep 삭제" && git -C "$LW" checkout -q goal/fx
-gout "$LW" gate fxbad; fx_gate=$g_rc
-printf 'x\n' > "$LW/more.txt"; git -C "$LW" add -A && git -C "$LW" commit -q -m more
-gout "$LW" finish --reason "테스트 중단"
-[[ "$fx_gate" -eq 1 && "$g_rc" -eq 0 ]] && grep -q "^| C1 | goal | pass | - |" "$LD/report.md" && grep -q "^남은 기준.*: 없음$" "$LD/report.md"
-ok $(( $? == 0 )) "finish: 기준 표는 루프 브랜치 끝의 검사 결과(시험 병합의 실패나 옛 커밋의 결과가 아님)" "gate rc=$fx_gate finish rc=$g_rc $(grep -n -E '^\| C1 |^남은 기준' "$LD/report.md" | tr '\n' ';')"
-mkloop ju "$RC3"
-gout "$LW" round begin; gout "$LW" round end
-j_rc=0; j_out="$( cd "$LW" && RD_AGENT=claude RD_GOAL_JUDGE_PRIORITY="claude" bash "$RD" goal judge 2>&1 )" || j_rc=$?
-[[ "$j_rc" -eq 3 ]] && has "$j_out" "판정자 없음" && [[ "$(sed -n 's/^stop-reason=//p' "$LD/state")" == judge-unavailable ]]
-ok $(( $? == 0 )) "작업 도구와 다른 판정 도구가 없으면 완료를 선언하지 않고 멈춤(judge-unavailable)" "rc=$j_rc out=$j_out"
+echo "== T9 상태(본 줄기) — rd goal status =="
 gout "$LOOP" status
 lf2_last=merged; [[ "$GT_PS_OK" -eq 1 ]] || lf2_last=gate-pass   # 큐 경유 발행을 건너뛴 환경에서는 lf2 의 마지막 사건이 독립 검증 통과다
 has "$g_out" "단계: started" && has "$g_out" "바퀴: 0/3" && has "$g_out" "lf1 / merged / 0" && has "$g_out" "lf2 / ${lf2_last} / 0" && has "$g_out" "lfbad / gate-fail / 1" && has "$g_out" "마지막 검사: gate:lf2"
@@ -431,6 +488,7 @@ ok $(( $? == 0 )) "status: 단계·바퀴·FR 별 마지막 사건과 실패 횟
 echo "== T10 루프 탭 기동 — rd goal launch =="
 # 없으면 새는 실수: 루프 탭이 자식 세션 표시를 받아 줄기를 띄우지 못함.
 HLOG="$T/herdr.log"; : > "$HLOG"
+FAKEBIN="$T/bin"; mkdir -p "$FAKEBIN"
 cat > "$FAKEBIN/herdr" <<HERDR_EOF
 #!/usr/bin/env bash
 printf 'herdr %s | RD_CHILD_SESSION=%s\n' "\$*" "\${RD_CHILD_SESSION:-}" >> "$HLOG"
@@ -450,6 +508,8 @@ l_out="$( cd "$R" && PATH="$FAKEBIN:$PATH" HERDR_ENV=1 RD_CHILD_SESSION=1 bash "
 l2_out="$( cd "$R" && PATH="$FAKEBIN:$PATH" HERDR_ENV= RD_CHILD_SESSION= bash "$RD" goal launch demo 2>&1 )"
 has "$l_out" "LAUNCH none" && has "$l2_out" "LAUNCH none" && has "$l2_out" "입력할 말:" && [[ ! -s "$HLOG" ]]
 ok $(( $? == 0 )) "launch: 자식 세션이거나 herdr 밖이면 띄우지 않고 여는 명령과 입력할 말을 보임" "child=$l_out noherdr=$l2_out"
+
+side_collect
 
 echo "== 결과: PASS=$PASS FAIL=$FAIL =="
 DONE=1

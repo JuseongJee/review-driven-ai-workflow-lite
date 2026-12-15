@@ -11,6 +11,12 @@
 #   - head 재snapshot 이 SESSION 을 반쯤 고친 채 reviewer 를 dispatch 하는 것
 #
 # 제약: bash 3.2 호환 (연관배열·mapfile·globstar·extglob 금지).
+#
+# 절마다 자기 저장소를 쓰므로 묶음(아래 job_* 함수) 여러 개를 서브셸에서 동시에 돌립니다 — prepare·run_review_turn·seal 한 번이
+# 프로세스 수백 개라 190여 번을 차례로 돌리면 몇 분이 걸립니다. 저장소·세션을 이어 쓰는 케이스는 한 묶음에 둡니다.
+# 묶음마다 mock 산출물 폴더($OUT)가 따로이고, 묶음의 출력은 끝난 뒤 정해진 순서로 찍습니다.
+# RD_TEST_SERIAL=1 이면 묶음을 하나씩 차례로 돌립니다(실패 원인을 좁힐 때).
+# RD_TEST_JOBS="job_rr_a job_10b" 처럼 묶음 이름을 주면 그 묶음만 돌립니다(공백 구분, 비면 전부 — 고친 절만 다시 볼 때).
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -36,7 +42,12 @@ has()  { case "$2" in *"$1"*) pass "$3" ;; *) fail "$3 (문구 없음: ${1})" ;;
 WORK="$(mktemp -d)" || { echo "test_review_base_resolution.sh: 임시 디렉터리 생성 실패 (mktemp rc≠0, TMPDIR='${TMPDIR:-}')" >&2; exit 1; }
 [[ -n "$WORK" && -d "$WORK" ]] || { echo "test_review_base_resolution.sh: 임시 디렉터리 경로 검증 실패 (TMPDIR='${TMPDIR:-}')" >&2; exit 1; }
 WORK="$(cd "$WORK" && pwd -P)"
-cleanup() { chmod -R u+w "$WORK" 2>/dev/null; rm -rf "$WORK"; }
+JOB_NAMES=(); JOB_PIDS=()
+cleanup() {
+  local p
+  for p in ${JOB_PIDS[@]+"${JOB_PIDS[@]}"}; do [[ -z "$p" ]] || kill "$p" 2>/dev/null; done
+  chmod -R u+w "$WORK" 2>/dev/null; rm -rf "$WORK"
+}
 trap cleanup EXIT
 
 # mock 산출물은 **저장소 밖**에 남깁니다. 저장소 안에 남기면 그 파일이 보호 경로가 되어
@@ -49,13 +60,38 @@ printf '{"default_priority":["codex"],"tools":{"codex":{"bin":"bash"}}}' > "$TOO
 
 SESS_REL="rd-workflow-workspace/handoffs/review_pipeline"
 
+# job <묶음 함수> — 묶음을 서브셸에서 돌립니다. mock 산출물은 묶음 폴더($OUT)에 받고, 끝까지 돌면 done 표시를 남깁니다.
+job() {
+  local fn="$1" d="${WORK}/out-$1"
+  mkdir -p "$d" || { echo "test_review_base_resolution.sh: 묶음 폴더 생성 실패 ($d)" >&2; exit 1; }
+  JOB_NAMES+=("$fn")
+  if [[ "${RD_TEST_SERIAL:-0}" == 1 ]]; then
+    ( OUT="$d"; "$fn"; : > "$d/job.done" ) >"$d/job.out" 2>"$d/job.err"
+    JOB_PIDS+=("")
+  else
+    ( OUT="$d"; "$fn"; : > "$d/job.done" ) >"$d/job.out" 2>"$d/job.err" &
+    JOB_PIDS+=("$!")
+  fi
+}
+# collect — 묶음을 띄운 순서대로 기다려 출력을 찍고 FAIL 줄·중단을 모읍니다.
+collect() {
+  local i fn d
+  for ((i = 0; i < ${#JOB_NAMES[@]}; i++)); do
+    fn="${JOB_NAMES[$i]}"; d="${WORK}/out-$fn"
+    [[ -z "${JOB_PIDS[$i]}" ]] || { wait "${JOB_PIDS[$i]}" 2>/dev/null; JOB_PIDS[$i]=""; }   # 거둔 PID 는 지워 cleanup 이 다시 건드리지 않게 합니다
+    cat "$d/job.out"; cat "$d/job.err" >&2
+    if grep -q '^  FAIL  ' "$d/job.out"; then FAIL=1; fi
+    [[ -e "$d/job.done" ]] || fail "묶음 $fn 이 끝까지 돌지 못했습니다 (위 마지막 PASS 줄 다음을 보십시오)"
+  done
+}
+
 # ---------------------------------------------------------------------------
 # fixture 헬퍼
 # ---------------------------------------------------------------------------
 
-# mk_repo [--sha256] [branch] — 임시 git 저장소를 만들고 경로를 출력합니다.
+# mk_repo_fresh [--sha256] [branch] — 임시 git 저장소를 새로 만들고 경로를 출력합니다.
 # 실패(sha256 미지원 등)하면 nonzero 이고 아무것도 출력하지 않습니다.
-mk_repo() {
+mk_repo_fresh() {
   local fmt="" br="main" d
   if [ "${1:-}" = "--sha256" ]; then fmt="--object-format=sha256"; shift; fi
   [ -n "${1:-}" ] && br="$1"
@@ -127,6 +163,20 @@ STATE
   printf 'seed\n' > "${d}/code.txt"
   git -C "$d" add -A
   git -C "$d" commit -q -m "base"
+  printf '%s\n' "$d"
+}
+
+# mk_repo [--sha256] [branch] — 임시 git 저장소 경로를 출력합니다. 인자 없는 기본 모양은 한 번 만든 틀(REPO_TPL)을
+# 복사합니다 — 새로 만들면 프로세스 20여 개가 들고 이 파일이 저장소를 40개 가까이 씁니다. 틀의 커밋된 파일에는
+# 절대 경로가 없어(task-state worktree-path=null) 다른 경로로 복사해도 같습니다. `cp -c` 는 APFS clone 이고,
+# 지원하지 않는 곳에서는 일반 복사로 넘어갑니다.
+mk_repo() {
+  local d
+  if [ "$#" -gt 0 ] || [ -z "${REPO_TPL:-}" ]; then mk_repo_fresh "$@"; return; fi
+  d="$(mktemp -d "${WORK}/repo.XXXXXX")" || { echo "test_review_base_resolution.sh: 임시 디렉터리 생성 실패 (mktemp rc≠0, TMPDIR='${TMPDIR:-}')" >&2; return 1; }
+  [[ -n "$d" && -d "$d" ]] || { echo "test_review_base_resolution.sh: 임시 디렉터리 경로 검증 실패 (TMPDIR='${TMPDIR:-}')" >&2; return 1; }
+  d="$(cd "$d" && pwd -P)"
+  cp -cR "${REPO_TPL}/." "$d/" 2>/dev/null || cp -R "${REPO_TPL}/." "$d/" || return 1
   printf '%s\n' "$d"
 }
 
@@ -250,10 +300,29 @@ put_evidence() {
     "$ec" "$h" "$oid" > "${repo}/rd-workflow-workspace/.lifecycle/review-seals/verify-evidence"
 }
 
+# evidence_fresh <repo> — verify-evidence 가 지금 HEAD 의 통과 증거(put_evidence 가 깐 것)이면 0.
+# 같은 HEAD 에서 seal 을 잇달아 부르는 케이스가 많아, 그때마다 보호 트리 해시를 다시 계산하지 않습니다.
+evidence_fresh() {
+  local f="${1}/rd-workflow-workspace/.lifecycle/review-seals/verify-evidence" oid line h=0 e=0 c=0
+  [ -f "$f" ] || return 1
+  oid="$(git -C "$1" rev-parse HEAD 2>/dev/null)" || return 1
+  while IFS= read -r line; do
+    case "$line" in
+      "head=${oid}") h=1 ;;
+      "exit-code=0") e=1 ;;
+      "command=true") c=1 ;;
+    esac
+  done < "$f"
+  [ "$h" = 1 ] && [ "$e" = 1 ] && [ "$c" = 1 ]
+}
+
+# seal 도 reviewer 턴과 같은 도구 설정($TOOLS_JSON)으로 판정해야 합니다. 설정을 넘기지 않으면 seal 의 종결 판정이
+# 기본 후보(codex claude)의 실제 codex 바이너리를 PATH 에서 찾아, codex 가 없는 PATH(/usr/bin:/bin)에서는 독립 후보가
+# 0개가 되어 「독립 리뷰어의 이의 없음 기록이 없습니다」 로 거부합니다. 아래의 직접 seal 호출도 같은 이유로 이 설정을 넘깁니다.
 seal() { # seal <repo> [args...] — rd review seal 실행. 출력은 $OUT/seal.{out,err}
   local repo="$1"; shift
-  [ -n "${SEAL_NO_EVIDENCE:-}" ] || put_evidence "$repo"
-  ( cd "$repo" && bash rd-workflow/scripts/rd review seal "$@" ) \
+  [ -n "${SEAL_NO_EVIDENCE:-}" ] || evidence_fresh "$repo" || put_evidence "$repo"
+  ( cd "$repo" && REVIEW_TOOLS_CONFIG="$TOOLS_JSON" bash rd-workflow/scripts/rd review seal "$@" ) \
     >"${OUT}/seal.out" 2>"${OUT}/seal.err"
 }
 
@@ -269,6 +338,61 @@ marker_path() { printf '%s/rd-workflow-workspace/.lifecycle/review-seals/%s.seal
 seal_field()  { awk -F'=' -v k="$2" '$1==k{sub(/^[^=]+=/,"");print;exit}' "$1"; }
 file_inode()  { ls -i "$1" 2>/dev/null | awk '{print $1}'; }
 
+# --- 14번 절(리뷰어 턴 실행 기록 대조)의 헬퍼. 그 절은 세 묶음으로 나눠 돌리고, 묶음마다 rr_setup 으로 저장소·세션을 만듭니다. ---
+rr_setup() { # rr_setup — RRR·SRR14·SRR14ID·RRR_SCRIPTS 를 정합니다. 세션 생성 결과는 RR_PREP_RC.
+  RRR="$(mk_repo)" || { echo "  FAIL  14: fixture 생성 실패"; exit 1; }
+  RRRB="$(git -C "$RRR" rev-parse HEAD)"
+  commit_code "$RRR" rr1
+  state_set "$RRR" base-commit "$RRRB"
+  prep "$RRR"; RR_PREP_RC=$?
+  SRR14="$(session_dir "$RRR")"
+  SRR14ID="$(basename "$SRR14")"
+  RRR_SCRIPTS="${RRR}/rd-workflow/scripts"
+}
+
+rr_reset() { # rr_reset — 턴·기록·마커를 비우고 Author 턴 001 만 남긴 종결 상태로 되돌립니다.
+  rm -f "${SRR14}"/turns/* "${SRR14}/reviewer_runs.tsv" "$(marker_path "$RRR" "$SRR14ID")"
+  mkdir -p "${SRR14}/turns"
+  printf '# Turn 001 — Author\n반영했습니다.\n' > "${SRR14}/turns/001_author.md"
+  printf '# Review Checkpoint\n\n## Open Issues\n- 없음\n\n## Suggested Next Owner\nAuthor\n' > "${SRR14}/CHECKPOINT.md"
+  set_session_state "$SRR14" "closed" "Author"
+}
+rr_seal() { seal "$RRR" "${SRR14#${RRR}/}"; RR_RC=$?; RR_ERR="$(cat "${OUT}/seal.err")"; }
+
+rr_set_reason() { # rr_set_reason <값> — 템플릿의 주석 줄 아래 `-` 줄을 값으로 바꿉니다.
+  awk -v v="$1" '$0=="## Closure Reason"{f=1; print; next} f&&/^## /{f=0} f&&NF&&!/^<!--/{print v; f=0; next} {print}' "${SRR14}/SESSION.md" > "${OUT}/sess.tmp" \
+    && cat "${OUT}/sess.tmp" > "${SRR14}/SESSION.md"
+}
+rr_set_basis() { # rr_set_basis <줄> — Closure Reason 절의 값 줄 뒤를 비우고 인자 줄 하나를 넣습니다(빈 인자는 줄을 넣지 않음).
+  awk -v b="$1" '$0=="## Closure Reason"{f=1; print; next} f&&/^## /{if(b!=""&&seen)print b; f=0; seen=0; print; next} f&&seen{next} f&&NF&&!/^<!--/{seen=1; print; next} {print}' "${SRR14}/SESSION.md" > "${OUT}/sess.tmp" \
+    && cat "${OUT}/sess.tmp" > "${SRR14}/SESSION.md"
+}
+
+rr_no_hand_edit() { # rr_no_hand_edit <이름> — 거부 출력에 SESSION 손 수정 안내(AC1)가 없음
+  case "$RR_ERR" in
+    *"Status 를 awaiting-reviewer"*|*"Current Owner 를 Reviewer 로"*|*"'근거:' 줄을 적"*|*"'근거: <날짜>"*|*"값을 고치거나"*)
+      fail "$1: SESSION 손 수정 안내가 나옴" ;;
+    *) pass "$1: SESSION 손 수정 안내 없음" ;;
+  esac
+}
+
+# R11~R13: 거부 안내가 세션 상태에서 그대로 통하는 run_review_turn.sh 명령을 가리키는가.
+# 이 절이 막는 실수: 안내가 SESSION 손 수정이나 그 상태에서 거부되는 옵션을 가리켜, 따라 한 사람이 막히거나
+# 사람 결정 기록 없이 상태를 바꾸는 것. 안내 줄의 명령을 그대로 실행해 run_review_turn.sh 가 받는지 봅니다.
+rr_run_hint() { # rr_run_hint <옵션> <인자> [연장 턴 수] — RR_ERR 에서 그 옵션의 안내 명령을 꺼내 자리표시를 채워 실행합니다(위치: RR_HINT_CWD, 기본 저장소 루트).
+  local cmd ext=""
+  cmd="$(printf '%s\n' "$RR_ERR" | grep -oE "bash [^ ]*/run_review_turn\.sh [^ ]* ${1} \"<[^\"]*>\"( --extend-turns <N>)?" | head -1)"
+  : > "${OUT}/hint.err"
+  [ -n "$cmd" ] || { RR_HINT_RC=99; return; }
+  case "$cmd" in *"--extend-turns <N>") ext=" --extend-turns ${3:-<N>}" ;; esac
+  cmd="${cmd%% \"<*}"
+  ( cd "${RR_HINT_CWD:-$RRR}" && RD_TEST_OUT="$OUT" REVIEW_TOOLS_CONFIG="$TOOLS_JSON" eval "$cmd \"\$2\"${ext}" ) >"${OUT}/hint.out" 2>"${OUT}/hint.err"
+  RR_HINT_RC=$?
+}
+
+REPO_TPL="$(mk_repo_fresh)" || { echo "  FAIL  fixture 틀 생성 실패"; exit 1; }
+
+job_base_a() { # 10. 우선순위 1~4 와 실패 경로
 echo "=== 10. diff review base 판정 (§5.2 / §5.2.1) ==="
 
 # --- 우선순위 1: --base <ref> ---
@@ -426,7 +550,9 @@ prep "$RF2"; rc=$?
 eq "$rc" "1" "실패: merge-base 계산 실패 — exit 1"
 eq "$(session_count "$RF2")" "0" "실패: merge-base 계산 실패 — 세션 미생성"
 has "merge-base 계산 실패" "$(cat "${OUT}/prep.err")" "실패: merge-base 계산 실패 — 사유 안내"
+}
 
+job_base_b() { # 10. 위치 인자·pinned·동일 tree, 그리고 그 파싱 불가 세션(RP3)을 이어 쓰는 11번 절의 ②·legacy
 # --- 위치 인자 (§5.2.1) ---
 # 두 점
 RP1="$(mk_repo)" || { echo "  FAIL  위치 인자(두 점): fixture 생성 실패"; exit 1; }
@@ -535,6 +661,51 @@ eq "$rc" "1" "동일 tree: 세션 생성 차단 — exit 1"
 eq "$(session_count "$RE")" "0" "동일 tree: 세션 미생성"
 has "리뷰할 변경이 없습니다" "$(cat "${OUT}/prep.err")" "동일 tree: 사유 안내"
 
+# (아래 ②·legacy 는 11번 절의 케이스입니다. 위 「파싱 불가」 세션을 이어 쓰므로 이 묶음에 둡니다.)
+echo "=== 11(일부). ② reviewed OID 없는 세션 · legacy seal ==="
+
+# ② review-head-oid 없는 세션(§5.2.1 파싱 불가) 은 일반 seal 로 봉인되지 않습니다.
+SP3ID="$(basename "$SP3")"
+close_session "$SP3"
+seal "$RP3" "${SP3#${RP3}/}"; rc=$?
+eq "$rc" "1" "② reviewed OID 없는 세션에 일반 seal → 실패"
+has "--legacy-unverified 를 쓰십시오" "$(cat "${OUT}/seal.err")" "② 사유 안내 (legacy 경로 제시)"
+eq "$(ls "${RP3}/rd-workflow-workspace/.lifecycle/review-seals" 2>/dev/null | grep -vc '^verify-evidence$')" "0" \
+  "② 실패한 seal 은 마커를 만들지 않음"
+
+# legacy 전환 — 사유를 audit 에 남기고 verified=legacy-unverified 로 기록합니다.
+seal "$RP3" --legacy-unverified "OID 없는 서브모듈 세션" "${SP3#${RP3}/}"; rc=$?
+eq "$rc" "0" "legacy: --legacy-unverified 로 봉인 성공"
+eq "$(seal_field "$(marker_path "$RP3" "$SP3ID")" verified)" "legacy-unverified" \
+  "legacy: verified=legacy-unverified 기록"
+has "OID 없는 서브모듈 세션" \
+  "$(cat "${RP3}/rd-workflow-workspace/.lifecycle/review-skip-audit.log" 2>/dev/null)" \
+  "legacy: 사유가 review-skip-audit.log 에 남음"
+
+# legacy audit 은 이 우회 경로의 유일한 흔적이므로, 기록 실패가 성공으로 보고되면 안 됩니다.
+# 권한(chmod)에 의존하지 않고 audit 파일 경로를 **디렉터리로 만들어** append 를 실패시킵니다 —
+# root 로 돌리는 환경에서도 결과가 같습니다.
+LEGACY_AUDIT="${RP3}/rd-workflow-workspace/.lifecycle/review-skip-audit.log"
+LEGACY_MARK="$(marker_path "$RP3" "$SP3ID")"
+rm -f "$LEGACY_MARK" "$LEGACY_AUDIT"
+mkdir -p "$LEGACY_AUDIT"
+seal "$RP3" --legacy-unverified "audit 실패 확인" "${SP3#${RP3}/}"; rc=$?
+eq "$rc" "1" "legacy audit: 기록 실패 시 seal 이 실패"
+eq "$([[ -f "$LEGACY_MARK" ]] && echo yes || echo no)" "no" \
+  "legacy audit: 기록 실패 시 마커를 만들지 않음 (교체 전에 audit 을 씀)"
+rmdir "$LEGACY_AUDIT"
+
+# 마커는 있는데 audit 만 빠진 상태(기록 실패로 끝난 과거 실행)를 재실행으로 메웁니다.
+seal "$RP3" --legacy-unverified "audit 복구 확인" "${SP3#${RP3}/}"; rc=$?
+eq "$rc" "0" "legacy audit: 복구된 경로에서 seal 성공"
+rm -f "$LEGACY_AUDIT"
+seal "$RP3" --legacy-unverified "audit 복구 확인" "${SP3#${RP3}/}"; rc=$?
+eq "$rc" "0" "legacy audit: 마커가 이미 있어도 재실행이 성공"
+has "audit 복구 확인" "$(cat "$LEGACY_AUDIT" 2>/dev/null)" \
+  "legacy audit: 누락된 audit 이 재실행으로 복구됨"
+}
+
+job_10b() { # 10b. ref·접두 없는 위치 인자
 echo "=== 10b. ref·접두 없는 위치 인자 (change-spec 2.2~2.4) ==="
 # fixture: main 에 base, fr/x 에 커밋 1개, 그 뒤 main 전진. 태그 v1.0 = 분기 지점.
 RR="$(mk_repo)" || { echo "  FAIL  10b: fixture 생성 실패"; exit 1; }
@@ -623,7 +794,9 @@ R11B="$(mk_repo)" || { echo "  FAIL  10b A11: fixture 생성 실패"; exit 1; }
 prep "$R11B" "git diff main..."; rc=$?
 eq "$rc" "0" "10b A11: 'git diff main...' — legacy 세션 생성"
 eq "$(bc_field "$(session_dir "$R11B")" review-base-oid)" "" "10b A11: 'git diff main...' legacy 라 base-oid 미기록"
+}
 
+job_seal_main() { # 11. seal 본 시나리오 (RS)
 echo "=== 11. seal 4검사 · iteration · reseal · 원자성 · legacy (§3.2 / §3.2.1 / §3.4) ==="
 
 # --- 본 시나리오 저장소: H1 에서 세션을 만들고 다회차 리뷰를 실제로 돕니다 ---
@@ -782,47 +955,9 @@ eq "$([[ -f "$SEAL_MARK" ]] && echo yes || echo no)" "no" "⑤-b seal: base 가 
 cat "${OUT}/seal-session-base.md" > "${SS}/SESSION.md"
 seal "$RS" "${SS#${RS}/}"; rc=$?
 eq "$rc" "0" "⑤-b seal 통제군: 원본 세션은 다시 봉인 성공"
+}
 
-# ② review-head-oid 없는 세션(§5.2.1 파싱 불가) 은 일반 seal 로 봉인되지 않습니다.
-SP3ID="$(basename "$SP3")"
-close_session "$SP3"
-seal "$RP3" "${SP3#${RP3}/}"; rc=$?
-eq "$rc" "1" "② reviewed OID 없는 세션에 일반 seal → 실패"
-has "--legacy-unverified 를 쓰십시오" "$(cat "${OUT}/seal.err")" "② 사유 안내 (legacy 경로 제시)"
-eq "$(ls "${RP3}/rd-workflow-workspace/.lifecycle/review-seals" 2>/dev/null | grep -vc '^verify-evidence$')" "0" \
-  "② 실패한 seal 은 마커를 만들지 않음"
-
-# legacy 전환 — 사유를 audit 에 남기고 verified=legacy-unverified 로 기록합니다.
-seal "$RP3" --legacy-unverified "OID 없는 서브모듈 세션" "${SP3#${RP3}/}"; rc=$?
-eq "$rc" "0" "legacy: --legacy-unverified 로 봉인 성공"
-eq "$(seal_field "$(marker_path "$RP3" "$SP3ID")" verified)" "legacy-unverified" \
-  "legacy: verified=legacy-unverified 기록"
-has "OID 없는 서브모듈 세션" \
-  "$(cat "${RP3}/rd-workflow-workspace/.lifecycle/review-skip-audit.log" 2>/dev/null)" \
-  "legacy: 사유가 review-skip-audit.log 에 남음"
-
-# legacy audit 은 이 우회 경로의 유일한 흔적이므로, 기록 실패가 성공으로 보고되면 안 됩니다.
-# 권한(chmod)에 의존하지 않고 audit 파일 경로를 **디렉터리로 만들어** append 를 실패시킵니다 —
-# root 로 돌리는 환경에서도 결과가 같습니다.
-LEGACY_AUDIT="${RP3}/rd-workflow-workspace/.lifecycle/review-skip-audit.log"
-LEGACY_MARK="$(marker_path "$RP3" "$SP3ID")"
-rm -f "$LEGACY_MARK" "$LEGACY_AUDIT"
-mkdir -p "$LEGACY_AUDIT"
-seal "$RP3" --legacy-unverified "audit 실패 확인" "${SP3#${RP3}/}"; rc=$?
-eq "$rc" "1" "legacy audit: 기록 실패 시 seal 이 실패"
-eq "$([[ -f "$LEGACY_MARK" ]] && echo yes || echo no)" "no" \
-  "legacy audit: 기록 실패 시 마커를 만들지 않음 (교체 전에 audit 을 씀)"
-rmdir "$LEGACY_AUDIT"
-
-# 마커는 있는데 audit 만 빠진 상태(기록 실패로 끝난 과거 실행)를 재실행으로 메웁니다.
-seal "$RP3" --legacy-unverified "audit 복구 확인" "${SP3#${RP3}/}"; rc=$?
-eq "$rc" "0" "legacy audit: 복구된 경로에서 seal 성공"
-rm -f "$LEGACY_AUDIT"
-seal "$RP3" --legacy-unverified "audit 복구 확인" "${SP3#${RP3}/}"; rc=$?
-eq "$rc" "0" "legacy audit: 마커가 이미 있어도 재실행이 성공"
-has "audit 복구 확인" "$(cat "$LEGACY_AUDIT" 2>/dev/null)" \
-  "legacy audit: 누락된 audit 이 재실행으로 복구됨"
-
+job_resnap() { # 11. ⑥ 원자성 · ⑧ · ⑨ pinned · ⑦ SHA-256
 # --- ⑥ head 재snapshot 원자성 ---
 # 두 실패 경로를 같은 저장소·같은 세션에서 이어 시험합니다 — (c) 는 SESSION 을 바꾸지 않는
 # 것이 계약이므로, (c) 를 통과한 세션이 (a) 의 정상적인 출발점이 됩니다.
@@ -1025,14 +1160,16 @@ else
     "⑦ SHA-256: verified=yes"
   # cwd 가 저장소 밖이어도 turn-blob 을 저장소 object format(sha256)으로 대조해야 합니다.
   rm -f "$(marker_path "$R7" "$(basename "$S7")")"
-  ( cd / && bash "${R7}/rd-workflow/scripts/rd" review seal "$S7" ) >"${OUT}/seal.out" 2>"${OUT}/seal.err"; rc=$?
+  ( cd / && REVIEW_TOOLS_CONFIG="$TOOLS_JSON" bash "${R7}/rd-workflow/scripts/rd" review seal "$S7" ) >"${OUT}/seal.out" 2>"${OUT}/seal.err"; rc=$?
   eq "$rc" "0" "⑦ SHA-256: 저장소 밖 cwd 에서 seal 성공 (turn-blob 대조가 cwd 비의존)"
   # 저장소의 부모 디렉터리에서 상대 세션 경로로 부르는 경우 — 경로를 저장소 루트 기준으로 다시 해석하면 안 됩니다.
   rm -f "$(marker_path "$R7" "$(basename "$S7")")"
-  ( cd "$(dirname "$R7")" && bash "$(basename "$R7")/rd-workflow/scripts/rd" review seal "$(basename "$R7")/${S7#${R7}/}" ) >"${OUT}/seal.out" 2>"${OUT}/seal.err"; rc=$?
+  ( cd "$(dirname "$R7")" && REVIEW_TOOLS_CONFIG="$TOOLS_JSON" bash "$(basename "$R7")/rd-workflow/scripts/rd" review seal "$(basename "$R7")/${S7#${R7}/}" ) >"${OUT}/seal.out" 2>"${OUT}/seal.err"; rc=$?
   eq "$rc" "0" "⑦ SHA-256: 저장소 부모 cwd 에서 상대 세션 경로로 seal 성공"
 fi
+}
 
+job_seal_args() { # 11b~11e
 # --- 11b. seal 인자 해석 (change-spec 3) ---
 echo "=== 11b. seal 인자 해석 (change-spec 3) ==="
 RN="$(mk_repo)" || { echo "  FAIL  11b: fixture 생성 실패"; exit 1; }
@@ -1075,7 +1212,7 @@ esac
 # B6: 하위 디렉터리에서도 세션 이름으로 seal 됩니다 (이름 해석 후 내부 경로는 절대 경로).
 rm -f "$(marker_path "$RN" "$SNID")"
 put_evidence "$RN"
-( cd "${RN}/rd-workflow" && bash scripts/rd review seal "$SNID" ) >"${OUT}/seal.out" 2>"${OUT}/seal.err"; rc=$?
+( cd "${RN}/rd-workflow" && REVIEW_TOOLS_CONFIG="$TOOLS_JSON" bash scripts/rd review seal "$SNID" ) >"${OUT}/seal.out" 2>"${OUT}/seal.err"; rc=$?
 eq "$rc" "0" "11b B6: 하위 디렉터리 cwd 에서 세션 이름 seal 성공"
 eq "$([ -f "$(marker_path "$RN" "$SNID")" ] && echo yes || echo no)" "yes" "11b B6: 마커 생성"
 
@@ -1219,7 +1356,9 @@ set_session_state "$SE_NEXTREQ" "awaiting-user" "User"
 seal "$RC" "${SC#${RC}/}"; rc=$?
 eq "$rc" "0" "11e: 작업이 바뀐 뒤 옛 세션 재seal 성공"
 eq "$(session_section "$SE_NEXTREQ" "Status")" "awaiting-user" "11e: 옛 세션 재seal 이 새 작업의 project-context 리뷰는 닫지 않음"
+}
 
+job_evidence_size() { # 12. 증거 요구, 규모 경고
 echo "=== 12. seal 새 검증 증거 요구 ==="
 RV="$(mk_repo)" || { echo "  FAIL  seal evidence: fixture 생성 실패"; exit 1; }
 BV="$(git -C "$RV" rev-parse HEAD)"
@@ -1331,141 +1470,14 @@ RS8="$(mk_size_repo)" || exit 1; set_warn_cfg "$RS8" 1
 prep "$RS8" "git -C sub diff x..y"; rc=$?
 eq "$rc" "0" "12 C8: 파싱 불가 표현 세션 생성"
 nowarn "12 C8: reviewed OID 가 없으면 규모 경고 없음"
-
-# --- 13. 서브모듈 알림 (change-spec 6) ---
-# 막는 실수: outer diff 가 서브모듈 내부 변경을 담지 않는데 리뷰어·사용자가 그걸 모른 채 리뷰가 끝나는 것.
-# fixture 는 seal 용 저장소와 분리합니다 (.gitmodules·gitlink 가 보호 트리를 바꾸므로).
-GITSM() { git -c protocol.file.allow=always "$@"; }
-SUBSRC="$(mktemp -d "${WORK}/subsrc.XXXXXX")" || exit 1
-git init -q -b main "$SUBSRC" && git -C "$SUBSRC" config user.email t@e.com && git -C "$SUBSRC" config user.name t
-echo 1 > "${SUBSRC}/f"; git -C "$SUBSRC" add -A; git -C "$SUBSRC" commit -q -m s1; S1="$(git -C "$SUBSRC" rev-parse HEAD)"
-echo 2 > "${SUBSRC}/f"; git -C "$SUBSRC" commit -q -am s2; S2="$(git -C "$SUBSRC" rev-parse HEAD)"
-SM_NOTICE="서브모듈 변경이 있습니다"
-
-# D1 (가) 체크아웃 불일치: sub 를 S2 로 옮겨 gitlink 만 stage(커밋 안 함)
-RD1="$(mk_repo)" || { echo "  FAIL  13: fixture 생성 실패"; exit 1; }
-GITSM -C "$RD1" submodule add -q "$SUBSRC" sub >/dev/null 2>&1
-git -C "${RD1}/sub" checkout -q "$S1"; git -C "$RD1" add -A
-git -C "$RD1" commit -q -m "add sub"; O1="$(git -C "$RD1" rev-parse HEAD)"
-echo d1 >> "${RD1}/code.txt"; git -C "$RD1" commit -q -am "code d1"
-# outer HEAD 의 gitlink 는 S1 로 두고, 체크아웃만 S2 로 옮긴 뒤 gitlink 를 stage 합니다 (커밋 안 함).
-git -C "${RD1}/sub" checkout -q "$S2"
-git -C "$RD1" add sub
-prep "$RD1" --base "$O1"; E="$(cat "${OUT}/prep.err")"
-has "[체크아웃] sub:" "$E" "13 D1: 체크아웃 불일치 알림 (stage 만 된 gitlink 도 감지)"
-has "git -C sub diff ${S1}..HEAD" "$E" "13 D1: 지정 예에 outer HEAD gitlink 전체 OID"
-
-# D2 (나) 커밋된 포인터 변경
-RD2="$(mk_repo)" || exit 1
-GITSM -C "$RD2" submodule add -q "$SUBSRC" sub >/dev/null 2>&1
-git -C "${RD2}/sub" checkout -q "$S1"; git -C "$RD2" add -A
-git -C "$RD2" commit -q -m "add sub at s1"; P1="$(git -C "$RD2" rev-parse HEAD)"
-git -C "${RD2}/sub" checkout -q "$S2"; git -C "$RD2" commit -q -am "bump sub"; P3="$(git -C "$RD2" rev-parse HEAD)"
-prep "$RD2" --base "$P1"; E="$(cat "${OUT}/prep.err")"
-has "[커밋된 포인터] sub: ${S1:0:12}→${S2:0:12} (리뷰 입력에 내부 코드를 펼쳤습니다)" "$E" "13 D2: 커밋된 포인터 변경 알림"
-case "$E" in *"내부 변경을 리뷰하려면"*) fail "13 D2: 펼친 구간에는 우회 안내 없음 (안내가 있음)" ;; *) pass "13 D2: 펼친 구간에는 우회 안내 없음" ;; esac
-
-# D3 (나) 삭제: 마지막 서브모듈과 .gitmodules 를 함께 지운 커밋
-git -C "$RD2" rm -q sub; git -C "$RD2" rm -qf .gitmodules
-git -C "$RD2" commit -q -m "drop sub"
-if [ ! -e "${RD2}/.gitmodules" ]; then
-  prep "$RD2" --base "$P3"; E="$(cat "${OUT}/prep.err")"
-  has "[커밋된 포인터] sub:" "$E" "13 D3: .gitmodules 없이도 삭제 알림"
-  case "$E" in *"git -C sub diff"*) fail "13 D3: 추가·삭제는 diff 예 없음 (예가 있음)" ;; *) pass "13 D3: 추가·삭제는 diff 예 없음" ;; esac
-else
-  fail "13 D3: fixture 전제 깨짐 (.gitmodules 가 남아 있음)"
-fi
-
-# D4 미초기화·구간 무변경: 서브모듈을 초기화하지 않은 clone
-RC4="${WORK}/clone4"; git clone -q "$RD1" "$RC4" 2>/dev/null
-git -C "$RC4" config user.email t@e.com; git -C "$RC4" config user.name t
-git -C "$RC4" checkout -q "$O1" 2>/dev/null
-echo d4 >> "${RC4}/code.txt"; git -C "$RC4" commit -q -m "code d4" code.txt
-prep "$RC4" --base HEAD~1; E="$(cat "${OUT}/prep.err")"
-case "$E" in *"$SM_NOTICE"*) fail "13 D4: 미초기화·구간 무변경이면 서브모듈 알림 없음 (알림 있음)" ;; *) pass "13 D4: 미초기화·구간 무변경이면 서브모듈 알림 없음" ;; esac
-
-# D5 미초기화·구간 변경: (나)는 나오고 (가)는 없음
-RC5="${WORK}/clone5"; git clone -q "$RD2" "$RC5" 2>/dev/null
-git -C "$RC5" config user.email t@e.com; git -C "$RC5" config user.name t
-git -C "$RC5" checkout -q "$P3" 2>/dev/null
-prep "$RC5" --base "$P1"; E="$(cat "${OUT}/prep.err")"
-# 미초기화 submodule 의 포인터가 바뀐 구간은 안쪽 코드를 펼칠 수 없으므로 세션 생성 전에 차단된다(spec D6).
-has "객체 부재" "$E" "13 D5: 미초기화 submodule 의 구간 포인터 변경은 객체 부재로 차단"
-case "$E" in *"[체크아웃]"*) fail "13 D5: 미초기화면 [체크아웃] 없음 (있음)" ;; *) pass "13 D5: 미초기화면 [체크아웃] 없음" ;; esac
-
-# D6 공백이 있는 서브모듈 이름·경로: (가) 알림이 사라지지 않고 안내 명령 경로가 인용됩니다.
-RD6="$(mk_repo)" || exit 1
-mkdir -p "${RD6}/libs"
-GITSM -C "$RD6" submodule add -q "$SUBSRC" "libs/my sub" >/dev/null 2>&1
-git -C "${RD6}/libs/my sub" checkout -q "$S1"; git -C "$RD6" add -A
-git -C "$RD6" commit -q -m "add spaced sub"; Q1="$(git -C "$RD6" rev-parse HEAD)"
-echo d6 >> "${RD6}/code.txt"; git -C "$RD6" commit -q -am "code d6"
-git -C "${RD6}/libs/my sub" checkout -q "$S2"
-prep "$RD6" --base "$Q1"; E="$(cat "${OUT}/prep.err")"
-has "[체크아웃] libs/my sub:" "$E" "13 D6a: 공백이 있는 서브모듈 경로도 체크아웃 불일치 알림"
-# 안내 줄을 복사해 실행한 것처럼 평가합니다. stub 만 정의한 서브셸에서, 임시 디렉터리를 cwd 로 하므로
-# 실제 git·prepare 스크립트는 돌지 않습니다. target = diff 대상 원문, cpath = 그 안 `git -C <경로>` 의 경로.
-run_notice_line() { # run_notice_line <stderr 텍스트> <작업 디렉터리>
-  local line cmdline
-  line="$(printf '%s\n' "$1" | grep -F '내부 변경을 리뷰하려면: ' | head -1)"
-  cmdline="${line#*내부 변경을 리뷰하려면: }"
-  rm -f "${2}/target" "${2}/cpath"
-  (
-    cd "$2" || exit 1
-    prepare_review_pipeline.sh() { printf '%s' "$2" > "${NOTICE_DIR}/target"; }
-    git() { printf '%s' "$2" > "${NOTICE_DIR}/cpath"; }
-    NOTICE_DIR="$2"
-    eval "$cmdline"
-    [ -f "${NOTICE_DIR}/target" ] && eval "$(cat "${NOTICE_DIR}/target")"
-  ) >/dev/null 2>&1
 }
-eq() { [ "$1" = "$2" ] && pass "$3" || fail "$3 (기대=[${2}] 실제=[${1}])"; }
 
-NT="$(mktemp -d "${WORK}/notice.XXXXXX")" || exit 1
-run_notice_line "$E" "$NT"
-eq "$(cat "${NT}/cpath" 2>/dev/null)" "libs/my sub" "13 D6b: 안내 줄을 실행하면 공백 경로가 한 단어로 전달됨"
-
-# D7(경로 특수 문자가 든 [커밋된 포인터] 안내 줄의 셸 인용)은 그 안내 줄이 사라져(spec D10) 대상이 없어 지웁니다.
-# [체크아웃] 안내 줄의 인용은 D6b 가 본다.
-
+job_rr_a() { # 14. R1~R10, R4~R7
 # --- 14. 리뷰어 턴 실행 기록 대조 (review-integrity change-spec 4.3·4.6) ---
 # 이 절이 막는 실수: 리뷰어 턴을 실제로 돌리지 않고 손으로 종결한 세션이 seal 을 통과하는 것.
 echo "=== 14. seal 의 리뷰어 턴 실행 기록 대조 (R1~R10) ==="
-RRR="$(mk_repo)" || { echo "  FAIL  14: fixture 생성 실패"; exit 1; }
-RRRB="$(git -C "$RRR" rev-parse HEAD)"
-commit_code "$RRR" rr1
-state_set "$RRR" base-commit "$RRRB"
-prep "$RRR"; rc=$?
-eq "$rc" "0" "14: 세션 생성"
-SRR14="$(session_dir "$RRR")"
-SRR14ID="$(basename "$SRR14")"
-RRR_SCRIPTS="${RRR}/rd-workflow/scripts"
-
-rr_reset() { # rr_reset — 턴·기록·마커를 비우고 Author 턴 001 만 남긴 종결 상태로 되돌립니다.
-  rm -f "${SRR14}"/turns/* "${SRR14}/reviewer_runs.tsv" "$(marker_path "$RRR" "$SRR14ID")"
-  mkdir -p "${SRR14}/turns"
-  printf '# Turn 001 — Author\n반영했습니다.\n' > "${SRR14}/turns/001_author.md"
-  printf '# Review Checkpoint\n\n## Open Issues\n- 없음\n\n## Suggested Next Owner\nAuthor\n' > "${SRR14}/CHECKPOINT.md"
-  set_session_state "$SRR14" "closed" "Author"
-}
-rr_seal() { seal "$RRR" "${SRR14#${RRR}/}"; RR_RC=$?; RR_ERR="$(cat "${OUT}/seal.err")"; }
-
-rr_set_reason() { # rr_set_reason <값> — 템플릿의 주석 줄 아래 `-` 줄을 값으로 바꿉니다.
-  awk -v v="$1" '$0=="## Closure Reason"{f=1; print; next} f&&/^## /{f=0} f&&NF&&!/^<!--/{print v; f=0; next} {print}' "${SRR14}/SESSION.md" > "${OUT}/sess.tmp" \
-    && cat "${OUT}/sess.tmp" > "${SRR14}/SESSION.md"
-}
-rr_set_basis() { # rr_set_basis <줄> — Closure Reason 절의 값 줄 뒤를 비우고 인자 줄 하나를 넣습니다(빈 인자는 줄을 넣지 않음).
-  awk -v b="$1" '$0=="## Closure Reason"{f=1; print; next} f&&/^## /{if(b!=""&&seen)print b; f=0; seen=0; print; next} f&&seen{next} f&&NF&&!/^<!--/{seen=1; print; next} {print}' "${SRR14}/SESSION.md" > "${OUT}/sess.tmp" \
-    && cat "${OUT}/sess.tmp" > "${SRR14}/SESSION.md"
-}
-
-rr_no_hand_edit() { # rr_no_hand_edit <이름> — 거부 출력에 SESSION 손 수정 안내(AC1)가 없음
-  case "$RR_ERR" in
-    *"Status 를 awaiting-reviewer"*|*"Current Owner 를 Reviewer 로"*|*"'근거:' 줄을 적"*|*"'근거: <날짜>"*|*"값을 고치거나"*)
-      fail "$1: SESSION 손 수정 안내가 나옴" ;;
-    *) pass "$1: SESSION 손 수정 안내 없음" ;;
-  esac
-}
+rr_setup
+eq "$RR_PREP_RC" "0" "14: 세션 생성"
 
 # R1: 기록 0건 + 손으로 쓴 리뷰어 턴 (S4c)
 rr_reset
@@ -1623,20 +1635,12 @@ rr_seal
 ne "$RR_RC" "0" "R7: 허용 값 밖 — rc≠0"
 has "Closure Reason 값이 올바르지 않습니다: 'foo'" "$RR_ERR" "R7: reason-invalid 문구"
 rr_no_hand_edit "R7"
-
-# R11~R13: 거부 안내가 세션 상태에서 그대로 통하는 run_review_turn.sh 명령을 가리키는가.
-# 이 절이 막는 실수: 안내가 SESSION 손 수정이나 그 상태에서 거부되는 옵션을 가리켜, 따라 한 사람이 막히거나
-# 사람 결정 기록 없이 상태를 바꾸는 것. 안내 줄의 명령을 그대로 실행해 run_review_turn.sh 가 받는지 봅니다.
-rr_run_hint() { # rr_run_hint <옵션> <인자> [연장 턴 수] — RR_ERR 에서 그 옵션의 안내 명령을 꺼내 자리표시를 채워 실행합니다(위치: RR_HINT_CWD, 기본 저장소 루트).
-  local cmd ext=""
-  cmd="$(printf '%s\n' "$RR_ERR" | grep -oE "bash [^ ]*/run_review_turn\.sh [^ ]* ${1} \"<[^\"]*>\"( --extend-turns <N>)?" | head -1)"
-  : > "${OUT}/hint.err"
-  [ -n "$cmd" ] || { RR_HINT_RC=99; return; }
-  case "$cmd" in *"--extend-turns <N>") ext=" --extend-turns ${3:-<N>}" ;; esac
-  cmd="${cmd%% \"<*}"
-  ( cd "${RR_HINT_CWD:-$RRR}" && RD_TEST_OUT="$OUT" REVIEW_TOOLS_CONFIG="$TOOLS_JSON" eval "$cmd \"\$2\"${ext}" ) >"${OUT}/hint.out" 2>"${OUT}/hint.err"
-  RR_HINT_RC=$?
 }
+
+job_rr_b() { # 14. R11~R15c — 안내 명령을 그대로 실행
+echo "=== 14(이어서). 거부 안내가 가리키는 명령 (R11~R15c) ==="
+rr_setup
+[ "$RR_PREP_RC" = 0 ] || fail "14(R11~R15c 묶음): 세션 생성 (rc=${RR_PREP_RC})"
 
 # R11: closed 세션의 실행 기록 0건 → 새 세션 안내
 rr_reset
@@ -1744,13 +1748,116 @@ rr_seal
 cat "${OUT}/review_common.orig" > "${RRR_SCRIPTS}/review_common.sh"
 has "turns/021_author.md 를 쓴 뒤" "$RR_ERR" "R15c: 기본값 22 세션에 Author 턴 021 안내"
 case "$RR_ERR" in *"--extend-turns"*) fail "R15c: seal 이 review_common.sh 기본값(22) 대신 따로 둔 한도로 --extend-turns 를 안내함" ;; *) pass "R15c: seal 안내가 review_common.sh 기본값(22)을 따름" ;; esac
+}
+
+job_submodule_rr_c() { # 13. 서브모듈 알림, 14. R16~R19
+echo "=== 13. 서브모듈 알림 (change-spec 6) ==="
+# --- 13. 서브모듈 알림 (change-spec 6) ---
+# 막는 실수: outer diff 가 서브모듈 내부 변경을 담지 않는데 리뷰어·사용자가 그걸 모른 채 리뷰가 끝나는 것.
+# fixture 는 seal 용 저장소와 분리합니다 (.gitmodules·gitlink 가 보호 트리를 바꾸므로).
+GITSM() { git -c protocol.file.allow=always "$@"; }
+SUBSRC="$(mktemp -d "${WORK}/subsrc.XXXXXX")" || exit 1
+git init -q -b main "$SUBSRC" && git -C "$SUBSRC" config user.email t@e.com && git -C "$SUBSRC" config user.name t
+echo 1 > "${SUBSRC}/f"; git -C "$SUBSRC" add -A; git -C "$SUBSRC" commit -q -m s1; S1="$(git -C "$SUBSRC" rev-parse HEAD)"
+echo 2 > "${SUBSRC}/f"; git -C "$SUBSRC" commit -q -am s2; S2="$(git -C "$SUBSRC" rev-parse HEAD)"
+SM_NOTICE="서브모듈 변경이 있습니다"
+
+# D1 (가) 체크아웃 불일치: sub 를 S2 로 옮겨 gitlink 만 stage(커밋 안 함)
+RD1="$(mk_repo)" || { echo "  FAIL  13: fixture 생성 실패"; exit 1; }
+GITSM -C "$RD1" submodule add -q "$SUBSRC" sub >/dev/null 2>&1
+git -C "${RD1}/sub" checkout -q "$S1"; git -C "$RD1" add -A
+git -C "$RD1" commit -q -m "add sub"; O1="$(git -C "$RD1" rev-parse HEAD)"
+echo d1 >> "${RD1}/code.txt"; git -C "$RD1" commit -q -am "code d1"
+# outer HEAD 의 gitlink 는 S1 로 두고, 체크아웃만 S2 로 옮긴 뒤 gitlink 를 stage 합니다 (커밋 안 함).
+git -C "${RD1}/sub" checkout -q "$S2"
+git -C "$RD1" add sub
+prep "$RD1" --base "$O1"; E="$(cat "${OUT}/prep.err")"
+has "[체크아웃] sub:" "$E" "13 D1: 체크아웃 불일치 알림 (stage 만 된 gitlink 도 감지)"
+has "git -C sub diff ${S1}..HEAD" "$E" "13 D1: 지정 예에 outer HEAD gitlink 전체 OID"
+
+# D2 (나) 커밋된 포인터 변경
+RD2="$(mk_repo)" || exit 1
+GITSM -C "$RD2" submodule add -q "$SUBSRC" sub >/dev/null 2>&1
+git -C "${RD2}/sub" checkout -q "$S1"; git -C "$RD2" add -A
+git -C "$RD2" commit -q -m "add sub at s1"; P1="$(git -C "$RD2" rev-parse HEAD)"
+git -C "${RD2}/sub" checkout -q "$S2"; git -C "$RD2" commit -q -am "bump sub"; P3="$(git -C "$RD2" rev-parse HEAD)"
+prep "$RD2" --base "$P1"; E="$(cat "${OUT}/prep.err")"
+has "[커밋된 포인터] sub: ${S1:0:12}→${S2:0:12} (리뷰 입력에 내부 코드를 펼쳤습니다)" "$E" "13 D2: 커밋된 포인터 변경 알림"
+case "$E" in *"내부 변경을 리뷰하려면"*) fail "13 D2: 펼친 구간에는 우회 안내 없음 (안내가 있음)" ;; *) pass "13 D2: 펼친 구간에는 우회 안내 없음" ;; esac
+
+# D3 (나) 삭제: 마지막 서브모듈과 .gitmodules 를 함께 지운 커밋
+git -C "$RD2" rm -q sub; git -C "$RD2" rm -qf .gitmodules
+git -C "$RD2" commit -q -m "drop sub"
+if [ ! -e "${RD2}/.gitmodules" ]; then
+  prep "$RD2" --base "$P3"; E="$(cat "${OUT}/prep.err")"
+  has "[커밋된 포인터] sub:" "$E" "13 D3: .gitmodules 없이도 삭제 알림"
+  case "$E" in *"git -C sub diff"*) fail "13 D3: 추가·삭제는 diff 예 없음 (예가 있음)" ;; *) pass "13 D3: 추가·삭제는 diff 예 없음" ;; esac
+else
+  fail "13 D3: fixture 전제 깨짐 (.gitmodules 가 남아 있음)"
+fi
+
+# D4 미초기화·구간 무변경: 서브모듈을 초기화하지 않은 clone
+RC4="${WORK}/clone4"; git clone -q "$RD1" "$RC4" 2>/dev/null
+git -C "$RC4" config user.email t@e.com; git -C "$RC4" config user.name t
+git -C "$RC4" checkout -q "$O1" 2>/dev/null
+echo d4 >> "${RC4}/code.txt"; git -C "$RC4" commit -q -m "code d4" code.txt
+prep "$RC4" --base HEAD~1; E="$(cat "${OUT}/prep.err")"
+case "$E" in *"$SM_NOTICE"*) fail "13 D4: 미초기화·구간 무변경이면 서브모듈 알림 없음 (알림 있음)" ;; *) pass "13 D4: 미초기화·구간 무변경이면 서브모듈 알림 없음" ;; esac
+
+# D5 미초기화·구간 변경: (나)는 나오고 (가)는 없음
+RC5="${WORK}/clone5"; git clone -q "$RD2" "$RC5" 2>/dev/null
+git -C "$RC5" config user.email t@e.com; git -C "$RC5" config user.name t
+git -C "$RC5" checkout -q "$P3" 2>/dev/null
+prep "$RC5" --base "$P1"; E="$(cat "${OUT}/prep.err")"
+# 미초기화 submodule 의 포인터가 바뀐 구간은 안쪽 코드를 펼칠 수 없으므로 세션 생성 전에 차단된다(spec D6).
+has "객체 부재" "$E" "13 D5: 미초기화 submodule 의 구간 포인터 변경은 객체 부재로 차단"
+case "$E" in *"[체크아웃]"*) fail "13 D5: 미초기화면 [체크아웃] 없음 (있음)" ;; *) pass "13 D5: 미초기화면 [체크아웃] 없음" ;; esac
+
+# D6 공백이 있는 서브모듈 이름·경로: (가) 알림이 사라지지 않고 안내 명령 경로가 인용됩니다.
+RD6="$(mk_repo)" || exit 1
+mkdir -p "${RD6}/libs"
+GITSM -C "$RD6" submodule add -q "$SUBSRC" "libs/my sub" >/dev/null 2>&1
+git -C "${RD6}/libs/my sub" checkout -q "$S1"; git -C "$RD6" add -A
+git -C "$RD6" commit -q -m "add spaced sub"; Q1="$(git -C "$RD6" rev-parse HEAD)"
+echo d6 >> "${RD6}/code.txt"; git -C "$RD6" commit -q -am "code d6"
+git -C "${RD6}/libs/my sub" checkout -q "$S2"
+prep "$RD6" --base "$Q1"; E="$(cat "${OUT}/prep.err")"
+has "[체크아웃] libs/my sub:" "$E" "13 D6a: 공백이 있는 서브모듈 경로도 체크아웃 불일치 알림"
+# 안내 줄을 복사해 실행한 것처럼 평가합니다. stub 만 정의한 서브셸에서, 임시 디렉터리를 cwd 로 하므로
+# 실제 git·prepare 스크립트는 돌지 않습니다. target = diff 대상 원문, cpath = 그 안 `git -C <경로>` 의 경로.
+run_notice_line() { # run_notice_line <stderr 텍스트> <작업 디렉터리>
+  local line cmdline
+  line="$(printf '%s\n' "$1" | grep -F '내부 변경을 리뷰하려면: ' | head -1)"
+  cmdline="${line#*내부 변경을 리뷰하려면: }"
+  rm -f "${2}/target" "${2}/cpath"
+  (
+    cd "$2" || exit 1
+    prepare_review_pipeline.sh() { printf '%s' "$2" > "${NOTICE_DIR}/target"; }
+    git() { printf '%s' "$2" > "${NOTICE_DIR}/cpath"; }
+    NOTICE_DIR="$2"
+    eval "$cmdline"
+    [ -f "${NOTICE_DIR}/target" ] && eval "$(cat "${NOTICE_DIR}/target")"
+  ) >/dev/null 2>&1
+}
+eq() { [ "$1" = "$2" ] && pass "$3" || fail "$3 (기대=[${2}] 실제=[${1}])"; }
+
+NT="$(mktemp -d "${WORK}/notice.XXXXXX")" || exit 1
+run_notice_line "$E" "$NT"
+eq "$(cat "${NT}/cpath" 2>/dev/null)" "libs/my sub" "13 D6b: 안내 줄을 실행하면 공백 경로가 한 단어로 전달됨"
+
+# D7(경로 특수 문자가 든 [커밋된 포인터] 안내 줄의 셸 인용)은 그 안내 줄이 사라져(spec D10) 대상이 없어 지웁니다.
+# [체크아웃] 안내 줄의 인용은 D6b 가 본다.
+
+rr_setup
+echo "=== 14(이어서). R16~R19 ==="
+[ "$RR_PREP_RC" = 0 ] || fail "14(R16~R19 묶음): 세션 생성 (rc=${RR_PREP_RC})"
 
 # R17: rd-workflow/ 하위 디렉터리에서 seal 을 부르면, 같은 위치에서 안내한 명령을 그대로 실행할 수 있다
 rr_reset
 fixture_reviewer_turn "$SRR14" "$RRR_SCRIPTS" "- F1 (턴 002) — 남은 이의"
 set_session_state "$SRR14" "awaiting-user" "User"
 put_evidence "$RRR"
-( cd "${RRR}/rd-workflow" && bash scripts/rd review seal "../${SRR14#${RRR}/}" ) >"${OUT}/seal.out" 2>"${OUT}/seal.err"
+( cd "${RRR}/rd-workflow" && REVIEW_TOOLS_CONFIG="$TOOLS_JSON" bash scripts/rd review seal "../${SRR14#${RRR}/}" ) >"${OUT}/seal.out" 2>"${OUT}/seal.err"
 RR_ERR="$(cat "${OUT}/seal.err")"
 has "open-issues-unresolved" "$RR_ERR" "R17: 하위 디렉터리 호출도 미해결 이의로 거부"
 printf '# Turn 003 — Author\nF1 반영\n' > "${SRR14}/turns/003_author.md"
@@ -1799,7 +1906,9 @@ rr_run_hint --override "주성 — F1 은 덮고 종결"
 eq "$RR_HINT_RC" "0" "R19: 이전 형식 세션에서 안내한 --override 를 그대로 실행하면 통과 ($(tail -1 "${OUT}/hint.err" 2>/dev/null))"
 seal "$RRR" --legacy-unverified "이전 형식 세션" "${SRR14#${RRR}/}"; rc=$?
 eq "$rc" "0" "R19: 종결 뒤 legacy seal 통과 ($(tail -1 "${OUT}/seal.err" 2>/dev/null))"
+}
 
+job_archived_request() { # 15. 기록 커밋 뒤 REQUEST 보관본
 echo "=== 15. 기록 커밋 뒤 diff review 의 REQUEST 보관본 ==="
 # 기록 커밋은 루트 REQUEST.md 를 비우고 보관본을 추가합니다. 그 뒤 연 세션이 빈 REQUEST.md 를 읽으면
 # 리뷰 effort 가 unknown 이 되고 리뷰어가 「완료 기준 누락」 경고를 받아 사람 확인으로 넘깁니다.
@@ -1835,6 +1944,12 @@ prep "$RB"
 SB="$(session_dir "$RB")"
 reviewer_turn "$RB" "$SB"
 has "AC Enforcement" "$(cat "${OUT}/last-prompt.txt")" "15b: 보관본이 없으면 루트 REQUEST.md 로 판정(종전 경고 유지)"
+}
+
+for j in job_base_a job_base_b job_10b job_seal_main job_resnap job_seal_args job_evidence_size job_rr_a job_rr_b job_submodule_rr_c job_archived_request; do
+  if [[ -z "${RD_TEST_JOBS:-}" || " ${RD_TEST_JOBS} " == *" $j "* ]]; then job "$j"; fi
+done
+collect
 
 if [ "$FAIL" = 0 ]; then
   echo "test_review_base_resolution: ALL PASS"

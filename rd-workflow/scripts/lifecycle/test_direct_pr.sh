@@ -14,7 +14,11 @@ set -uo pipefail
 export HERDR_ENV= HC_TERMINAL_ID= ORCA_AGENT_SESSION_ID= ORCA_TERMINAL_HANDLE= RD_CHILD_SESSION=1
 unset project_root TASK_STATE_PATH
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
-export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=protocol.file.allow GIT_CONFIG_VALUE_0=always
+# 자동 유지보수를 끕니다. commit·push 뒤 백그라운드로 뜨는 repack 이 틀 복사(cp -R) 도중 느슨한 객체를 지우면
+# 「fixture 생성 실패」 로 묶음이 결과 줄 없이 끝납니다. gc.auto=0 은 gc --auto 를 직접 부르는 옛 git 용입니다.
+# 로컬 push 를 받는 원격의 receive-pack 에는 이 환경 설정이 넘어가지 않으므로 틀의 원격은 receive.autogc 로 끕니다(_build_template).
+export GIT_CONFIG_COUNT=3 GIT_CONFIG_KEY_0=protocol.file.allow GIT_CONFIG_VALUE_0=always \
+  GIT_CONFIG_KEY_1=maintenance.auto GIT_CONFIG_VALUE_1=false GIT_CONFIG_KEY_2=gc.auto GIT_CONFIG_VALUE_2=0
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -105,6 +109,7 @@ _build_template() {
   rm -rf "${W:?}"
   mkdir -p "$W" "$R/rd-workflow"
   git init -q --bare -b main "$ORIGIN"
+  git --git-dir="$ORIGIN" config receive.autogc false
   cp -R "$RDW_SRC/." "$R/rd-workflow/"
   if [[ -f "$TEMPLATE_GITIGNORE" ]]; then cp "$TEMPLATE_GITIGNORE" "$R/.gitignore"; else printf '.worktrees/\n' >"$R/.gitignore"; fi
   cfg_json "$name" >"$R/rd-workflow/config/workflow.json" || return 1
@@ -241,22 +246,26 @@ want() {
 }
 
 # 병렬 실행. 케이스 고르기(DPR_TEST_CASES·DPR_SKIP_CASES)도 DPR_SERIAL=1 도 없으면, 이 파일을 묶음마다 자식 프로세스로
-# 동시에 돌리고 결과를 모읍니다(test_team_publish.sh 와 같은 구조). 틀은 프로세스마다 따로 만듭니다(설정마다 약 8초).
+# 동시에 돌리고 결과를 모읍니다(test_team_publish.sh 와 같은 구조). 틀과 파생 상태(아래 snap_save)는 프로세스마다 따로 만듭니다.
 # 마지막 묶음은 앞 묶음에 없는 케이스를 모두 돌립니다 — 새 케이스는 묶음에 넣지 않아도 빠지지 않습니다.
-# 묶음은 케이스별 실측(2026-11-18)으로 나눴습니다. 각 묶음은 부하가 낮을 때 약 60초입니다.
+# 묶음은 케이스가 맨 앞에서 쓰는 준비 종류로 나눴습니다(2026-12-14): 1 = push 틀·틀만 쓰는 가벼운 케이스, 2~4 = pr 틀에서 바로 발행하는 케이스,
+# 5~8 = publish_pr(발행을 마친 상태), 9~12 = sync_fixture(기본 쪽이 앞서 나간 상태). 같은 준비를 쓰는 케이스를 한 프로세스에 모아야
+# 떠 둔 상태를 여러 번 씁니다(묶음마다 파생 상태는 한 종류, 한 번만 만듭니다). 이 시험은 CPU 보다 프로세스 기동을 기다리는 시간이 대부분이라
+# 묶음 수를 줄이면 오히려 느려집니다. 새 케이스는 같은 준비를 쓰는 묶음에 넣습니다.
 if [[ -z "${DPR_TEST_CASES:-}${DPR_SKIP_CASES:-}${DPR_SERIAL:-}" ]]; then
   DPR_GROUPS=(
-    "t_mode_default_push t_push_mode_unchanged t_overlay_untouched t_mode_bad_rc2 t_mode_pr t_cleanup_commit t_published_cleanup t_cleanup_fail_restores t_pr_text_from_parent t_pr_publish t_open_pr_edited t_reject_nofr t_reject_no_remote t_reject_no_gh t_dry_run"
-    "t_untracked_blocks t_remote_ahead_stops t_closed_pr_stops t_conflict_stops t_push_reject_rolls_back t_pr_create_fail_keeps t_open_retries_pr t_open_edit_fail_retry"
-    "t_open_on_hold_rc2 t_check_states t_apply_merge t_apply_squash t_apply_rebase t_apply_not_merged t_apply_base_mismatch"
-    "t_apply_head_mismatch t_apply_repo_mismatch t_apply_not_in_remote t_apply_tag_push_fail_retry t_queue_pr_done t_queue_pr_p9_fail t_queue_pr_republish_edit_fail"
-    "t_index_set_lock t_resume_after_push t_cleanup_interrupt_hint t_rerun_after_apply t_rerun_after_push_hint t_reopen t_reopen_no_tmpdir t_reopen_merged_rc1"
-    "t_sync_tree_records_only t_sync_tree_other_conflict t_sync_tree_unsupported t_published_head_chain t_published_head_rejects"
-    "t_open_external_merge t_apply_empty_index_external t_apply_verified_list t_sync_reopen t_sync_tree_stage_sides t_rerun_hint_sync_head"
-    "t_sync_records_only t_sync_task_state_only t_sync_no_worktree t_sync_other_conflict t_sync_unsupported_config t_sync_dirty t_sync_not_waiting"
-    "t_sync_gitlink_conflict t_sync_remote_ahead t_sync_record_fail t_sync_push_rejected t_sync_resume_after_push t_sync_resume_index"
-    "t_sync_resume_local t_sync_merged_midway t_sync_p9_pending t_head_lag"
-    "t_sync_finish_ff_only t_sync_finish_preserve t_sync_finish_other_branch t_sync_push_lease t_published_head_long_chain t_sync_noop t_base_mismatch"
+    "t_mode_default_push t_push_mode_unchanged t_overlay_untouched t_sync_overlay_rc2 t_mode_bad_rc2 t_reject_nofr t_closed_linked_refs t_sync_tree_stage_sides t_mode_pr t_cleanup_commit t_published_cleanup t_cleanup_fail_restores t_pr_text_from_parent t_queue_pr_done t_queue_pr_p9_fail t_index_set_lock"
+    "t_pr_publish t_open_pr_edited t_reject_no_remote t_reject_no_gh t_dry_run t_untracked_blocks t_remote_ahead_stops t_closed_pr_stops t_conflict_stops"
+    "t_push_reject_rolls_back t_pr_create_fail_keeps t_pr_issue_warning_shown t_open_retries_pr t_open_on_hold_rc2 t_no_follow_tags t_resume_after_push t_cleanup_interrupt_hint t_list_after_push_fail"
+    "t_autosync_publish t_autosync_no_conflict t_autosync_fallback_config t_autosync_fallback_ignored t_autosync_fallback_verifysig t_autosync_resume t_autosync_queue_gate"
+    "t_open_edit_fail_retry t_check_states t_apply_merge t_apply_squash t_apply_rebase t_apply_not_merged t_apply_base_mismatch t_apply_head_mismatch t_apply_repo_mismatch"
+    "t_apply_not_in_remote t_apply_tag_push_fail_retry t_queue_pr_republish_edit_fail t_rerun_after_apply t_rerun_after_push_hint t_reopen t_reopen_no_tmpdir t_reopen_merged_rc1 t_closed_rollback"
+    "t_closed_pinned_head t_conflict_recover_republish t_list_pr_waiting t_list_gh_fail t_status_stdout_one_line t_evidence_squash_cleanup t_evidence_rebase_cleanup t_evidence_no_tag_inprogress t_sync_task_state_only"
+    "t_sync_gitlink_conflict t_sync_p9_pending t_published_head_long_chain t_sync_noop t_help_sync t_autosync_republish"
+    "t_sync_tree_records_only t_sync_tree_other_conflict t_sync_tree_unsupported t_published_head_chain t_published_head_rejects t_open_external_merge t_apply_empty_index_external t_apply_verified_list t_sync_reopen"
+    "t_rerun_hint_sync_head t_sync_records_only t_sync_no_worktree t_sync_other_conflict t_sync_unsupported_config t_sync_dirty t_sync_not_waiting t_sync_remote_ahead t_sync_record_fail"
+    "t_sync_push_rejected t_sync_resume_after_push t_sync_resume_index t_sync_resume_local t_sync_merged_midway t_sync_ignored_file t_head_lag t_sync_finish_ff_only t_sync_finish_preserve"
+    "t_sync_finish_other_branch t_sync_squash_mergeoptions t_sync_verifysig_stops t_sync_finish_verifysig t_sync_push_lease t_base_mismatch t_check_suggests_sync"
   )
   dpr_all="${DPR_GROUPS[*]}"; dpr_pids=(); dpr_n=${#DPR_GROUPS[@]}
   # 자식의 stdout·stderr 를 따로 받아 그대로 돌려줍니다 — self_test 는 stderr 에서 `command not found` 를 찾습니다.
@@ -278,7 +287,7 @@ if [[ -z "${DPR_TEST_CASES:-}${DPR_SKIP_CASES:-}${DPR_SERIAL:-}" ]]; then
       dpr_seen="$dpr_seen$dpr_i "; dpr_k=$((dpr_k + 1))
       echo "  묶음 $((dpr_i + 1)) 끝남 ($dpr_k/$((dpr_n + 1)), 경과 $((SECONDS - T0))초)"
     done
-    [[ "$dpr_k" -le "$dpr_n" ]] && sleep 2
+    [[ "$dpr_k" -le "$dpr_n" ]] && sleep 0.5
   done
   dpr_rc=0
   for ((dpr_i = 0; dpr_i <= dpr_n; dpr_i++)); do
@@ -345,7 +354,9 @@ want t_mode_pr && t_mode_pr
 
 t_mode_bad_rc2() {
   local rc=0
-  mk_direct bad
+  # 잘못된 설정값은 커밋에서 읽으므로 pr 틀에 설정 커밋 하나를 얹습니다(seal 까지 마친 틀을 설정 하나 때문에 따로 만들지 않습니다).
+  mk_direct pr
+  cfg_json bad >"$WT/rd-workflow/config/workflow.json" && git -C "$WT" commit -q -am "잘못된 archive_publish 값" || { fail "t_mode_bad_rc2: 준비 실패"; return; }
   dpr_mode_at "$WT" HEAD >/dev/null 2>"$TMP/e" || rc=$?
   eq "t_mode_bad_rc2: 잘못된 값 rc" "$rc" "2"
   ok "t_mode_bad_rc2: 오류 문구" "archive_publish 설정 오류" "$(cat "$TMP/e")"
@@ -695,8 +706,36 @@ set_pr_col() {
       if (i == NR) { split(r[i], a, "\t"); a[c] = v; s = a[1]; for (j = 2; j <= 8; j++) s = s OFS a[j]; print s } else print r[i] } }' \
     "$FAKE/prs.tsv" >"$FAKE/prs.tsv.t" && mv "$FAKE/prs.tsv.t" "$FAKE/prs.tsv"
 }
+# 파생 상태 떠 두기. publish_pr·sync_fixture 는 케이스 약 70곳이 맨 앞에서 부르고, 부를 때마다 archive.sh(프로세스 수백 개)를 다시 돌렸습니다.
+# 처음 만든 상태(저장소 $W · 가짜 gh 상태 $FAKE · archive.sh 출력과 종료 코드 · 준비 함수가 남기는 전역 변수)를 $TMP/snap-<이름> 에 떠 두고
+# 다음부터는 복사합니다. 틀과 같이 같은 절대 경로로 되살리므로 원본과 같이 동작합니다. 떠 두는 것은 프로세스(묶음)마다 한 번입니다.
+# snap_save <이름> [전역 변수 이름...] — 지금 상태를 떠 둡니다(AR_RC·SES·FRB 는 늘 함께). 실패하면 떠 둔 것을 지워 다음 호출이 새로 만들게 합니다.
+snap_save() {
+  local d="$TMP/snap-$1" v; shift
+  rm -rf "$d"; mkdir -p "$d" || return 0
+  { { cp -cR "$W" "$d/w" 2>/dev/null || cp -R "$W" "$d/w"; } && cp -R "$FAKE" "$d/fake" && cp "$AR_OUT" "$d/ar.out" \
+      && { for v in AR_RC SES FRB "$@"; do printf '%s=%q\n' "$v" "${!v}"; done; } >"$d/vars"; } || rm -rf "$d"
+  return 0
+}
+# snap_load <이름> — 떠 둔 상태를 되살립니다. 떠 둔 것이 없으면 rc 1(호출자가 새로 만듭니다).
+snap_load() {
+  local d="$TMP/snap-$1"
+  [[ -f "$d/vars" ]] || return 1
+  rm -rf "${W:?}" "${FAKE:?}"
+  { cp -cR "$d/w" "$W" 2>/dev/null || cp -R "$d/w" "$W"; } && cp -R "$d/fake" "$FAKE" && cp "$d/ar.out" "$AR_OUT" \
+    || { echo "fixture 되살리기 실패: $1" >&2; exit 1; }
+  export FAKE_GH_DIR="$FAKE" FAKE_GH_ORIGIN="$ORIGIN"
+  unset FAKE_GH_FAIL
+  # SES·FRB 는 mk_direct 가 발행 전에 읽은 값입니다. 발행 뒤에는 task-state 가 되돌려져 다시 읽을 수 없으므로 떠 둔 값을 씁니다.
+  source "$d/vars"
+}
 # publish_pr — pr 틀을 만들고 archive.sh 로 PR 을 올린 상태(t_pr_publish 와 같은 상태)까지 만듭니다.
-publish_pr() { mk_direct pr; setup_fake_gh; run_ar; }
+publish_pr() {
+  snap_load published && return 0
+  mk_direct pr; setup_fake_gh; run_ar
+  [[ "$AR_RC" == 0 ]] && snap_save published
+  return 0
+}
 origin_tag_count() { git --git-dir="$ORIGIN" tag --list 'fr/*' | wc -l | tr -d ' '; }
 # review_and_hold — 작업 worktree 에서 새 final diff review 세션을 종결·seal 하고 아카이브 보류 로 옮깁니다(t_conflict_stops 의 복구 절차).
 review_and_hold() {
@@ -1336,6 +1375,11 @@ frq_table() { printf '# Future Requests\n\n| 우선 | 제목 | 상태 |\n| --- |
 #   task-state 한 줄을 바꿔 push 합니다 — merge-tree 충돌은 FUTURE_REQUESTS.md 하나입니다.
 #   전역: CLEAN(되돌리기 커밋) OMAIN(origin/main OID)
 sync_fixture() {
+  snap_load sync && return 0
+  _sync_fixture_build || return 1
+  snap_save sync CLEAN OMAIN
+}
+_sync_fixture_build() {
   mk_direct pr; setup_fake_gh
   frq_table base-row >"$R/$FRQ"; git -C "$R" add "$FRQ" && git -C "$R" commit -q -m "FR 등록" && git -C "$R" push -q origin main || return 1
   git -C "$WT" fetch -q origin main && git -C "$WT" merge -q --no-edit origin/main >/dev/null || return 1
@@ -1954,7 +1998,8 @@ t_sync_merged_midway() {
   local cmd rel="rd-workflow-workspace/handoffs/review_pipeline/s-dpr/turns/001_author.md" rc=0
   cmd="$(pr_out | sed -n 's/.*3) 정리: \(.*\)  (worktree remove 는.*/\1/p' | head -1)"
   [[ -n "$cmd" ]] || { fail "t_sync_merged_midway (다): 3) 명령을 찾지 못함 — $(pr_out)"; return; }
-  printf 'rd-workflow-workspace/handoffs/review_pipeline/*/turns/\n' >> "$(git -C "$R" rev-parse --git-common-dir)/info/exclude"
+  printf 'rd-workflow-workspace/handoffs/review_pipeline/*/turns/\n' >> "$(git -C "$R" rev-parse --path-format=absolute --git-common-dir)/info/exclude" \
+    || { fail "t_sync_merged_midway (다): 턴 파일 무시 규칙을 쓰지 못함"; return; }
   mkdir -p "$WT/$(dirname "$rel")" "$R/$(dirname "$rel")"
   printf 'turn\n' > "$WT/$rel"; printf 'other\n' > "$R/$rel"
   # 이 기능을 들여오는 작업이면 M020 이 worktree 를 이 이유로 잠급니다 — 3) 은 복사한 뒤 이 잠금만 풀고 지워야 합니다(턴 008 F4).

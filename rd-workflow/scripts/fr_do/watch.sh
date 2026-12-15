@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # 병렬 줄기 감시. 상태가 바뀔 때만 한 줄씩 출력합니다(Monitor 이벤트용). bash 3.2 호환.
-#   STREAM <slug> <idle|done|blocked|gone>   세션 상태 변화
-#     blocked 는 두 관측이 모두 blocked 여도 그 사이 herdr 의 state_change_seq 가 바뀌었으면 다시 냅니다
-#     (질문 선택 창에 답한 직후 감시 주기 안에 권한 창이 새로 뜸). seq 를 주지 않는 herdr 에서는 상태 변화만 냅니다.
+#   STREAM <slug> <idle|done|blocked|gone|error>   세션 상태 변화. error 는 herdr app 줄기에서만 나옵니다
+#     blocked 는 두 관측이 모두 blocked 여도 그 사이 상태 변화 표지(herdr 는 state_change_seq, herdr app 은 status_ms)가 바뀌었으면 다시 냅니다
+#     (질문 선택 창에 답한 직후 감시 주기 안에 권한 창이 새로 뜸). 표지를 주지 않는 herdr 에서는 상태 변화만 냅니다.
+#     세션 상태와 화면은 줄기를 띄운 백엔드에서 읽습니다(_backend.sh).
 #   CTX <slug> <N>% <idle|done|working> @<구간>       세션의 컨텍스트가 문턱(기본 85) 이상
 #   CTX <slug> <N>% <idle|done|working> 긴급 @<구간>  세션의 컨텍스트가 긴급 문턱(기본 100) 이상
 #     구간은 문턱을 넘은 때부터 문턱 아래로 내려갈 때까지이고, <구간> 은 그 시작 시각(epoch 초)입니다. 같은 구간의 두 줄은 같은 <구간> 을 씁니다.
@@ -52,6 +53,7 @@ if [[ "$MODE" != loop ]]; then
 fi
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$HERE/_state.sh"
+source "$HERE/_backend.sh"
 ROOT="$(fr_do_main_root)" || exit 1
 cd "$ROOT" || exit 1
 STATE="$(fr_do_state_dir)" || exit 1
@@ -221,15 +223,15 @@ scan_body() {
       #   세션을 읽지 않고 건너뜁니다. 같은 slug 로 다시 뜨면 처음부터 알리도록 이전 상태 기억을 지웁니다. git 실패는 건너뛰지 않습니다.
       grc=0; git show-ref --verify --quiet "refs/heads/fr/$s" 2>/dev/null || grc=$?
       if [[ "$grc" -eq 1 ]]; then put "prev.$s" ""; put "rep.$s" ""; put "seq.$s" ""; continue; fi
-      # herdr 에이전트 이름은 slug 와 다를 수 있습니다(32자 초과면 잘림). 이벤트 줄은 slug 를 씁니다.
-      info="$(herdr agent get "$(fr_do_agent_name "$s")" </dev/null 2>/dev/null)"
-      st="$(printf '%s' "$info" | grep -o '"agent_status":"[a-z]*"' | head -1 | cut -d'"' -f4)"
+      # 에이전트 이름은 slug 와 다를 수 있습니다(32자 초과면 잘림). 이벤트 줄은 slug 를 씁니다.
+      be="$(frb_of "$s")"
+      # herdr app 조회가 실패했으면 세션이 없다는 증거가 아닙니다. 기억을 바꾸지 않고 다음 반복에 다시 봅니다.
+      frb_get "$be" "$(fr_do_agent_name "$s")" || continue
+      st="$FRB_ST"; sq="$FRB_SEQ"; pn="$FRB_PANE"
       [[ -z "$st" ]] && st=gone
-      sq="$(printf '%s' "$info" | grep -o '"state_change_seq":[0-9]*' | head -1 | cut -d: -f2)"
       # working 중에도 읽습니다. subagent 를 오래 기다리는 턴은 working 이 이어지는 동안 문턱을 넘습니다(2026-11-22 107%).
       if [[ -n "$own" ]] && [[ "$st" == idle || "$st" == done || "$st" == working ]]; then
-        pn="$(printf '%s' "$info" | grep -o '"pane_id":"[^"]*"' | cut -d'"' -f4)"
-        scr="$(herdr pane read "$pn" --source visible --lines 8 </dev/null 2>/dev/null)"
+        scr="$(frb_screen "$be" "$pn")"
         # 상태줄은 입력줄(❯) 아래에 있습니다. 마지막 입력줄 아래에서만 찾아, 작업 출력에 보인 같은 형식의 수치를 읽지 않습니다.
         # 입력줄이 안 보이면(스크롤 등) 상태줄인지 확인할 수 없으므로 읽지 않습니다. 컨텍스트 표시를 끈 세션은 아무것도 찾지 않습니다.
         # self_compact.sh 의 컨텍스트 판독과 같은 식 — 바꾸면 함께 바꿉니다.
@@ -258,7 +260,7 @@ EOT
       fi
       if [[ "$(get "prev.$s")" != "$st" ]]; then
         case "$st" in
-          blocked|gone) out "STREAM $s $st"; put "rep.$s" "$st" ;;
+          blocked|gone|error) out "STREAM $s $st"; put "rep.$s" "$st" ;;
           # 줄기가 사용자 답을 기다리는 중(질문 파일 대기 표시)이면 호출 세션이 할 일이 없으므로 내지 않습니다.
           idle|done) [[ "$(get "rep.$s")" != rest && "$(qa_first "$s")" != "$QA_WAIT" ]] && out "STREAM $s $st"; put "rep.$s" rest ;;
           # 다시 일하기 시작하면 휴지 표시를 지워, 일을 마치고 다시 멈출 때 알립니다(idle·done 사이 전환만 억제).

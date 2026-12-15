@@ -10,7 +10,7 @@
 
 ### 절차
 
-1. 백엔드 전제조건(SKILL.md 「백엔드 결정」 4항)을 검증합니다. 실패하면 거기 적힌 안내를 출력하고 종료합니다.
+1. 백엔드 전제조건(`fr/github.md` 「백엔드 결정」 4항)을 검증합니다. 실패하면 거기 적힌 안내를 출력하고 종료합니다.
 2. 대상 저장소와 경로를 얻고 Issue 목록을 보입니다.
    - `bash rd-workflow/scripts/issue_queue.sh repos --with-path` 를 실행합니다. 출력은 `저장소<TAB>경로` 입니다. 종료 코드 3 이면 "Issue 를 가져올 저장소를 정하지 못했습니다 — `rd-workflow/config/workflow.json` 의 `issue_queue_repos` 를 설정하십시오" 를 알리고 끝냅니다.
    - `bash rd-workflow/scripts/issue_queue.sh list` 를 실행합니다. 출력은 `저장소<TAB>번호<TAB>제목<TAB>URL<TAB>라벨` 입니다. 전부 실패(rc 3)하면 사유를 알리고 끝냅니다. 일부 저장소 실패 경고는 stderr 그대로 사용자에게 보입니다.
@@ -33,7 +33,18 @@
 
    4·5·6·11·12 에서 표를 다시 보이기로 하면 2단계의 `list` 부터 다시 실행합니다. 그 밖의 종료 코드는 stderr 를 그대로 보이고 멈춥니다.
 4. 본문을 받습니다: `gh issue view <번호> --repo <선점 저장소> --json title,body,url,labels`.
-5. FR 을 만듭니다. 상세 파일 형식(4단계), 인덱스 행(6단계), 기본 브랜치 등록 커밋(6.5단계)은 `fr/add.md` 를 그대로 따릅니다. `fr/add.md` 의 3.5단계 사전 검사도 그대로 수행합니다. 채우는 값은 다음과 같습니다.
+5. FR 을 만듭니다. `fr/add.md` 를 읽지 않고 아래 명령 한 번으로 만듭니다. 이 명령이 `fr/add.md` 의 3.5단계 사전 검사, 상세 파일(4단계), 인덱스 행(6단계), 기본 브랜치 등록 커밋(6.5단계)을 그대로 합니다. Issue 본문 절(아래)은 먼저 임시 파일에 써서 `--append-file` 로 넘깁니다. 외부 입력이라 stdin 에 섞지 않습니다.
+
+   ```bash
+   bash rd-workflow/scripts/fr_cmd.sh add --title {short-title} --source direct --status validated --github {Issue URL} --append-file {Issue 본문 절 임시 파일} <<'FR_EOF'
+   summary: {Issue 제목}
+   kind: {kind}
+   work-submodule: {submodule 경로 또는 -}
+   related context: {아래 표의 값}
+   FR_EOF
+   ```
+
+   채우는 값은 다음과 같습니다.
 
    | 항목 | 값 |
    |---|---|

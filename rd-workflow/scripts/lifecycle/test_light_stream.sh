@@ -280,6 +280,7 @@ EOF
 start t1; work "$W" a.txt t1; rd "$W" light finish; hold "$W"; tabs t1
 rd "$R" task list; t() { [[ -s "$T/closed" ]] && gone "$W" light/t1; }; ok "herdr: 입력 대기 탭을 닫고 정리한다" t
 HOLD=""
+printf '#!/usr/bin/env bash\nexit 1\n' > "$T/bin/hc"; chmod +x "$T/bin/hc"
 for b in hc orca; do
   start "t-$b"; work "$W" a.txt "$b"; rd "$W" light finish; sed -i.bak "s/launch-backend=herdr/launch-backend=$b/" "$R/.git/rd-workflow/light.local"; hold "$W"
   rd "$R" task list; t() { [[ -d "$W" && "$OUT" == *"정리 보류: t-$b — 세션이 열려 있음"* ]] && { [[ "$b" != orca ]] || [[ "$OUT" == *"light/t-orca"* ]]; } && { [[ "$b" != hc ]] || [[ "$OUT" == *"hc attach t-hc"* ]]; }; }

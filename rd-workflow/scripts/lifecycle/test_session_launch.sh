@@ -2188,5 +2188,48 @@ _before="$(cksum < "$_cx/config.toml")"
 [[ -z "$(_note)" && "$(cksum < "$_cx/config.toml")" == "$_before" ]] \
   && pass "T7-17 둘 다 신뢰돼 있으면 아무것도 내지 않고 config.toml 은 그대로다" || fail "T7-17: $(_note)"
 
+# T8) agy 줄기 기동(compete spec 2026-12-15-2005 D7·D8) — 인자·RD_AGENT·신뢰 기록에 따른 인계 보류·herdr 밖 거부·재전달 안내 명령.
+[[ "$(session_launch_command /tmp/wt alpha m1 high agy)" == "cd /tmp/wt && RD_AGENT=agy agy --model m1 --effort high" \
+   && "$(session_launch_command /tmp/wt alpha "" "" agy)" == "cd /tmp/wt && RD_AGENT=agy agy" ]] \
+  && pass "T8-1 agy 수동 명령은 --model·--effort(값이 있을 때만)와 RD_AGENT=agy" || fail "T8-1: $(session_launch_command /tmp/wt alpha m1 high agy)"
+_agw="$TMP/agywt"; mkdir -p "$_agw" "$TMP/agyh" "$TMP/agyh-parent"
+printf '{"trustedWorkspaces":["%s"]}' "$_agw" > "$TMP/agyh/settings.json"
+printf '{"trustedWorkspaces":["%s"]}' "$TMP" > "$TMP/agyh-parent/settings.json"
+make_stub 0 0 0
+: > "$TMP/meta82"
+out="$(RD_AGY_HOME="$TMP/agyh" RD_LAUNCH_META_FILE="$TMP/meta82" PATH="$STUB:$PATH" HERDR_ENV=1 RD_CHILD_SESSION= session_launch "$_agw" alpha REQUEST.md m1 herdr high agy 2>/dev/null)"
+[[ "$out" == ok && "$(grep '^tab create' "$STUB/calls.log")" == *"--env RD_AGENT=agy"* \
+   && "$(grep '^agent start' "$STUB/calls.log")" == *"--kind agy"*"-- --model m1 --effort high" \
+   && "$(grep -c '^agent prompt' "$STUB/calls.log")" == 1 ]] \
+  && pass "T8-2 신뢰 기록에 worktree 가 있으면 --kind agy 로 띄우고 인계를 보낸다" || fail "T8-2: out=$out calls=$(cat "$STUB/calls.log")"
+# 상위 폴더만 신뢰 기록에 있으면 신뢰로 보지 않는다 — 하위 적용은 실측하지 않았고, 틀리면 신뢰 창에 인계 문구가 입력된다.
+make_stub 0 0 0
+: > "$TMP/meta83"
+out="$(RD_AGY_HOME="$TMP/agyh-parent" RD_LAUNCH_RESUME_CMD=XRESUME RD_LAUNCH_META_FILE="$TMP/meta83" PATH="$STUB:$PATH" HERDR_ENV=1 RD_CHILD_SESSION= \
+  session_launch "$_agw" alpha REQUEST.md m1 herdr high agy 2>"$TMP/t83.err")"
+[[ "$out" == unknown && "$(grep -c '^agent prompt' "$STUB/calls.log")" == 0 && "$(grep -c '^agent start' "$STUB/calls.log")" == 1 ]] \
+   && grep -qx 'launch-handoff=unsent' "$TMP/meta83" && grep -qF '신뢰 창' "$TMP/t83.err" \
+   && grep -qF '승인 뒤 인계 전달: XRESUME' "$TMP/t83.err" && ! grep -qF 'resolve-launch' "$TMP/t83.err" \
+  && pass "T8-3 신뢰 기록이 정확히 없으면 띄우기만 하고 인계를 보내지 않으며 재전달 명령(RD_LAUNCH_RESUME_CMD)을 안내한다" \
+  || fail "T8-3: out=$out calls=$(cat "$STUB/calls.log") meta=$(cat "$TMP/meta83") err=$(cat "$TMP/t83.err")"
+make_hc_launch_stub ok
+out="$(env HERDR_ENV= HC_TERMINAL_ID=t6 RD_CHILD_SESSION= PATH="$STUB:$PATH" \
+  bash -c 'source "$1"; session_launch /tmp/wt alpha /tmp/wt/REQUEST.md m1 hc high agy' _ "$SCRIPT_DIR/session_launch.sh" 2>"$TMP/t84.err")"
+d="$TMP/o8"; make_orca_stub "$d"
+out2="$(ORCA_AGENT_SESSION_ID=x HERDR_ENV= HC_TERMINAL_ID= RD_CHILD_SESSION= PATH="$d:$PATH" session_launch "$OWT" alpha "$OWT/REQUEST.md" m1 orca high agy 2>/dev/null)"
+[[ "$out" == none && "$out2" == none && ! -s "$STUB/hc.log" && ! -s "$d/orca.log" ]] && grep -qF 'RD_AGENT=agy agy --model m1 --effort high' "$TMP/t84.err" \
+  && pass "T8-4 hc·orca 에서는 agy 를 띄우지 않고 수동 명령과 none" || fail "T8-4: hc=$out orca=$out2 hclog=$(cat "$STUB/hc.log") orcalog=$(cat "$d/orca.log")"
+make_stub 0 0 0
+rc=0; PATH="$STUB:$PATH" session_handoff_deliver alpha /tmp/wt REQUEST.md herdr recheck agy 2>"$TMP/t85.err" || rc=$?
+[[ "$rc" == 2 && ! -s "$STUB/calls.log" ]] && grep -qF 'agy 세션은 인계가 제출됐는지 화면으로 판정하지 않습니다' "$TMP/t85.err" \
+  && pass "T8-5 agy recheck 는 claude 화면 판정을 쓰지 않고 직접 확인을 안내한다" || fail "T8-5: rc=$rc calls=$(cat "$STUB/calls.log") err=$(cat "$TMP/t85.err")"
+make_stub 0 1 0 '{"error":{"code":"agent_not_ready","message":"blocked during startup"}}'
+: "$(PATH="$STUB:$PATH" HERDR_ENV=1 RD_CHILD_SESSION= session_launch /tmp/wt alpha REQUEST.md 2>"$TMP/t86a.err")"
+make_stub 0 1 0 '{"error":{"code":"agent_not_ready","message":"blocked during startup"}}'
+: "$(RD_LAUNCH_RESUME_CMD=XRESUME PATH="$STUB:$PATH" HERDR_ENV=1 RD_CHILD_SESSION= session_launch /tmp/wt alpha REQUEST.md 2>"$TMP/t86b.err")"
+grep -qF '승인 뒤 인계 전달: bash rd-workflow/scripts/rd task resolve-launch alpha' "$TMP/t86a.err" \
+   && grep -qF '승인 뒤 인계 전달: XRESUME' "$TMP/t86b.err" \
+  && pass "T8-6 재전달 안내는 기본이 rd task resolve-launch 이고 RD_LAUNCH_RESUME_CMD 로 바뀐다" || fail "T8-6: a=$(cat "$TMP/t86a.err") b=$(cat "$TMP/t86b.err")"
+
 printf 'session_launch: PASS=%d FAIL=%d\n' "$PASS" "$FAIL"
 [[ "$FAIL" -eq 0 ]]

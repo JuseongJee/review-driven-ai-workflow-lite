@@ -823,7 +823,7 @@ def _m013(ctx: Ctx) -> list:
 
 M024_PATH = "rd-workflow/config/workflow.json"
 M024_KEYS = (
-    ("fr_do_auto_register", "/fr do 줄기 마감 때 FR 후보 가운데 기준과 상한(줄기당 1건·회차당 3건)을 통과한 것을 idea 로 등록합니다. "
+    ("fr_do_auto_register", "/fr do 줄기 마감 때 FR 후보 가운데 기준과 상한(줄기당 2건·회차당 3건, 일을 멈추게 했거나 손실이 실측된 「중요」 후보는 상한 없음)을 통과한 것을 idea 로 등록합니다. "
                             "끄면 지금처럼 후보 목록만 보입니다"),
     ("fr_do_auto_push", "/fr do 회차가 끝날 때 호출 세션이 기본 브랜치의 미push 커밋을 origin 에 push 합니다"
                         "(강제 push 없음, archive_publish 가 pr 이면 하지 않음). 기본 브랜치 push 가 배포를 일으키는 저장소라면 "

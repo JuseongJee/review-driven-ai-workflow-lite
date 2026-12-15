@@ -35,8 +35,11 @@ trap 'ec=$?; echo "  FAIL: 스위트가 line ${LINENO} 에서 rc=${ec} 로 중�
 # 말을 하게 되고, 이 스위트가 반복해서 고쳐 온 결함이 바로 그것입니다.
 DONE=0
 _ast_cleanup=()
+_blk_pids=()
 _suite_on_exit() {
   local _ec=$? _d
+  # 결과줄 전에 끝나면(중단) 아직 도는 병렬 블록을 멈춘다 — 이 스위트가 띄운 PID 만.
+  if [[ "$DONE" != 1 ]]; then for _d in ${_blk_pids[@]+"${_blk_pids[@]}"}; do kill "$_d" 2>/dev/null || true; done; fi
   for _d in ${_ast_cleanup[@]+"${_ast_cleanup[@]}"}; do [[ -z "$_d" ]] || rm -rf "$_d"; done
   [[ "$DONE" == 1 ]] || echo "  FAIL: 스위트가 결과줄 없이 rc=${_ec} 로 중단됐습니다 (조용한 중단 — 마지막 PASS 줄 다음을 보십시오)" >&2
 }
@@ -97,8 +100,94 @@ assert_err() {
   else PASS=$((PASS+1)); echo "  PASS: $desc"; fi
 }
 
-echo "== archive 단일 출처 helper =="
+# ---- 병렬 블록 실행기 ----
+# 이 스위트의 시간은 대부분 promote.sh·promote_rollback.sh·archive.sh 를 실제로 부르는 데 든다(한 번에 프로세스
+# 수백 개). 서로 다른 임시 저장소만 쓰는 절을 「블록」 으로 묶어 백그라운드 서브셸에서 동시에 돌리고, 끝에서
+# 블록 순서대로 출력(stdout → stderr)과 PASS·FAIL 수를 합친다.
+#   - 블록은 `( … ) &` 서브셸이다. 블록 안에서 만든 변수·함수는 다른 블록과 부모에 보이지 않는다. 여러 블록이
+#     쓰는 헬퍼·변수는 블록 밖(부모)에 둔다 — 부모는 블록을 띄우고 바로 다음 줄로 가므로, 블록은 「그 자리까지
+#     부모가 실행한 것」 만 물려받는다. 블록끼리 같은 저장소·같은 파일을 쓰지 않는다.
+#   - 블록 첫 줄은 `_blk_enter <이름>` 과 ERR trap(함수 안에서 걸면 함수가 끝날 때 풀리므로 블록 본문에 직접
+#     건다), 끝 줄은 `_blk_leave` 다. `_blk_leave` 에 닿지 못한 블록(조용한 중단)은 결과 파일이 없어
+#     `_blk_join` 이 FAIL 로 센다 — 최상위 센티넬과 같은 보증을 블록마다 둔다.
+#   - 블록 안의 임시 디렉터리는 종전대로 `_ast_cleanup` 에 append 한다. 블록의 EXIT trap 이 블록 끝에서 지운다.
+#   - `RD_LC_TEST_BLOCKS="<이름> …"` 이면 그 블록만 돈다(개발 중 좁혀 돌리기 — 이름은 `_blk_want` 호출부).
+#     `RD_LC_TEST_SERIAL=1` 이면 블록을 하나씩 차례로 돈다. 출력 순서와 판정은 어느 쪽이든 같다.
+#   - 한 번에 도는 블록 수에는 상한이 있다. 기본은 코어 수의 두 배이고 `RD_LC_TEST_JOBS=<n>` 으로 바꾼다(0 이면 상한 없음).
+#     코어가 적은 기계에서 블록 서른 개 가까이가 한꺼번에 떠 시간을 재는 단언이 흔들리는 것을 막는다.
+#   - 블록 안에서 한 번 더 가를 수 있다(`_blk_want` 없이 같은 모양). 안쪽 블록은 그 자리의 셸 상태를 물려받고,
+#     바깥 블록이 `_blk_leave` 전에 `_blk_join` 으로 합친다.
+#   - 블록의 stdin 은 /dev/null 이다(백그라운드). stderr 의 `env-skip: ` 줄은 합칠 때 그대로 stderr 로 나간다.
+_BLK_DIR="$(mktemp -d)" || { echo "test_lifecycle.sh: 임시 디렉터리 생성 실패 (mktemp rc≠0, TMPDIR='${TMPDIR:-}')" >&2; exit 1; }
+[[ -n "$_BLK_DIR" && -d "$_BLK_DIR" ]] || { echo "test_lifecycle.sh: 임시 디렉터리 경로 검증 실패 (TMPDIR='${TMPDIR:-}')" >&2; exit 1; }
+_ast_cleanup+=("$_BLK_DIR")
+_blk_names=()
+_blk_want() {  # <이름> — 이 블록을 돌릴지
+  [[ -z "${RD_LC_TEST_BLOCKS:-}" ]] && return 0
+  case " ${RD_LC_TEST_BLOCKS} " in *" $1 "*) return 0 ;; esac
+  return 1
+}
+_blk_on_exit() {
+  local _ec=$? _d
+  for _d in ${_ast_cleanup[@]+"${_ast_cleanup[@]}"}; do [[ -z "$_d" ]] || rm -rf "$_d"; done
+  if [[ "$_BLK_DONE" != 1 ]]; then
+    echo "  FAIL: 블록 ${_BLK_NAME} 이 결과 없이 rc=${_ec} 로 중단됐습니다 (조용한 중단 — 이 블록의 마지막 PASS 줄 다음을 보십시오)" >&2
+    printf '%s %s\n' "$PASS" "$((FAIL + 1))" > "$_BLK_DIR/$_BLK_NAME.cnt"
+  fi
+}
+_blk_enter() {  # <이름> — 블록 서브셸의 첫 줄. 수와 정리 목록을 블록 것으로 새로 시작한다(부모 것은 부모가 지운다).
+  _BLK_NAME="$1"; _BLK_DONE=0; _BLK_T0=$SECONDS; PASS=0; FAIL=0
+  _ast_cleanup=(); _blk_pids=(); _blk_names=()
+  trap _blk_on_exit EXIT
+}
+_blk_leave() {
+  echo "  (블록 ${_BLK_NAME}: PASS=$PASS FAIL=$FAIL, $((SECONDS - _BLK_T0))초)"
+  printf '%s %s\n' "$PASS" "$FAIL" > "$_BLK_DIR/$_BLK_NAME.cnt"; _BLK_DONE=1
+}
+_BLK_JOBS="${RD_LC_TEST_JOBS:-}"
+if [[ ! "$_BLK_JOBS" =~ ^[0-9]+$ ]]; then
+  _BLK_JOBS="$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)"; [[ "$_BLK_JOBS" =~ ^[0-9]+$ ]] || _BLK_JOBS=4
+  _BLK_JOBS=$((_BLK_JOBS * 2))
+fi
+_blk_running() {  # 이 셸이 띄운 블록 가운데 아직 도는 수
+  local p n=0
+  for p in ${_blk_pids[@]+"${_blk_pids[@]}"}; do if kill -0 "$p" 2>/dev/null; then n=$((n+1)); fi; done
+  echo "$n"
+}
+_blk_started() {  # <이름> — 방금 띄운 블록($!)을 등록한다. 도는 블록이 상한에 닿았으면 자리가 날 때까지 다음 블록을 띄우지 않는다.
+  _blk_names+=("$1"); _blk_pids+=("$!")
+  if [[ -n "${RD_LC_TEST_SERIAL:-}" ]]; then wait "$!" || true; return 0; fi
+  while [[ "$_BLK_JOBS" -gt 0 && "$(_blk_running)" -ge "$_BLK_JOBS" ]]; do sleep 0.2; done
+}
+_blk_join() {  # 블록을 띄운 순서대로 기다려 출력과 수를 합친다
+  local i n p f
+  for ((i = 0; i < ${#_blk_names[@]}; i++)); do
+    n="${_blk_names[$i]}"
+    wait "${_blk_pids[$i]}" 2>/dev/null || true
+    cat "$_BLK_DIR/$n.out"
+    cat "$_BLK_DIR/$n.err" >&2
+    p=""; f=""
+    if [[ -f "$_BLK_DIR/$n.cnt" ]] && read -r p f < "$_BLK_DIR/$n.cnt" && [[ "$p" =~ ^[0-9]+$ && "$f" =~ ^[0-9]+$ ]]; then
+      PASS=$((PASS + p)); FAIL=$((FAIL + f))
+    else
+      FAIL=$((FAIL+1)); echo "  FAIL: 블록 ${n} 의 결과 파일이 없습니다 (블록이 강제로 끝남 — 위 블록 출력의 마지막 PASS 줄 다음을 보십시오)" >&2
+    fi
+  done
+  _blk_pids=()
+}
+
+# 아래 두 가지는 여러 블록이 함께 쓴다(블록을 띄우기 전에 부모가 만든다).
 source "$SCRIPT_DIR/_lifecycle_common.sh"
+TMPDIR_TEST="$(mktemp -d)" || { echo "test_lifecycle.sh: 임시 디렉터리 생성 실패 (mktemp rc≠0, TMPDIR='${TMPDIR:-}')" >&2; exit 1; }
+[[ -n "$TMPDIR_TEST" && -d "$TMPDIR_TEST" ]] || { echo "test_lifecycle.sh: 임시 디렉터리 경로 검증 실패 (TMPDIR='${TMPDIR:-}')" >&2; exit 1; }
+_ast_cleanup+=("$TMPDIR_TEST")   # 최상위 EXIT trap 은 `_suite_on_exit` 하나뿐입니다 (상단 주석)
+
+# 블록 units1 — 헬퍼 단위 검사(archive 단일 출처·기준선·얹힌 커밋·배선·slug·metadata·legacy·loop·리뷰 프롬프트·turn limit).
+if _blk_want units1; then
+(
+_blk_enter units1
+trap 'ec=$?; echo "  FAIL: 블록 ${_BLK_NAME} 이 line ${LINENO} 에서 rc=${ec} 로 중단됐습니다 (조용한 중단)" >&2' ERR
+echo "== archive 단일 출처 helper =="
 
 # 허용 경로 목록 — 개행 구분, 3개
 _lmp="$(lifecycle_metadata_paths)"
@@ -421,6 +510,605 @@ assert_eq "$_rc" "1" "공백·따옴표 경로도 정확 판정"
 _rc=0; archive_extra_commits_check "$_ec_repo" "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef" "$(git -C "$_ec_repo" rev-parse HEAD)" >/dev/null 2>&1 || _rc=$?
 assert_eq "$_rc" "2" "존재하지 않는 기준선은 rc 2 git 오류"
 
+echo "== archive.sh 검사 배선·순서 불변식 =="
+_arch="$SCRIPT_DIR/archive.sh"
+_ln() { grep -n "$1" "$_arch" 2>/dev/null | head -1 | cut -d: -f1; }
+
+_l_merge="$(_ln 'MERGE_BASE_COMMIT=')"
+_l_l1="$(_ln 'archive_extra_commits_check')"
+_l_pub="$(_ln 'PUBLISH_OID=')"
+_l_l2="$(_ln 'archive_publish_content_check')"
+_l_tag="$(_ln 'git tag "\$TARGET_TAG"')"
+
+for _v in _l_merge _l_l1 _l_pub _l_l2 _l_tag; do
+  eval "_val=\$$_v"
+  if [[ -n "$_val" ]]; then PASS=$((PASS+1)); echo "  PASS: $_v 지점 발견 ($_val)"
+  else FAIL=$((FAIL+1)); echo "  FAIL: $_v 지점을 찾을 수 없음" >&2; fi
+done
+
+if [[ -n "$_l_merge" && -n "$_l_l1" && "$_l_merge" -lt "$_l_l1" ]]; then
+  PASS=$((PASS+1)); echo "  PASS: L1 이 merge 판정 뒤"
+else FAIL=$((FAIL+1)); echo "  FAIL: L1 이 merge 판정 뒤가 아님" >&2; fi
+
+if [[ -n "$_l_pub" && -n "$_l_l2" && "$_l_pub" -lt "$_l_l2" ]]; then
+  PASS=$((PASS+1)); echo "  PASS: PUBLISH_OID 캡처가 L2 앞"
+else FAIL=$((FAIL+1)); echo "  FAIL: PUBLISH_OID 캡처가 L2 앞이 아님" >&2; fi
+
+if [[ -n "$_l_l2" && -n "$_l_tag" && "$_l_l2" -lt "$_l_tag" ]]; then
+  PASS=$((PASS+1)); echo "  PASS: L2 가 tag 생성 앞"
+else FAIL=$((FAIL+1)); echo "  FAIL: L2 가 tag 앞이 아님" >&2; fi
+
+# L3 결속 — tag 와 push 가 PUBLISH_OID 를 소비
+if grep -q 'git tag "\$TARGET_TAG" "\$PUBLISH_OID"' "$_arch"; then
+  PASS=$((PASS+1)); echo "  PASS: tag 가 PUBLISH_OID 를 명시 소비"
+else FAIL=$((FAIL+1)); echo "  FAIL: tag 가 여전히 암묵 HEAD 를 가리킴" >&2; fi
+
+# 기본 브랜치 push 는 _archive_push_default 가 맡습니다: 호출부가 PUBLISH_OID 를 넘기고, 함수의 두 push 가 그 인자를 씁니다.
+if grep -q '_archive_push_default "\$PUBLISH_OID" ' "$_arch" \
+   && [[ "$(grep -c 'push .*origin "\${oid}:refs/heads/\${br}"' "$_arch")" == 2 ]]; then
+  PASS=$((PASS+1)); echo "  PASS: 기본 브랜치 push 가 PUBLISH_OID 를 명시 소비"
+else FAIL=$((FAIL+1)); echo "  FAIL: push 가 여전히 브랜치 tip 을 해석" >&2; fi
+
+if grep -q 'push .*origin "\${TAG_OID}:refs/tags/' "$_arch"; then
+  PASS=$((PASS+1)); echo "  PASS: tag push 가 캡처한 tag object OID 를 명시 소비"
+else FAIL=$((FAIL+1)); echo "  FAIL: tag push 가 여전히 로컬 tag ref 이름을 재해석" >&2; fi
+
+if grep -q 'TAG_COMMIT" == "\$PUBLISH_OID' "$_arch"; then
+  PASS=$((PASS+1)); echo "  PASS: 캡처한 tag OID 의 peeled commit 을 PUBLISH_OID 와 재확인"
+else FAIL=$((FAIL+1)); echo "  FAIL: tag OID 캡처 후 재확인이 없음" >&2; fi
+
+if grep -q 'points-at "\$PUBLISH_OID"' "$_arch"; then
+  PASS=$((PASS+1)); echo "  PASS: tag 재사용 판정이 PUBLISH_OID 기준"
+else FAIL=$((FAIL+1)); echo "  FAIL: tag 재사용 판정이 HEAD 기준" >&2; fi
+
+# 재결속(no-fr) 이 PUBLISH_OID 확정 뒤·tag 생성 앞에 있어야 의미가 있다 — tag 뒤로 밀리면
+# 이미 발행된 뒤에 알리는 꼴이라 차단이 아니다. 소스 위치로 고정한다.
+_l_rb="$(_ln 'archive_publish_rebind_check "')"
+if [[ -n "$_l_rb" && -n "$_l_pub" && -n "$_l_tag" && "$_l_pub" -lt "$_l_rb" && "$_l_rb" -lt "$_l_tag" ]]; then
+  PASS=$((PASS+1)); echo "  PASS: no-fr 재결속이 PUBLISH_OID 확정 뒤·tag 생성 앞"
+else FAIL=$((FAIL+1)); echo "  FAIL: no-fr 재결속 위치 이상 — rebind=$_l_rb pub=$_l_pub tag=$_l_tag" >&2; fi
+
+echo "== archive_block_notice 갈래(commit/unknown/content) =="
+_abn_has() {  # _abn_has <haystack> <needle> — 0 = 포함
+  case "$1" in
+    *"$2"*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+_abn_out() { archive_block_notice "fr/abn-test" "/tmp/abn-root" "$1" 2>&1; }
+
+_abn_commit="$(_abn_out commit)"
+_abn_unknown="$(_abn_out unknown)"
+_abn_content="$(_abn_out content)"
+
+# 공통 요건 — 세 갈래 모두 첫 줄·보존 문구·merge/metadata 잔존 안내·fr ref·상태 확인 명령을 낸다
+for _abn_pair_kind in commit unknown content; do
+  case "$_abn_pair_kind" in
+    commit) _abn_out_val="$_abn_commit" ;;
+    unknown) _abn_out_val="$_abn_unknown" ;;
+    content) _abn_out_val="$_abn_content" ;;
+  esac
+  if _abn_has "$_abn_out_val" "tag 와 push 를 실행하지 않았습니다"; then
+    PASS=$((PASS+1)); echo "  PASS: $_abn_pair_kind — 발행 안 함 고지"
+  else FAIL=$((FAIL+1)); echo "  FAIL: $_abn_pair_kind — 발행 안 함 고지 누락" >&2; fi
+  if _abn_has "$_abn_out_val" "그대로 보존"; then
+    PASS=$((PASS+1)); echo "  PASS: $_abn_pair_kind — 보존 문구"
+  else FAIL=$((FAIL+1)); echo "  FAIL: $_abn_pair_kind — 보존 문구 누락" >&2; fi
+  if _abn_has "$_abn_out_val" "merge·metadata 커밋은 이력에 남아 있을 수 있습니다"; then
+    PASS=$((PASS+1)); echo "  PASS: $_abn_pair_kind — merge/metadata 잔존 고지"
+  else FAIL=$((FAIL+1)); echo "  FAIL: $_abn_pair_kind — merge/metadata 잔존 고지 누락" >&2; fi
+  if _abn_has "$_abn_out_val" "fr 브랜치: fr/abn-test"; then
+    PASS=$((PASS+1)); echo "  PASS: $_abn_pair_kind — fr ref 명시"
+  else FAIL=$((FAIL+1)); echo "  FAIL: $_abn_pair_kind — fr ref 누락" >&2; fi
+  if _abn_has "$_abn_out_val" "현재 상태 확인:"; then
+    PASS=$((PASS+1)); echo "  PASS: $_abn_pair_kind — 상태 확인 명령"
+  else FAIL=$((FAIL+1)); echo "  FAIL: $_abn_pair_kind — 상태 확인 명령 누락" >&2; fi
+done
+
+# unknown 전용 — 판정 불능 고지
+if _abn_has "$_abn_unknown" "무엇이 얹혔는지 판정할 수 없었습니다"; then
+  PASS=$((PASS+1)); echo "  PASS: unknown — 판정 불능 고지"
+else FAIL=$((FAIL+1)); echo "  FAIL: unknown — 판정 불능 고지 누락" >&2; fi
+
+# unknown 전용 — "위에 보고된 변경" 자기모순 제거.
+# 판정 자체가 불가능한 갈래에는 특정할 수 있는 "보고된 변경" 이 없으므로 보존·복구
+# 절차 문구가 그 존재를 전제해서는 안 된다. commit·content 는 특정 대상이 있으므로
+# 계속 전제해도 된다 — unknown 에서만 없어야 함을 확인한다.
+if ! _abn_has "$_abn_unknown" "위에 보고된 변경"; then
+  PASS=$((PASS+1)); echo "  PASS: unknown — '위에 보고된 변경' 자기모순 문구 없음"
+else FAIL=$((FAIL+1)); echo "  FAIL: unknown — 존재를 전제하는 문구가 남아 있음" >&2; fi
+if _abn_has "$_abn_commit" "위에 보고된 변경"; then
+  PASS=$((PASS+1)); echo "  PASS: commit — 특정 변경을 전제하는 문구 유지"
+else FAIL=$((FAIL+1)); echo "  FAIL: commit — 변경 특정 문구가 사라짐" >&2; fi
+
+# commit·unknown 전용 — "기본 브랜치를 merge 이전으로 되돌리고" 복구 절차
+if _abn_has "$_abn_commit" "기본 브랜치를 merge 이전으로 되돌리고"; then
+  PASS=$((PASS+1)); echo "  PASS: commit — 기본 브랜치 되돌리기 절차"
+else FAIL=$((FAIL+1)); echo "  FAIL: commit — 기본 브랜치 되돌리기 절차 누락" >&2; fi
+if _abn_has "$_abn_unknown" "기본 브랜치를 merge 이전으로 되돌리고"; then
+  PASS=$((PASS+1)); echo "  PASS: unknown — 기본 브랜치 되돌리기 절차"
+else FAIL=$((FAIL+1)); echo "  FAIL: unknown — 기본 브랜치 되돌리기 절차 누락" >&2; fi
+
+# content 전용 — 기본 브랜치를 되돌리라는 절차가 **없어야** 하고, baseline 복원 + 사전 확인 절차가 있어야 함
+if ! _abn_has "$_abn_content" "기본 브랜치를 merge 이전으로 되돌리고"; then
+  PASS=$((PASS+1)); echo "  PASS: content — 기본 브랜치 되돌리기 절차 없음 (Task 5 리뷰 조치 2)"
+else FAIL=$((FAIL+1)); echo "  FAIL: content — 기본 브랜치 되돌리기 절차가 여전히 나옴" >&2; fi
+if _abn_has "$_abn_content" "baseline 상태로 되돌리고"; then
+  PASS=$((PASS+1)); echo "  PASS: content — baseline 복원 절차"
+else FAIL=$((FAIL+1)); echo "  FAIL: content — baseline 복원 절차 누락" >&2; fi
+if _abn_has "$_abn_content" "리뷰가 필요한 변경인지"; then
+  PASS=$((PASS+1)); echo "  PASS: content — 되돌리기 전 리뷰 필요성 확인 요구"
+else FAIL=$((FAIL+1)); echo "  FAIL: content — 되돌리기 전 리뷰 필요성 확인 요구 누락" >&2; fi
+
+echo "== slug normalization =="
+assert_eq "$(normalize_slug 'Foo Bar')" "foo-bar" "공백 + 대문자"
+assert_eq "$(normalize_slug 'foo  bar')" "foo-bar" "다중 공백 압축"
+assert_eq "$(normalize_slug 'foo_bar')" "foo-bar" "underscore 치환"
+assert_eq "$(normalize_slug 'foo.bar')" "foo-bar" "dot 치환"
+assert_eq "$(normalize_slug '--foo--')" "foo" "양끝 trim"
+assert_eq "$(normalize_slug 'foo--bar')" "foo-bar" "연속 dash 압축"
+assert_err "한글" "비-ASCII 거부"
+assert_err "foo!bar" "특수문자 거부"
+assert_err "" "빈 문자열 거부"
+assert_err "   " "공백만 거부"
+assert_err "$(printf 'x%.0s' {1..61})" "61자 거부"
+
+
+# === Task 2: _lifecycle_common.sh fixtures ===
+source "$SCRIPT_DIR/_lifecycle_common.sh"
+
+echo "== git state helpers =="
+assert_in_set() {
+  local got="$1" set="$2" desc="$3"
+  if [[ ",$set," == *",$got,"* ]]; then PASS=$((PASS+1)); echo "  PASS: $desc";
+  else FAIL=$((FAIL+1)); echo "  FAIL: $desc — got=[$got]" >&2; fi
+}
+
+assert_in_set "$(detect_remote_mode)" "remote,local-only" "detect_remote_mode 반환값"
+ensure_worktree_clean >/dev/null 2>&1 && rc=0 || rc=$?
+assert_in_set "$rc" "0,1" "ensure_worktree_clean exit code"
+
+echo "== metadata I/O =="
+# v2 2b: task-state 경로로 격리 (LIFECYCLE_METADATA_PATH 폐지 — TASK_STATE_PATH 사용)
+TASK_STATE_PATH="$TMPDIR_TEST/task-state"
+if metadata_exists; then FAIL=$((FAIL+1)); echo "  FAIL: empty metadata 인데 exists 반환" >&2; \
+  else PASS=$((PASS+1)); echo "  PASS: metadata 부재 (fr-branch=null 또는 파일 없음)"; fi
+metadata_write "fr/foo" "foo" "/path"
+if metadata_exists; then PASS=$((PASS+1)); echo "  PASS: write 후 exists (fr-branch=fr/foo)"; \
+  else FAIL=$((FAIL+1)); echo "  FAIL: metadata write 실패 — fr-branch 값 없음" >&2; fi
+assert_eq "$(metadata_read_field fr-branch)" "fr/foo" "metadata_read fr-branch"
+assert_eq "$(metadata_read_field short-title)" "foo" "metadata_read short-title"
+assert_eq "$(metadata_read_field worktree-path)" "/path" "metadata_read worktree-path"
+# created-at 존재 확인 (write 후 생성)
+if grep -q "^created-at=" "$TASK_STATE_PATH" 2>/dev/null; then PASS=$((PASS+1)); echo "  PASS: write 후 created-at 존재"; \
+  else FAIL=$((FAIL+1)); echo "  FAIL: created-at 누락" >&2; fi
+metadata_clear
+# clear 후: fr-branch=null, worktree-path=null, created-at 제거
+assert_eq "$(metadata_read_field fr-branch)" "null" "metadata_clear 후 fr-branch=null"
+assert_eq "$(metadata_read_field worktree-path)" "null" "metadata_clear 후 worktree-path=null"
+
+echo "== archive Step 0 기본 체크아웃 검사 (archive-clean-check-transient-untracked) =="
+# 겹침 판정 — 같은 경로, 미추적 파일이 보호 경로의 상위 폴더 자리(a), 보호 경로가 미추적 파일의 상위 경로(c.txt/x),
+# 비교할 수 없는 인용 경로는 겹침이다. 같은 폴더의 다른 파일(a/z.txt)·무관한 파일(d.txt)은 겹치지 않는다.
+_ov="$(archive_untracked_overlap "$(printf 'a/b.txt\nc.txt\n')" "$(printf 'a/b.txt\na\nc.txt/x\na/z.txt\nd.txt\n"q\\tq"\n')")"
+assert_eq "$_ov" "$(printf 'a/b.txt\na\nc.txt/x\n"q\\tq"')" "archive_untracked_overlap: 같은 경로·상위 폴더 충돌·인용 경로만 겹침"
+# 추적 변경 대기 — 대기 중에 사라지면 통과하고, 상한 뒤에도 남으면 멈춘다. 실제로 기다린다(합쳐 약 5초, 대부분 sleep).
+#   사라지는 사례가 없으면 루프가 다시 보지 않는 실수(한 번 보고 바로 멈춤)를 잡지 못한다.
+_cw="$TMPDIR_TEST/clean-wait"
+mkdir -p "$_cw" && git -C "$_cw" init -q -b main && echo a > "$_cw/f" && git -C "$_cw" add f \
+  && git -C "$_cw" -c user.name=t -c user.email=t@t commit -qm init
+echo b > "$_cw/f"
+# 변경은 「대기 안내가 나온 뒤」(= 함수가 변경을 한 번 본 뒤)에 되돌린다. 고정 sleep 으로 맞추면 부하가 클 때 되돌리기가
+# 첫 확인보다 먼저 일어나 기다림을 보지 못한다. 안내를 파일로 받아 백그라운드가 폴링한다(상한 30초 안에 되돌리면 통과).
+_cw_out="$TMPDIR_TEST/clean-wait.out"; : > "$_cw_out"
+( for ((_cw_i = 0; _cw_i < 300; _cw_i++)); do grep -q '다시 확인합니다' "$_cw_out" 2>/dev/null && break; sleep 0.1; done; echo a > "$_cw/f" ) &
+_cw_bg=$!
+_rc=0; ( cd "$_cw" && archive_clean_wait "" 30 1 ) > "$_cw_out" 2>&1 || _rc=$?
+_out="$(cat "$_cw_out")"
+wait "$_cw_bg" || true
+assert_eq "$_rc" "0" "archive_clean_wait: 대기 중 사라진 추적 변경은 통과"
+assert_eq "$([[ "$_out" == *"다시 확인합니다"* ]] && echo y || echo n)" "y" "archive_clean_wait: 통과 전에 실제로 기다림 (대기 안내)"
+echo b > "$_cw/f"
+# 간격(120초)이 상한(4초)보다 길어도 상한 시점에 다시 보고 멈춘다 — 간격만큼 자면 120초 뒤에 멈춘다.
+#   부하가 커도 흔들리지 않게 두 결과의 차이를 크게 둔다(맞으면 약 4초, 틀리면 120초 — 판정선 60초). 상한을 1초로 두면
+#   느린 기계에서 첫 확인 전에 상한이 지나 sleep 갈래를 타지 않는다.
+_cw_t0=$SECONDS
+_rc=0; _out="$(cd "$_cw" && archive_clean_wait "" 4 120 2>&1)" || _rc=$?
+assert_eq "$_rc" "1" "archive_clean_wait: 상한 뒤에도 남은 추적 변경은 멈춤"
+assert_eq "$(( SECONDS - _cw_t0 < 60 ))" "1" "archive_clean_wait: 간격이 상한보다 길어도 상한을 넘겨 기다리지 않음"
+assert_eq "$(printf '%s\n' "$_out" | tail -n 1 | cut -d' ' -f1-3)" "archive: worktree dirty" "archive_clean_wait: 멈출 때 마지막 줄이 worktree dirty 요약 (발행 큐 실패 사유)"
+
+echo "== source-fr metadata (promote-source-fr-sync) =="
+SRC_T3="rd-workflow-workspace/backlog/items/2026-01-01-baz.md"
+metadata_write "fr/bar" "bar" "/path"
+assert_eq "$(metadata_read_field source-fr)" "-" "3인자 metadata_write → source-fr=- 기본 (하위 호환)"
+metadata_write "fr/baz" "baz" "/path" "$SRC_T3"
+assert_eq "$(metadata_read_field source-fr)" "$SRC_T3" "4인자 metadata_write → source-fr 기록"
+metadata_clear
+assert_eq "$(metadata_read_field source-fr)" "-" "metadata_clear → source-fr=-"
+
+# (metadata_clear 뒤 상태를 보는 두 단언 — 위 source-fr metadata 절의 마지막 clear 에 이어 확인한다.)
+if grep -q "^created-at=" "$TASK_STATE_PATH" 2>/dev/null; then FAIL=$((FAIL+1)); echo "  FAIL: clear 후 created-at 잔존" >&2; \
+  else PASS=$((PASS+1)); echo "  PASS: clear 후 created-at 제거"; fi
+if metadata_exists; then FAIL=$((FAIL+1)); echo "  FAIL: clear 후에도 metadata_exists true" >&2; \
+  else PASS=$((PASS+1)); echo "  PASS: metadata_exists false (fr-branch=null)"; fi
+
+# --- legacy active-fr fallback (수정 2: metadata_read_field legacy fallback) ---
+echo "== legacy active-fr fallback =="
+LEGACY_AFR_DIR="$TMPDIR_TEST/legacy-root/rd-workflow-workspace/.lifecycle"
+mkdir -p "$LEGACY_AFR_DIR"
+printf 'fr-branch=fr/legacy-test\nshort-title=legacy-task\nworktree-path=/tmp/legacy\n' > "$LEGACY_AFR_DIR/active-fr"
+# task-state 없는 상태 + project_root 격리
+(
+  set +e
+  export project_root="$TMPDIR_TEST/legacy-root"
+  export TASK_STATE_PATH="$TMPDIR_TEST/legacy-root/rd-workflow-workspace/.lifecycle/task-state"
+  rm -f "$TASK_STATE_PATH"
+  source "$SCRIPT_DIR/_lifecycle_common.sh"
+  got="$(metadata_read_field fr-branch)"
+  if [[ "$got" == "fr/legacy-test" ]]; then
+    echo "  PASS: task-state 부재 + active-fr → fr-branch=fr/legacy-test"
+    exit 0
+  else
+    echo "  FAIL: task-state 부재 legacy fallback — got=[$got] want=[fr/legacy-test]" >&2
+    exit 1
+  fi
+) && PASS=$((PASS+1)) || FAIL=$((FAIL+1))
+
+# task-state 존재 시 legacy active-fr 무시 확인
+(
+  set +e
+  export project_root="$TMPDIR_TEST/legacy-root"
+  export TASK_STATE_PATH="$TMPDIR_TEST/legacy-root/rd-workflow-workspace/.lifecycle/task-state2"
+  mkdir -p "$(dirname "$TASK_STATE_PATH")"
+  printf 'schema=1\nfr-branch=fr/real-state\nshort-title=real\nstatus=구현 중\nworktree-path=null\nsource-fr=-\n' > "$TASK_STATE_PATH"
+  # active-fr도 존재 (무시 대상)
+  printf 'fr-branch=fr/legacy-test\nshort-title=legacy-task\n' > "$LEGACY_AFR_DIR/active-fr"
+  source "$SCRIPT_DIR/_lifecycle_common.sh"
+  got="$(metadata_read_field fr-branch)"
+  if [[ "$got" == "fr/real-state" ]]; then
+    echo "  PASS: task-state 존재 시 active-fr 무시 → fr-branch=fr/real-state"
+    exit 0
+  else
+    echo "  FAIL: task-state 존재 시 legacy 값이 노출됨 — got=[$got] want=[fr/real-state]" >&2
+    exit 1
+  fi
+) && PASS=$((PASS+1)) || FAIL=$((FAIL+1))
+
+# metadata_clear — legacy active-fr 삭제 확인 (수정 3)
+(
+  set +e
+  export project_root="$TMPDIR_TEST/legacy-root"
+  export TASK_STATE_PATH="$TMPDIR_TEST/legacy-root/rd-workflow-workspace/.lifecycle/task-state3"
+  mkdir -p "$(dirname "$TASK_STATE_PATH")"
+  printf 'schema=1\nfr-branch=fr/to-clear\nshort-title=clr\nstatus=구현 중\nworktree-path=null\nsource-fr=-\n' > "$TASK_STATE_PATH"
+  printf 'fr-branch=fr/to-clear\nshort-title=clr\n' > "$LEGACY_AFR_DIR/active-fr"
+  source "$SCRIPT_DIR/_lifecycle_common.sh"
+  metadata_clear
+  if [[ ! -f "$LEGACY_AFR_DIR/active-fr" ]]; then
+    echo "  PASS: metadata_clear → legacy active-fr 삭제됨"
+    exit 0
+  else
+    echo "  FAIL: metadata_clear 후 active-fr 잔존" >&2
+    exit 1
+  fi
+) && PASS=$((PASS+1)) || FAIL=$((FAIL+1))
+
+# metadata_exists — legacy fallback 회귀 테스트
+# metadata_exists가 metadata_read_field 경유로 legacy fallback을 공유하는지 검증
+echo "== metadata_exists legacy fallback =="
+# Case 1: task-state 부재 + active-fr(fr-branch=fr/x) → metadata_exists return 0 (참)
+(
+  set +e
+  export project_root="$TMPDIR_TEST/exists-legacy-root"
+  export TASK_STATE_PATH="$TMPDIR_TEST/exists-legacy-root/rd-workflow-workspace/.lifecycle/task-state"
+  local_afr="$TMPDIR_TEST/exists-legacy-root/rd-workflow-workspace/.lifecycle"
+  mkdir -p "$local_afr"
+  rm -f "$TASK_STATE_PATH"
+  printf 'fr-branch=fr/x\nshort-title=legacy-x\n' > "$local_afr/active-fr"
+  source "$SCRIPT_DIR/_lifecycle_common.sh"
+  if metadata_exists; then
+    echo "  PASS: task-state 부재 + active-fr(fr/x) → metadata_exists true"
+    exit 0
+  else
+    echo "  FAIL: task-state 부재 + active-fr(fr/x) → metadata_exists false (legacy fallback 미적용)" >&2
+    exit 1
+  fi
+) && PASS=$((PASS+1)) || FAIL=$((FAIL+1))
+
+# Case 2: task-state 존재(fr-branch=null) + active-fr 잔존(fr-branch=fr/x) → metadata_exists return 1 (task-state 우선)
+(
+  set +e
+  export project_root="$TMPDIR_TEST/exists-ts-root"
+  export TASK_STATE_PATH="$TMPDIR_TEST/exists-ts-root/rd-workflow-workspace/.lifecycle/task-state"
+  local_afr="$TMPDIR_TEST/exists-ts-root/rd-workflow-workspace/.lifecycle"
+  mkdir -p "$local_afr"
+  printf 'schema=1\nfr-branch=null\nshort-title=cleared\nstatus=대기 중\nworktree-path=null\nsource-fr=-\n' > "$TASK_STATE_PATH"
+  printf 'fr-branch=fr/x\nshort-title=legacy-x\n' > "$local_afr/active-fr"
+  source "$SCRIPT_DIR/_lifecycle_common.sh"
+  if metadata_exists; then
+    echo "  FAIL: task-state(fr-branch=null) + active-fr → metadata_exists true (legacy 값이 우선됨)" >&2
+    exit 1
+  else
+    echo "  PASS: task-state(fr-branch=null) + active-fr → metadata_exists false (task-state 우선)"
+    exit 0
+  fi
+) && PASS=$((PASS+1)) || FAIL=$((FAIL+1))
+
+# Case 3: task-state 부재 + active-fr 부재 → metadata_exists return 1
+(
+  set +e
+  export project_root="$TMPDIR_TEST/exists-empty-root"
+  export TASK_STATE_PATH="$TMPDIR_TEST/exists-empty-root/rd-workflow-workspace/.lifecycle/task-state"
+  mkdir -p "$(dirname "$TASK_STATE_PATH")"
+  rm -f "$TASK_STATE_PATH" "$TMPDIR_TEST/exists-empty-root/rd-workflow-workspace/.lifecycle/active-fr"
+  source "$SCRIPT_DIR/_lifecycle_common.sh"
+  if metadata_exists; then
+    echo "  FAIL: task-state 부재 + active-fr 부재 → metadata_exists true" >&2
+    exit 1
+  else
+    echo "  PASS: task-state 부재 + active-fr 부재 → metadata_exists false"
+    exit 0
+  fi
+) && PASS=$((PASS+1)) || FAIL=$((FAIL+1))
+
+
+echo "== loop-state primitives =="
+LOOP_STATE_PATH="$TMPDIR_TEST/loop-state"
+rm -f "$LOOP_STATE_PATH"
+assert_eq "$(loop_state_get 'verify-fail::test')" "0" "미존재 키 → 0"
+loop_state_record "verify-fail::test" incr
+loop_state_record "verify-fail::test" incr
+assert_eq "$(loop_state_get 'verify-fail::test')" "2" "incr 2회 → 2"
+loop_state_record "verify-fail::test" reset
+assert_eq "$(loop_state_get 'verify-fail::test')" "0" "reset → 0"
+loop_state_record "reedit::a/b.sh" incr
+loop_state_record "rollback::foo" incr
+loop_state_record "verify-fail::lint" incr
+loop_state_clear_attempt
+assert_eq "$(loop_state_get 'reedit::a/b.sh')" "0" "clear_attempt → reedit 제거"
+assert_eq "$(loop_state_get 'verify-fail::lint')" "0" "clear_attempt → verify-fail 제거"
+assert_eq "$(loop_state_get 'rollback::foo')" "1" "clear_attempt → rollback 보존"
+loop_state_clear_all
+if [[ -f "$LOOP_STATE_PATH" ]]; then FAIL=$((FAIL+1)); echo "  FAIL: clear_all 후 파일 잔존" >&2; \
+  else PASS=$((PASS+1)); echo "  PASS: clear_all"; fi
+rc=0; loop_state_record "bad=key" incr 2>/dev/null || rc=$?
+assert_eq "$rc" "1" "잘못된 키(=) 거부"
+rc=0; loop_state_record "$(printf 'a\nb')" incr 2>/dev/null || rc=$?
+assert_eq "$rc" "1" "잘못된 키(개행) 거부"
+
+echo "== loop-guard check =="
+LOOP_GUARD_CONFIG="$TMPDIR_TEST/loop-guard.json"
+export LOOP_GUARD_CONFIG
+rm -f "$LOOP_STATE_PATH" "$LOOP_GUARD_CONFIG"
+SLUG_T="demo"
+# config 미존재 → 기본 임계 3
+assert_eq "$(loop_guard_threshold verify_fail)" "3" "config 미존재 → 기본 3"
+# verify-fail 임계 도달 → halt (slug-scoped key)
+loop_state_record "verify-fail::${SLUG_T}::test" incr
+loop_state_record "verify-fail::${SLUG_T}::test" incr
+loop_state_record "verify-fail::${SLUG_T}::test" incr
+rc=0; out="$(loop_guard_check "$SLUG_T")" || rc=$?
+assert_eq "$rc" "1" "verify-fail 3회 → halt(return 1)"
+case "$out" in *"검증 연속 실패"*) PASS=$((PASS+1)); echo "  PASS: verify-fail 사유 출력";; *) FAIL=$((FAIL+1)); echo "  FAIL: 사유 누락 — [$out]" >&2;; esac
+# FR scoping: 다른 slug 로 조회 → 현재 FR 키 무시 → halt 안 함
+rc=0; loop_guard_check "other" >/dev/null || rc=$?
+assert_eq "$rc" "0" "다른 slug → FR scoping (halt 안 함)"
+# rollback 임계 도달 → halt
+rm -f "$LOOP_STATE_PATH"
+loop_state_record "rollback::${SLUG_T}" incr; loop_state_record "rollback::${SLUG_T}" incr; loop_state_record "rollback::${SLUG_T}" incr
+rc=0; loop_guard_check "$SLUG_T" >/dev/null || rc=$?
+assert_eq "$rc" "1" "rollback 3회 → halt"
+# reedit 단독 → halt 안 함
+rm -f "$LOOP_STATE_PATH"
+loop_state_record "reedit::${SLUG_T}::a.sh" incr; loop_state_record "reedit::${SLUG_T}::a.sh" incr; loop_state_record "reedit::${SLUG_T}::a.sh" incr
+rc=0; loop_guard_check "$SLUG_T" >/dev/null || rc=$?
+assert_eq "$rc" "0" "reedit 단독 3회 → halt 안 함"
+# reedit + verify-fail 결합(ceil(3/2)=2) → halt
+loop_state_record "verify-fail::${SLUG_T}::lint" incr; loop_state_record "verify-fail::${SLUG_T}::lint" incr
+rc=0; loop_guard_check "$SLUG_T" >/dev/null || rc=$?
+assert_eq "$rc" "1" "reedit 3 + verify-fail 2 → halt"
+# enabled=false → 항상 0 (jq 있을 때만 의미; 없으면 skip+PASS)
+if command -v jq >/dev/null 2>&1; then
+  printf '{"enabled":false,"thresholds":{"verify_fail":1}}' > "$LOOP_GUARD_CONFIG"
+  rm -f "$LOOP_STATE_PATH"; loop_state_record "verify-fail::${SLUG_T}::test" incr
+  rc=0; loop_guard_check "$SLUG_T" >/dev/null || rc=$?
+  assert_eq "$rc" "0" "enabled=false → halt 안 함"
+  rm -f "$LOOP_GUARD_CONFIG"
+else
+  PASS=$((PASS+1)); echo "  PASS: jq 미설치 → enabled=false skip (fallback 기본값 동작)"
+fi
+unset LOOP_GUARD_CONFIG
+
+echo "== rollback persistence =="
+rm -f "$LOOP_STATE_PATH"
+# 시뮬레이션: rollback 시 rollback:: 증가 후 clear_attempt (slug-scoped within-attempt 키)
+loop_state_record "verify-fail::mytask::test" incr
+loop_state_record "reedit::mytask::x.sh" incr
+loop_state_record "rollback::mytask" incr
+loop_state_clear_attempt
+assert_eq "$(loop_state_get 'verify-fail::mytask::test')" "0" "clear_attempt → verify-fail 제거"
+assert_eq "$(loop_state_get 'rollback::mytask')" "1" "rollback 1회 기록 + attempt clear 후 보존"
+loop_state_record "rollback::mytask" incr
+loop_state_clear_attempt
+assert_eq "$(loop_state_get 'rollback::mytask')" "2" "2회 rollback 누적 (cross-attempt 지속)"
+loop_state_clear_all
+assert_eq "$(loop_state_get 'rollback::mytask')" "0" "clear_all → rollback 제거"
+
+
+echo "== build_ac_enforcement_notice =="
+( # 서브셸 — review_common.sh의 set -e / PROJECT_ROOT 격리
+  set +e
+  source "$SCRIPT_DIR/../review_common.sh"
+  acn_tmp="$(mktemp -d)" || { echo "test_lifecycle.sh: 임시 디렉터리 생성 실패 (mktemp rc≠0, TMPDIR='${TMPDIR:-}')" >&2; exit 1; }
+  [[ -n "$acn_tmp" && -d "$acn_tmp" ]] || { echo "test_lifecycle.sh: 임시 디렉터리 경로 검증 실패 (TMPDIR='${TMPDIR:-}')" >&2; exit 1; }
+  trap "rm -rf '$acn_tmp'" EXIT
+
+  mk_req() { # $1=AC 본문, $2=bypass 본문 → REQUEST.md 생성, 경로 echo
+    local f="$acn_tmp/REQUEST_$RANDOM.md"
+    printf '# Change Request\n\n## Acceptance Criteria\n%s\n\n## AC Bypass Reason\n%s\n\n## Source FR\n-\n' "$1" "$2" > "$f"
+    printf '%s' "$f"
+  }
+
+  # 1) AC 채워짐 → 무주입 (빈 문자열)
+  out="$(build_ac_enforcement_notice "$(mk_req '- 통과 조건 X' '-')")"
+  [[ -z "$out" ]] || { echo "  FAIL: AC 채워짐인데 notice 발생 — [$out]" >&2; exit 9; }
+  echo "  PASS: AC 채워짐 → 무주입"
+
+  # 2) AC 비어있음(-) + bypass 없음 → 주입
+  out="$(build_ac_enforcement_notice "$(mk_req '-' '-')")"
+  printf '%s' "$out" | grep -q "완료 기준이 정의되지 않" || { echo "  FAIL: 누락 주입 메시지 없음" >&2; exit 9; }
+  echo "  PASS: AC 비어있음 + 면제 없음 → 주입"
+
+  # 3) AC 비어있음 + bypass=small-task → 면제 인정 (주입 메시지 미포함)
+  out="$(build_ac_enforcement_notice "$(mk_req '-' 'small-task')")"
+  printf '%s' "$out" | grep -q "면제 사유: small-task" || { echo "  FAIL: 면제 주석 없음" >&2; exit 9; }
+  if printf '%s' "$out" | grep -q "완료 기준이 정의되지 않"; then echo "  FAIL: 면제인데 주입 메시지 포함" >&2; exit 9; fi
+  echo "  PASS: bypass=small-task → 면제 인정"
+
+  # 4) AC 비어있음 + bypass=오타 → 주입 + 경고
+  out="$(build_ac_enforcement_notice "$(mk_req '-' 'typo')")"
+  printf '%s' "$out" | grep -q "완료 기준이 정의되지 않" || { echo "  FAIL: 허용 외 값인데 주입 안 됨" >&2; exit 9; }
+  printf '%s' "$out" | grep -q "인식할 수 없는 AC_BYPASS_REASON 값: typo" || { echo "  FAIL: 경고 누락" >&2; exit 9; }
+  echo "  PASS: bypass=허용 외 값 → 주입 + 경고"
+
+  # 5) AC가 HTML comment + '-' 만 → 비어있음 판정 → 주입
+  out="$(build_ac_enforcement_notice "$(mk_req '<!-- 완료 기준을 적으세요 -->
+-' '-')")"
+  printf '%s' "$out" | grep -q "완료 기준이 정의되지 않" || { echo "  FAIL: comment+- 인데 채워짐으로 오판" >&2; exit 9; }
+  echo "  PASS: AC=comment+'-' → 비어있음 → 주입"
+
+  # 6) AC가 '-' 여러 줄(복수 placeholder) → 비어있음 → 주입
+  out="$(build_ac_enforcement_notice "$(mk_req '-
+-' '-')")"
+  printf '%s' "$out" | grep -q "완료 기준이 정의되지 않" || { echo "  FAIL: 복수 '-' 인데 채워짐으로 오판" >&2; exit 9; }
+  echo "  PASS: AC='-' 여러 줄 → 비어있음 → 주입"
+
+  # 7) REQUEST.md 부재 → 빈 출력 + 성공 종료
+  out="$(build_ac_enforcement_notice "$acn_tmp/NO_SUCH_REQUEST.md")" || { echo "  FAIL: 부재 경로에서 비정상 종료" >&2; exit 9; }
+  [[ -z "$out" ]] || { echo "  FAIL: REQUEST 부재인데 notice 발생 — [$out]" >&2; exit 9; }
+  echo "  PASS: REQUEST.md 부재 → 빈 출력 + 성공"
+
+  # 8) AC가 multi-line HTML comment 블록 + '-' 만 → 비어있음 판정 → 주입
+  out="$(build_ac_enforcement_notice "$(mk_req '<!--
+완료 기준을 여기에 적으세요
+placeholder 줄
+-->
+-' '-')")"
+  printf '%s' "$out" | grep -q "완료 기준이 정의되지 않" || { echo "  FAIL: multi-line comment 블록 내부를 의미있는 줄로 오판" >&2; exit 9; }
+  echo "  PASS: AC=multi-line comment 블록+'-' → 비어있음 → 주입"
+
+  echo "  (build_ac_enforcement_notice OK)"
+) || { FAIL=$((FAIL+1)); echo "FAIL: build_ac_enforcement_notice 단위 테스트" >&2; }
+PASS=$((PASS+1))
+
+echo "== build_review_prompt: AC enforcement 주입 =="
+( set +e
+  source "$SCRIPT_DIR/../review_common.sh"
+  bp_tmp="$(mktemp -d)" || { echo "test_lifecycle.sh: 임시 디렉터리 생성 실패 (mktemp rc≠0, TMPDIR='${TMPDIR:-}')" >&2; exit 1; }
+  [[ -n "$bp_tmp" && -d "$bp_tmp" ]] || { echo "test_lifecycle.sh: 임시 디렉터리 경로 검증 실패 (TMPDIR='${TMPDIR:-}')" >&2; exit 1; }
+  trap "rm -rf '$bp_tmp'" EXIT
+  export PROJECT_ROOT="$bp_tmp"
+  # AC 비어있는 REQUEST.md
+  printf '# Change Request\n\n## Acceptance Criteria\n-\n\n## AC Bypass Reason\n-\n' > "$bp_tmp/REQUEST.md"
+  # 첫 reviewer 턴 세션 (turns/ 에 reviewer 파일 없음)
+  mkdir -p "$bp_tmp/sess/turns"; printf '# Turn 001 — Author\n' > "$bp_tmp/sess/turns/001_author.md"
+
+  out_f="$bp_tmp/p2.txt"
+  build_review_prompt "$out_f" sess sess/SESSION.md c u sess/turns/001_author.md sess/turns/002_reviewer.md diff-review target goal 20 002
+  grep -q "완료 기준이 정의되지 않" "$out_f" || { echo "  FAIL: diff-review 첫 턴 주입 누락" >&2; exit 9; }
+  echo "  PASS: diff-review 첫 reviewer 턴 주입"
+
+  # 둘째 reviewer 턴: turns/ 에 reviewer 파일 존재 → 미주입
+  printf '# Turn 002 — Reviewer\n' > "$bp_tmp/sess/turns/002_reviewer.md"
+  out_f="$bp_tmp/p3.txt"
+  build_review_prompt "$out_f" sess sess/SESSION.md c u sess/turns/002_reviewer.md sess/turns/004_reviewer.md diff-review target goal 20 004
+  if grep -q "완료 기준이 정의되지 않" "$out_f"; then echo "  FAIL: 둘째 reviewer 턴인데 주입됨" >&2; exit 9; fi
+  echo "  PASS: 둘째 reviewer 턴 → 미주입"
+
+  # legacy *_codex.md 턴도 reviewer 턴으로 취급 → 둘째 턴 미주입
+  rm -f "$bp_tmp/sess/turns/002_reviewer.md"
+  printf '# Turn 002 — Reviewer (codex)\n' > "$bp_tmp/sess/turns/002_codex.md"
+  out_f="$bp_tmp/p_legacy.txt"
+  build_review_prompt "$out_f" sess sess/SESSION.md c u sess/turns/002_codex.md sess/turns/004_reviewer.md diff-review target goal 20 004
+  if grep -q "완료 기준이 정의되지 않" "$out_f"; then echo "  FAIL: legacy codex 턴 있는데 재주입됨" >&2; exit 9; fi
+  echo "  PASS: legacy *_codex.md 턴 → reviewer 인식 → 미주입"
+  rm -f "$bp_tmp/sess/turns/002_codex.md"
+
+  # spec-plan-review: 대상 아님 → 미주입 (첫 턴이어도)
+  rm -f "$bp_tmp/sess/turns/002_reviewer.md"
+  out_f="$bp_tmp/p4.txt"
+  build_review_prompt "$out_f" sess sess/SESSION.md c u sess/turns/001_author.md sess/turns/002_reviewer.md spec-plan-review target goal 20 002
+  if grep -q "완료 기준이 정의되지 않" "$out_f"; then echo "  FAIL: spec-plan-review에 주입됨" >&2; exit 9; fi
+  echo "  PASS: spec-plan-review → 미주입"
+) || { FAIL=$((FAIL+1)); echo "FAIL: build_review_prompt AC 주입 테스트" >&2; }
+PASS=$((PASS+1))
+
+
+echo "== parse_turn_limit_line / read_session_turn_limit (turn-limit-parser-anchored) =="
+tl_tmp="$(mktemp -d)" || { echo "test_lifecycle.sh: 임시 디렉터리 생성 실패 (mktemp rc≠0, TMPDIR='${TMPDIR:-}')" >&2; exit 1; }
+[[ -n "$tl_tmp" && -d "$tl_tmp" ]] || { echo "test_lifecycle.sh: 임시 디렉터리 경로 검증 실패 (TMPDIR='${TMPDIR:-}')" >&2; exit 1; }
+
+# (a) 정본 형식 추출 — 백틱 포함 리터럴
+got="$( source "$SCRIPT_DIR/../review_common.sh"; parse_turn_limit_line '50 total turns in `turns/*.md`' 2>/dev/null )"
+assert_eq "$got" "50" "parse: 정본 형식 → 50"
+
+# (b) Stop Rule류 다른 줄 비추출 (exit 1 기대)
+if ( source "$SCRIPT_DIR/../review_common.sh"; parse_turn_limit_line '총 턴 수가 20에 도달하면 더 이상 다음 턴을 만들지 않고' ) >/dev/null 2>&1; then
+  FAIL=$((FAIL+1)); echo "  FAIL: 비정본 줄에서 추출됨" >&2
+else
+  PASS=$((PASS+1)); echo "  PASS: 비정본 줄 비추출"
+fi
+
+# (b2) 앵커 위반(뒤에 추가 텍스트) 비추출
+if ( source "$SCRIPT_DIR/../review_common.sh"; parse_turn_limit_line '50 total turns in `turns/*.md` (note)' ) >/dev/null 2>&1; then
+  FAIL=$((FAIL+1)); echo "  FAIL: 추가 텍스트 줄에서 추출됨" >&2
+else
+  PASS=$((PASS+1)); echo "  PASS: 앵커 위반 줄 비추출"
+fi
+
+# (f) read_session_turn_limit 정본 회귀
+printf '## Turn Limit\n50 total turns in `turns/*.md`\n\n## Stop Rule\n- x\n' > "$tl_tmp/SESSION.md"
+got="$( source "$SCRIPT_DIR/../review_common.sh"; REVIEW_TURN_LIMIT='' read_session_turn_limit "$tl_tmp/SESSION.md" 2>/dev/null )"
+assert_eq "$got" "50" "read: 정본 → 50 (회귀)"
+
+# (c) malformed-present → default 20 + stderr 경고
+printf '## Turn Limit\nfifty turns\n\n## Stop Rule\n- x\n' > "$tl_tmp/SESSION.md"
+got="$( source "$SCRIPT_DIR/../review_common.sh"; REVIEW_TURN_LIMIT='' read_session_turn_limit "$tl_tmp/SESSION.md" 2>/dev/null )"
+assert_eq "$got" "20" "read: malformed-present → default 20"
+warn="$( source "$SCRIPT_DIR/../review_common.sh"; REVIEW_TURN_LIMIT='' read_session_turn_limit "$tl_tmp/SESSION.md" 2>&1 >/dev/null )"
+if printf '%s' "$warn" | grep -q "형식 미인식"; then
+  PASS=$((PASS+1)); echo "  PASS: malformed-present stderr 경고"
+else
+  FAIL=$((FAIL+1)); echo "  FAIL: malformed-present 경고 누락" >&2
+fi
+
+# (d) section 부재 → fallback, 경고 없음
+printf '## Stop Rule\n- x\n' > "$tl_tmp/SESSION.md"
+got="$( source "$SCRIPT_DIR/../review_common.sh"; REVIEW_TURN_LIMIT='' read_session_turn_limit "$tl_tmp/SESSION.md" 2>/dev/null )"
+assert_eq "$got" "20" "read: section 부재 → default 20"
+warn="$( source "$SCRIPT_DIR/../review_common.sh"; REVIEW_TURN_LIMIT='' read_session_turn_limit "$tl_tmp/SESSION.md" 2>&1 >/dev/null )"
+if [ -z "$warn" ]; then
+  PASS=$((PASS+1)); echo "  PASS: section 부재 시 경고 없음"
+else
+  FAIL=$((FAIL+1)); echo "  FAIL: section 부재인데 경고 출력" >&2
+fi
+
+# (e) env fallback
+printf '## Stop Rule\n- x\n' > "$tl_tmp/SESSION.md"
+got="$( source "$SCRIPT_DIR/../review_common.sh"; REVIEW_TURN_LIMIT='33' read_session_turn_limit "$tl_tmp/SESSION.md" 2>/dev/null )"
+assert_eq "$got" "33" "read: section 없음 + env 33 → 33"
+rm -rf "$tl_tmp"
+_blk_leave
+) >"$_BLK_DIR/units1.out" 2>"$_BLK_DIR/units1.err" &
+_blk_started units1
+fi
+
+# 블록 units1b — archive_publish_content_check (한 fixture 를 잇는 반례 묶음. 함수 덮어쓰기·복원은 이 블록 안에서만 일어난다).
+if _blk_want units1b; then
+(
+_blk_enter units1b
+trap 'ec=$?; echo "  FAIL: 블록 ${_BLK_NAME} 이 line ${LINENO} 에서 rc=${ec} 로 중단됐습니다 (조용한 중단)" >&2' ERR
 echo "== archive_publish_content_check =="
 _pc_repo="$(mktemp -d)" || { echo "test_lifecycle.sh: 임시 디렉터리 생성 실패 (mktemp rc≠0, TMPDIR='${TMPDIR:-}')" >&2; exit 1; }
 [[ -n "$_pc_repo" && -d "$_pc_repo" ]] || { echo "test_lifecycle.sh: 임시 디렉터리 경로 검증 실패 (TMPDIR='${TMPDIR:-}')" >&2; exit 1; }
@@ -923,221 +1611,11 @@ assert_eq "$_rc" "1" "T4b: <!-- a --><!-- b --> 형태의 새 줄은 차단"
 _rc=0; archive_publish_content_check "$_pc_repo" "$_pc_base" "$(git -C "$_pc_repo" rev-parse HEAD)" >/dev/null 2>&1 || _rc=$?
 assert_eq "$_rc" "0" "T4 이후 복원 직후에는 통과"
 
-echo "== archive.sh 검사 배선·순서 불변식 =="
-_arch="$SCRIPT_DIR/archive.sh"
-_ln() { grep -n "$1" "$_arch" 2>/dev/null | head -1 | cut -d: -f1; }
+_blk_leave
+) >"$_BLK_DIR/units1b.out" 2>"$_BLK_DIR/units1b.err" &
+_blk_started units1b
+fi
 
-_l_merge="$(_ln 'MERGE_BASE_COMMIT=')"
-_l_l1="$(_ln 'archive_extra_commits_check')"
-_l_pub="$(_ln 'PUBLISH_OID=')"
-_l_l2="$(_ln 'archive_publish_content_check')"
-_l_tag="$(_ln 'git tag "\$TARGET_TAG"')"
-
-for _v in _l_merge _l_l1 _l_pub _l_l2 _l_tag; do
-  eval "_val=\$$_v"
-  if [[ -n "$_val" ]]; then PASS=$((PASS+1)); echo "  PASS: $_v 지점 발견 ($_val)"
-  else FAIL=$((FAIL+1)); echo "  FAIL: $_v 지점을 찾을 수 없음" >&2; fi
-done
-
-if [[ -n "$_l_merge" && -n "$_l_l1" && "$_l_merge" -lt "$_l_l1" ]]; then
-  PASS=$((PASS+1)); echo "  PASS: L1 이 merge 판정 뒤"
-else FAIL=$((FAIL+1)); echo "  FAIL: L1 이 merge 판정 뒤가 아님" >&2; fi
-
-if [[ -n "$_l_pub" && -n "$_l_l2" && "$_l_pub" -lt "$_l_l2" ]]; then
-  PASS=$((PASS+1)); echo "  PASS: PUBLISH_OID 캡처가 L2 앞"
-else FAIL=$((FAIL+1)); echo "  FAIL: PUBLISH_OID 캡처가 L2 앞이 아님" >&2; fi
-
-if [[ -n "$_l_l2" && -n "$_l_tag" && "$_l_l2" -lt "$_l_tag" ]]; then
-  PASS=$((PASS+1)); echo "  PASS: L2 가 tag 생성 앞"
-else FAIL=$((FAIL+1)); echo "  FAIL: L2 가 tag 앞이 아님" >&2; fi
-
-# L3 결속 — tag 와 push 가 PUBLISH_OID 를 소비
-if grep -q 'git tag "\$TARGET_TAG" "\$PUBLISH_OID"' "$_arch"; then
-  PASS=$((PASS+1)); echo "  PASS: tag 가 PUBLISH_OID 를 명시 소비"
-else FAIL=$((FAIL+1)); echo "  FAIL: tag 가 여전히 암묵 HEAD 를 가리킴" >&2; fi
-
-# 기본 브랜치 push 는 _archive_push_default 가 맡습니다: 호출부가 PUBLISH_OID 를 넘기고, 함수의 두 push 가 그 인자를 씁니다.
-if grep -q '_archive_push_default "\$PUBLISH_OID" ' "$_arch" \
-   && [[ "$(grep -c 'push .*origin "\${oid}:refs/heads/\${br}"' "$_arch")" == 2 ]]; then
-  PASS=$((PASS+1)); echo "  PASS: 기본 브랜치 push 가 PUBLISH_OID 를 명시 소비"
-else FAIL=$((FAIL+1)); echo "  FAIL: push 가 여전히 브랜치 tip 을 해석" >&2; fi
-
-if grep -q 'push .*origin "\${TAG_OID}:refs/tags/' "$_arch"; then
-  PASS=$((PASS+1)); echo "  PASS: tag push 가 캡처한 tag object OID 를 명시 소비"
-else FAIL=$((FAIL+1)); echo "  FAIL: tag push 가 여전히 로컬 tag ref 이름을 재해석" >&2; fi
-
-if grep -q 'TAG_COMMIT" == "\$PUBLISH_OID' "$_arch"; then
-  PASS=$((PASS+1)); echo "  PASS: 캡처한 tag OID 의 peeled commit 을 PUBLISH_OID 와 재확인"
-else FAIL=$((FAIL+1)); echo "  FAIL: tag OID 캡처 후 재확인이 없음" >&2; fi
-
-if grep -q 'points-at "\$PUBLISH_OID"' "$_arch"; then
-  PASS=$((PASS+1)); echo "  PASS: tag 재사용 판정이 PUBLISH_OID 기준"
-else FAIL=$((FAIL+1)); echo "  FAIL: tag 재사용 판정이 HEAD 기준" >&2; fi
-
-# 재결속(no-fr) 이 PUBLISH_OID 확정 뒤·tag 생성 앞에 있어야 의미가 있다 — tag 뒤로 밀리면
-# 이미 발행된 뒤에 알리는 꼴이라 차단이 아니다. 소스 위치로 고정한다.
-_l_rb="$(_ln 'archive_publish_rebind_check "')"
-if [[ -n "$_l_rb" && -n "$_l_pub" && -n "$_l_tag" && "$_l_pub" -lt "$_l_rb" && "$_l_rb" -lt "$_l_tag" ]]; then
-  PASS=$((PASS+1)); echo "  PASS: no-fr 재결속이 PUBLISH_OID 확정 뒤·tag 생성 앞"
-else FAIL=$((FAIL+1)); echo "  FAIL: no-fr 재결속 위치 이상 — rebind=$_l_rb pub=$_l_pub tag=$_l_tag" >&2; fi
-
-echo "== archive_block_notice 갈래(commit/unknown/content) =="
-_abn_has() {  # _abn_has <haystack> <needle> — 0 = 포함
-  case "$1" in
-    *"$2"*) return 0 ;;
-    *) return 1 ;;
-  esac
-}
-_abn_out() { archive_block_notice "fr/abn-test" "/tmp/abn-root" "$1" 2>&1; }
-
-_abn_commit="$(_abn_out commit)"
-_abn_unknown="$(_abn_out unknown)"
-_abn_content="$(_abn_out content)"
-
-# 공통 요건 — 세 갈래 모두 첫 줄·보존 문구·merge/metadata 잔존 안내·fr ref·상태 확인 명령을 낸다
-for _abn_pair_kind in commit unknown content; do
-  case "$_abn_pair_kind" in
-    commit) _abn_out_val="$_abn_commit" ;;
-    unknown) _abn_out_val="$_abn_unknown" ;;
-    content) _abn_out_val="$_abn_content" ;;
-  esac
-  if _abn_has "$_abn_out_val" "tag 와 push 를 실행하지 않았습니다"; then
-    PASS=$((PASS+1)); echo "  PASS: $_abn_pair_kind — 발행 안 함 고지"
-  else FAIL=$((FAIL+1)); echo "  FAIL: $_abn_pair_kind — 발행 안 함 고지 누락" >&2; fi
-  if _abn_has "$_abn_out_val" "그대로 보존"; then
-    PASS=$((PASS+1)); echo "  PASS: $_abn_pair_kind — 보존 문구"
-  else FAIL=$((FAIL+1)); echo "  FAIL: $_abn_pair_kind — 보존 문구 누락" >&2; fi
-  if _abn_has "$_abn_out_val" "merge·metadata 커밋은 이력에 남아 있을 수 있습니다"; then
-    PASS=$((PASS+1)); echo "  PASS: $_abn_pair_kind — merge/metadata 잔존 고지"
-  else FAIL=$((FAIL+1)); echo "  FAIL: $_abn_pair_kind — merge/metadata 잔존 고지 누락" >&2; fi
-  if _abn_has "$_abn_out_val" "fr 브랜치: fr/abn-test"; then
-    PASS=$((PASS+1)); echo "  PASS: $_abn_pair_kind — fr ref 명시"
-  else FAIL=$((FAIL+1)); echo "  FAIL: $_abn_pair_kind — fr ref 누락" >&2; fi
-  if _abn_has "$_abn_out_val" "현재 상태 확인:"; then
-    PASS=$((PASS+1)); echo "  PASS: $_abn_pair_kind — 상태 확인 명령"
-  else FAIL=$((FAIL+1)); echo "  FAIL: $_abn_pair_kind — 상태 확인 명령 누락" >&2; fi
-done
-
-# unknown 전용 — 판정 불능 고지
-if _abn_has "$_abn_unknown" "무엇이 얹혔는지 판정할 수 없었습니다"; then
-  PASS=$((PASS+1)); echo "  PASS: unknown — 판정 불능 고지"
-else FAIL=$((FAIL+1)); echo "  FAIL: unknown — 판정 불능 고지 누락" >&2; fi
-
-# unknown 전용 — "위에 보고된 변경" 자기모순 제거.
-# 판정 자체가 불가능한 갈래에는 특정할 수 있는 "보고된 변경" 이 없으므로 보존·복구
-# 절차 문구가 그 존재를 전제해서는 안 된다. commit·content 는 특정 대상이 있으므로
-# 계속 전제해도 된다 — unknown 에서만 없어야 함을 확인한다.
-if ! _abn_has "$_abn_unknown" "위에 보고된 변경"; then
-  PASS=$((PASS+1)); echo "  PASS: unknown — '위에 보고된 변경' 자기모순 문구 없음"
-else FAIL=$((FAIL+1)); echo "  FAIL: unknown — 존재를 전제하는 문구가 남아 있음" >&2; fi
-if _abn_has "$_abn_commit" "위에 보고된 변경"; then
-  PASS=$((PASS+1)); echo "  PASS: commit — 특정 변경을 전제하는 문구 유지"
-else FAIL=$((FAIL+1)); echo "  FAIL: commit — 변경 특정 문구가 사라짐" >&2; fi
-
-# commit·unknown 전용 — "기본 브랜치를 merge 이전으로 되돌리고" 복구 절차
-if _abn_has "$_abn_commit" "기본 브랜치를 merge 이전으로 되돌리고"; then
-  PASS=$((PASS+1)); echo "  PASS: commit — 기본 브랜치 되돌리기 절차"
-else FAIL=$((FAIL+1)); echo "  FAIL: commit — 기본 브랜치 되돌리기 절차 누락" >&2; fi
-if _abn_has "$_abn_unknown" "기본 브랜치를 merge 이전으로 되돌리고"; then
-  PASS=$((PASS+1)); echo "  PASS: unknown — 기본 브랜치 되돌리기 절차"
-else FAIL=$((FAIL+1)); echo "  FAIL: unknown — 기본 브랜치 되돌리기 절차 누락" >&2; fi
-
-# content 전용 — 기본 브랜치를 되돌리라는 절차가 **없어야** 하고, baseline 복원 + 사전 확인 절차가 있어야 함
-if ! _abn_has "$_abn_content" "기본 브랜치를 merge 이전으로 되돌리고"; then
-  PASS=$((PASS+1)); echo "  PASS: content — 기본 브랜치 되돌리기 절차 없음 (Task 5 리뷰 조치 2)"
-else FAIL=$((FAIL+1)); echo "  FAIL: content — 기본 브랜치 되돌리기 절차가 여전히 나옴" >&2; fi
-if _abn_has "$_abn_content" "baseline 상태로 되돌리고"; then
-  PASS=$((PASS+1)); echo "  PASS: content — baseline 복원 절차"
-else FAIL=$((FAIL+1)); echo "  FAIL: content — baseline 복원 절차 누락" >&2; fi
-if _abn_has "$_abn_content" "리뷰가 필요한 변경인지"; then
-  PASS=$((PASS+1)); echo "  PASS: content — 되돌리기 전 리뷰 필요성 확인 요구"
-else FAIL=$((FAIL+1)); echo "  FAIL: content — 되돌리기 전 리뷰 필요성 확인 요구 누락" >&2; fi
-
-echo "== slug normalization =="
-assert_eq "$(normalize_slug 'Foo Bar')" "foo-bar" "공백 + 대문자"
-assert_eq "$(normalize_slug 'foo  bar')" "foo-bar" "다중 공백 압축"
-assert_eq "$(normalize_slug 'foo_bar')" "foo-bar" "underscore 치환"
-assert_eq "$(normalize_slug 'foo.bar')" "foo-bar" "dot 치환"
-assert_eq "$(normalize_slug '--foo--')" "foo" "양끝 trim"
-assert_eq "$(normalize_slug 'foo--bar')" "foo-bar" "연속 dash 압축"
-assert_err "한글" "비-ASCII 거부"
-assert_err "foo!bar" "특수문자 거부"
-assert_err "" "빈 문자열 거부"
-assert_err "   " "공백만 거부"
-assert_err "$(printf 'x%.0s' {1..61})" "61자 거부"
-
-
-# === Task 2: _lifecycle_common.sh fixtures ===
-source "$SCRIPT_DIR/_lifecycle_common.sh"
-
-echo "== git state helpers =="
-assert_in_set() {
-  local got="$1" set="$2" desc="$3"
-  if [[ ",$set," == *",$got,"* ]]; then PASS=$((PASS+1)); echo "  PASS: $desc";
-  else FAIL=$((FAIL+1)); echo "  FAIL: $desc — got=[$got]" >&2; fi
-}
-
-assert_in_set "$(detect_remote_mode)" "remote,local-only" "detect_remote_mode 반환값"
-ensure_worktree_clean >/dev/null 2>&1 && rc=0 || rc=$?
-assert_in_set "$rc" "0,1" "ensure_worktree_clean exit code"
-
-echo "== metadata I/O =="
-TMPDIR_TEST="$(mktemp -d)" || { echo "test_lifecycle.sh: 임시 디렉터리 생성 실패 (mktemp rc≠0, TMPDIR='${TMPDIR:-}')" >&2; exit 1; }
-[[ -n "$TMPDIR_TEST" && -d "$TMPDIR_TEST" ]] || { echo "test_lifecycle.sh: 임시 디렉터리 경로 검증 실패 (TMPDIR='${TMPDIR:-}')" >&2; exit 1; }
-_ast_cleanup+=("$TMPDIR_TEST")   # 최상위 EXIT trap 은 `_suite_on_exit` 하나뿐입니다 (상단 주석)
-# v2 2b: task-state 경로로 격리 (LIFECYCLE_METADATA_PATH 폐지 — TASK_STATE_PATH 사용)
-TASK_STATE_PATH="$TMPDIR_TEST/task-state"
-if metadata_exists; then FAIL=$((FAIL+1)); echo "  FAIL: empty metadata 인데 exists 반환" >&2; \
-  else PASS=$((PASS+1)); echo "  PASS: metadata 부재 (fr-branch=null 또는 파일 없음)"; fi
-metadata_write "fr/foo" "foo" "/path"
-if metadata_exists; then PASS=$((PASS+1)); echo "  PASS: write 후 exists (fr-branch=fr/foo)"; \
-  else FAIL=$((FAIL+1)); echo "  FAIL: metadata write 실패 — fr-branch 값 없음" >&2; fi
-assert_eq "$(metadata_read_field fr-branch)" "fr/foo" "metadata_read fr-branch"
-assert_eq "$(metadata_read_field short-title)" "foo" "metadata_read short-title"
-assert_eq "$(metadata_read_field worktree-path)" "/path" "metadata_read worktree-path"
-# created-at 존재 확인 (write 후 생성)
-if grep -q "^created-at=" "$TASK_STATE_PATH" 2>/dev/null; then PASS=$((PASS+1)); echo "  PASS: write 후 created-at 존재"; \
-  else FAIL=$((FAIL+1)); echo "  FAIL: created-at 누락" >&2; fi
-metadata_clear
-# clear 후: fr-branch=null, worktree-path=null, created-at 제거
-assert_eq "$(metadata_read_field fr-branch)" "null" "metadata_clear 후 fr-branch=null"
-assert_eq "$(metadata_read_field worktree-path)" "null" "metadata_clear 후 worktree-path=null"
-
-echo "== archive Step 0 기본 체크아웃 검사 (archive-clean-check-transient-untracked) =="
-# 겹침 판정 — 같은 경로, 미추적 파일이 보호 경로의 상위 폴더 자리(a), 보호 경로가 미추적 파일의 상위 경로(c.txt/x),
-# 비교할 수 없는 인용 경로는 겹침이다. 같은 폴더의 다른 파일(a/z.txt)·무관한 파일(d.txt)은 겹치지 않는다.
-_ov="$(archive_untracked_overlap "$(printf 'a/b.txt\nc.txt\n')" "$(printf 'a/b.txt\na\nc.txt/x\na/z.txt\nd.txt\n"q\\tq"\n')")"
-assert_eq "$_ov" "$(printf 'a/b.txt\na\nc.txt/x\n"q\\tq"')" "archive_untracked_overlap: 같은 경로·상위 폴더 충돌·인용 경로만 겹침"
-# 추적 변경 대기 — 대기 중에 사라지면 통과하고, 상한 뒤에도 남으면 멈춘다. 실제로 1초씩 기다린다(합쳐 약 2초).
-#   사라지는 사례가 없으면 루프가 다시 보지 않는 실수(한 번 보고 바로 멈춤)를 잡지 못한다.
-_cw="$TMPDIR_TEST/clean-wait"
-mkdir -p "$_cw" && git -C "$_cw" init -q -b main && echo a > "$_cw/f" && git -C "$_cw" add f \
-  && git -C "$_cw" -c user.name=t -c user.email=t@t commit -qm init
-echo b > "$_cw/f"
-( sleep 1; echo a > "$_cw/f" ) &
-_cw_bg=$!
-_rc=0; _out="$(cd "$_cw" && archive_clean_wait "" 10 1 2>&1)" || _rc=$?
-wait "$_cw_bg" || true
-assert_eq "$_rc" "0" "archive_clean_wait: 대기 중 사라진 추적 변경은 통과"
-assert_eq "$([[ "$_out" == *"다시 확인합니다"* ]] && echo y || echo n)" "y" "archive_clean_wait: 통과 전에 실제로 기다림 (대기 안내)"
-echo b > "$_cw/f"
-# 간격(3초)이 상한(1초)보다 길어도 상한 시점에 다시 보고 멈춘다 — 간격만큼 자면 3초 뒤에 멈춘다.
-_cw_t0=$SECONDS
-_rc=0; _out="$(cd "$_cw" && archive_clean_wait "" 1 3 2>&1)" || _rc=$?
-assert_eq "$_rc" "1" "archive_clean_wait: 상한 뒤에도 남은 추적 변경은 멈춤"
-assert_eq "$(( SECONDS - _cw_t0 < 3 ))" "1" "archive_clean_wait: 간격이 상한보다 길어도 상한을 넘겨 기다리지 않음"
-assert_eq "$(printf '%s\n' "$_out" | tail -n 1 | cut -d' ' -f1-3)" "archive: worktree dirty" "archive_clean_wait: 멈출 때 마지막 줄이 worktree dirty 요약 (발행 큐 실패 사유)"
-
-echo "== source-fr metadata (promote-source-fr-sync) =="
-SRC_T3="rd-workflow-workspace/backlog/items/2026-01-01-baz.md"
-metadata_write "fr/bar" "bar" "/path"
-assert_eq "$(metadata_read_field source-fr)" "-" "3인자 metadata_write → source-fr=- 기본 (하위 호환)"
-metadata_write "fr/baz" "baz" "/path" "$SRC_T3"
-assert_eq "$(metadata_read_field source-fr)" "$SRC_T3" "4인자 metadata_write → source-fr 기록"
-metadata_clear
-assert_eq "$(metadata_read_field source-fr)" "-" "metadata_clear → source-fr=-"
-
-echo "== promote.sh source-fr 결정 (fixture repo) =="
 # 아래 호출은 저장소의 promote.sh 를 절대 경로로 실행하므로 project_root 를 fixture 로
 # 주입한다. promote 는 이제 기준 위치를 cwd 가 아니라 스크립트 배치에서 산출하므로
 # (change spec D7), 주입하지 않으면 fixture 안에서 부른 호출이 실제 작업공간의
@@ -1183,12 +1661,6 @@ read_fix_source_fr() { # read_fix_source_fr <dir> [slug]
     | awk -F'=' '$1=="source-fr"{sub(/^[^=]+=/,"");print;exit}'
 }
 
-FIX1="$TMPDIR_TEST/fix-infer"
-mk_promote_fixture "$FIX1" '`rd-workflow-workspace/backlog/items/2026-01-01-fix.md`'
-_fix1_out="$( cd "$FIX1" && project_root="$FIX1" bash "$SCRIPT_DIR/promote.sh" --short-title fix-infer --size small --no-worktree 2>&1 )"
-assert_eq "$(read_fix_source_fr "$FIX1" fix-infer)" "rd-workflow-workspace/backlog/items/2026-01-01-fix.md" "promote: REQUEST 백틱 path 추론 기록"
-assert_eq "$(printf '%s' "$_fix1_out" | grep -c '다음 기동에 사용할 모델')" "1" "promote: 새 기동 시 모델 표시 줄이 정확히 한 번 나온다"
-
 # T5(단일 FR) — Status·Source FR 안내 주석 및 Source FR 후행 빈 줄이 promote 가 생성한
 # 실제 CURRENT_TASK.md 에 보존되는지 순서까지 확인한다(mirror-comments-lost-in-promote-baseline).
 _assert_status_comment_block() { # <file> <desc>
@@ -1214,19 +1686,20 @@ _assert_source_fr_comment_block() { # <file> <desc>
     END{exit(found?0:1)}
   ' "$1"; then PASS=$((PASS+1)); echo "  PASS: $2"; else FAIL=$((FAIL+1)); echo "  FAIL: $2" >&2; fi
 }
+
+# 블록 psrc1 — promote.sh source-fr 결정·미러 초기화 (FIX1~FIX12).
+if _blk_want psrc1; then
+(
+_blk_enter psrc1
+trap 'ec=$?; echo "  FAIL: 블록 ${_BLK_NAME} 이 line ${LINENO} 에서 rc=${ec} 로 중단됐습니다 (조용한 중단)" >&2' ERR
+echo "== promote.sh source-fr 결정 (fixture repo) =="
+FIX1="$TMPDIR_TEST/fix-infer"
+mk_promote_fixture "$FIX1" '`rd-workflow-workspace/backlog/items/2026-01-01-fix.md`'
+_fix1_out="$( cd "$FIX1" && project_root="$FIX1" bash "$SCRIPT_DIR/promote.sh" --short-title fix-infer --size small --no-worktree 2>&1 )"
+assert_eq "$(read_fix_source_fr "$FIX1" fix-infer)" "rd-workflow-workspace/backlog/items/2026-01-01-fix.md" "promote: REQUEST 백틱 path 추론 기록"
+assert_eq "$(printf '%s' "$_fix1_out" | grep -c '다음 기동에 사용할 모델')" "1" "promote: 새 기동 시 모델 표시 줄이 정확히 한 번 나온다"
 _assert_status_comment_block "$FIX1/CURRENT_TASK.md" "T5(단일): promote 생성 CURRENT_TASK.md 의 Status 안내 주석 + 후행 빈 줄 순서 보존"
 _assert_source_fr_comment_block "$FIX1/CURRENT_TASK.md" "T5(단일): promote 생성 CURRENT_TASK.md 의 Source FR 안내 주석 2줄 + 후행 빈 줄 순서 보존"
-
-FIX2="$TMPDIR_TEST/fix-none"
-mk_promote_fixture "$FIX2" "-"
-( cd "$FIX2" && project_root="$FIX2" bash "$SCRIPT_DIR/promote.sh" --short-title fix-none --size small --no-worktree >/dev/null 2>&1 )
-assert_eq "$(read_fix_source_fr "$FIX2" fix-none)" "-" "promote: REQUEST '-' → source-fr=-"
-
-FIX3="$TMPDIR_TEST/fix-arg"
-mk_promote_fixture "$FIX3" "-"
-( cd "$FIX3" && project_root="$FIX3" bash "$SCRIPT_DIR/promote.sh" --short-title fix-arg --size small --no-worktree \
-    --source-fr "rd-workflow-workspace/backlog/items/2026-01-01-fix.md" >/dev/null 2>&1 )
-assert_eq "$(read_fix_source_fr "$FIX3" fix-arg)" "rd-workflow-workspace/backlog/items/2026-01-01-fix.md" "promote: --source-fr 명시 인자 기록"
 
 FIX4="$TMPDIR_TEST/fix-slug"
 mk_promote_fixture "$FIX4" "2026-01-01-fix"
@@ -1253,20 +1726,19 @@ rc6=0
 assert_eq "$rc6" "1" "promote: --source-fr 무효값 hard error exit 1"
 
 # dry-run 무변경 계약: idempotent rerun + --dry-run --source-fr 에서도 상태 불변
-FIX7="$TMPDIR_TEST/fix-dryrun"
-mk_promote_fixture "$FIX7" '`rd-workflow-workspace/backlog/items/2026-01-01-fix.md`'
-( cd "$FIX7" && project_root="$FIX7" bash "$SCRIPT_DIR/promote.sh" --short-title fix-dryrun --size small --no-worktree >/dev/null 2>&1 )
-( cd "$FIX7" && git checkout -q main 2>/dev/null || true )
-( cd "$FIX7" && project_root="$FIX7" bash "$SCRIPT_DIR/promote.sh" --short-title fix-dryrun --size small --no-worktree --dry-run \
+# (위에서 이미 착수한 FIX1 을 그대로 쓴다 — 같은 인자의 착수를 새 fixture 로 한 번 더 하지 않는다.)
+( cd "$FIX1" && git checkout -q main 2>/dev/null || true )
+( cd "$FIX1" && project_root="$FIX1" bash "$SCRIPT_DIR/promote.sh" --short-title fix-infer --size small --no-worktree --dry-run \
     --source-fr "rd-workflow-workspace/backlog/items/2026-01-01-other.md" >/dev/null 2>&1 || true )
-assert_eq "$(read_fix_source_fr "$FIX7" fix-dryrun)" "rd-workflow-workspace/backlog/items/2026-01-01-fix.md" "promote: --dry-run 은 source-fr 를 변경하지 않음 (idempotent rerun)"
+assert_eq "$(read_fix_source_fr "$FIX1" fix-infer)" "rd-workflow-workspace/backlog/items/2026-01-01-fix.md" "promote: --dry-run 은 source-fr 를 변경하지 않음 (idempotent rerun)"
 
 # non-dry idempotent rerun: 동일 값 인자 = no-op 허용 (exit 0), dirty task-state 없음
-# Step A(기본 브랜치 worktree 검증) 전제 충족을 위해 첫 promote 후 main 으로 checkout (FIX7과 동일 패턴)
+# Step A(기본 브랜치 worktree 검증) 전제 충족을 위해 첫 promote 후 main 으로 checkout (위 dry-run 케이스와 동일 패턴)
 FIX8="$TMPDIR_TEST/fix-rerun-same"
 mk_promote_fixture "$FIX8" "-"
 ( cd "$FIX8" && project_root="$FIX8" bash "$SCRIPT_DIR/promote.sh" --short-title fix-rerun-same --size small --no-worktree \
     --source-fr "rd-workflow-workspace/backlog/items/2026-01-01-fix.md" >/dev/null 2>&1 )
+assert_eq "$(read_fix_source_fr "$FIX8" fix-rerun-same)" "rd-workflow-workspace/backlog/items/2026-01-01-fix.md" "promote: --source-fr 명시 인자 기록"
 ( cd "$FIX8" && git checkout -q main 2>/dev/null || true )
 rc8=0
 ( cd "$FIX8" && project_root="$FIX8" bash "$SCRIPT_DIR/promote.sh" --short-title fix-rerun-same --size small --no-worktree \
@@ -1322,6 +1794,7 @@ printf '%s\n' \
   "## Notes" "이전 작업 메모" > "$FIX10/CURRENT_TASK.md"
 ( cd "$FIX10" && git add -A && git commit -qm "stale mirror" )
 ( cd "$FIX10" && project_root="$FIX10" bash "$SCRIPT_DIR/promote.sh" --short-title fix-mirror-reset --size small --no-worktree >/dev/null 2>&1 )
+assert_eq "$(read_fix_source_fr "$FIX10" fix-mirror-reset)" "-" "promote: REQUEST '-' → source-fr=-"
 assert_eq "$(awk '$0=="## Task"{getline; print; exit}' "$FIX10/CURRENT_TASK.md")" "-" "promote 초기화: Task 가 baseline 으로 리셋"
 # baseline 의 Next Step 은 안내 주석 줄 다음에 값이 온다 — 주석 줄을 건너뛰고 첫 값 줄을 읽는다.
 assert_eq "$(awk '$0=="## Next Step"{f=1; next} f && !/^<!--/{print; exit}' "$FIX10/CURRENT_TASK.md")" "-" "promote 초기화: Next Step 이 baseline 으로 리셋"
@@ -1357,7 +1830,16 @@ FIX12_WT="$TMPDIR_TEST/fix-mirror-wt-tree"
 assert_eq "$(awk '$0=="## Task"{getline; print; exit}' "$FIX12_WT/CURRENT_TASK.md")" "-" "promote worktree: 대상 worktree 미러가 초기화됨"
 assert_eq "$(awk '$0=="## Short Title"{getline; print; exit}' "$FIX12_WT/CURRENT_TASK.md")" "fix-mirror-wt" "promote worktree: 대상 worktree Short Title 이 승격 값"
 assert_eq "$(awk '$0=="## Task"{getline; print; exit}' "$FIX12/CURRENT_TASK.md")" "기본 worktree 내용 — 유지되어야 한다" "promote worktree: 기본 worktree 미러는 불변"
+_blk_leave
+) >"$_BLK_DIR/psrc1.out" 2>"$_BLK_DIR/psrc1.err" &
+_blk_started psrc1
+fi
 
+# 블록 psrc2 — 복수 source-fr·정리 대기 행·기본 체크아웃 작업 대상 선택 (FIX13~FIX15, G·H·I·N).
+if _blk_want psrc2; then
+(
+_blk_enter psrc2
+trap 'ec=$?; echo "  FAIL: 블록 ${_BLK_NAME} 이 line ${LINENO} 에서 rc=${ec} 로 중단됐습니다 (조용한 중단)" >&2' ERR
 # === 복수 source-fr (task-guard-source-fr-contract T3) ===
 # 미러 '## Source FR' 섹션 본문(줄 단위 목록)을 읽는다 — 헤더 다음부터 다음 '## ' 헤더
 # 또는 EOF 까지의 비어있지 않은 줄 전부.
@@ -1571,382 +2053,42 @@ rc15=0
 ( cd "$FIX15" && project_root="$FIX15" bash "$SCRIPT_DIR/promote.sh" --short-title fix-pipe-path --size small --no-worktree \
     --source-fr "rd-workflow-workspace/backlog/items/2026-01-01-a|b.md" >/dev/null 2>&1 ) || rc15=$?
 assert_eq "$rc15" "0" "promote rerun: '|' 포함 단일값 재지정은 성공 (오분리로 인한 거짓 divergence 없음)"
-
-if grep -q "^created-at=" "$TASK_STATE_PATH" 2>/dev/null; then FAIL=$((FAIL+1)); echo "  FAIL: clear 후 created-at 잔존" >&2; \
-  else PASS=$((PASS+1)); echo "  PASS: clear 후 created-at 제거"; fi
-if metadata_exists; then FAIL=$((FAIL+1)); echo "  FAIL: clear 후에도 metadata_exists true" >&2; \
-  else PASS=$((PASS+1)); echo "  PASS: metadata_exists false (fr-branch=null)"; fi
-
-# --- legacy active-fr fallback (수정 2: metadata_read_field legacy fallback) ---
-echo "== legacy active-fr fallback =="
-LEGACY_AFR_DIR="$TMPDIR_TEST/legacy-root/rd-workflow-workspace/.lifecycle"
-mkdir -p "$LEGACY_AFR_DIR"
-printf 'fr-branch=fr/legacy-test\nshort-title=legacy-task\nworktree-path=/tmp/legacy\n' > "$LEGACY_AFR_DIR/active-fr"
-# task-state 없는 상태 + project_root 격리
-(
-  set +e
-  export project_root="$TMPDIR_TEST/legacy-root"
-  export TASK_STATE_PATH="$TMPDIR_TEST/legacy-root/rd-workflow-workspace/.lifecycle/task-state"
-  rm -f "$TASK_STATE_PATH"
-  source "$SCRIPT_DIR/_lifecycle_common.sh"
-  got="$(metadata_read_field fr-branch)"
-  if [[ "$got" == "fr/legacy-test" ]]; then
-    echo "  PASS: task-state 부재 + active-fr → fr-branch=fr/legacy-test"
-    exit 0
-  else
-    echo "  FAIL: task-state 부재 legacy fallback — got=[$got] want=[fr/legacy-test]" >&2
-    exit 1
-  fi
-) && PASS=$((PASS+1)) || FAIL=$((FAIL+1))
-
-# task-state 존재 시 legacy active-fr 무시 확인
-(
-  set +e
-  export project_root="$TMPDIR_TEST/legacy-root"
-  export TASK_STATE_PATH="$TMPDIR_TEST/legacy-root/rd-workflow-workspace/.lifecycle/task-state2"
-  mkdir -p "$(dirname "$TASK_STATE_PATH")"
-  printf 'schema=1\nfr-branch=fr/real-state\nshort-title=real\nstatus=구현 중\nworktree-path=null\nsource-fr=-\n' > "$TASK_STATE_PATH"
-  # active-fr도 존재 (무시 대상)
-  printf 'fr-branch=fr/legacy-test\nshort-title=legacy-task\n' > "$LEGACY_AFR_DIR/active-fr"
-  source "$SCRIPT_DIR/_lifecycle_common.sh"
-  got="$(metadata_read_field fr-branch)"
-  if [[ "$got" == "fr/real-state" ]]; then
-    echo "  PASS: task-state 존재 시 active-fr 무시 → fr-branch=fr/real-state"
-    exit 0
-  else
-    echo "  FAIL: task-state 존재 시 legacy 값이 노출됨 — got=[$got] want=[fr/real-state]" >&2
-    exit 1
-  fi
-) && PASS=$((PASS+1)) || FAIL=$((FAIL+1))
-
-# metadata_clear — legacy active-fr 삭제 확인 (수정 3)
-(
-  set +e
-  export project_root="$TMPDIR_TEST/legacy-root"
-  export TASK_STATE_PATH="$TMPDIR_TEST/legacy-root/rd-workflow-workspace/.lifecycle/task-state3"
-  mkdir -p "$(dirname "$TASK_STATE_PATH")"
-  printf 'schema=1\nfr-branch=fr/to-clear\nshort-title=clr\nstatus=구현 중\nworktree-path=null\nsource-fr=-\n' > "$TASK_STATE_PATH"
-  printf 'fr-branch=fr/to-clear\nshort-title=clr\n' > "$LEGACY_AFR_DIR/active-fr"
-  source "$SCRIPT_DIR/_lifecycle_common.sh"
-  metadata_clear
-  if [[ ! -f "$LEGACY_AFR_DIR/active-fr" ]]; then
-    echo "  PASS: metadata_clear → legacy active-fr 삭제됨"
-    exit 0
-  else
-    echo "  FAIL: metadata_clear 후 active-fr 잔존" >&2
-    exit 1
-  fi
-) && PASS=$((PASS+1)) || FAIL=$((FAIL+1))
-
-# metadata_exists — legacy fallback 회귀 테스트
-# metadata_exists가 metadata_read_field 경유로 legacy fallback을 공유하는지 검증
-echo "== metadata_exists legacy fallback =="
-# Case 1: task-state 부재 + active-fr(fr-branch=fr/x) → metadata_exists return 0 (참)
-(
-  set +e
-  export project_root="$TMPDIR_TEST/exists-legacy-root"
-  export TASK_STATE_PATH="$TMPDIR_TEST/exists-legacy-root/rd-workflow-workspace/.lifecycle/task-state"
-  local_afr="$TMPDIR_TEST/exists-legacy-root/rd-workflow-workspace/.lifecycle"
-  mkdir -p "$local_afr"
-  rm -f "$TASK_STATE_PATH"
-  printf 'fr-branch=fr/x\nshort-title=legacy-x\n' > "$local_afr/active-fr"
-  source "$SCRIPT_DIR/_lifecycle_common.sh"
-  if metadata_exists; then
-    echo "  PASS: task-state 부재 + active-fr(fr/x) → metadata_exists true"
-    exit 0
-  else
-    echo "  FAIL: task-state 부재 + active-fr(fr/x) → metadata_exists false (legacy fallback 미적용)" >&2
-    exit 1
-  fi
-) && PASS=$((PASS+1)) || FAIL=$((FAIL+1))
-
-# Case 2: task-state 존재(fr-branch=null) + active-fr 잔존(fr-branch=fr/x) → metadata_exists return 1 (task-state 우선)
-(
-  set +e
-  export project_root="$TMPDIR_TEST/exists-ts-root"
-  export TASK_STATE_PATH="$TMPDIR_TEST/exists-ts-root/rd-workflow-workspace/.lifecycle/task-state"
-  local_afr="$TMPDIR_TEST/exists-ts-root/rd-workflow-workspace/.lifecycle"
-  mkdir -p "$local_afr"
-  printf 'schema=1\nfr-branch=null\nshort-title=cleared\nstatus=대기 중\nworktree-path=null\nsource-fr=-\n' > "$TASK_STATE_PATH"
-  printf 'fr-branch=fr/x\nshort-title=legacy-x\n' > "$local_afr/active-fr"
-  source "$SCRIPT_DIR/_lifecycle_common.sh"
-  if metadata_exists; then
-    echo "  FAIL: task-state(fr-branch=null) + active-fr → metadata_exists true (legacy 값이 우선됨)" >&2
-    exit 1
-  else
-    echo "  PASS: task-state(fr-branch=null) + active-fr → metadata_exists false (task-state 우선)"
-    exit 0
-  fi
-) && PASS=$((PASS+1)) || FAIL=$((FAIL+1))
-
-# Case 3: task-state 부재 + active-fr 부재 → metadata_exists return 1
-(
-  set +e
-  export project_root="$TMPDIR_TEST/exists-empty-root"
-  export TASK_STATE_PATH="$TMPDIR_TEST/exists-empty-root/rd-workflow-workspace/.lifecycle/task-state"
-  mkdir -p "$(dirname "$TASK_STATE_PATH")"
-  rm -f "$TASK_STATE_PATH" "$TMPDIR_TEST/exists-empty-root/rd-workflow-workspace/.lifecycle/active-fr"
-  source "$SCRIPT_DIR/_lifecycle_common.sh"
-  if metadata_exists; then
-    echo "  FAIL: task-state 부재 + active-fr 부재 → metadata_exists true" >&2
-    exit 1
-  else
-    echo "  PASS: task-state 부재 + active-fr 부재 → metadata_exists false"
-    exit 0
-  fi
-) && PASS=$((PASS+1)) || FAIL=$((FAIL+1))
-
-echo "== Task 2 누적: PASS=$PASS FAIL=$FAIL =="
-
-echo "== loop-state primitives =="
-LOOP_STATE_PATH="$TMPDIR_TEST/loop-state"
-rm -f "$LOOP_STATE_PATH"
-assert_eq "$(loop_state_get 'verify-fail::test')" "0" "미존재 키 → 0"
-loop_state_record "verify-fail::test" incr
-loop_state_record "verify-fail::test" incr
-assert_eq "$(loop_state_get 'verify-fail::test')" "2" "incr 2회 → 2"
-loop_state_record "verify-fail::test" reset
-assert_eq "$(loop_state_get 'verify-fail::test')" "0" "reset → 0"
-loop_state_record "reedit::a/b.sh" incr
-loop_state_record "rollback::foo" incr
-loop_state_record "verify-fail::lint" incr
-loop_state_clear_attempt
-assert_eq "$(loop_state_get 'reedit::a/b.sh')" "0" "clear_attempt → reedit 제거"
-assert_eq "$(loop_state_get 'verify-fail::lint')" "0" "clear_attempt → verify-fail 제거"
-assert_eq "$(loop_state_get 'rollback::foo')" "1" "clear_attempt → rollback 보존"
-loop_state_clear_all
-if [[ -f "$LOOP_STATE_PATH" ]]; then FAIL=$((FAIL+1)); echo "  FAIL: clear_all 후 파일 잔존" >&2; \
-  else PASS=$((PASS+1)); echo "  PASS: clear_all"; fi
-rc=0; loop_state_record "bad=key" incr 2>/dev/null || rc=$?
-assert_eq "$rc" "1" "잘못된 키(=) 거부"
-rc=0; loop_state_record "$(printf 'a\nb')" incr 2>/dev/null || rc=$?
-assert_eq "$rc" "1" "잘못된 키(개행) 거부"
-
-echo "== loop-guard check =="
-LOOP_GUARD_CONFIG="$TMPDIR_TEST/loop-guard.json"
-export LOOP_GUARD_CONFIG
-rm -f "$LOOP_STATE_PATH" "$LOOP_GUARD_CONFIG"
-SLUG_T="demo"
-# config 미존재 → 기본 임계 3
-assert_eq "$(loop_guard_threshold verify_fail)" "3" "config 미존재 → 기본 3"
-# verify-fail 임계 도달 → halt (slug-scoped key)
-loop_state_record "verify-fail::${SLUG_T}::test" incr
-loop_state_record "verify-fail::${SLUG_T}::test" incr
-loop_state_record "verify-fail::${SLUG_T}::test" incr
-rc=0; out="$(loop_guard_check "$SLUG_T")" || rc=$?
-assert_eq "$rc" "1" "verify-fail 3회 → halt(return 1)"
-case "$out" in *"검증 연속 실패"*) PASS=$((PASS+1)); echo "  PASS: verify-fail 사유 출력";; *) FAIL=$((FAIL+1)); echo "  FAIL: 사유 누락 — [$out]" >&2;; esac
-# FR scoping: 다른 slug 로 조회 → 현재 FR 키 무시 → halt 안 함
-rc=0; loop_guard_check "other" >/dev/null || rc=$?
-assert_eq "$rc" "0" "다른 slug → FR scoping (halt 안 함)"
-# rollback 임계 도달 → halt
-rm -f "$LOOP_STATE_PATH"
-loop_state_record "rollback::${SLUG_T}" incr; loop_state_record "rollback::${SLUG_T}" incr; loop_state_record "rollback::${SLUG_T}" incr
-rc=0; loop_guard_check "$SLUG_T" >/dev/null || rc=$?
-assert_eq "$rc" "1" "rollback 3회 → halt"
-# reedit 단독 → halt 안 함
-rm -f "$LOOP_STATE_PATH"
-loop_state_record "reedit::${SLUG_T}::a.sh" incr; loop_state_record "reedit::${SLUG_T}::a.sh" incr; loop_state_record "reedit::${SLUG_T}::a.sh" incr
-rc=0; loop_guard_check "$SLUG_T" >/dev/null || rc=$?
-assert_eq "$rc" "0" "reedit 단독 3회 → halt 안 함"
-# reedit + verify-fail 결합(ceil(3/2)=2) → halt
-loop_state_record "verify-fail::${SLUG_T}::lint" incr; loop_state_record "verify-fail::${SLUG_T}::lint" incr
-rc=0; loop_guard_check "$SLUG_T" >/dev/null || rc=$?
-assert_eq "$rc" "1" "reedit 3 + verify-fail 2 → halt"
-# enabled=false → 항상 0 (jq 있을 때만 의미; 없으면 skip+PASS)
-if command -v jq >/dev/null 2>&1; then
-  printf '{"enabled":false,"thresholds":{"verify_fail":1}}' > "$LOOP_GUARD_CONFIG"
-  rm -f "$LOOP_STATE_PATH"; loop_state_record "verify-fail::${SLUG_T}::test" incr
-  rc=0; loop_guard_check "$SLUG_T" >/dev/null || rc=$?
-  assert_eq "$rc" "0" "enabled=false → halt 안 함"
-  rm -f "$LOOP_GUARD_CONFIG"
-else
-  PASS=$((PASS+1)); echo "  PASS: jq 미설치 → enabled=false skip (fallback 기본값 동작)"
-fi
-unset LOOP_GUARD_CONFIG
-
-echo "== rollback persistence =="
-rm -f "$LOOP_STATE_PATH"
-# 시뮬레이션: rollback 시 rollback:: 증가 후 clear_attempt (slug-scoped within-attempt 키)
-loop_state_record "verify-fail::mytask::test" incr
-loop_state_record "reedit::mytask::x.sh" incr
-loop_state_record "rollback::mytask" incr
-loop_state_clear_attempt
-assert_eq "$(loop_state_get 'verify-fail::mytask::test')" "0" "clear_attempt → verify-fail 제거"
-assert_eq "$(loop_state_get 'rollback::mytask')" "1" "rollback 1회 기록 + attempt clear 후 보존"
-loop_state_record "rollback::mytask" incr
-loop_state_clear_attempt
-assert_eq "$(loop_state_get 'rollback::mytask')" "2" "2회 rollback 누적 (cross-attempt 지속)"
-loop_state_clear_all
-assert_eq "$(loop_state_get 'rollback::mytask')" "0" "clear_all → rollback 제거"
-
-
-echo "== build_ac_enforcement_notice =="
-( # 서브셸 — review_common.sh의 set -e / PROJECT_ROOT 격리
-  set +e
-  source "$SCRIPT_DIR/../review_common.sh"
-  acn_tmp="$(mktemp -d)" || { echo "test_lifecycle.sh: 임시 디렉터리 생성 실패 (mktemp rc≠0, TMPDIR='${TMPDIR:-}')" >&2; exit 1; }
-  [[ -n "$acn_tmp" && -d "$acn_tmp" ]] || { echo "test_lifecycle.sh: 임시 디렉터리 경로 검증 실패 (TMPDIR='${TMPDIR:-}')" >&2; exit 1; }
-  trap "rm -rf '$acn_tmp'" EXIT
-
-  mk_req() { # $1=AC 본문, $2=bypass 본문 → REQUEST.md 생성, 경로 echo
-    local f="$acn_tmp/REQUEST_$RANDOM.md"
-    printf '# Change Request\n\n## Acceptance Criteria\n%s\n\n## AC Bypass Reason\n%s\n\n## Source FR\n-\n' "$1" "$2" > "$f"
-    printf '%s' "$f"
-  }
-
-  # 1) AC 채워짐 → 무주입 (빈 문자열)
-  out="$(build_ac_enforcement_notice "$(mk_req '- 통과 조건 X' '-')")"
-  [[ -z "$out" ]] || { echo "  FAIL: AC 채워짐인데 notice 발생 — [$out]" >&2; exit 9; }
-  echo "  PASS: AC 채워짐 → 무주입"
-
-  # 2) AC 비어있음(-) + bypass 없음 → 주입
-  out="$(build_ac_enforcement_notice "$(mk_req '-' '-')")"
-  printf '%s' "$out" | grep -q "완료 기준이 정의되지 않" || { echo "  FAIL: 누락 주입 메시지 없음" >&2; exit 9; }
-  echo "  PASS: AC 비어있음 + 면제 없음 → 주입"
-
-  # 3) AC 비어있음 + bypass=small-task → 면제 인정 (주입 메시지 미포함)
-  out="$(build_ac_enforcement_notice "$(mk_req '-' 'small-task')")"
-  printf '%s' "$out" | grep -q "면제 사유: small-task" || { echo "  FAIL: 면제 주석 없음" >&2; exit 9; }
-  if printf '%s' "$out" | grep -q "완료 기준이 정의되지 않"; then echo "  FAIL: 면제인데 주입 메시지 포함" >&2; exit 9; fi
-  echo "  PASS: bypass=small-task → 면제 인정"
-
-  # 4) AC 비어있음 + bypass=오타 → 주입 + 경고
-  out="$(build_ac_enforcement_notice "$(mk_req '-' 'typo')")"
-  printf '%s' "$out" | grep -q "완료 기준이 정의되지 않" || { echo "  FAIL: 허용 외 값인데 주입 안 됨" >&2; exit 9; }
-  printf '%s' "$out" | grep -q "인식할 수 없는 AC_BYPASS_REASON 값: typo" || { echo "  FAIL: 경고 누락" >&2; exit 9; }
-  echo "  PASS: bypass=허용 외 값 → 주입 + 경고"
-
-  # 5) AC가 HTML comment + '-' 만 → 비어있음 판정 → 주입
-  out="$(build_ac_enforcement_notice "$(mk_req '<!-- 완료 기준을 적으세요 -->
--' '-')")"
-  printf '%s' "$out" | grep -q "완료 기준이 정의되지 않" || { echo "  FAIL: comment+- 인데 채워짐으로 오판" >&2; exit 9; }
-  echo "  PASS: AC=comment+'-' → 비어있음 → 주입"
-
-  # 6) AC가 '-' 여러 줄(복수 placeholder) → 비어있음 → 주입
-  out="$(build_ac_enforcement_notice "$(mk_req '-
--' '-')")"
-  printf '%s' "$out" | grep -q "완료 기준이 정의되지 않" || { echo "  FAIL: 복수 '-' 인데 채워짐으로 오판" >&2; exit 9; }
-  echo "  PASS: AC='-' 여러 줄 → 비어있음 → 주입"
-
-  # 7) REQUEST.md 부재 → 빈 출력 + 성공 종료
-  out="$(build_ac_enforcement_notice "$acn_tmp/NO_SUCH_REQUEST.md")" || { echo "  FAIL: 부재 경로에서 비정상 종료" >&2; exit 9; }
-  [[ -z "$out" ]] || { echo "  FAIL: REQUEST 부재인데 notice 발생 — [$out]" >&2; exit 9; }
-  echo "  PASS: REQUEST.md 부재 → 빈 출력 + 성공"
-
-  # 8) AC가 multi-line HTML comment 블록 + '-' 만 → 비어있음 판정 → 주입
-  out="$(build_ac_enforcement_notice "$(mk_req '<!--
-완료 기준을 여기에 적으세요
-placeholder 줄
--->
--' '-')")"
-  printf '%s' "$out" | grep -q "완료 기준이 정의되지 않" || { echo "  FAIL: multi-line comment 블록 내부를 의미있는 줄로 오판" >&2; exit 9; }
-  echo "  PASS: AC=multi-line comment 블록+'-' → 비어있음 → 주입"
-
-  echo "  (build_ac_enforcement_notice OK)"
-) || { FAIL=$((FAIL+1)); echo "FAIL: build_ac_enforcement_notice 단위 테스트" >&2; }
-PASS=$((PASS+1))
-
-echo "== build_review_prompt: AC enforcement 주입 =="
-( set +e
-  source "$SCRIPT_DIR/../review_common.sh"
-  bp_tmp="$(mktemp -d)" || { echo "test_lifecycle.sh: 임시 디렉터리 생성 실패 (mktemp rc≠0, TMPDIR='${TMPDIR:-}')" >&2; exit 1; }
-  [[ -n "$bp_tmp" && -d "$bp_tmp" ]] || { echo "test_lifecycle.sh: 임시 디렉터리 경로 검증 실패 (TMPDIR='${TMPDIR:-}')" >&2; exit 1; }
-  trap "rm -rf '$bp_tmp'" EXIT
-  export PROJECT_ROOT="$bp_tmp"
-  # AC 비어있는 REQUEST.md
-  printf '# Change Request\n\n## Acceptance Criteria\n-\n\n## AC Bypass Reason\n-\n' > "$bp_tmp/REQUEST.md"
-  # 첫 reviewer 턴 세션 (turns/ 에 reviewer 파일 없음)
-  mkdir -p "$bp_tmp/sess/turns"; printf '# Turn 001 — Author\n' > "$bp_tmp/sess/turns/001_author.md"
-
-  out_f="$bp_tmp/p2.txt"
-  build_review_prompt "$out_f" sess sess/SESSION.md c u sess/turns/001_author.md sess/turns/002_reviewer.md diff-review target goal 20 002
-  grep -q "완료 기준이 정의되지 않" "$out_f" || { echo "  FAIL: diff-review 첫 턴 주입 누락" >&2; exit 9; }
-  echo "  PASS: diff-review 첫 reviewer 턴 주입"
-
-  # 둘째 reviewer 턴: turns/ 에 reviewer 파일 존재 → 미주입
-  printf '# Turn 002 — Reviewer\n' > "$bp_tmp/sess/turns/002_reviewer.md"
-  out_f="$bp_tmp/p3.txt"
-  build_review_prompt "$out_f" sess sess/SESSION.md c u sess/turns/002_reviewer.md sess/turns/004_reviewer.md diff-review target goal 20 004
-  if grep -q "완료 기준이 정의되지 않" "$out_f"; then echo "  FAIL: 둘째 reviewer 턴인데 주입됨" >&2; exit 9; fi
-  echo "  PASS: 둘째 reviewer 턴 → 미주입"
-
-  # legacy *_codex.md 턴도 reviewer 턴으로 취급 → 둘째 턴 미주입
-  rm -f "$bp_tmp/sess/turns/002_reviewer.md"
-  printf '# Turn 002 — Reviewer (codex)\n' > "$bp_tmp/sess/turns/002_codex.md"
-  out_f="$bp_tmp/p_legacy.txt"
-  build_review_prompt "$out_f" sess sess/SESSION.md c u sess/turns/002_codex.md sess/turns/004_reviewer.md diff-review target goal 20 004
-  if grep -q "완료 기준이 정의되지 않" "$out_f"; then echo "  FAIL: legacy codex 턴 있는데 재주입됨" >&2; exit 9; fi
-  echo "  PASS: legacy *_codex.md 턴 → reviewer 인식 → 미주입"
-  rm -f "$bp_tmp/sess/turns/002_codex.md"
-
-  # spec-plan-review: 대상 아님 → 미주입 (첫 턴이어도)
-  rm -f "$bp_tmp/sess/turns/002_reviewer.md"
-  out_f="$bp_tmp/p4.txt"
-  build_review_prompt "$out_f" sess sess/SESSION.md c u sess/turns/001_author.md sess/turns/002_reviewer.md spec-plan-review target goal 20 002
-  if grep -q "완료 기준이 정의되지 않" "$out_f"; then echo "  FAIL: spec-plan-review에 주입됨" >&2; exit 9; fi
-  echo "  PASS: spec-plan-review → 미주입"
-) || { FAIL=$((FAIL+1)); echo "FAIL: build_review_prompt AC 주입 테스트" >&2; }
-PASS=$((PASS+1))
-
-
-echo "== parse_turn_limit_line / read_session_turn_limit (turn-limit-parser-anchored) =="
-tl_tmp="$(mktemp -d)" || { echo "test_lifecycle.sh: 임시 디렉터리 생성 실패 (mktemp rc≠0, TMPDIR='${TMPDIR:-}')" >&2; exit 1; }
-[[ -n "$tl_tmp" && -d "$tl_tmp" ]] || { echo "test_lifecycle.sh: 임시 디렉터리 경로 검증 실패 (TMPDIR='${TMPDIR:-}')" >&2; exit 1; }
-
-# (a) 정본 형식 추출 — 백틱 포함 리터럴
-got="$( source "$SCRIPT_DIR/../review_common.sh"; parse_turn_limit_line '50 total turns in `turns/*.md`' 2>/dev/null )"
-assert_eq "$got" "50" "parse: 정본 형식 → 50"
-
-# (b) Stop Rule류 다른 줄 비추출 (exit 1 기대)
-if ( source "$SCRIPT_DIR/../review_common.sh"; parse_turn_limit_line '총 턴 수가 20에 도달하면 더 이상 다음 턴을 만들지 않고' ) >/dev/null 2>&1; then
-  FAIL=$((FAIL+1)); echo "  FAIL: 비정본 줄에서 추출됨" >&2
-else
-  PASS=$((PASS+1)); echo "  PASS: 비정본 줄 비추출"
+_blk_leave
+) >"$_BLK_DIR/psrc2.out" 2>"$_BLK_DIR/psrc2.err" &
+_blk_started psrc2
 fi
 
-# (b2) 앵커 위반(뒤에 추가 텍스트) 비추출
-if ( source "$SCRIPT_DIR/../review_common.sh"; parse_turn_limit_line '50 total turns in `turns/*.md` (note)' ) >/dev/null 2>&1; then
-  FAIL=$((FAIL+1)); echo "  FAIL: 추가 텍스트 줄에서 추출됨" >&2
-else
-  PASS=$((PASS+1)); echo "  PASS: 앵커 위반 줄 비추출"
-fi
-
-# (f) read_session_turn_limit 정본 회귀
-printf '## Turn Limit\n50 total turns in `turns/*.md`\n\n## Stop Rule\n- x\n' > "$tl_tmp/SESSION.md"
-got="$( source "$SCRIPT_DIR/../review_common.sh"; REVIEW_TURN_LIMIT='' read_session_turn_limit "$tl_tmp/SESSION.md" 2>/dev/null )"
-assert_eq "$got" "50" "read: 정본 → 50 (회귀)"
-
-# (c) malformed-present → default 20 + stderr 경고
-printf '## Turn Limit\nfifty turns\n\n## Stop Rule\n- x\n' > "$tl_tmp/SESSION.md"
-got="$( source "$SCRIPT_DIR/../review_common.sh"; REVIEW_TURN_LIMIT='' read_session_turn_limit "$tl_tmp/SESSION.md" 2>/dev/null )"
-assert_eq "$got" "20" "read: malformed-present → default 20"
-warn="$( source "$SCRIPT_DIR/../review_common.sh"; REVIEW_TURN_LIMIT='' read_session_turn_limit "$tl_tmp/SESSION.md" 2>&1 >/dev/null )"
-if printf '%s' "$warn" | grep -q "형식 미인식"; then
-  PASS=$((PASS+1)); echo "  PASS: malformed-present stderr 경고"
-else
-  FAIL=$((FAIL+1)); echo "  FAIL: malformed-present 경고 누락" >&2
-fi
-
-# (d) section 부재 → fallback, 경고 없음
-printf '## Stop Rule\n- x\n' > "$tl_tmp/SESSION.md"
-got="$( source "$SCRIPT_DIR/../review_common.sh"; REVIEW_TURN_LIMIT='' read_session_turn_limit "$tl_tmp/SESSION.md" 2>/dev/null )"
-assert_eq "$got" "20" "read: section 부재 → default 20"
-warn="$( source "$SCRIPT_DIR/../review_common.sh"; REVIEW_TURN_LIMIT='' read_session_turn_limit "$tl_tmp/SESSION.md" 2>&1 >/dev/null )"
-if [ -z "$warn" ]; then
-  PASS=$((PASS+1)); echo "  PASS: section 부재 시 경고 없음"
-else
-  FAIL=$((FAIL+1)); echo "  FAIL: section 부재인데 경고 출력" >&2
-fi
-
-# (e) env fallback
-printf '## Stop Rule\n- x\n' > "$tl_tmp/SESSION.md"
-got="$( source "$SCRIPT_DIR/../review_common.sh"; REVIEW_TURN_LIMIT='33' read_session_turn_limit "$tl_tmp/SESSION.md" 2>/dev/null )"
-assert_eq "$got" "33" "read: section 없음 + env 33 → 33"
-rm -rf "$tl_tmp"
-
-echo "== review-gate 헬퍼 (safeguard-review-completion-checks) =="
+# units2·cleanup 블록이 함께 쓰는 값과 fixture 헬퍼 (부모에 둔다).
 REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
+ARCHIVE_SH="$REPO_ROOT/rd-workflow/scripts/lifecycle/archive.sh"
+AUD_REL="rd-workflow-workspace/.lifecycle/review-skip-audit.log"
+mk_aud_repo() { # mk_aud_repo <경로> — fr 브랜치 + 로컬 bare remote 를 갖춘 archive 대상
+  local r="$1"
+  mkdir -p "$r/rd-workflow-workspace/.lifecycle"
+  git -C "$r" init -q -b main
+  git -C "$r" config user.email t@t; git -C "$r" config user.name t
+  printf 'code\n' > "$r/src.txt"
+  printf '# Current Task\n\n## Short Title\naudittask\n' > "$r/CURRENT_TASK.md"
+  printf 'schema=1\nshort-title=audittask\nstatus=아카이브 보류\nfr-branch=fr/audittask\nworktree-path=null\nsource-fr=-\nbase-commit=null\nreview-session=null\n' \
+    > "$r/$(dirname "$AUD_REL")/task-state"
+  git -C "$r" add -A; git -C "$r" commit -q -m seed
+  git -C "$r" switch -q -c fr/audittask
+  printf 'work\n' >> "$r/src.txt"
+  printf '# Change Request\n' > "$r/REQUEST.md"
+  git -C "$r" add -A; git -C "$r" commit -q -m "구현"
+  git -C "$r" switch -q main
+  git init -q --bare "$r.git"
+  git -C "$r" remote add origin "$r.git"
+  git -C "$r" push -q origin main
+}
+
+# 블록 units2 — review-gate·archive precheck·재결속·archive_gate·dry-run·audit·self-review·기본 브랜치·등록 커밋.
+# seal 기록 경로 절은 이 블록 안에서 한 번 더 갈라(units2-seal) 나란히 돈다.
+if _blk_want units2; then
+(
+_blk_enter units2
+trap 'ec=$?; echo "  FAIL: 블록 ${_BLK_NAME} 이 line ${LINENO} 에서 rc=${ec} 로 중단됐습니다 (조용한 중단)" >&2' ERR
+echo "== review-gate 헬퍼 (safeguard-review-completion-checks) =="
 GUARD_ROOT="$(mktemp -d)" || { echo "test_lifecycle.sh: 임시 디렉터리 생성 실패 (mktemp rc≠0, TMPDIR='${TMPDIR:-}')" >&2; exit 1; }
 [[ -n "$GUARD_ROOT" && -d "$GUARD_ROOT" ]] || { echo "test_lifecycle.sh: 임시 디렉터리 경로 검증 실패 (TMPDIR='${TMPDIR:-}')" >&2; exit 1; }
 mkdir -p "$GUARD_ROOT/rd-workflow-workspace/handoffs/review_pipeline"
@@ -2365,7 +2507,6 @@ rm -rf "$AG_REPO"
 
 echo "== archive.sh dry-run 비파괴성 (precheck 배치) =="
 # review precheck(audit write 가능)는 dry-run exit 뒤에 있어야 dry-run --force-skip-review-check 가 audit log를 오염시키지 않는다.
-ARCHIVE_SH="$REPO_ROOT/rd-workflow/scripts/lifecycle/archive.sh"
 dry_ln="$(grep -n 'DRY_RUN.*-eq 1' "$ARCHIVE_SH" | head -1 | cut -d: -f1)"
 pc_ln="$(grep -n 'archive_review_precheck "' "$ARCHIVE_SH" | head -1 | cut -d: -f1)"
 if [[ -n "$dry_ln" && -n "$pc_ln" && "$pc_ln" -gt "$dry_ln" ]]; then
@@ -2410,27 +2551,7 @@ AUD_TMP="$(mktemp -d)" || { echo "test_lifecycle.sh: 임시 디렉터리 생성 
 [[ -n "$AUD_TMP" && -d "$AUD_TMP" ]] || { echo "test_lifecycle.sh: 임시 디렉터리 경로 검증 실패 (TMPDIR='${TMPDIR:-}')" >&2; exit 1; }
 AUD_TMP="$(cd "$AUD_TMP" && pwd -P)"
 _ast_cleanup+=("$AUD_TMP")
-AUD_REL="rd-workflow-workspace/.lifecycle/review-skip-audit.log"
 
-mk_aud_repo() { # mk_aud_repo <경로> — fr 브랜치 + 로컬 bare remote 를 갖춘 archive 대상
-  local r="$1"
-  mkdir -p "$r/rd-workflow-workspace/.lifecycle"
-  git -C "$r" init -q -b main
-  git -C "$r" config user.email t@t; git -C "$r" config user.name t
-  printf 'code\n' > "$r/src.txt"
-  printf '# Current Task\n\n## Short Title\naudittask\n' > "$r/CURRENT_TASK.md"
-  printf 'schema=1\nshort-title=audittask\nstatus=아카이브 보류\nfr-branch=fr/audittask\nworktree-path=null\nsource-fr=-\nbase-commit=null\nreview-session=null\n' \
-    > "$r/$(dirname "$AUD_REL")/task-state"
-  git -C "$r" add -A; git -C "$r" commit -q -m seed
-  git -C "$r" switch -q -c fr/audittask
-  printf 'work\n' >> "$r/src.txt"
-  printf '# Change Request\n' > "$r/REQUEST.md"
-  git -C "$r" add -A; git -C "$r" commit -q -m "구현"
-  git -C "$r" switch -q main
-  git init -q --bare "$r.git"
-  git -C "$r" remote add origin "$r.git"
-  git -C "$r" push -q origin main
-}
 # archive.sh 는 cwd 의 저장소를 대상으로 삼으므로 fixture 안에 사본을 두지 않고 그대로 부릅니다.
 # 스위트가 앞서 세운 project_root·TASK_STATE_PATH 가 export 되어 있으면 대상이 뒤바뀌므로 지웁니다.
 run_aud_archive() { # run_aud_archive <경로> — rc 를 stdout 에 낸다
@@ -2462,6 +2583,177 @@ rm -rf "$GUARD_ROOT"
 
 # === safeguard-self-review-block: self-review 게이트 ===
 source "$SCRIPT_DIR/../review_common.sh"
+
+# 블록 units2-seal — seal 기록 경로. 이 자리(guard·review 공용 스크립트를 source 한 뒤)의 셸 상태를 그대로 물려받아
+# 아래 self-review·기본 브랜치·등록 커밋 절과 나란히 돈다. 이 절은 아래 절들이 만드는 값을 쓰지 않는다.
+(
+_blk_enter units2-seal
+trap 'ec=$?; echo "  FAIL: 블록 ${_BLK_NAME} 이 line ${LINENO} 에서 rc=${ec} 로 중단됐습니다 (조용한 중단)" >&2' ERR
+# === seal 기록 경로 — raw-captures/ · reports/autopilot/ (change-spec §5.2·§5.3) ===
+#
+# 정규 마감 절차(캡처 이동 + autopilot 완료 보고)가 보호 트리를 건드리지 않는지, 그 면제가
+# 코드까지 넓어지지 않았는지를 한 fixture 에서 봅니다.
+#
+# 비교하는 두 해시는 **언제나 같은 제외 정책**으로 계산합니다. 정상 정책의 이동 전 해시와
+# 축소 정책의 이동 후 해시를 비교하면 두 변수가 동시에 달라져 아무것도 증명하지 못합니다.
+echo "== seal 기록 경로 (raw-captures · reports/autopilot) =="
+SR_REPO="$(mktemp -d)" || { echo "test_lifecycle.sh: 임시 디렉터리 생성 실패 (mktemp rc≠0, TMPDIR='${TMPDIR:-}')" >&2; exit 1; }
+[[ -n "$SR_REPO" && -d "$SR_REPO" ]] || { echo "test_lifecycle.sh: 임시 디렉터리 경로 검증 실패 (TMPDIR='${TMPDIR:-}')" >&2; exit 1; }
+SR_REPO="$(cd "$SR_REPO" && pwd -P)"
+_ast_cleanup+=("$SR_REPO")   # 최상위 EXIT trap 을 새로 걸지 않습니다 (30행 주석)
+git -C "$SR_REPO" init -q -b main
+git -C "$SR_REPO" config user.email t@t && git -C "$SR_REPO" config user.name t
+mkdir -p "$SR_REPO/rd-workflow-workspace/.lifecycle/review-seals" \
+         "$SR_REPO/rd-workflow-workspace/raw-captures" \
+         "$SR_REPO/rd-workflow-workspace/reports/autopilot" \
+         "$SR_REPO/rd-workflow-workspace/specs/changes" \
+         "$SR_REPO/_ROOT_FILES/rd-workflow/scripts"
+printf '# Current Task\n\n## Short Title\n-\n' > "$SR_REPO/CURRENT_TASK.md"
+printf 'echo code\n'   > "$SR_REPO/_ROOT_FILES/rd-workflow/scripts/x.sh"
+printf 'spec body\n'   > "$SR_REPO/rd-workflow-workspace/specs/changes/s.md"
+printf 'capture body\n' > "$SR_REPO/rd-workflow-workspace/raw-captures/2026-09-10-request-srtask.md"
+git -C "$SR_REPO" add -A && git -C "$SR_REPO" commit -q -m seed
+
+# 구현 커밋.
+printf 'echo work\n' >> "$SR_REPO/_ROOT_FILES/rd-workflow/scripts/x.sh"
+git -C "$SR_REPO" add -A && git -C "$SR_REPO" commit -q -m "구현"
+
+SR_SID="20260910_000000_final-diff-review"
+SR_TS="$SR_REPO/rd-workflow-workspace/.lifecycle/task-state"
+SR_SEAL="$SR_REPO/rd-workflow-workspace/.lifecycle/review-seals/${SR_SID}.seal"
+SR_AUDIT="$SR_REPO/rd-workflow-workspace/.lifecycle/review-skip-audit.log"
+
+# sr_hash_pol <제외에서 뺄 항목|''> <commit> — 지정한 정책으로 그 커밋의 보호 트리 해시.
+# 빈 문자열이면 정상 정책(11개). 옛 코드를 재현하는 것이 아니라 목록에서 항목이 지워지는
+# 실제 회귀를 재현합니다.
+sr_hash_pol() {
+  ( project_root="$SR_REPO"
+    if [[ -n "$1" ]]; then
+      local _keep=() _i
+      for _i in "${RD_RECORD_PATHS[@]}"; do
+        [[ "$_i" == "$1" ]] || _keep+=("$_i")
+      done
+      RD_RECORD_PATHS=("${_keep[@]}")
+    fi
+    rd_protected_tree_hash "$2" )
+}
+# sr_differ <a> <b> — 이 스위트에 assert_ne 가 없으므로 assert_eq 위에 얹습니다.
+sr_differ() { [[ "$1" != "$2" ]] && printf 'differ' || printf 'same'; }
+# sr_write_seal <tree-hash> <head-oid> — 마커 10필드. rd-version 은 fixture 에 VERSION 이
+# 없어 `_rd_version` 이 내는 값과 같은 `unknown` 을 씁니다.
+sr_write_seal() {
+  mkdir -p "$(dirname "$SR_SEAL")"
+  printf 'schema=1\nsession-id=%s\nreview-type=diff-review\ntree-hash=%s\nhead=%s\nbranch-mode=no-fr\nfr-branch=null\nrd-version=unknown\nverified=yes\nsealed-at=2026-09-10-0000\n' \
+    "$SR_SID" "$1" "$2" > "$SR_SEAL"
+}
+# sr_precheck_pol <제외에서 뺄 항목|''> — 지정한 정책으로 현재 HEAD 의 발행 직전 검증.
+# rc 를 stdout 에 낸다. 마커를 만든 정책과 검증하는 정책이 어긋나면 관측이 혼합되므로,
+# mutation 에서도 같은 정책을 씁니다.
+sr_precheck_pol() {
+  local _rc=0
+  ( project_root="$SR_REPO"; TASK_STATE_PATH="$SR_TS"
+    if [[ -n "$1" ]]; then
+      local _keep=() _i
+      for _i in "${RD_RECORD_PATHS[@]}"; do
+        [[ "$_i" == "$1" ]] || _keep+=("$_i")
+      done
+      RD_RECORD_PATHS=("${_keep[@]}")
+    fi
+    archive_review_precheck 0 "" "srtask" "$SR_AUDIT" ) >/dev/null 2>&1 || _rc=1
+  printf '%s' "$_rc"
+}
+sr_precheck() { sr_precheck_pol ''; }
+
+SR_PRE="$(git -C "$SR_REPO" rev-parse HEAD)"
+SR_HASH="$(sr_hash_pol '' "$SR_PRE")"
+sr_write_seal "$SR_HASH" "$SR_PRE"
+printf 'schema=1\nshort-title=srtask\nstatus=구현 중\nfr-branch=null\nworktree-path=null\nsource-fr=-\ncreated-at=2026-09-10-0000\nreview-session=%s\n' \
+  "$SR_SID" > "$SR_TS"
+# 마커·포인터는 둘 다 기록 경로라 커밋해도 보호 트리 해시가 변하지 않습니다.
+git -C "$SR_REPO" add -A && git -C "$SR_REPO" commit -q -m "기록 커밋 (포인터 + 마커)"
+SR_PRE="$(git -C "$SR_REPO" rev-parse HEAD)"
+assert_eq "$(sr_hash_pol '' "$SR_PRE")" "$SR_HASH" \
+  "seal 기록경로 (전제) — 마커·포인터 기록 커밋은 보호 트리 해시를 바꾸지 않음"
+
+# (a) 양성 — 마감 절차가 실제로 하는 일: 캡처를 archive/ 로 옮기고 완료 보고를 남긴다.
+mkdir -p "$SR_REPO/rd-workflow-workspace/raw-captures/archive"
+git -C "$SR_REPO" mv -f "rd-workflow-workspace/raw-captures/2026-09-10-request-srtask.md" \
+                        "rd-workflow-workspace/raw-captures/archive/"
+printf 'autopilot report\n' > "$SR_REPO/rd-workflow-workspace/reports/autopilot/2026-09-10-srtask.md"
+git -C "$SR_REPO" add -A && git -C "$SR_REPO" commit -q -m "아카이브 기록 커밋"
+SR_POST="$(git -C "$SR_REPO" rev-parse HEAD)"
+assert_eq "$(sr_hash_pol '' "$SR_POST")" "$(sr_hash_pol '' "$SR_PRE")" \
+  "seal 기록경로 (a) — 정상 정책에서 캡처 이동 + autopilot 보고 추가가 보호 트리 해시를 바꾸지 않음"
+
+# (b) 연결 — 실제 seal 마커와 대조하는 발행 직전 검증까지 통과해야 한다.
+#     경로 분류만 맞고 마커 대조가 끊긴 구현은 여기서 걸립니다.
+assert_eq "$(sr_precheck)" "0" \
+  "seal 기록경로 (b) — 그 상태에서 archive_review_precheck 통과"
+
+# (c) 음성 — 리뷰된 코드가 바뀌면 여전히 차단되어야 한다 (게이트 목적 보존).
+printf 'echo tampered\n' >> "$SR_REPO/_ROOT_FILES/rd-workflow/scripts/x.sh"
+git -C "$SR_REPO" add -A && git -C "$SR_REPO" commit -q -m "코드 변경"
+assert_eq "$(sr_differ "$(sr_hash_pol '' HEAD)" "$SR_HASH")" "differ" \
+  "seal 기록경로 (c1) — _ROOT_FILES/ 코드 변경은 보호 트리 해시를 바꿈"
+assert_eq "$(sr_precheck)" "1" \
+  "seal 기록경로 (c2) — 코드 변경 후에는 archive_review_precheck 가 차단"
+# 뒤 단계가 이 변경에 가려지지 않도록 SR_POST 로 되돌립니다.
+git -C "$SR_REPO" reset -q --hard "$SR_POST"
+assert_eq "$(sr_precheck)" "0" \
+  "seal 기록경로 (c3) — SR_POST 복구 후 다시 통과 (뒤 단계의 기준선 회복 확인)"
+
+# (d) mutation — 항목 하나를 뺀 정책에서는 마감 절차가 보호 트리를 깨뜨려야 한다.
+#     다른 신규 경로는 정상 제외 상태로 두므로 실패 원인이 개별 식별됩니다.
+sr_mutation_case() {  # <제외에서 뺄 항목> <라벨>
+  local _item="$1" _label="$2" _pre _post
+  _pre="$(sr_hash_pol "$_item" "$SR_PRE")"
+  _post="$(sr_hash_pol "$_item" "$SR_POST")"
+  assert_eq "$(sr_differ "$_pre" "$_post")" "differ" \
+    "seal 기록경로 (d-${_label}-hash) — ${_item} 를 뺀 정책에서는 마감 절차가 보호 트리를 바꿈"
+  # 그 정책의 이동 전 해시를 담은 마커로 발행 직전 검증 → 차단되어야 한다.
+  sr_write_seal "$_pre" "$SR_PRE"
+  git -C "$SR_REPO" add -A && git -C "$SR_REPO" commit -q -m "mutation 마커 (${_label})"
+  assert_eq "$(sr_precheck_pol "$_item")" "1" \
+    "seal 기록경로 (d-${_label}-precheck) — 같은 정책의 archive_review_precheck 가 차단"
+  git -C "$SR_REPO" reset -q --hard "$SR_POST"
+}
+sr_mutation_case 'rd-workflow-workspace/raw-captures/'     'raw-captures'
+sr_mutation_case 'rd-workflow-workspace/reports/autopilot/' 'reports-autopilot'
+assert_eq "$(sr_precheck)" "0" \
+  "seal 기록경로 (d-복구) — mutation 관측 후 정상 마커 상태로 복귀"
+
+# (§5.3) 보호 대상 고정 목록 전수 대조 — 구현의 제외 목록을 읽지 않고 고정 경로를 직접 씁니다.
+#        AC4 는 각 항목을 요구하며, 항목마다 문자열이 달라 하나의 결과가 나머지를 보장하지
+#        않습니다. tripwire(record-paths 4b)는 목록 변경을 눈에 띄게 할 뿐 이 판정을 하지
+#        않으므로 대체하지 못합니다.
+sr_assert_protected() {  # <경로>
+  local _r=protected
+  ( project_root="$SR_REPO"; rd_path_is_record "$1" ) && _r=record
+  assert_eq "$_r" "protected" "seal 기록경로 (5.3) — 보호 대상: $1"
+}
+sr_assert_protected "_ROOT_FILES/rd-workflow/scripts/_state_common.sh"
+sr_assert_protected "_ROOT_FILES_LITE/rd-workflow/claude_skills/fr/add.md"
+sr_assert_protected "rd-workflow/scripts/_state_common.sh"
+sr_assert_protected "scripts/publish.sh"
+sr_assert_protected "rd-workflow-workspace/specs/changes/x-change-spec.md"
+sr_assert_protected "rd-workflow-workspace/plans/x-plan.md"
+sr_assert_protected "CLAUDE.md"
+sr_assert_protected "PROJECT_CONTEXT.md"
+sr_assert_protected ".claude/settings.json"
+# 대조 기준의 sanity — 실제 기록 경로는 record 로 잡혀야 합니다. 이것이 없으면 위 9건은
+# `rd_path_is_record` 가 항상 false 를 내는 고장에도 전부 통과합니다.
+sr_is_record() {
+  local _r=protected
+  ( project_root="$SR_REPO"; rd_path_is_record "$1" ) && _r=record
+  printf '%s' "$_r"
+}
+assert_eq "$(sr_is_record 'rd-workflow-workspace/raw-captures/archive/a.md')" "record" \
+  "seal 기록경로 (5.3-sanity) — raw-captures/archive/ 는 기록으로 판정"
+assert_eq "$(sr_is_record 'rd-workflow-workspace/reports/autopilot/a.md')" "record" \
+  "seal 기록경로 (5.3-sanity) — reports/autopilot/ 는 기록으로 판정"
+_blk_leave
+) >"$_BLK_DIR/units2-seal.out" 2>"$_BLK_DIR/units2-seal.err" &
+_blk_started units2-seal
 
 echo "== resolve_self_review_policy =="
 assert_eq "$(resolve_self_review_policy block "")" "block" "policy=block 그대로"
@@ -2675,172 +2967,47 @@ assert_eq "$( cd "$R2" && classify_ahead_commits refs/heads/main "" )" "ahead=0 
 # 을 하나만 갖고, 나중에 건 것이 앞의 것을 말없이 지웁니다 — 실제로 그 사고가 있었고
 # (임시 디렉터리 정리 trap 이 센티넬을 덮어써 조용한 죽음 3형태가 전부 통과), 소스만 봐서는
 # 드러나지 않았습니다. 이 단언이 실패하면 센티넬은 이미 없는 상태입니다.
-# === seal 기록 경로 — raw-captures/ · reports/autopilot/ (change-spec §5.2·§5.3) ===
-#
-# 정규 마감 절차(캡처 이동 + autopilot 완료 보고)가 보호 트리를 건드리지 않는지, 그 면제가
-# 코드까지 넓어지지 않았는지를 한 fixture 에서 봅니다.
-#
-# 비교하는 두 해시는 **언제나 같은 제외 정책**으로 계산합니다. 정상 정책의 이동 전 해시와
-# 축소 정책의 이동 후 해시를 비교하면 두 변수가 동시에 달라져 아무것도 증명하지 못합니다.
-echo "== seal 기록 경로 (raw-captures · reports/autopilot) =="
-SR_REPO="$(mktemp -d)" || { echo "test_lifecycle.sh: 임시 디렉터리 생성 실패 (mktemp rc≠0, TMPDIR='${TMPDIR:-}')" >&2; exit 1; }
-[[ -n "$SR_REPO" && -d "$SR_REPO" ]] || { echo "test_lifecycle.sh: 임시 디렉터리 경로 검증 실패 (TMPDIR='${TMPDIR:-}')" >&2; exit 1; }
-SR_REPO="$(cd "$SR_REPO" && pwd -P)"
-_ast_cleanup+=("$SR_REPO")   # 최상위 EXIT trap 을 새로 걸지 않습니다 (30행 주석)
-git -C "$SR_REPO" init -q -b main
-git -C "$SR_REPO" config user.email t@t && git -C "$SR_REPO" config user.name t
-mkdir -p "$SR_REPO/rd-workflow-workspace/.lifecycle/review-seals" \
-         "$SR_REPO/rd-workflow-workspace/raw-captures" \
-         "$SR_REPO/rd-workflow-workspace/reports/autopilot" \
-         "$SR_REPO/rd-workflow-workspace/specs/changes" \
-         "$SR_REPO/_ROOT_FILES/rd-workflow/scripts"
-printf '# Current Task\n\n## Short Title\n-\n' > "$SR_REPO/CURRENT_TASK.md"
-printf 'echo code\n'   > "$SR_REPO/_ROOT_FILES/rd-workflow/scripts/x.sh"
-printf 'spec body\n'   > "$SR_REPO/rd-workflow-workspace/specs/changes/s.md"
-printf 'capture body\n' > "$SR_REPO/rd-workflow-workspace/raw-captures/2026-09-10-request-srtask.md"
-git -C "$SR_REPO" add -A && git -C "$SR_REPO" commit -q -m seed
+_blk_join
+_blk_leave
+) >"$_BLK_DIR/units2.out" 2>"$_BLK_DIR/units2.err" &
+_blk_started units2
+fi
 
-# 구현 커밋.
-printf 'echo work\n' >> "$SR_REPO/_ROOT_FILES/rd-workflow/scripts/x.sh"
-git -C "$SR_REPO" add -A && git -C "$SR_REPO" commit -q -m "구현"
-
-SR_SID="20260910_000000_final-diff-review"
-SR_TS="$SR_REPO/rd-workflow-workspace/.lifecycle/task-state"
-SR_SEAL="$SR_REPO/rd-workflow-workspace/.lifecycle/review-seals/${SR_SID}.seal"
-SR_AUDIT="$SR_REPO/rd-workflow-workspace/.lifecycle/review-skip-audit.log"
-
-# sr_hash_pol <제외에서 뺄 항목|''> <commit> — 지정한 정책으로 그 커밋의 보호 트리 해시.
-# 빈 문자열이면 정상 정책(11개). 옛 코드를 재현하는 것이 아니라 목록에서 항목이 지워지는
-# 실제 회귀를 재현합니다.
-sr_hash_pol() {
-  ( project_root="$SR_REPO"
-    if [[ -n "$1" ]]; then
-      local _keep=() _i
-      for _i in "${RD_RECORD_PATHS[@]}"; do
-        [[ "$_i" == "$1" ]] || _keep+=("$_i")
-      done
-      RD_RECORD_PATHS=("${_keep[@]}")
-    fi
-    rd_protected_tree_hash "$2" )
-}
-# sr_differ <a> <b> — 이 스위트에 assert_ne 가 없으므로 assert_eq 위에 얹습니다.
-sr_differ() { [[ "$1" != "$2" ]] && printf 'differ' || printf 'same'; }
-# sr_write_seal <tree-hash> <head-oid> — 마커 10필드. rd-version 은 fixture 에 VERSION 이
-# 없어 `_rd_version` 이 내는 값과 같은 `unknown` 을 씁니다.
-sr_write_seal() {
-  mkdir -p "$(dirname "$SR_SEAL")"
-  printf 'schema=1\nsession-id=%s\nreview-type=diff-review\ntree-hash=%s\nhead=%s\nbranch-mode=no-fr\nfr-branch=null\nrd-version=unknown\nverified=yes\nsealed-at=2026-09-10-0000\n' \
-    "$SR_SID" "$1" "$2" > "$SR_SEAL"
-}
-# sr_precheck_pol <제외에서 뺄 항목|''> — 지정한 정책으로 현재 HEAD 의 발행 직전 검증.
-# rc 를 stdout 에 낸다. 마커를 만든 정책과 검증하는 정책이 어긋나면 관측이 혼합되므로,
-# mutation 에서도 같은 정책을 씁니다.
-sr_precheck_pol() {
-  local _rc=0
-  ( project_root="$SR_REPO"; TASK_STATE_PATH="$SR_TS"
-    if [[ -n "$1" ]]; then
-      local _keep=() _i
-      for _i in "${RD_RECORD_PATHS[@]}"; do
-        [[ "$_i" == "$1" ]] || _keep+=("$_i")
-      done
-      RD_RECORD_PATHS=("${_keep[@]}")
-    fi
-    archive_review_precheck 0 "" "srtask" "$SR_AUDIT" ) >/dev/null 2>&1 || _rc=1
-  printf '%s' "$_rc"
-}
-sr_precheck() { sr_precheck_pol ''; }
-
-SR_PRE="$(git -C "$SR_REPO" rev-parse HEAD)"
-SR_HASH="$(sr_hash_pol '' "$SR_PRE")"
-sr_write_seal "$SR_HASH" "$SR_PRE"
-printf 'schema=1\nshort-title=srtask\nstatus=구현 중\nfr-branch=null\nworktree-path=null\nsource-fr=-\ncreated-at=2026-09-10-0000\nreview-session=%s\n' \
-  "$SR_SID" > "$SR_TS"
-# 마커·포인터는 둘 다 기록 경로라 커밋해도 보호 트리 해시가 변하지 않습니다.
-git -C "$SR_REPO" add -A && git -C "$SR_REPO" commit -q -m "기록 커밋 (포인터 + 마커)"
-SR_PRE="$(git -C "$SR_REPO" rev-parse HEAD)"
-assert_eq "$(sr_hash_pol '' "$SR_PRE")" "$SR_HASH" \
-  "seal 기록경로 (전제) — 마커·포인터 기록 커밋은 보호 트리 해시를 바꾸지 않음"
-
-# (a) 양성 — 마감 절차가 실제로 하는 일: 캡처를 archive/ 로 옮기고 완료 보고를 남긴다.
-mkdir -p "$SR_REPO/rd-workflow-workspace/raw-captures/archive"
-git -C "$SR_REPO" mv -f "rd-workflow-workspace/raw-captures/2026-09-10-request-srtask.md" \
-                        "rd-workflow-workspace/raw-captures/archive/"
-printf 'autopilot report\n' > "$SR_REPO/rd-workflow-workspace/reports/autopilot/2026-09-10-srtask.md"
-git -C "$SR_REPO" add -A && git -C "$SR_REPO" commit -q -m "아카이브 기록 커밋"
-SR_POST="$(git -C "$SR_REPO" rev-parse HEAD)"
-assert_eq "$(sr_hash_pol '' "$SR_POST")" "$(sr_hash_pol '' "$SR_PRE")" \
-  "seal 기록경로 (a) — 정상 정책에서 캡처 이동 + autopilot 보고 추가가 보호 트리 해시를 바꾸지 않음"
-
-# (b) 연결 — 실제 seal 마커와 대조하는 발행 직전 검증까지 통과해야 한다.
-#     경로 분류만 맞고 마커 대조가 끊긴 구현은 여기서 걸립니다.
-assert_eq "$(sr_precheck)" "0" \
-  "seal 기록경로 (b) — 그 상태에서 archive_review_precheck 통과"
-
-# (c) 음성 — 리뷰된 코드가 바뀌면 여전히 차단되어야 한다 (게이트 목적 보존).
-printf 'echo tampered\n' >> "$SR_REPO/_ROOT_FILES/rd-workflow/scripts/x.sh"
-git -C "$SR_REPO" add -A && git -C "$SR_REPO" commit -q -m "코드 변경"
-assert_eq "$(sr_differ "$(sr_hash_pol '' HEAD)" "$SR_HASH")" "differ" \
-  "seal 기록경로 (c1) — _ROOT_FILES/ 코드 변경은 보호 트리 해시를 바꿈"
-assert_eq "$(sr_precheck)" "1" \
-  "seal 기록경로 (c2) — 코드 변경 후에는 archive_review_precheck 가 차단"
-# 뒤 단계가 이 변경에 가려지지 않도록 SR_POST 로 되돌립니다.
-git -C "$SR_REPO" reset -q --hard "$SR_POST"
-assert_eq "$(sr_precheck)" "0" \
-  "seal 기록경로 (c3) — SR_POST 복구 후 다시 통과 (뒤 단계의 기준선 회복 확인)"
-
-# (d) mutation — 항목 하나를 뺀 정책에서는 마감 절차가 보호 트리를 깨뜨려야 한다.
-#     다른 신규 경로는 정상 제외 상태로 두므로 실패 원인이 개별 식별됩니다.
-sr_mutation_case() {  # <제외에서 뺄 항목> <라벨>
-  local _item="$1" _label="$2" _pre _post
-  _pre="$(sr_hash_pol "$_item" "$SR_PRE")"
-  _post="$(sr_hash_pol "$_item" "$SR_POST")"
-  assert_eq "$(sr_differ "$_pre" "$_post")" "differ" \
-    "seal 기록경로 (d-${_label}-hash) — ${_item} 를 뺀 정책에서는 마감 절차가 보호 트리를 바꿈"
-  # 그 정책의 이동 전 해시를 담은 마커로 발행 직전 검증 → 차단되어야 한다.
-  sr_write_seal "$_pre" "$SR_PRE"
-  git -C "$SR_REPO" add -A && git -C "$SR_REPO" commit -q -m "mutation 마커 (${_label})"
-  assert_eq "$(sr_precheck_pol "$_item")" "1" \
-    "seal 기록경로 (d-${_label}-precheck) — 같은 정책의 archive_review_precheck 가 차단"
-  git -C "$SR_REPO" reset -q --hard "$SR_POST"
-}
-sr_mutation_case 'rd-workflow-workspace/raw-captures/'     'raw-captures'
-sr_mutation_case 'rd-workflow-workspace/reports/autopilot/' 'reports-autopilot'
-assert_eq "$(sr_precheck)" "0" \
-  "seal 기록경로 (d-복구) — mutation 관측 후 정상 마커 상태로 복귀"
-
-# (§5.3) 보호 대상 고정 목록 전수 대조 — 구현의 제외 목록을 읽지 않고 고정 경로를 직접 씁니다.
-#        AC4 는 각 항목을 요구하며, 항목마다 문자열이 달라 하나의 결과가 나머지를 보장하지
-#        않습니다. tripwire(record-paths 4b)는 목록 변경을 눈에 띄게 할 뿐 이 판정을 하지
-#        않으므로 대체하지 못합니다.
-sr_assert_protected() {  # <경로>
-  local _r=protected
-  ( project_root="$SR_REPO"; rd_path_is_record "$1" ) && _r=record
-  assert_eq "$_r" "protected" "seal 기록경로 (5.3) — 보호 대상: $1"
-}
-sr_assert_protected "_ROOT_FILES/rd-workflow/scripts/_state_common.sh"
-sr_assert_protected "_ROOT_FILES_LITE/rd-workflow/claude_skills/fr/add.md"
-sr_assert_protected "rd-workflow/scripts/_state_common.sh"
-sr_assert_protected "scripts/publish.sh"
-sr_assert_protected "rd-workflow-workspace/specs/changes/x-change-spec.md"
-sr_assert_protected "rd-workflow-workspace/plans/x-plan.md"
-sr_assert_protected "CLAUDE.md"
-sr_assert_protected "PROJECT_CONTEXT.md"
-sr_assert_protected ".claude/settings.json"
-# 대조 기준의 sanity — 실제 기록 경로는 record 로 잡혀야 합니다. 이것이 없으면 위 9건은
-# `rd_path_is_record` 가 항상 false 를 내는 고장에도 전부 통과합니다.
-sr_is_record() {
-  local _r=protected
-  ( project_root="$SR_REPO"; rd_path_is_record "$1" ) && _r=record
-  printf '%s' "$_r"
-}
-assert_eq "$(sr_is_record 'rd-workflow-workspace/raw-captures/archive/a.md')" "record" \
-  "seal 기록경로 (5.3-sanity) — raw-captures/archive/ 는 기록으로 판정"
-assert_eq "$(sr_is_record 'rd-workflow-workspace/reports/autopilot/a.md')" "record" \
-  "seal 기록경로 (5.3-sanity) — reports/autopilot/ 는 기록으로 판정"
-
-echo "== promote.sh 재설계 — worktree 병렬 착수 (Task 4) =="
 pass() { PASS=$((PASS+1)); echo "  PASS: $1"; }
 fail() { FAIL=$((FAIL+1)); echo "  FAIL: $1" >&2; }
+
+# seed 저장소 틀 — rd-workflow 스크립트 사본 + init + seed 커밋을 한 번만 만들고, 이 모양이 필요한 fixture 는
+# `seed_repo <dir>` 로 복사해 쓴다(APFS 면 clone). 틀에는 절대 경로가 들어가지 않아 어느 경로로든 복사할 수 있다.
+# 실배포와 같은 진입점(rd-workflow/scripts/lifecycle/promote.sh · rd-workflow/scripts/rd)을 그대로 호출해야
+# 하므로 이 dev repo 의 scripts/ 트리를 그대로 복사해 갖는다(문서·claude_skills 는 불필요해 제외).
+SEED_TPL="$_BLK_DIR/seed-tpl"
+mkdir -p "$SEED_TPL/rd-workflow"
+cp -R "$SCRIPT_DIR/.." "$SEED_TPL/rd-workflow/scripts"
+git -C "$SEED_TPL" init -q -b main
+git -C "$SEED_TPL" config user.email t@t && git -C "$SEED_TPL" config user.name t
+mkdir -p "$SEED_TPL/rd-workflow-workspace/.lifecycle" "$SEED_TPL/rd-workflow-workspace/backlog/items"
+# 실배포 .gitignore 와 같은 계약 — .worktrees/ 는 ignored 다. 없으면 착수마다 만드는
+# .worktrees/<slug> 가 untracked 로 잡혀 다음 호출의 clean 검증(1단계)이 항상 실패한다.
+printf '.worktrees/\n' > "$SEED_TPL/.gitignore"
+emit_current_task_baseline > "$SEED_TPL/CURRENT_TASK.md"
+printf 'schema=1\nshort-title=-\nstatus=대기 중\nfr-branch=null\nworktree-path=null\nsource-fr=-\nbase-commit=null\nreview-session=null\n' \
+  > "$SEED_TPL/rd-workflow-workspace/.lifecycle/task-state"
+printf '# Change Request\n\n## Source FR\n-\n' > "$SEED_TPL/REQUEST.md"
+git -C "$SEED_TPL" add -A && git -C "$SEED_TPL" commit -q -m seed
+seed_repo() {  # <dir> — 틀의 내용을 <dir>(없으면 만든다) 안에 복사한다
+  mkdir -p "$1"
+  cp -cR "$SEED_TPL/." "$1/" 2>/dev/null || cp -R "$SEED_TPL/." "$1/"
+}
+cp_tree() {  # <src> <dst(없는 경로)> — 디렉터리 복사. clone 을 먼저 시도하고 안 되면 일반 복사로 다시 한다
+  cp -cR "$1" "$2" 2>/dev/null || { rm -rf "$2"; cp -R "$1" "$2"; }
+}
+
+# 블록 promote-wt — promote.sh worktree 병렬 착수·D11 판정 (REPO 한 저장소를 잇는다).
+if _blk_want promote-wt; then
+(
+_blk_enter promote-wt
+trap 'ec=$?; echo "  FAIL: 블록 ${_BLK_NAME} 이 line ${LINENO} 에서 rc=${ec} 로 중단됐습니다 (조용한 중단)" >&2' ERR
+echo "== promote.sh 재설계 — worktree 병렬 착수 (Task 4) =="
 
 # 실배포와 같은 진입점(rd-workflow/scripts/lifecycle/promote.sh · rd-workflow/scripts/rd)을
 # 그대로 호출해야 하므로(테스트가 절대경로 literal 로 그것들을 부른다), $REPO 는 이
@@ -2849,19 +3016,7 @@ REPO="$(mktemp -d)" || { echo "test_lifecycle.sh: 임시 디렉터리 생성 실
 [[ -n "$REPO" && -d "$REPO" ]] || { echo "test_lifecycle.sh: 임시 디렉터리 경로 검증 실패 (TMPDIR='${TMPDIR:-}')" >&2; exit 1; }
 REPO="$(cd "$REPO" && pwd -P)"
 _ast_cleanup+=("$REPO")
-mkdir -p "$REPO/rd-workflow"
-cp -R "$SCRIPT_DIR/.." "$REPO/rd-workflow/scripts"
-git -C "$REPO" init -q -b main
-git -C "$REPO" config user.email t@t && git -C "$REPO" config user.name t
-mkdir -p "$REPO/rd-workflow-workspace/.lifecycle" "$REPO/rd-workflow-workspace/backlog/items"
-# 실배포 .gitignore 와 같은 계약 — .worktrees/ 는 ignored 다. 없으면 착수마다 만드는
-# .worktrees/<slug> 가 untracked 로 잡혀 다음 호출의 clean 검증(1단계)이 항상 실패한다.
-printf '.worktrees/\n' > "$REPO/.gitignore"
-emit_current_task_baseline > "$REPO/CURRENT_TASK.md"
-printf 'schema=1\nshort-title=-\nstatus=대기 중\nfr-branch=null\nworktree-path=null\nsource-fr=-\nbase-commit=null\nreview-session=null\n' \
-  > "$REPO/rd-workflow-workspace/.lifecycle/task-state"
-printf '# Change Request\n\n## Source FR\n-\n' > "$REPO/REQUEST.md"
-git -C "$REPO" add -A && git -C "$REPO" commit -q -m seed
+seed_repo "$REPO"
 
 # promote 는 기본 브랜치에 커밋을 만들지 않는다
 before="$(git -C "$REPO" rev-parse main)"
@@ -2911,63 +3066,12 @@ out="$( cd "$REPO" && bash rd-workflow/scripts/rd task list 2>&1 )"
 # 케이스(merge 등)는 기본 브랜치 위에서 진행한다는 전제이므로 되돌린다.
 git -C "$REPO" switch -q main
 
-# 잘못된 --worktree-path 는 branch 를 남기지 않는다 (경로 검증이 branch 생성보다 앞)
-#   set -e 아래에서 `cmd; rc=$?` 는 rc 에 도달하지 못한다. if 로 감싼다.
-if bash "$REPO/rd-workflow/scripts/lifecycle/promote.sh" --short-title zeta --size large \
-     --source-fr - --worktree-path /nonexistent-parent/zeta 2>/dev/null; then
-  fail "잘못된 경로인데 promote 가 성공했다"
-else
-  git -C "$REPO" rev-parse --verify fr/zeta >/dev/null 2>&1 \
-    && fail "경로 오류인데 잔여 branch 가 남았다" \
-    || pass "경로 오류는 잔여 branch 를 남기지 않는다"
-fi
-
-# 새 저장소에 .worktrees 가 없어도 첫 착수가 성공한다
+# (경로 검증·.worktrees 자동 생성·공백 경로·D6·branch-only 케이스는 promote-wt2 블록의 새 저장소에서 돈다.
+#  아래 세 줄은 그 케이스들이 이 저장소에 남기던 상태 — .worktrees 물리 삭제와 worktree_root 키 없는
+#  workflow.json — 를 그대로 만들어 둔다. 뒤의 D11 케이스가 그 상태에서 돌았다.)
 rm -rf "$REPO/.worktrees"
-bash "$REPO/rd-workflow/scripts/lifecycle/promote.sh" --short-title eta --size large --source-fr -
-[[ -d "$REPO/.worktrees/eta" ]] && pass ".worktrees 부모를 자동 생성한다" || fail "부모 생성"
-
-# 공백이 든 경로에서도 동작한다 (명시 경로는 부모가 있어야 하므로 먼저 만든다)
-mkdir -p "$REPO/with space"
-bash "$REPO/rd-workflow/scripts/lifecycle/promote.sh" --short-title theta --size large \
-  --source-fr - --worktree-path "$REPO/with space/theta"
-[[ -d "$REPO/with space/theta" ]] && pass "공백 경로 지원" || fail "공백 경로"
-
-# --- spec D6: workflow.json 의 worktree_root override ---
-# (문서 작업 중 발견된 누락 — promote.sh 가 .worktrees 를 하드코딩하고 있었다.)
 mkdir -p "$REPO/rd-workflow/config"
-printf '{\n  "worktree_root": "custom-root"\n}\n' > "$REPO/rd-workflow/config/workflow.json"
-# 부모 디렉터리를 일부러 만들지 않는다 — override 경로도 순정 기본 경로와 같이
-# 자동 생성돼야 한다(사용자가 매 착수마다 mkdir 을 선행하지 않게).
-[[ -e "$REPO/custom-root" ]] && fail "D6 전제 붕괴: custom-root 가 이미 있어 자동 생성을 검증하지 못한다"
-bash "$REPO/rd-workflow/scripts/lifecycle/promote.sh" --short-title hotel --size large --source-fr -
-if [[ -d "$REPO/custom-root/hotel" && ! -e "$REPO/.worktrees/hotel" ]]; then
-  pass "worktree_root override 가 기본 경로를 대체한다(D6)"
-else
-  fail "D6: worktree_root override 미적용 (custom-root/hotel 없음 또는 옛 기본 경로에도 생성됨)"
-fi
-
-# --worktree-path 명시 인자가 override 보다 우선한다(기존 우선순위 불변)
-mkdir -p "$REPO/explicit-india"
-bash "$REPO/rd-workflow/scripts/lifecycle/promote.sh" --short-title india --size large \
-  --source-fr - --worktree-path "$REPO/explicit-india/india"
-[[ -d "$REPO/explicit-india/india" ]] \
-  && pass "--worktree-path 가 worktree_root override 보다 우선한다" \
-  || fail "D6: --worktree-path 우선순위 붕괴"
-
-# workflow.json 은 있는데 worktree_root 키만 없는 경우 기존 기본 동작이 그대로인지(회귀).
-# 파일을 지우면 `-f` 분기 자체를 건너뛰어 키 파싱 경로를 검사하지 못한다 — 파일 부재
-# 쪽은 이 절 위쪽의 eta·theta 케이스가 이미 지나므로, 여기서는 파일을 남긴 채 키만 뺀다.
 printf '{\n  "default_branch": "main"\n}\n' > "$REPO/rd-workflow/config/workflow.json"
-bash "$REPO/rd-workflow/scripts/lifecycle/promote.sh" --short-title juliet --size large --source-fr -
-[[ -d "$REPO/.worktrees/juliet" ]] \
-  && pass "worktree_root 키 부재 시 기존 .worktrees 기본 경로 유지(회귀)" \
-  || fail "D6 회귀: worktree_root 부재인데 기본 경로가 깨짐"
-
-# branch-only 잔여(판정 2)에서 재실행이 git branch 중복으로 죽지 않는다
-git -C "$REPO" branch fr/iota main
-bash "$REPO/rd-workflow/scripts/lifecycle/promote.sh" --short-title iota --size large --source-fr -
-[[ -d "$REPO/.worktrees/iota" ]] && pass "branch-only 잔여에서 재개한다" || fail "판정 2"
 
 # 소유권 불명확(판정 7)은 아무것도 바꾸지 않는다
 
@@ -3027,7 +3131,7 @@ LONG="$(mktemp -d)" || { echo "test_lifecycle.sh: 임시 디렉터리 생성 실
 [[ -n "$LONG" && -d "$LONG" ]] || { echo "test_lifecycle.sh: 임시 디렉터리 경로 검증 실패 (TMPDIR='${TMPDIR:-}')" >&2; exit 1; }
 LONG="$(cd "$LONG" && pwd -P)"
 _ast_cleanup+=("$LONG")
-cp -R "$REPO/." "$LONG/"
+cp -cR "$REPO/." "$LONG/" 2>/dev/null || cp -R "$REPO/." "$LONG/"
 {
   for _i in $(seq 1 3000); do
     printf 'commit refs/heads/main\ncommitter t <t@t> %d +0000\ndata 2\nx\n' "$((1900000000 + _i))"
@@ -3063,7 +3167,89 @@ else
 fi
 
 # (f) 정상 발행(merge + 규약 tag + 원격 반영) 후 잔여 → 권위 보존 + 정리 대기 (판정 c)
+_blk_leave
+) >"$_BLK_DIR/promote-wt.out" 2>"$_BLK_DIR/promote-wt.err" &
+_blk_started promote-wt
+fi
 
+# 블록 promote-wt2 — 경로 검증·.worktrees 자동 생성·공백 경로·D6(worktree_root)·branch-only 잔여 (새 저장소).
+if _blk_want promote-wt2; then
+(
+_blk_enter promote-wt2
+trap 'ec=$?; echo "  FAIL: 블록 ${_BLK_NAME} 이 line ${LINENO} 에서 rc=${ec} 로 중단됐습니다 (조용한 중단)" >&2' ERR
+REPO="$(mktemp -d)" || { echo "test_lifecycle.sh: 임시 디렉터리 생성 실패 (promote 경로 케이스 저장소)" >&2; exit 1; }
+[[ -n "$REPO" && -d "$REPO" ]] || { echo "test_lifecycle.sh: 임시 디렉터리 경로 검증 실패 (promote 경로 케이스 저장소)" >&2; exit 1; }
+REPO="$(cd "$REPO" && pwd -P)"
+_ast_cleanup+=("$REPO")
+seed_repo "$REPO"
+
+# 잘못된 --worktree-path 는 branch 를 남기지 않는다 (경로 검증이 branch 생성보다 앞)
+#   set -e 아래에서 `cmd; rc=$?` 는 rc 에 도달하지 못한다. if 로 감싼다.
+if bash "$REPO/rd-workflow/scripts/lifecycle/promote.sh" --short-title zeta --size large \
+     --source-fr - --worktree-path /nonexistent-parent/zeta 2>/dev/null; then
+  fail "잘못된 경로인데 promote 가 성공했다"
+else
+  git -C "$REPO" rev-parse --verify fr/zeta >/dev/null 2>&1 \
+    && fail "경로 오류인데 잔여 branch 가 남았다" \
+    || pass "경로 오류는 잔여 branch 를 남기지 않는다"
+fi
+
+# 새 저장소에 .worktrees 가 없어도 첫 착수가 성공한다
+rm -rf "$REPO/.worktrees"
+bash "$REPO/rd-workflow/scripts/lifecycle/promote.sh" --short-title eta --size large --source-fr -
+[[ -d "$REPO/.worktrees/eta" ]] && pass ".worktrees 부모를 자동 생성한다" || fail "부모 생성"
+
+# 공백이 든 경로에서도 동작한다 (명시 경로는 부모가 있어야 하므로 먼저 만든다)
+mkdir -p "$REPO/with space"
+bash "$REPO/rd-workflow/scripts/lifecycle/promote.sh" --short-title theta --size large \
+  --source-fr - --worktree-path "$REPO/with space/theta"
+[[ -d "$REPO/with space/theta" ]] && pass "공백 경로 지원" || fail "공백 경로"
+
+# --- spec D6: workflow.json 의 worktree_root override ---
+# (문서 작업 중 발견된 누락 — promote.sh 가 .worktrees 를 하드코딩하고 있었다.)
+mkdir -p "$REPO/rd-workflow/config"
+printf '{\n  "worktree_root": "custom-root"\n}\n' > "$REPO/rd-workflow/config/workflow.json"
+# 부모 디렉터리를 일부러 만들지 않는다 — override 경로도 순정 기본 경로와 같이
+# 자동 생성돼야 한다(사용자가 매 착수마다 mkdir 을 선행하지 않게).
+[[ -e "$REPO/custom-root" ]] && fail "D6 전제 붕괴: custom-root 가 이미 있어 자동 생성을 검증하지 못한다"
+bash "$REPO/rd-workflow/scripts/lifecycle/promote.sh" --short-title hotel --size large --source-fr -
+if [[ -d "$REPO/custom-root/hotel" && ! -e "$REPO/.worktrees/hotel" ]]; then
+  pass "worktree_root override 가 기본 경로를 대체한다(D6)"
+else
+  fail "D6: worktree_root override 미적용 (custom-root/hotel 없음 또는 옛 기본 경로에도 생성됨)"
+fi
+
+# --worktree-path 명시 인자가 override 보다 우선한다(기존 우선순위 불변)
+mkdir -p "$REPO/explicit-india"
+bash "$REPO/rd-workflow/scripts/lifecycle/promote.sh" --short-title india --size large \
+  --source-fr - --worktree-path "$REPO/explicit-india/india"
+[[ -d "$REPO/explicit-india/india" ]] \
+  && pass "--worktree-path 가 worktree_root override 보다 우선한다" \
+  || fail "D6: --worktree-path 우선순위 붕괴"
+
+# workflow.json 은 있는데 worktree_root 키만 없는 경우 기존 기본 동작이 그대로인지(회귀).
+# 파일을 지우면 `-f` 분기 자체를 건너뛰어 키 파싱 경로를 검사하지 못한다 — 파일 부재
+# 쪽은 이 절 위쪽의 eta·theta 케이스가 이미 지나므로, 여기서는 파일을 남긴 채 키만 뺀다.
+printf '{\n  "default_branch": "main"\n}\n' > "$REPO/rd-workflow/config/workflow.json"
+bash "$REPO/rd-workflow/scripts/lifecycle/promote.sh" --short-title juliet --size large --source-fr -
+[[ -d "$REPO/.worktrees/juliet" ]] \
+  && pass "worktree_root 키 부재 시 기존 .worktrees 기본 경로 유지(회귀)" \
+  || fail "D6 회귀: worktree_root 부재인데 기본 경로가 깨짐"
+
+# branch-only 잔여(판정 2)에서 재실행이 git branch 중복으로 죽지 않는다
+git -C "$REPO" branch fr/iota main
+bash "$REPO/rd-workflow/scripts/lifecycle/promote.sh" --short-title iota --size large --source-fr -
+[[ -d "$REPO/.worktrees/iota" ]] && pass "branch-only 잔여에서 재개한다" || fail "판정 2"
+_blk_leave
+) >"$_BLK_DIR/promote-wt2.out" 2>"$_BLK_DIR/promote-wt2.err" &
+_blk_started promote-wt2
+fi
+
+# 블록 promote-launch — 기동 예약·기동 결과·token 경쟁·락 재시도 (RLREPO 한 저장소를 잇는다).
+if _blk_want promote-launch; then
+(
+_blk_enter promote-launch
+trap 'ec=$?; echo "  FAIL: 블록 ${_BLK_NAME} 이 line ${LINENO} 에서 rc=${ec} 로 중단됐습니다 (조용한 중단)" >&2' ERR
 # --- 기동 예약(launch-token) — 실제 herdr 없이 예약·완료-기록 로직만 태운다 ---
 # test_lifecycle.sh 최상단의 RD_CHILD_SESSION=1 이
 # `session_launch` 를 항상 깊이-1 조기 반환으로 보내므로, 이 파일의 다른 promote
@@ -3075,17 +3261,7 @@ RLREPO="$(mktemp -d)" || { echo "test_lifecycle.sh: 임시 디렉터리 생성 �
 [[ -n "$RLREPO" && -d "$RLREPO" ]] || { echo "test_lifecycle.sh: 임시 디렉터리 경로 검증 실패 (TMPDIR='${TMPDIR:-}')" >&2; exit 1; }
 RLREPO="$(cd "$RLREPO" && pwd -P)"
 _ast_cleanup+=("$RLREPO")
-mkdir -p "$RLREPO/rd-workflow"
-cp -R "$SCRIPT_DIR/.." "$RLREPO/rd-workflow/scripts"
-git -C "$RLREPO" init -q -b main
-git -C "$RLREPO" config user.email t@t && git -C "$RLREPO" config user.name t
-mkdir -p "$RLREPO/rd-workflow-workspace/.lifecycle" "$RLREPO/rd-workflow-workspace/backlog/items"
-printf '.worktrees/\n' > "$RLREPO/.gitignore"
-emit_current_task_baseline > "$RLREPO/CURRENT_TASK.md"
-printf 'schema=1\nshort-title=-\nstatus=대기 중\nfr-branch=null\nworktree-path=null\nsource-fr=-\nbase-commit=null\nreview-session=null\n' \
-  > "$RLREPO/rd-workflow-workspace/.lifecycle/task-state"
-printf '# Change Request\n\n## Source FR\n-\n' > "$RLREPO/REQUEST.md"
-git -C "$RLREPO" add -A && git -C "$RLREPO" commit -q -m seed
+seed_repo "$RLREPO"
 
 # 대역 1 — 그냥 ok 를 낸다. 예약(launching+token) → session_launch 호출(대역) →
 # 완료 기록(launch=ok, 같은 token) 경로가 전부 실행되는지 본다.
@@ -3212,6 +3388,21 @@ rl_l2="$(cd "$RLREPO" && bash -c 'source rd-workflow/scripts/lifecycle/_tasks_in
 [[ "$rl_l2" == "launching" && "$out" == *"상태 기록 미완료"* && "$out" == *"resolve-launch lockl2"* \
   && "$out" != *"세션 기동 결과 — ok"* ]] \
   && pass "지속 락 경합이면 기록 미완료로 알리고 ok 를 단정하지 않는다(L2)" || fail "L2: 지속 경합 요약 — launch=$rl_l2: $out"
+_blk_leave
+) >"$_BLK_DIR/promote-launch.out" 2>"$_BLK_DIR/promote-launch.err" &
+_blk_started promote-launch
+fi
+
+# 블록 promote-launch2 — --handoff·D2·D2b·D3. 케이스마다 새 slug 를 써 promote-launch 와 다른 저장소에서 돈다.
+if _blk_want promote-launch2; then
+(
+_blk_enter promote-launch2
+trap 'ec=$?; echo "  FAIL: 블록 ${_BLK_NAME} 이 line ${LINENO} 에서 rc=${ec} 로 중단됐습니다 (조용한 중단)" >&2' ERR
+RLREPO="$(mktemp -d)" || { echo "test_lifecycle.sh: 임시 디렉터리 생성 실패 (--handoff 저장소)" >&2; exit 1; }
+[[ -n "$RLREPO" && -d "$RLREPO" ]] || { echo "test_lifecycle.sh: 임시 디렉터리 경로 검증 실패 (--handoff 저장소)" >&2; exit 1; }
+RLREPO="$(cd "$RLREPO" && pwd -P)"
+_ast_cleanup+=("$RLREPO")
+seed_repo "$RLREPO"
 
 # --- --handoff (확정 결정 인계 파일) — 기록 시점·재호출 보호·재시도·사전 검증 ---
 # 대역이 **기동 호출 시점에** worktree 의 handoff.md 를 복사해 둔다. 기록이 기동보다
@@ -3368,24 +3559,23 @@ else
     && pass "probe=unknown 은 dead 로 취급하지 않고 재기동을 보류한다(D3, launch=ok 보존)" \
     || fail "D3: probe unknown 이 dead 로 처리돼 재기동됨(launch=$fx_launch_after)"
 fi
+_blk_leave
+) >"$_BLK_DIR/promote-launch2.out" 2>"$_BLK_DIR/promote-launch2.err" &
+_blk_started promote-launch2
+fi
 
+# 블록 rollback1 — promote_rollback.sh 대상 선택·기본 체크아웃 작업·F5·F1 (RBREPO 를 잇는다).
+if _blk_want rollback1; then
+(
+_blk_enter rollback1
+trap 'ec=$?; echo "  FAIL: 블록 ${_BLK_NAME} 이 line ${LINENO} 에서 rc=${ec} 로 중단됐습니다 (조용한 중단)" >&2' ERR
 echo "== promote_rollback.sh — 작업 대상 선택 (Task 5) =="
 
 RBREPO="$(mktemp -d)" || { echo "test_lifecycle.sh: 임시 디렉터리 생성 실패 (mktemp rc≠0, TMPDIR='${TMPDIR:-}')" >&2; exit 1; }
 [[ -n "$RBREPO" && -d "$RBREPO" ]] || { echo "test_lifecycle.sh: 임시 디렉터리 경로 검증 실패 (TMPDIR='${TMPDIR:-}')" >&2; exit 1; }
 RBREPO="$(cd "$RBREPO" && pwd -P)"
 _ast_cleanup+=("$RBREPO")
-mkdir -p "$RBREPO/rd-workflow"
-cp -R "$SCRIPT_DIR/.." "$RBREPO/rd-workflow/scripts"
-git -C "$RBREPO" init -q -b main
-git -C "$RBREPO" config user.email t@t && git -C "$RBREPO" config user.name t
-mkdir -p "$RBREPO/rd-workflow-workspace/.lifecycle" "$RBREPO/rd-workflow-workspace/backlog/items"
-printf '.worktrees/\n' > "$RBREPO/.gitignore"
-emit_current_task_baseline > "$RBREPO/CURRENT_TASK.md"
-printf 'schema=1\nshort-title=-\nstatus=대기 중\nfr-branch=null\nworktree-path=null\nsource-fr=-\nbase-commit=null\nreview-session=null\n' \
-  > "$RBREPO/rd-workflow-workspace/.lifecycle/task-state"
-printf '# Change Request\n\n## Source FR\n-\n' > "$RBREPO/REQUEST.md"
-git -C "$RBREPO" add -A && git -C "$RBREPO" commit -q -m seed
+seed_repo "$RBREPO"
 
 bash "$RBREPO/rd-workflow/scripts/lifecycle/promote.sh" --short-title alpha --size large --source-fr -
 bash "$RBREPO/rd-workflow/scripts/lifecycle/promote.sh" --short-title beta --size large --source-fr -
@@ -3622,6 +3812,21 @@ else
 fi
 # 기본 worktree 의 task-state 를 baseline 으로 되돌린다(이후 케이스 오염 방지).
 sed -i.bak 's|^fr-branch=.*|fr-branch=null|' "$RBREPO/rd-workflow-workspace/.lifecycle/task-state" && rm -f "$RBREPO/rd-workflow-workspace/.lifecycle/task-state.bak"
+_blk_leave
+) >"$_BLK_DIR/rollback1.out" 2>"$_BLK_DIR/rollback1.err" &
+_blk_started rollback1
+fi
+
+# 블록 rollback3 — F6(미커밋 작업물·launch=ok 보존). 새 slug 만 --task 로 지정하므로 새 저장소에서 돈다.
+if _blk_want rollback3; then
+(
+_blk_enter rollback3
+trap 'ec=$?; echo "  FAIL: 블록 ${_BLK_NAME} 이 line ${LINENO} 에서 rc=${ec} 로 중단됐습니다 (조용한 중단)" >&2' ERR
+RBREPO="$(mktemp -d)" || { echo "test_lifecycle.sh: 임시 디렉터리 생성 실패 (rollback F6 저장소)" >&2; exit 1; }
+[[ -n "$RBREPO" && -d "$RBREPO" ]] || { echo "test_lifecycle.sh: 임시 디렉터리 경로 검증 실패 (rollback F6 저장소)" >&2; exit 1; }
+RBREPO="$(cd "$RBREPO" && pwd -P)"
+_ast_cleanup+=("$RBREPO")
+seed_repo "$RBREPO"
 
 # --- F6: rollback 이 살아 있는 세션과 미커밋 작업물을 보존한다 ---
 # 예전에는 보호가 거꾸로였다 — 생존이 **불확실할 때**(launching·unknown) 막고 생존이
@@ -3670,11 +3875,17 @@ if ( cd "$RBREPO" && env -u HERDR_ENV -u HC_TERMINAL_ID bash rd-workflow/scripts
 else
   fail "F6: launch=ok 를 --force 로도 취소하지 못했다"
 fi
+_blk_leave
+) >"$_BLK_DIR/rollback3.out" 2>"$_BLK_DIR/rollback3.err" &
+_blk_started rollback3
+fi
 
 # --- rollback 의 생존 보호 — failed 작업과 failed→ok 로 확정한 손 기동 세션 ---
 # 기동이 실패한 뒤 손으로 띄운 세션은 herdr 이름이 slug 가 아니라 이름 판정이 찾지 못한다.
 # cwd 관측으로 그 세션을 잡는다. 관측 경계(herdr·ps·lsof)는 PATH 앞 stub 으로 고정해
 # 이 맥의 실제 herdr·claude 프로세스를 보지 않는다. 「없음」 도 빈 ps stub 으로 고정한다.
+# rbl_setup — 관측 경계 stub(ps·lsof·herdr)을 새 임시 폴더에 만든다. 블록마다 따로 부른다(ps.data 를 블록끼리 나눠 쓰지 않는다).
+rbl_setup() {
 RBL_DIR="$(mktemp -d)" || { echo "test_lifecycle.sh: 임시 디렉터리 생성 실패 (rollback 생존 보호)" >&2; exit 1; }
 [[ -n "$RBL_DIR" && -d "$RBL_DIR" ]] || { echo "test_lifecycle.sh: 임시 디렉터리 경로 검증 실패 (rollback 생존 보호)" >&2; exit 1; }
 _ast_cleanup+=("$RBL_DIR")
@@ -3690,6 +3901,7 @@ case "\$1 \$2" in
 esac
 STUBEOF
 chmod +x "$RBL_P/ps" "$RBL_P/lsof" "$RBL_H/herdr"
+}
 # rbl_procs <ps 출력> <lsof 출력> — claude 프로세스 관측 결과를 고정한다
 rbl_procs() { printf '%s' "$1" > "$RBL_P/ps.data"; printf '%s' "$2" > "$RBL_P/lsof.data"; }
 # rbl_mk <slug> — 작업을 만들고 기동 실패(launch=failed, backend=herdr)로 기록한다. stdout: worktree 경로
@@ -3703,6 +3915,18 @@ rbl_kept() {  # <slug> <worktree> — worktree·브랜치가 모두 남았으면
 rbl_gone() {  # <slug> <worktree> — worktree·브랜치가 모두 지워졌으면 0
   [[ ! -d "$2" ]] && ! git -C "$RBREPO" rev-parse --verify --quiet "refs/heads/fr/$1" >/dev/null
 }
+
+# 블록 rollback2 — rollback 생존 보호(failed·손 기동). 새 slug 만 --task 로 지정하므로 새 저장소에서 돈다.
+if _blk_want rollback2; then
+(
+_blk_enter rollback2
+trap 'ec=$?; echo "  FAIL: 블록 ${_BLK_NAME} 이 line ${LINENO} 에서 rc=${ec} 로 중단됐습니다 (조용한 중단)" >&2' ERR
+RBREPO="$(mktemp -d)" || { echo "test_lifecycle.sh: 임시 디렉터리 생성 실패 (rollback 생존 보호 저장소)" >&2; exit 1; }
+[[ -n "$RBREPO" && -d "$RBREPO" ]] || { echo "test_lifecycle.sh: 임시 디렉터리 경로 검증 실패 (rollback 생존 보호 저장소)" >&2; exit 1; }
+RBREPO="$(cd "$RBREPO" && pwd -P)"
+_ast_cleanup+=("$RBREPO")
+seed_repo "$RBREPO"
+rbl_setup
 
 # ① failed + 손 기동 세션 생존(herdr 밖 셸, claude 프로세스 cwd 일치) → 무변경 거부, --force 면 완주
 rbl_wt="$(rbl_mk rbflive)"
@@ -3746,7 +3970,22 @@ else
     && pass "failed→resolve-launch ok→rollback: 손 기동 세션 보호" \
     || fail "failed→resolve-launch ok→rollback: 손 기동 세션 보호 — rc=$rbl_rc wt=$([[ -d "$rbl_wt" ]] && echo 있음 || echo 없음): $rbl_out"
 fi
+_blk_leave
+) >"$_BLK_DIR/rollback2.out" 2>"$_BLK_DIR/rollback2.err" &
+_blk_started rollback2
+fi
 
+# 블록 rollback-orca — Orca 갈래 resolve-launch·rollback (새 저장소, 자기 stub 폴더).
+if _blk_want rollback-orca; then
+(
+_blk_enter rollback-orca
+trap 'ec=$?; echo "  FAIL: 블록 ${_BLK_NAME} 이 line ${LINENO} 에서 rc=${ec} 로 중단됐습니다 (조용한 중단)" >&2' ERR
+RBREPO="$(mktemp -d)" || { echo "test_lifecycle.sh: 임시 디렉터리 생성 실패 (orca resolve-launch 저장소)" >&2; exit 1; }
+[[ -n "$RBREPO" && -d "$RBREPO" ]] || { echo "test_lifecycle.sh: 임시 디렉터리 경로 검증 실패 (orca resolve-launch 저장소)" >&2; exit 1; }
+RBREPO="$(cd "$RBREPO" && pwd -P)"
+_ast_cleanup+=("$RBREPO")
+seed_repo "$RBREPO"
+rbl_setup
 
 # ---- Orca 갈래 resolve-launch (change spec D4, Task 2: 2h~2k) — 실제 진입점 `rd task resolve-launch`, `orca` 는 PATH 대역 ----
 LCO="$(mktemp -d)" || { echo "test_lifecycle.sh: 임시 디렉터리 생성 실패 (orca 대역)" >&2; exit 1; }
@@ -3869,8 +4108,11 @@ _o="$(lco_resolve lco3h PATH="$LCO/bin:$RBL_P:$PATH" ORCA_AGENT_SESSION_ID=sess1
 LCO_RC="${_o##*$'\n'}"; _o="${_o%$'\n'*}"
 [[ "$LCO_RC" -eq 0 && "$(lco_launch lco3h)" == failed ]] \
   && pass "3h orca launch=unknown·places: [] → 플래그 없이 launch=failed" || fail "3h: rc=$LCO_RC launch=$(lco_launch lco3h): $_o"
+_blk_leave
+) >"$_BLK_DIR/rollback-orca.out" 2>"$_BLK_DIR/rollback-orca.err" &
+_blk_started rollback-orca
+fi
 
-echo "== promote 중복 착수 확인 (fr-do-duplicate-start-guard) =="
 # 케이스마다 새 fixture 를 쓴다 — 한 fixture 에 다른 착수 표시가 남으면 어느 판정이 멈췄는지 가려진다.
 DG_ROOT="$(mktemp -d)" || { echo "test_lifecycle.sh: 임시 디렉터리 생성 실패 (중복 착수)" >&2; exit 1; }
 [[ -n "$DG_ROOT" && -d "$DG_ROOT" ]] || { echo "test_lifecycle.sh: 임시 디렉터리 경로 검증 실패 (중복 착수)" >&2; exit 1; }
@@ -3879,26 +4121,26 @@ _ast_cleanup+=("$DG_ROOT")
 DG_FR="rd-workflow-workspace/backlog/items/2026-11-01-dg-fr.md"
 DG_N=0
 # dg_fixture <dir> — <dir>/remote.git(bare) + <dir>/a(이 clone) + <dir>/b(다른 clone, user.name other)
-dg_fixture() {
+#   같은 모양을 케이스마다 새로 만들지 않고, 틀($DG_TPL)을 한 번 만들어 복사한다. 틀에 든 절대 경로는 두 clone 의
+#   origin URL 뿐이라 복사 뒤 그것만 새 경로로 고친다. a 의 seed 커밋은 seed 틀에 FR 파일을 더해 amend 한 것이다.
+dg_fixture_build() {
   local d="$1"
   mkdir -p "$d"
   git init -q --bare -b main "$d/remote.git"
-  mkdir -p "$d/a/rd-workflow"
-  cp -R "$SCRIPT_DIR/.." "$d/a/rd-workflow/scripts"
-  git -C "$d/a" init -q -b main
-  git -C "$d/a" config user.email t@t && git -C "$d/a" config user.name t
-  mkdir -p "$d/a/rd-workflow-workspace/.lifecycle" "$d/a/rd-workflow-workspace/backlog/items"
-  printf '.worktrees/\n' > "$d/a/.gitignore"
-  emit_current_task_baseline > "$d/a/CURRENT_TASK.md"
-  printf 'schema=1\nshort-title=-\nstatus=대기 중\nfr-branch=null\nworktree-path=null\nsource-fr=-\nbase-commit=null\nreview-session=null\n' \
-    > "$d/a/rd-workflow-workspace/.lifecycle/task-state"
-  printf '# Change Request\n\n## Source FR\n-\n' > "$d/a/REQUEST.md"
+  seed_repo "$d/a"
   printf '# FR\n\n- status: validated\n' > "$d/a/$DG_FR"
-  git -C "$d/a" add -A && git -C "$d/a" commit -q -m seed
+  git -C "$d/a" add -A && git -C "$d/a" commit -q --amend -m seed
   git -C "$d/a" remote add origin "$d/remote.git"
   git -C "$d/a" push -q origin main
   git clone -q "$d/remote.git" "$d/b"
   git -C "$d/b" config user.email o@o && git -C "$d/b" config user.name other
+}
+DG_TPL="$DG_ROOT/tpl"; dg_fixture_build "$DG_TPL"
+dg_fixture() {
+  local d="$1"
+  cp_tree "$DG_TPL" "$d"
+  git -C "$d/a" remote set-url origin "$d/remote.git"
+  git -C "$d/b" remote set-url origin "$d/remote.git"
 }
 dg_new() { DG_N=$((DG_N+1)); DG_D="$DG_ROOT/f$DG_N"; dg_fixture "$DG_D"; }
 # dg_promote <clone> <args...> — OUT(stdout+stderr)·RC
@@ -3910,6 +4152,12 @@ dg_promote() {
 dg_remote_oid() { git -C "$1/remote.git" rev-parse --verify -q "$2" 2>/dev/null || true; }
 dg_idx() { ( cd "$1" && bash -c 'source rd-workflow/scripts/lifecycle/_tasks_index.sh; tasks_index_get "$1" fr-branch' _ "$2" 2>/dev/null ) || true; }
 
+# 블록 dup1 — 중복 착수 확인: 원격 발견 갈래 (T1~T3b, T11). 케이스마다 새 fixture.
+if _blk_want dup1; then
+(
+_blk_enter dup1
+trap 'ec=$?; echo "  FAIL: 블록 ${_BLK_NAME} 이 line ${LINENO} 에서 rc=${ec} 로 중단됐습니다 (조용한 중단)" >&2' ERR
+echo "== promote 중복 착수 확인 (fr-do-duplicate-start-guard) =="
 # T1 — 다른 clone 이 같은 slug 로 착수해 push
 dg_new
 dg_promote "$DG_D/b" --short-title dg-a --size small --source-fr "$DG_FR"
@@ -3959,9 +4207,31 @@ git -C "$DG_D/b" push -q origin main fr/2026-11-25-0000/dg-t
 dg_promote "$DG_D/a" --short-title dg-t --size small --source-fr -
 [[ "$RC" -eq 1 && "$OUT" == *"fr/2026-11-25-0000/dg-t"* ]] && pass "T3b 같은 이름 발행 태그 → RC=1" || fail "T3b RC=$RC: $OUT"
 
+# T11 — dup_claim_report·dup_claim_push 반환
+dg_o="$(git -C "$DG_ROOT/f1/a" rev-parse HEAD)"
+dg_r="$( ( source "$SCRIPT_DIR/_dup_guard.sh"; DUP_SCAN_ROOT="$DG_ROOT/f1/a"; dup_claim_report 1 dg-a "$dg_o" x ) 2>&1 )" && dg_rc=0 || dg_rc=$?
+[[ "$dg_rc" -eq 1 && "$dg_r" == *"되돌리기(기본 체크아웃에서 실행합니다): cd $(printf '%q' "$DG_ROOT/f1/a") && bash rd-workflow/scripts/lifecycle/promote_rollback.sh --task dg-a"* ]] \
+  && pass "T11 rc 1 → 반환 1, 되돌리기 줄" || fail "T11 rc 1: rc=$dg_rc $dg_r"
+dg_r="$( ( source "$SCRIPT_DIR/_dup_guard.sh"; dup_claim_report 3 dg-a "$dg_o" 'net' ) 2>&1 )" && dg_rc=0 || dg_rc=$?
+[[ "$dg_rc" -eq 0 && "$dg_r" == *"착수 표시를 원격에 올리지 못했습니다(net)"* ]] \
+  && pass "T11 rc 3 → 반환 0, 경고 줄" || fail "T11 rc 3: rc=$dg_rc $dg_r"
+dg_new_c="$(git -C "$DG_ROOT/f1/a" commit-tree 'HEAD^{tree}' -p HEAD -m x)"
+dg_rc=0; ( source "$SCRIPT_DIR/_dup_guard.sh"; dup_claim_push "$DG_ROOT/f1/a" dg-a "$dg_new_c" ) >/dev/null 2>&1 || dg_rc=$?
+[[ "$dg_rc" -eq 1 ]] && pass "T11 다른 이력이 먼저 올라가 있으면 push rc 1" || fail "T11 push rc=$dg_rc"
+_blk_leave
+) >"$_BLK_DIR/dup1.out" 2>"$_BLK_DIR/dup1.err" &
+_blk_started dup1
+fi
+
+# 블록 dup1b — 중복 착수 확인: 로컬 진행·발견 2건·발행 뒤 남은 브랜치·조사 무변경 (T4·T12·T2c·T7~T7d·T10). fixture 번호는 f51 부터.
+if _blk_want dup1b; then
+(
+_blk_enter dup1b
+trap 'ec=$?; echo "  FAIL: 블록 ${_BLK_NAME} 이 line ${LINENO} 에서 rc=${ec} 로 중단됐습니다 (조용한 중단)" >&2' ERR
+DG_N=50
 # T4 — origin 이 없는 저장소: 같은 FR 의 로컬 진행
 dg_new
-cp -R "$DG_D/a" "$DG_D/loc"
+cp_tree "$DG_D/a" "$DG_D/loc"
 git -C "$DG_D/loc" remote remove origin
 dg_promote "$DG_D/loc" --short-title dg-l1 --size small --source-fr "$DG_FR"
 [[ "$RC" -eq 0 ]] && pass "T4 첫 로컬 착수 성공" || fail "T4 첫 착수 RC=$RC: $OUT"
@@ -4079,22 +4349,26 @@ dg_promote "$DG_D/a" --short-title dg-a --size small --source-fr "$DG_FR"
   && pass "T10 FETCH_HEAD 가 그대로" || fail "T10 FETCH_HEAD 가 바뀌었다"
 [[ -z "$(git -C "$DG_D/a" for-each-ref refs/remotes/origin/fr)" ]] \
   && pass "T10 원격 fr 추적 ref 가 생기지 않았다" || fail "T10 refs/remotes/origin/fr 이 생겼다"
+_blk_leave
+) >"$_BLK_DIR/dup1b.out" 2>"$_BLK_DIR/dup1b.err" &
+_blk_started dup1b
+fi
 
-# ---- 착수 표시(Task 2): 한 fixture 에서 T5 → T5c, T5b, T6 → T6b, T14, T9, T13 을 잇는다 ----
-# 사본은 모두 첫 promote 전에 만든다(착수 뒤 사본은 worktree 등록이 어긋난다). 같은 FR 겹침이 다른 케이스를 멈추지 않게
+# 블록 dup2 — 착수 표시 한 fixture 연쇄: T5 → T5c, T9, T13 (a·b·a13 이 같은 원격을 쓴다). fixture 번호는 f101 부터.
+if _blk_want dup2; then
+(
+_blk_enter dup2
+trap 'ec=$?; echo "  FAIL: 블록 ${_BLK_NAME} 이 line ${LINENO} 에서 rc=${ec} 로 중단됐습니다 (조용한 중단)" >&2' ERR
+DG_N=100
+# ---- 착수 표시(Task 2): 한 fixture 에서 T5 → T5c, T9, T13 을 잇는다 (T5b·T6·T6b·T14 는 dup2b 블록의 fixture) ----
+# 사본은 첫 promote 전에 만든다(착수 뒤 사본은 worktree 등록이 어긋난다). 같은 FR 겹침이 다른 케이스를 멈추지 않게
 # T5 만 dg-local FR, T9 만 DG_FR 을 쓰고 나머지는 source-fr 없이 착수한다.
 dg_new
 DG_C="$DG_D"
 DG_LOCAL_FR="rd-workflow-workspace/backlog/items/2026-11-02-dg-local.md"
 printf '# FR\n\n- status: validated\n- summary: 로컬 FR 요약\n' > "$DG_C/a/$DG_LOCAL_FR"
 git -C "$DG_C/a" add -A && git -C "$DG_C/a" commit -q -m "docs: FR 등록"
-git init -q --bare -b main "$DG_C/empty.git"
-cp -R "$DG_C/a" "$DG_C/a5b"; git -C "$DG_C/a5b" remote set-url origin "$DG_C/empty.git"
-cp -R "$DG_C/a" "$DG_C/a6";  git -C "$DG_C/a6" remote set-url origin "$DG_C/nowhere.git"
-cp -R "$DG_C/a" "$DG_C/a13"; git -C "$DG_C/a13" remote set-url origin "$DG_C/nowhere.git"
-cp -R "$DG_C/a" "$DG_C/a14"
-git -C "$DG_C/a14" config push.followTags true
-git -C "$DG_C/a14" tag local-draft -m x
+cp_tree "$DG_C/a" "$DG_C/a13"; git -C "$DG_C/a13" remote set-url origin "$DG_C/nowhere.git"
 
 # T5 — 로컬 기본 브랜치에만 있는 FR 등록 커밋 위의 정상 착수
 #   표준 출력을 따로 받아 인계 문구가 stdout 에 나오는지도 본다. OUT 은 dg_promote 처럼 두 출력을 합친 값이다.
@@ -4123,37 +4397,6 @@ dg_t5c_hf="$DG_C/a/.worktrees/dg-ok/rd-workflow-workspace/.lifecycle/handoff.md"
 [[ "$OUT" == *"promote: 인계 파일 — ${dg_t5c_hf}"$'\n'"promote: 새 세션에 붙여 넣을 인계 문구:"* \
    && "$OUT" == *"확정 결정: ${dg_t5c_hf} — 먼저 읽고 시작하십시오."* ]] \
   && pass "T5c 기동 없음: 인계 파일이 있으면 경로와 확정 결정 줄을 함께 낸다" || fail "T5c 인계 문구: $OUT"
-
-# T5b — 기본 브랜치가 없는 빈 원격
-dg_promote "$DG_C/a5b" --short-title dg-eb --size small --source-fr "$DG_LOCAL_FR"
-[[ "$RC" -eq 0 && "$OUT" != *"중복 확인 경고"* && "$OUT" == *"이력 전체가 올라갔습니다"* ]] \
-  && pass "T5b 빈 원격: 경고 없이 이력 전체를 올림" || fail "T5b RC=$RC: $OUT"
-[[ -n "$(git -C "$DG_C/empty.git" rev-parse --verify -q refs/heads/fr/dg-eb 2>/dev/null || true)" ]] \
-  && pass "T5b 빈 원격에 fr/dg-eb 있음" || fail "T5b 빈 원격에 fr/dg-eb 없음"
-
-# T6 — 원격에 닿지 못함: 경고 후 로컬 착수
-dg_promote "$DG_C/a6" --short-title dg-off --size small --source-fr -
-dg_s="$(git -C "$DG_C/a6" rev-parse fr/dg-off 2>/dev/null || true)"
-[[ "$RC" -eq 0 && "$OUT" == *"원격 중복 확인을 하지 못했습니다"* && -n "$dg_s" ]] \
-  && pass "T6 원격 불가: 경고, RC=0, 로컬 착수" || fail "T6 RC=$RC: $OUT"
-
-# T6b — 구현 커밋 뒤 같은 명령: dry-run 은 예정 줄만, 실제 실행은 착수 커밋만 올리고 기동 없이 RC=1
-printf 'i\n' > "$DG_C/a6/.worktrees/dg-off/dg-impl.txt"
-git -C "$DG_C/a6/.worktrees/dg-off" add -A && git -C "$DG_C/a6/.worktrees/dg-off" commit -q -m "feat: 구현"
-git -C "$DG_C/a6" remote set-url origin "$DG_C/remote.git"
-dg_promote "$DG_C/a6" --short-title dg-off --size small --source-fr - --dry-run
-[[ "$OUT" == *"(dry-run) 착수 표시를 다시 올릴 예정"* && -z "$(dg_remote_oid "$DG_C" refs/heads/fr/dg-off)" ]] \
-  && pass "T6b dry-run: 예정 줄만, 원격 변화 없음" || fail "T6b dry-run RC=$RC: $OUT"
-dg_promote "$DG_C/a6" --short-title dg-off --size small --source-fr -
-[[ "$RC" -eq 1 && "$OUT" == *"착수 표시"* && "$OUT" == *"이미 진행 중"* && "$OUT" == *"로컬 작업은 바꾸지 않습니다"* && "$OUT" != *"세션 기동 결과"* ]] \
-  && pass "T6b 실제 실행: RC=1, 표시 올림, 기동 없음" || fail "T6b RC=$RC: $OUT"
-[[ "$(dg_remote_oid "$DG_C" refs/heads/fr/dg-off)" == "$dg_s" && "$(git -C "$DG_C/a6" rev-parse fr/dg-off)" != "$dg_s" ]] \
-  && pass "T6b 원격 fr/dg-off = 착수 커밋(구현 커밋은 올리지 않음)" || fail "T6b 원격: $(dg_remote_oid "$DG_C" refs/heads/fr/dg-off) 착수=$dg_s"
-
-# T14 — push.followTags=true 여도 로컬 태그는 따라가지 않는다
-dg_promote "$DG_C/a14" --short-title dg-tag --size small --source-fr -
-[[ -z "$(dg_remote_oid "$DG_C" refs/tags/local-draft)" && -n "$(dg_remote_oid "$DG_C" refs/heads/fr/dg-tag)" ]] \
-  && pass "T14 원격에 태그 없이 fr/dg-tag 만 올라감" || fail "T14 RC=$RC 태그=$(dg_remote_oid "$DG_C" refs/tags/local-draft): $OUT"
 
 # T9 — 이어 가기: 다른 브랜치의 표시는 경고, 자기 표시는 착수 커밋만 올림
 git -C "$DG_C/b" remote set-url origin "$DG_C/nowhere.git"
@@ -4187,18 +4430,60 @@ dg_promote "$DG_C/a13" --short-title dg-z --size small --handoff "$DG_C/h13.md"
 dg_promote "$DG_C/a13" --short-title dg-z --size small --source-fr -
 [[ "$RC" -eq 1 && "$OUT" == *"이미 진행 중"* && "$OUT" == *"  같은 이름의 다른 이력이 원격에 있어 이 작업은 발행 요청이 거절됩니다."* ]] \
   && pass "T13b 이미 진행 중 갈래: 발행 요청 거절 안내 줄" || fail "T13b RC=$RC: $OUT"
+_blk_leave
+) >"$_BLK_DIR/dup2.out" 2>"$_BLK_DIR/dup2.err" &
+_blk_started dup2
+fi
 
-# T11 — dup_claim_report·dup_claim_push 반환
-dg_o="$(git -C "$DG_ROOT/f1/a" rev-parse HEAD)"
-dg_r="$( ( source "$SCRIPT_DIR/_dup_guard.sh"; DUP_SCAN_ROOT="$DG_ROOT/f1/a"; dup_claim_report 1 dg-a "$dg_o" x ) 2>&1 )" && dg_rc=0 || dg_rc=$?
-[[ "$dg_rc" -eq 1 && "$dg_r" == *"되돌리기(기본 체크아웃에서 실행합니다): cd $(printf '%q' "$DG_ROOT/f1/a") && bash rd-workflow/scripts/lifecycle/promote_rollback.sh --task dg-a"* ]] \
-  && pass "T11 rc 1 → 반환 1, 되돌리기 줄" || fail "T11 rc 1: rc=$dg_rc $dg_r"
-dg_r="$( ( source "$SCRIPT_DIR/_dup_guard.sh"; dup_claim_report 3 dg-a "$dg_o" 'net' ) 2>&1 )" && dg_rc=0 || dg_rc=$?
-[[ "$dg_rc" -eq 0 && "$dg_r" == *"착수 표시를 원격에 올리지 못했습니다(net)"* ]] \
-  && pass "T11 rc 3 → 반환 0, 경고 줄" || fail "T11 rc 3: rc=$dg_rc $dg_r"
-dg_new_c="$(git -C "$DG_ROOT/f1/a" commit-tree 'HEAD^{tree}' -p HEAD -m x)"
-dg_rc=0; ( source "$SCRIPT_DIR/_dup_guard.sh"; dup_claim_push "$DG_ROOT/f1/a" dg-a "$dg_new_c" ) >/dev/null 2>&1 || dg_rc=$?
-[[ "$dg_rc" -eq 1 ]] && pass "T11 다른 이력이 먼저 올라가 있으면 push rc 1" || fail "T11 push rc=$dg_rc"
+# 블록 dup2b — 착수 표시: 빈 원격(T5b)·원격 불가(T6·T6b)·followTags(T14)와 안내 문구 헬퍼(T11b~T11d). fixture 번호는 f151 부터.
+if _blk_want dup2b; then
+(
+_blk_enter dup2b
+trap 'ec=$?; echo "  FAIL: 블록 ${_BLK_NAME} 이 line ${LINENO} 에서 rc=${ec} 로 중단됐습니다 (조용한 중단)" >&2' ERR
+DG_N=150
+# 사본(a5b·a6·a14)은 첫 promote 전에 만든다. 세 사본 모두 source-fr 가 겹치지 않는다(T5b 만 dg-local FR, 빈 원격).
+dg_new
+DG_C="$DG_D"
+DG_LOCAL_FR="rd-workflow-workspace/backlog/items/2026-11-02-dg-local.md"
+printf '# FR\n\n- status: validated\n- summary: 로컬 FR 요약\n' > "$DG_C/a/$DG_LOCAL_FR"
+git -C "$DG_C/a" add -A && git -C "$DG_C/a" commit -q -m "docs: FR 등록"
+git init -q --bare -b main "$DG_C/empty.git"
+cp_tree "$DG_C/a" "$DG_C/a5b"; git -C "$DG_C/a5b" remote set-url origin "$DG_C/empty.git"
+cp_tree "$DG_C/a" "$DG_C/a6";  git -C "$DG_C/a6" remote set-url origin "$DG_C/nowhere.git"
+cp_tree "$DG_C/a" "$DG_C/a14"
+git -C "$DG_C/a14" config push.followTags true
+git -C "$DG_C/a14" tag local-draft -m x
+
+# T5b — 기본 브랜치가 없는 빈 원격
+dg_promote "$DG_C/a5b" --short-title dg-eb --size small --source-fr "$DG_LOCAL_FR"
+[[ "$RC" -eq 0 && "$OUT" != *"중복 확인 경고"* && "$OUT" == *"이력 전체가 올라갔습니다"* ]] \
+  && pass "T5b 빈 원격: 경고 없이 이력 전체를 올림" || fail "T5b RC=$RC: $OUT"
+[[ -n "$(git -C "$DG_C/empty.git" rev-parse --verify -q refs/heads/fr/dg-eb 2>/dev/null || true)" ]] \
+  && pass "T5b 빈 원격에 fr/dg-eb 있음" || fail "T5b 빈 원격에 fr/dg-eb 없음"
+
+# T6 — 원격에 닿지 못함: 경고 후 로컬 착수
+dg_promote "$DG_C/a6" --short-title dg-off --size small --source-fr -
+dg_s="$(git -C "$DG_C/a6" rev-parse fr/dg-off 2>/dev/null || true)"
+[[ "$RC" -eq 0 && "$OUT" == *"원격 중복 확인을 하지 못했습니다"* && -n "$dg_s" ]] \
+  && pass "T6 원격 불가: 경고, RC=0, 로컬 착수" || fail "T6 RC=$RC: $OUT"
+
+# T6b — 구현 커밋 뒤 같은 명령: dry-run 은 예정 줄만, 실제 실행은 착수 커밋만 올리고 기동 없이 RC=1
+printf 'i\n' > "$DG_C/a6/.worktrees/dg-off/dg-impl.txt"
+git -C "$DG_C/a6/.worktrees/dg-off" add -A && git -C "$DG_C/a6/.worktrees/dg-off" commit -q -m "feat: 구현"
+git -C "$DG_C/a6" remote set-url origin "$DG_C/remote.git"
+dg_promote "$DG_C/a6" --short-title dg-off --size small --source-fr - --dry-run
+[[ "$OUT" == *"(dry-run) 착수 표시를 다시 올릴 예정"* && -z "$(dg_remote_oid "$DG_C" refs/heads/fr/dg-off)" ]] \
+  && pass "T6b dry-run: 예정 줄만, 원격 변화 없음" || fail "T6b dry-run RC=$RC: $OUT"
+dg_promote "$DG_C/a6" --short-title dg-off --size small --source-fr -
+[[ "$RC" -eq 1 && "$OUT" == *"착수 표시"* && "$OUT" == *"이미 진행 중"* && "$OUT" == *"로컬 작업은 바꾸지 않습니다"* && "$OUT" != *"세션 기동 결과"* ]] \
+  && pass "T6b 실제 실행: RC=1, 표시 올림, 기동 없음" || fail "T6b RC=$RC: $OUT"
+[[ "$(dg_remote_oid "$DG_C" refs/heads/fr/dg-off)" == "$dg_s" && "$(git -C "$DG_C/a6" rev-parse fr/dg-off)" != "$dg_s" ]] \
+  && pass "T6b 원격 fr/dg-off = 착수 커밋(구현 커밋은 올리지 않음)" || fail "T6b 원격: $(dg_remote_oid "$DG_C" refs/heads/fr/dg-off) 착수=$dg_s"
+
+# T14 — push.followTags=true 여도 로컬 태그는 따라가지 않는다
+dg_promote "$DG_C/a14" --short-title dg-tag --size small --source-fr -
+[[ -z "$(dg_remote_oid "$DG_C" refs/tags/local-draft)" && -n "$(dg_remote_oid "$DG_C" refs/heads/fr/dg-tag)" ]] \
+  && pass "T14 원격에 태그 없이 fr/dg-tag 만 올라감" || fail "T14 RC=$RC 태그=$(dg_remote_oid "$DG_C" refs/tags/local-draft): $OUT"
 
 # T11b — 원격 브랜치 이름이 slug 형식이 아니면 이어 가기 명령을 내지 않고, 셸 메타문자는 인용한다(git fixture 없음)
 dg_line() { printf 'claimed\t다른 clone 이 착수했습니다: 원격 fr/%s (끝 abcdef0, 마지막 커밋 o 2026-01-01 00:00, FR f)' "$1"; }
@@ -4248,7 +4533,17 @@ git -C "$DG_D/a" branch fr/dg-s
 dg_rc=0; dg_o="$( ( source "$SCRIPT_DIR/_dup_guard.sh"; dup_local_inprogress "$DG_D/a" 2026-11-01-dg-fr ) 2>&1 )" || dg_rc=$?
 [[ "$dg_rc" -eq 1 && "$dg_o" == *"단계: /fr do 줄기 dg-s"* ]] \
   && pass "T11d (나) 로컬 fr/dg-s 가 있으면 진행 중" || fail "T11d (나): rc=$dg_rc $dg_o"
+_blk_leave
+) >"$_BLK_DIR/dup2b.out" 2>"$_BLK_DIR/dup2b.err" &
+_blk_started dup2b
+fi
 
+# 블록 dup3 — rebase 인식(T15·T15b). fixture 번호는 f201 부터.
+if _blk_want dup3; then
+(
+_blk_enter dup3
+trap 'ec=$?; echo "  FAIL: 블록 ${_BLK_NAME} 이 line ${LINENO} 에서 rc=${ec} 로 중단됐습니다 (조용한 중단)" >&2' ERR
+DG_N=200
 # T15 — rebase 된 자기 착수 표시는 자기 것이다(promote-rebase-duplicate-publish-block spec D1·D2)
 # dg_git240 — git 2.40 이상(merge-tree --merge-base)이면 0. 미만이면 rebase 인식을 하지 않는 것이 설계다(spec 결정).
 dg_git240() {
@@ -4317,10 +4612,21 @@ dg_replace "파일을 더한 amend" "printf 'o\\n' > dg-other.txt"
 dg_replace "더한 줄의 공백만 고친 amend" "awk '{ if (\$0 == \"short-title=dg-rc\") print \$0 \" \"; else print }' $dg_ts_rel > ts.n && mv ts.n $dg_ts_rel"
 dg_replace "더한 줄의 위치만 옮긴 커밋" "awk '\$0 == \"short-title=dg-rc\" { h = \$0; next } { print } END { print h }' $dg_ts_rel > ts.n && mv ts.n $dg_ts_rel"
 
+_blk_leave
+) >"$_BLK_DIR/dup3.out" 2>"$_BLK_DIR/dup3.err" &
+_blk_started dup3
+fi
+
+# 블록 dup3b — rollback 의 원격 착수 표시 정리(T8). fixture 번호는 f251 부터.
+if _blk_want dup3b; then
+(
+_blk_enter dup3b
+trap 'ec=$?; echo "  FAIL: 블록 ${_BLK_NAME} 이 line ${LINENO} 에서 rc=${ec} 로 중단됐습니다 (조용한 중단)" >&2' ERR
+DG_N=250
 # T8 — rollback: 원격 착수 표시 삭제(자기 커밋일 때만)와 좁힌 「이미 archive 됨」 검사
 dg_new
 DG_R="$DG_D"
-cp -R "$DG_R/a" "$DG_R/loc8"; git -C "$DG_R/loc8" remote remove origin
+cp_tree "$DG_R/a" "$DG_R/loc8"; git -C "$DG_R/loc8" remote remove origin
 # 두 clone 모두 main 에 커밋 C 를 두고 예전 발행 태그를 건다(rb4·rb6). 태그 대상 C 는 이 작업 끝의 조상이지 후손이 아니다.
 printf 'c\n' > "$DG_R/a/dg-old.txt"
 git -C "$DG_R/a" add -A && git -C "$DG_R/a" commit -q -m "feat: 예전 발행"
@@ -4381,32 +4687,36 @@ git -C "$DG_R/loc8" tag fr/2026-01-03-0000/dg-rb7 refs/heads/fr/dg-rb7 -m x
 dg_rb "$DG_R/loc8" --task dg-rb7 --force
 [[ "$RC" -eq 1 && "$OUT" == *"이미 archive 되었습니다"* && "$OUT" != *"원격"* ]] \
   && pass "T8e 로컬 전용: 이 작업을 담은 태그는 막음" || fail "T8e RC=$RC: $OUT"
-
-echo "== promote.sh 문서 이관 =="
-CREPO="$(mktemp -d)" || { echo "test_lifecycle.sh: 임시 디렉터리 생성 실패 (문서 이관)" >&2; exit 1; }
-[[ -n "$CREPO" && -d "$CREPO" ]] || { echo "test_lifecycle.sh: 임시 디렉터리 경로 검증 실패 (문서 이관)" >&2; exit 1; }
-CREPO="$(cd "$CREPO" && pwd -P)"
-_ast_cleanup+=("$CREPO")
-mkdir -p "$CREPO/rd-workflow"
-cp -R "$SCRIPT_DIR/.." "$CREPO/rd-workflow/scripts"
-git -C "$CREPO" init -q -b main
-git -C "$CREPO" config user.email t@t && git -C "$CREPO" config user.name t
-mkdir -p "$CREPO/rd-workflow-workspace/.lifecycle" "$CREPO/rd-workflow-workspace/backlog/items" \
-  "$CREPO/rd-workflow-workspace/specs/changes" "$CREPO/rd-workflow-workspace/plans"
-printf '.worktrees/\n' > "$CREPO/.gitignore"
-emit_current_task_baseline > "$CREPO/CURRENT_TASK.md"
-printf 'schema=1\nshort-title=-\nstatus=대기 중\nfr-branch=null\nworktree-path=null\nsource-fr=-\nbase-commit=null\nreview-session=null\n' \
-  > "$CREPO/rd-workflow-workspace/.lifecycle/task-state"
-printf '# Change Request\n\n## Source FR\n-\n' > "$CREPO/REQUEST.md"
-: > "$CREPO/rd-workflow-workspace/specs/changes/.gitkeep"
-: > "$CREPO/rd-workflow-workspace/plans/.gitkeep"
-printf 'fr\n' > "$CREPO/rd-workflow-workspace/backlog/items/2026-01-01-other-fr.md"
-git -C "$CREPO" add -A && git -C "$CREPO" commit -q -m seed
+_blk_leave
+) >"$_BLK_DIR/dup3b.out" 2>"$_BLK_DIR/dup3b.err" &
+_blk_started dup3b
+fi
 
 C_SPEC="rd-workflow-workspace/specs/changes"
 C_PLAN="rd-workflow-workspace/plans"
 cpromote() { bash "$CREPO/rd-workflow/scripts/lifecycle/promote.sh" "$@"; }
 c_mkreq() { printf '# Change Request\n\n## Source FR\n-\n\n## Goal\n%s\n' "$1" > "$CREPO/REQUEST.md"; }
+# c_repo_new — 문서 이관용 저장소(seed 틀 + specs/changes·plans·다른 FR 항목)를 새로 만들어 CREPO 에 둔다.
+c_repo_new() {
+  CREPO="$(mktemp -d)" || { echo "test_lifecycle.sh: 임시 디렉터리 생성 실패 (문서 이관)" >&2; exit 1; }
+  [[ -n "$CREPO" && -d "$CREPO" ]] || { echo "test_lifecycle.sh: 임시 디렉터리 경로 검증 실패 (문서 이관)" >&2; exit 1; }
+  CREPO="$(cd "$CREPO" && pwd -P)"
+  _ast_cleanup+=("$CREPO")
+  seed_repo "$CREPO"
+  mkdir -p "$CREPO/rd-workflow-workspace/specs/changes" "$CREPO/rd-workflow-workspace/plans"
+  : > "$CREPO/rd-workflow-workspace/specs/changes/.gitkeep"
+  : > "$CREPO/rd-workflow-workspace/plans/.gitkeep"
+  printf 'fr\n' > "$CREPO/rd-workflow-workspace/backlog/items/2026-01-01-other-fr.md"
+  git -C "$CREPO" add -A && git -C "$CREPO" commit -q --amend -m seed
+}
+
+# 블록 docs1 — 문서 이관 T1·T2 와 T9·T10 (T9 는 T2 의 --no-worktree 작업 ct2 를 정리한 뒤 이어진다).
+if _blk_want docs1; then
+(
+_blk_enter docs1
+trap 'ec=$?; echo "  FAIL: 블록 ${_BLK_NAME} 이 line ${LINENO} 에서 rc=${ec} 로 중단됐습니다 (조용한 중단)" >&2' ERR
+echo "== promote.sh 문서 이관 =="
+c_repo_new
 
 # ---- T1 ----
 c_mkreq t1
@@ -4462,118 +4772,6 @@ if [[ "$(git -C "$CREPO" show "HEAD:$C_SPEC/2026-10-29-1530-ct2-change-spec.md" 
 else fail "T2 커밋·working tree"; fi
 git -C "$CREPO" switch -q main
 
-# ---- T3 (거부: tracked 수정 / staged REQUEST / Source FR 불일치) ----
-git -C "$CREPO" reset -q --hard main
-printf 'tracked-old\n' > "$CREPO/$C_SPEC/2026-10-29-1530-ct3a-change-spec.md"
-git -C "$CREPO" add -A && git -C "$CREPO" commit -q -m "seed ct3a spec"
-printf 'tracked-new\n' > "$CREPO/$C_SPEC/2026-10-29-1530-ct3a-change-spec.md"
-c_out="$(cpromote --short-title ct3a --size large --source-fr - 2>&1)" || true
-if [[ "$c_out" == *"건너뜀 $C_SPEC/2026-10-29-1530-ct3a-change-spec.md: tracked 수정"* ]] \
-   && [[ "$(cat "$CREPO/$C_SPEC/2026-10-29-1530-ct3a-change-spec.md")" == "tracked-new" ]] \
-   && [[ "$(git -C "$CREPO/.worktrees/ct3a" show "HEAD:$C_SPEC/2026-10-29-1530-ct3a-change-spec.md")" == "tracked-old" ]]; then
-  pass "T3 tracked 수정은 건너뜀 + P 유지"
-else fail "T3 tracked 수정: $c_out"; fi
-git -C "$CREPO" checkout -q -- .
-c_mkreq t3b; git -C "$CREPO" add REQUEST.md
-c_out="$(cpromote --short-title ct3b --size large --source-fr - 2>&1)" || true
-if [[ "$c_out" == *"건너뜀 REQUEST.md: REQUEST.md 가 staged 상태"* ]] && grep -q '^t3b$' "$CREPO/REQUEST.md" \
-   && ! git -C "$CREPO/.worktrees/ct3b" show HEAD:REQUEST.md 2>/dev/null | grep -q '^t3b$'; then
-  pass "T3 staged REQUEST 건너뜀 + P 유지"
-else fail "T3 staged REQUEST: $c_out"; fi
-git -C "$CREPO" reset -q --hard main
-printf '# Change Request\n\n## Source FR\n`rd-workflow-workspace/backlog/items/2026-01-01-other-fr.md`\n\n## Goal\nt3c\n' > "$CREPO/REQUEST.md"
-c_out="$(cpromote --short-title ct3c --size large --source-fr - 2>&1)" || true
-if [[ "$c_out" == *"건너뜀 REQUEST.md"*"귀속 불확실"* ]] && grep -q '^t3c$' "$CREPO/REQUEST.md" \
-   && ! git -C "$CREPO/.worktrees/ct3c" show HEAD:REQUEST.md 2>/dev/null | grep -q '^t3c$'; then
-  pass "T3 Source FR 불일치 REQUEST 건너뜀 + P 유지"
-else fail "T3 Source FR 불일치: $c_out"; fi
-git -C "$CREPO" reset -q --hard main
-
-# ---- T4 (재실행 ①③ + skip-only) ----
-cpromote --short-title ct4 --size large --source-fr - >/dev/null 2>&1
-CT4="$CREPO/.worktrees/ct4"; F4="$C_SPEC/2026-10-29-1530-ct4-change-spec.md"
-printf 'v1\n' > "$CREPO/$F4"
-c_out="$(cpromote --short-title ct4 --size large --source-fr - 2>&1)" || true
-if [[ "$(git -C "$CT4" show "HEAD:$F4" 2>/dev/null)" == "v1" && ! -e "$CREPO/$F4" && "$c_out" == *"이관 완료: $F4"* ]]; then
-  pass "T4 재실행 ① 이관 + P 정리"
-else fail "T4 ①: $c_out"; fi
-n4="$(git -C "$CT4" rev-list --count HEAD)"
-printf 'v1\n' > "$CREPO/$F4"
-c_out="$(cpromote --short-title ct4 --size large --source-fr - 2>&1)" || true
-if [[ "$(git -C "$CT4" rev-list --count HEAD)" -eq "$n4" && ! -e "$CREPO/$F4" ]]; then
-  pass "T4 ③ 커밋 수 불변 + P 정리"
-else fail "T4 ③: $c_out"; fi
-printf 'v2\n' > "$CREPO/$F4"
-if c_out="$(cpromote --short-title ct4 --size large --source-fr - 2>&1)"; then c_rc=0; else c_rc=$?; fi
-if [[ "$c_rc" -eq 1 && "$c_out" == *"이관 보류 — $F4: 대상에 다른 내용"* && "$(cat "$CREPO/$F4")" == "v2" ]]; then
-  pass "T4 skip-only duplicate: exit 1 + 이관 보류 + P 유지"
-else fail "T4 skip-only rc=$c_rc: $c_out"; fi
-rm -f "${CREPO:?}/$F4"
-
-# ---- T5 (분류 ②) ----
-cpromote --short-title ct5 --size large --source-fr - >/dev/null 2>&1
-CT5="$CREPO/.worktrees/ct5"; F5="$C_SPEC/2026-10-29-1530-ct5-change-spec.md"
-c_mkreq t5
-printf 'spec-t5\n' > "$CREPO/$F5"
-printf 'spec-t5\n' > "$CT5/$F5"
-cp "$CREPO/REQUEST.md" "$CT5/REQUEST.md"
-# 대상(T)의 무관한 staged 변경은 이관 커밋에 딸려 들어가지 않고 staged 로 남아야 한다(경로 한정 커밋).
-printf 'y\n' > "$CT5/t5-unrelated.txt"; git -C "$CT5" add t5-unrelated.txt
-c_out="$(cpromote --short-title ct5 --size large --source-fr - 2>&1)" || true
-if [[ "$(git -C "$CT5" show "HEAD:$F5" 2>/dev/null)" == "spec-t5" ]] && git -C "$CT5" show HEAD:REQUEST.md 2>/dev/null | grep -q '^t5$' \
-   && [[ ! -e "$CREPO/$F5" ]] && cmp -s "$CREPO/REQUEST.md" <(git -C "$CREPO" show main:REQUEST.md); then
-  pass "T5 W==S 커밋만(②) — T HEAD 에 존재 + P 정리"
-else fail "T5: $c_out"; fi
-if ! git -C "$CT5" cat-file -e "HEAD:t5-unrelated.txt" 2>/dev/null \
-   && [[ "$(git -C "$CT5" diff --cached --name-only)" == "t5-unrelated.txt" ]]; then
-  pass "T5 대상의 무관한 staged 는 이관 커밋에 포함되지 않고 staged 유지"
-else fail "T5 대상 staged 보존: $(git -C "$CT5" diff --cached --name-only | tr '\n' ' ')"; fi
-git -C "$CREPO" reset -q --hard main
-
-# ---- T6 (이관 실패 → exit 4) ----
-cpromote --short-title ct6 --size large --source-fr - >/dev/null 2>&1
-CT6="$CREPO/.worktrees/ct6"; R6="rd-workflow-workspace/raw-captures/2026-10-29-spec-ct6.md"
-printf 'x\n' > "$CT6/t-unrelated.txt"; git -C "$CT6" add t-unrelated.txt
-blob6="$(git -C "$CT6" rev-parse :t-unrelated.txt)"
-rm -rf "${CT6:?}/rd-workflow-workspace/raw-captures"; printf 'file\n' > "$CT6/rd-workflow-workspace/raw-captures"
-mkdir -p "$CREPO/rd-workflow-workspace/raw-captures"; printf 'cap\n' > "$CREPO/$R6"
-if c_out="$(cpromote --short-title ct6 --size large --source-fr - 2>&1)"; then c_rc=0; else c_rc=$?; fi
-if [[ "$c_rc" -eq 4 && "$c_out" == *"착수 성공 · 문서 이관 실패"* && -f "$CREPO/$R6" && "$c_out" != *"세션 기동 결과"* \
-      && "$(git -C "$CT6" rev-parse :t-unrelated.txt)" == "$blob6" ]]; then
-  pass "T6 exit 4 + 실패 문구 + 원본 유지 + 기동 안 함 + 무관 staged 불변"
-else fail "T6 rc=$c_rc: $c_out"; fi
-rm -f "${CT6:?}/rd-workflow-workspace/raw-captures"
-if c_out="$(cpromote --short-title ct6 --size large --source-fr - 2>&1)"; then
-  [[ ! -e "$CREPO/$R6" && "$(git -C "$CT6" show "HEAD:$R6" 2>/dev/null)" == "cap" ]] \
-    && pass "T6 장애 제거 후 재실행으로 이관 완료" || fail "T6 재실행 결과: $c_out"
-else fail "T6 재실행 실패: $c_out"; fi
-
-# ---- T7 (대상 index 보호) ----
-cpromote --short-title ct7 --size large --source-fr - >/dev/null 2>&1
-CT7="$CREPO/.worktrees/ct7"; F7="$C_SPEC/2026-10-29-1530-ct7-change-spec.md"
-printf 'staged-other\n' > "$CT7/$F7"; git -C "$CT7" add "$F7"
-blob7="$(git -C "$CT7" rev-parse ":$F7")"
-printf 'S\n' > "$CT7/$F7"; printf 'S\n' > "$CREPO/$F7"
-if c_out="$(cpromote --short-title ct7 --size large --source-fr - 2>&1)"; then c_rc=0; else c_rc=$?; fi
-if [[ "$c_rc" -eq 1 && "$c_out" == *"이관 보류"*"staged"* && "$(git -C "$CT7" rev-parse ":$F7")" == "$blob7" \
-      && -z "$(git -C "$CT7" ls-tree HEAD -- "$F7")" && -f "$CREPO/$F7" ]]; then
-  pass "T7 target staged 보호: exit 1 + 이관 보류 + index 불변 + HEAD 에 없음 + P 유지"
-else fail "T7 rc=$c_rc: $c_out"; fi
-rm -f "${CREPO:?}/$F7"
-
-# ---- T8 (대상 경로가 디렉터리 — 부재로 오인해 안의 사용자 파일을 커밋하지 않는다) ----
-git -C "$CREPO" reset -q --hard main
-cpromote --short-title ct8 --size large --source-fr - >/dev/null 2>&1
-CT8="$CREPO/.worktrees/ct8"; P8="$C_PLAN/2026-10-29-1600-ct8-plan.md"
-mkdir -p "$CT8/$P8"; printf 'mine\n' > "$CT8/$P8/user.txt"
-printf 'plan-t8\n' > "$CREPO/$P8"
-if c_out="$(cpromote --short-title ct8 --size large --source-fr - 2>&1)"; then c_rc=0; else c_rc=$?; fi
-if [[ "$c_rc" -eq 1 && "$c_out" == *"일반 파일이 아님"* && -z "$(git -C "$CT8" ls-tree -r HEAD --name-only | grep 'ct8-plan')" \
-      && -f "$CT8/$P8/user.txt" && -z "$(git -C "$CT8" diff --cached --name-only)" && -f "$CREPO/$P8" ]]; then
-  pass "T8 디렉터리 충돌: 이관 보류 + 사용자 파일 미커밋 + index 불변 + P 유지"
-else fail "T8 rc=$c_rc: $c_out"; fi
-rm -f "${CREPO:?}/$P8"
-
 # ---- T9 (--no-worktree 이관 커밋이 실제 훅에 거부된 뒤 같은 명령 재실행으로 복구) ----
 git -C "$CREPO" reset -q --hard main
 # --no-worktree 는 동시에 하나만 허용하므로 T2 의 ct2 를 먼저 정리한다.
@@ -4607,7 +4805,17 @@ if [[ "$c_rc" -eq 1 && "$c_out" == *"이미 진행 중"* && "$c_out" != *"문서
   pass "T10 다른 worktree 작업의 --no-worktree 재호출: 거부 + main·fr HEAD 불변 + 원본 유지 + 거짓 성공 표시 없음"
 else fail "T10 rc=$c_rc: $c_out"; fi
 rm -f "${CREPO:?}/$P10"
+_blk_leave
+) >"$_BLK_DIR/docs1.out" 2>"$_BLK_DIR/docs1.err" &
+_blk_started docs1
+fi
 
+# 블록 docs3 — 문서 이관 T12·T13 (spec/plan review 세션 폴더 이관). 새 저장소.
+if _blk_want docs3; then
+(
+_blk_enter docs3
+trap 'ec=$?; echo "  FAIL: 블록 ${_BLK_NAME} 이 line ${LINENO} 에서 rc=${ec} 로 중단됐습니다 (조용한 중단)" >&2' ERR
+c_repo_new
 # ---- T11 은 제거했습니다 — 미초기화 fr worktree 가 따로 살아 있을 때 기본 체크아웃의 --no-worktree 는
 # reinit_noattach + --no-worktree 라 D2b 가 착수 전에 거부하고 main 커밋 수 불변까지 같은 조합으로
 # 확인합니다. 같은 사실을 다른 fixture 로 다시 보는 중복이라 두지 않습니다. ----
@@ -4692,7 +4900,148 @@ if git -C "$CT" cat-file -e "HEAD:$C_RP/20261126_181500_demo_1743-ct13-spec-plan
   pass "T13 작업 slug 가 붙은 spec/plan 세션을 이관하고 다른 작업의 세션은 남김"
 else fail "T13 작업 slug 가 붙은 spec/plan 세션 이관: $c_out"; fi
 rm -rf "${CREPO:?}/$C_RP"
+_blk_leave
+) >"$_BLK_DIR/docs3.out" 2>"$_BLK_DIR/docs3.err" &
+_blk_started docs3
+fi
 
+# 블록 docs2 — 문서 이관 T3·T4. 케이스마다 slug 가 달라 docs1 과 다른 저장소(새 CREPO)에서 돈다.
+if _blk_want docs2; then
+(
+_blk_enter docs2
+trap 'ec=$?; echo "  FAIL: 블록 ${_BLK_NAME} 이 line ${LINENO} 에서 rc=${ec} 로 중단됐습니다 (조용한 중단)" >&2' ERR
+c_repo_new
+# ---- T3 (거부: tracked 수정 / staged REQUEST / Source FR 불일치) ----
+git -C "$CREPO" reset -q --hard main
+printf 'tracked-old\n' > "$CREPO/$C_SPEC/2026-10-29-1530-ct3a-change-spec.md"
+git -C "$CREPO" add -A && git -C "$CREPO" commit -q -m "seed ct3a spec"
+printf 'tracked-new\n' > "$CREPO/$C_SPEC/2026-10-29-1530-ct3a-change-spec.md"
+c_out="$(cpromote --short-title ct3a --size large --source-fr - 2>&1)" || true
+if [[ "$c_out" == *"건너뜀 $C_SPEC/2026-10-29-1530-ct3a-change-spec.md: tracked 수정"* ]] \
+   && [[ "$(cat "$CREPO/$C_SPEC/2026-10-29-1530-ct3a-change-spec.md")" == "tracked-new" ]] \
+   && [[ "$(git -C "$CREPO/.worktrees/ct3a" show "HEAD:$C_SPEC/2026-10-29-1530-ct3a-change-spec.md")" == "tracked-old" ]]; then
+  pass "T3 tracked 수정은 건너뜀 + P 유지"
+else fail "T3 tracked 수정: $c_out"; fi
+git -C "$CREPO" checkout -q -- .
+c_mkreq t3b; git -C "$CREPO" add REQUEST.md
+c_out="$(cpromote --short-title ct3b --size large --source-fr - 2>&1)" || true
+if [[ "$c_out" == *"건너뜀 REQUEST.md: REQUEST.md 가 staged 상태"* ]] && grep -q '^t3b$' "$CREPO/REQUEST.md" \
+   && ! git -C "$CREPO/.worktrees/ct3b" show HEAD:REQUEST.md 2>/dev/null | grep -q '^t3b$'; then
+  pass "T3 staged REQUEST 건너뜀 + P 유지"
+else fail "T3 staged REQUEST: $c_out"; fi
+git -C "$CREPO" reset -q --hard main
+printf '# Change Request\n\n## Source FR\n`rd-workflow-workspace/backlog/items/2026-01-01-other-fr.md`\n\n## Goal\nt3c\n' > "$CREPO/REQUEST.md"
+c_out="$(cpromote --short-title ct3c --size large --source-fr - 2>&1)" || true
+if [[ "$c_out" == *"건너뜀 REQUEST.md"*"귀속 불확실"* ]] && grep -q '^t3c$' "$CREPO/REQUEST.md" \
+   && ! git -C "$CREPO/.worktrees/ct3c" show HEAD:REQUEST.md 2>/dev/null | grep -q '^t3c$'; then
+  pass "T3 Source FR 불일치 REQUEST 건너뜀 + P 유지"
+else fail "T3 Source FR 불일치: $c_out"; fi
+git -C "$CREPO" reset -q --hard main
+
+# ---- T4 (재실행 ①③ + skip-only) ----
+cpromote --short-title ct4 --size large --source-fr - >/dev/null 2>&1
+CT4="$CREPO/.worktrees/ct4"; F4="$C_SPEC/2026-10-29-1530-ct4-change-spec.md"
+printf 'v1\n' > "$CREPO/$F4"
+c_out="$(cpromote --short-title ct4 --size large --source-fr - 2>&1)" || true
+if [[ "$(git -C "$CT4" show "HEAD:$F4" 2>/dev/null)" == "v1" && ! -e "$CREPO/$F4" && "$c_out" == *"이관 완료: $F4"* ]]; then
+  pass "T4 재실행 ① 이관 + P 정리"
+else fail "T4 ①: $c_out"; fi
+n4="$(git -C "$CT4" rev-list --count HEAD)"
+printf 'v1\n' > "$CREPO/$F4"
+c_out="$(cpromote --short-title ct4 --size large --source-fr - 2>&1)" || true
+if [[ "$(git -C "$CT4" rev-list --count HEAD)" -eq "$n4" && ! -e "$CREPO/$F4" ]]; then
+  pass "T4 ③ 커밋 수 불변 + P 정리"
+else fail "T4 ③: $c_out"; fi
+printf 'v2\n' > "$CREPO/$F4"
+if c_out="$(cpromote --short-title ct4 --size large --source-fr - 2>&1)"; then c_rc=0; else c_rc=$?; fi
+if [[ "$c_rc" -eq 1 && "$c_out" == *"이관 보류 — $F4: 대상에 다른 내용"* && "$(cat "$CREPO/$F4")" == "v2" ]]; then
+  pass "T4 skip-only duplicate: exit 1 + 이관 보류 + P 유지"
+else fail "T4 skip-only rc=$c_rc: $c_out"; fi
+rm -f "${CREPO:?}/$F4"
+_blk_leave
+) >"$_BLK_DIR/docs2.out" 2>"$_BLK_DIR/docs2.err" &
+_blk_started docs2
+fi
+
+# 블록 docs2b — 문서 이관 T5~T8. 새 저장소.
+if _blk_want docs2b; then
+(
+_blk_enter docs2b
+trap 'ec=$?; echo "  FAIL: 블록 ${_BLK_NAME} 이 line ${LINENO} 에서 rc=${ec} 로 중단됐습니다 (조용한 중단)" >&2' ERR
+c_repo_new
+# ---- T5 (분류 ②) ----
+cpromote --short-title ct5 --size large --source-fr - >/dev/null 2>&1
+CT5="$CREPO/.worktrees/ct5"; F5="$C_SPEC/2026-10-29-1530-ct5-change-spec.md"
+c_mkreq t5
+printf 'spec-t5\n' > "$CREPO/$F5"
+printf 'spec-t5\n' > "$CT5/$F5"
+cp "$CREPO/REQUEST.md" "$CT5/REQUEST.md"
+# 대상(T)의 무관한 staged 변경은 이관 커밋에 딸려 들어가지 않고 staged 로 남아야 한다(경로 한정 커밋).
+printf 'y\n' > "$CT5/t5-unrelated.txt"; git -C "$CT5" add t5-unrelated.txt
+c_out="$(cpromote --short-title ct5 --size large --source-fr - 2>&1)" || true
+if [[ "$(git -C "$CT5" show "HEAD:$F5" 2>/dev/null)" == "spec-t5" ]] && git -C "$CT5" show HEAD:REQUEST.md 2>/dev/null | grep -q '^t5$' \
+   && [[ ! -e "$CREPO/$F5" ]] && cmp -s "$CREPO/REQUEST.md" <(git -C "$CREPO" show main:REQUEST.md); then
+  pass "T5 W==S 커밋만(②) — T HEAD 에 존재 + P 정리"
+else fail "T5: $c_out"; fi
+if ! git -C "$CT5" cat-file -e "HEAD:t5-unrelated.txt" 2>/dev/null \
+   && [[ "$(git -C "$CT5" diff --cached --name-only)" == "t5-unrelated.txt" ]]; then
+  pass "T5 대상의 무관한 staged 는 이관 커밋에 포함되지 않고 staged 유지"
+else fail "T5 대상 staged 보존: $(git -C "$CT5" diff --cached --name-only | tr '\n' ' ')"; fi
+git -C "$CREPO" reset -q --hard main
+
+# ---- T6 (이관 실패 → exit 4) ----
+cpromote --short-title ct6 --size large --source-fr - >/dev/null 2>&1
+CT6="$CREPO/.worktrees/ct6"; R6="rd-workflow-workspace/raw-captures/2026-10-29-spec-ct6.md"
+printf 'x\n' > "$CT6/t-unrelated.txt"; git -C "$CT6" add t-unrelated.txt
+blob6="$(git -C "$CT6" rev-parse :t-unrelated.txt)"
+rm -rf "${CT6:?}/rd-workflow-workspace/raw-captures"; printf 'file\n' > "$CT6/rd-workflow-workspace/raw-captures"
+mkdir -p "$CREPO/rd-workflow-workspace/raw-captures"; printf 'cap\n' > "$CREPO/$R6"
+if c_out="$(cpromote --short-title ct6 --size large --source-fr - 2>&1)"; then c_rc=0; else c_rc=$?; fi
+if [[ "$c_rc" -eq 4 && "$c_out" == *"착수 성공 · 문서 이관 실패"* && -f "$CREPO/$R6" && "$c_out" != *"세션 기동 결과"* \
+      && "$(git -C "$CT6" rev-parse :t-unrelated.txt)" == "$blob6" ]]; then
+  pass "T6 exit 4 + 실패 문구 + 원본 유지 + 기동 안 함 + 무관 staged 불변"
+else fail "T6 rc=$c_rc: $c_out"; fi
+rm -f "${CT6:?}/rd-workflow-workspace/raw-captures"
+if c_out="$(cpromote --short-title ct6 --size large --source-fr - 2>&1)"; then
+  [[ ! -e "$CREPO/$R6" && "$(git -C "$CT6" show "HEAD:$R6" 2>/dev/null)" == "cap" ]] \
+    && pass "T6 장애 제거 후 재실행으로 이관 완료" || fail "T6 재실행 결과: $c_out"
+else fail "T6 재실행 실패: $c_out"; fi
+
+# ---- T7 (대상 index 보호) ----
+cpromote --short-title ct7 --size large --source-fr - >/dev/null 2>&1
+CT7="$CREPO/.worktrees/ct7"; F7="$C_SPEC/2026-10-29-1530-ct7-change-spec.md"
+printf 'staged-other\n' > "$CT7/$F7"; git -C "$CT7" add "$F7"
+blob7="$(git -C "$CT7" rev-parse ":$F7")"
+printf 'S\n' > "$CT7/$F7"; printf 'S\n' > "$CREPO/$F7"
+if c_out="$(cpromote --short-title ct7 --size large --source-fr - 2>&1)"; then c_rc=0; else c_rc=$?; fi
+if [[ "$c_rc" -eq 1 && "$c_out" == *"이관 보류"*"staged"* && "$(git -C "$CT7" rev-parse ":$F7")" == "$blob7" \
+      && -z "$(git -C "$CT7" ls-tree HEAD -- "$F7")" && -f "$CREPO/$F7" ]]; then
+  pass "T7 target staged 보호: exit 1 + 이관 보류 + index 불변 + HEAD 에 없음 + P 유지"
+else fail "T7 rc=$c_rc: $c_out"; fi
+rm -f "${CREPO:?}/$F7"
+
+# ---- T8 (대상 경로가 디렉터리 — 부재로 오인해 안의 사용자 파일을 커밋하지 않는다) ----
+git -C "$CREPO" reset -q --hard main
+cpromote --short-title ct8 --size large --source-fr - >/dev/null 2>&1
+CT8="$CREPO/.worktrees/ct8"; P8="$C_PLAN/2026-10-29-1600-ct8-plan.md"
+mkdir -p "$CT8/$P8"; printf 'mine\n' > "$CT8/$P8/user.txt"
+printf 'plan-t8\n' > "$CREPO/$P8"
+if c_out="$(cpromote --short-title ct8 --size large --source-fr - 2>&1)"; then c_rc=0; else c_rc=$?; fi
+if [[ "$c_rc" -eq 1 && "$c_out" == *"일반 파일이 아님"* && -z "$(git -C "$CT8" ls-tree -r HEAD --name-only | grep 'ct8-plan')" \
+      && -f "$CT8/$P8/user.txt" && -z "$(git -C "$CT8" diff --cached --name-only)" && -f "$CREPO/$P8" ]]; then
+  pass "T8 디렉터리 충돌: 이관 보류 + 사용자 파일 미커밋 + index 불변 + P 유지"
+else fail "T8 rc=$c_rc: $c_out"; fi
+rm -f "${CREPO:?}/$P8"
+_blk_leave
+) >"$_BLK_DIR/docs2b.out" 2>"$_BLK_DIR/docs2b.err" &
+_blk_started docs2b
+fi
+
+# 블록 cleanup — cleanup_pending 헬퍼.
+if _blk_want cleanup; then
+(
+_blk_enter cleanup
+trap 'ec=$?; echo "  FAIL: 블록 ${_BLK_NAME} 이 line ${LINENO} 에서 rc=${ec} 로 중단됐습니다 (조용한 중단)" >&2' ERR
 echo "== cleanup_pending 헬퍼 =="
 _cp_repo="$(mktemp -d)" || { echo "test_lifecycle.sh: 임시 디렉터리 생성 실패 (mktemp rc≠0, TMPDIR='${TMPDIR:-}')" >&2; exit 1; }
 [[ -n "$_cp_repo" && -d "$_cp_repo" ]] || { echo "test_lifecycle.sh: 임시 디렉터리 경로 검증 실패 (TMPDIR='${TMPDIR:-}')" >&2; exit 1; }
@@ -4831,7 +5180,16 @@ assert_eq "$(grep -c 'cleanup_pending: 조회 실패' "$_cp_repo/.err")" "1" "T1
 _cp summary >/dev/null 2>&1 && _cp_rc=0 || _cp_rc=$?
 assert_eq "$_cp_rc" "2" "T1-5 summary rc 2"
 rm -f "$_cp_dir"
+_blk_leave
+) >"$_BLK_DIR/cleanup.out" 2>"$_BLK_DIR/cleanup.err" &
+_blk_started cleanup
+fi
 
+# 블록 cleanup2 — archive 정리 잔여 기록.
+if _blk_want cleanup2; then
+(
+_blk_enter cleanup2
+trap 'ec=$?; echo "  FAIL: 블록 ${_BLK_NAME} 이 line ${LINENO} 에서 rc=${ec} 로 중단됐습니다 (조용한 중단)" >&2' ERR
 echo "== archive 정리 잔여 기록 =="
 # archive 를 끝까지 도는 fixture 4개 + tasks_list.sh 1회(약 8초). 헬퍼 단위 테스트로는
 # "archive 가 발행 뒤 헬퍼를 부르고 종료 코드를 바꾸는가", "지연 정리가 기록을 푸는가" 를 증명할 수 없어 이 비용을 진다.
@@ -4905,7 +5263,16 @@ mkdir -p "$CPR5C/rd-workflow/archive-cleanup-pending/audittask/x"
 cpr_archive "$CPR5"
 assert_eq "$CPR_RC" "1" "T2-5 기록 해제 실패 → rc 1"
 assert_eq "$(printf '%s\n' "$CPR_ERR" | grep -c 'archive: CLEANUP-RECORD-FAILED clear')" "1" "T2-5 stderr 표식 clear"
+_blk_leave
+) >"$_BLK_DIR/cleanup2.out" 2>"$_BLK_DIR/cleanup2.err" &
+_blk_started cleanup2
+fi
 
+# 블록 model — promote 모델·effort 선택 (가짜 herdr·claude 로 실제 promote 진입점).
+if _blk_want model; then
+(
+_blk_enter model
+trap 'ec=$?; echo "  FAIL: 블록 ${_BLK_NAME} 이 line ${LINENO} 에서 rc=${ec} 로 중단됐습니다 (조용한 중단)" >&2' ERR
 echo "== promote 모델·effort 선택 — 실제 promote 진입점 (spec 2026-11-22-1010 D4~D8) =="
 # 가짜 herdr(호출을 calls.log 에 적고 tab create·agent start·agent prompt 에 성공 JSON)와 가짜 claude 를
 # PATH 앞에 두고 HERDR_ENV=1 로 promote 를 실제로 부른다. RD_LAUNCH_STUB 은 쓰지 않는다.
@@ -4936,20 +5303,7 @@ printf '#!/usr/bin/env bash\nexit 0\n' > "$LS_DIR/procs-bin/ps"; printf '#!/usr/
 chmod +x "$LS_DIR/procs-bin/ps" "$LS_DIR/procs-bin/lsof"
 
 # lsf_new <dir> — rd-workflow 스크립트 사본이 든 임시 저장소(RBREPO 와 같은 모양)를 만든다
-lsf_new() {
-  local d="$1"
-  mkdir -p "$d/rd-workflow"
-  cp -R "$SCRIPT_DIR/.." "$d/rd-workflow/scripts"
-  git -C "$d" init -q -b main
-  git -C "$d" config user.email t@t && git -C "$d" config user.name t
-  mkdir -p "$d/rd-workflow-workspace/.lifecycle" "$d/rd-workflow-workspace/backlog/items"
-  printf '.worktrees/\n' > "$d/.gitignore"
-  emit_current_task_baseline > "$d/CURRENT_TASK.md"
-  printf 'schema=1\nshort-title=-\nstatus=대기 중\nfr-branch=null\nworktree-path=null\nsource-fr=-\nbase-commit=null\nreview-session=null\n' \
-    > "$d/rd-workflow-workspace/.lifecycle/task-state"
-  printf '# Change Request\n\n## Source FR\n-\n' > "$d/REQUEST.md"
-  git -C "$d" add -A && git -C "$d" commit -q -m seed
-}
+lsf_new() { seed_repo "$1"; }
 LSF="$LS_DIR/fx"; lsf_new "$LSF"
 LSF_CFG="$LSF/rd-workflow/config"; mkdir -p "$LSF_CFG"
 # lsf_promote <slug> <PATH 값> <env 대입...> — LSF 에서 promote 를 실제로 실행한다. stdout→$LS_DIR/out, stderr→$LS_DIR/err
@@ -5052,6 +5406,12 @@ _ls_list="$( cd "$LST" && env -u RD_LAUNCH_STUB RD_SESSION_MODEL= RD_SESSION_EFF
 _ls_a="$(printf '%s\n' "$_ls_list" | grep -F "cd $(printf '%q' "$LST/.worktrees/ls-t11a") && claude --model opus --effort high" || true)"
 _ls_b="$(printf '%s\n' "$_ls_list" | grep -F "cd $(printf '%q' "$LST/.worktrees/ls-t11b") && claude --model opus --effort high" || true)"
 [[ -n "$_ls_a" && -n "$_ls_b" ]] && pass "T2-11 두 행의 수동 안내가 각자의 worktree 경로와 --model opus --effort high" || fail "T2-11: $_ls_list"
+_blk_leave
+) >"$_BLK_DIR/model.out" 2>"$_BLK_DIR/model.err" &
+_blk_started model
+fi
+
+_blk_join
 
 if [[ "$(trap -p EXIT)" == *_suite_on_exit* ]]; then
   PASS=$((PASS+1)); echo "  PASS: 조용한 중단 센티넬(EXIT trap)이 스위트 끝까지 유지됨"

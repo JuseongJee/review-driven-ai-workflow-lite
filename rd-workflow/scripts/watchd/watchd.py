@@ -2,8 +2,8 @@
 # watchd.py — 줄기 감시 공유 데몬과 클라이언트 (파일 하나, python3 표준 라이브러리만).
 #
 # 사용법: python3 -I watchd.py <register|unregister|poke|status|stop|daemon> [옵션]
-#   register [--launcher] [--channel <이름>] [--address <값>] [--herdr-pane <ID>]
-#       이 저장소와 이 세션을 데몬에 등록합니다. 줄기 판정·herdr pane 판정은 호출하는 래퍼(rd watch)가 먼저 합니다.
+#   register [--launcher] [--channel <이름>] [--address <값>] [--herdr-pane <ID>] [--hc-terminal <주소>]
+#       이 저장소와 이 세션을 데몬에 등록합니다. 줄기 판정·herdr pane·herdr app 터미널 판정은 호출하는 래퍼(rd watch)가 먼저 합니다.
 #       종료 코드: 0 등록됨 / 4 쓸 통로 없음 / 5 데몬을 띄우거나 접속하지 못함 / 6 이 저장소에 scan.sh 없음 / 7 수신 설정 없음
 #   unregister [--id <id>]   이 저장소에서 받는 세션을 뺍니다.
 #   poke                     등록된 저장소가 있을 때만 데몬을 깨워 이 저장소를 바로 훑게 합니다.
@@ -31,7 +31,7 @@ import time
 
 PROTO = 1
 SCRIPT = os.path.abspath(__file__)
-CHANNELS = ("claude-socket", "herdr-prompt")
+CHANNELS = ("claude-socket", "herdr-prompt", "hc-prompt")
 SOCK_PATH_MAX = 100
 def _scan_timeout():
     v = os.environ.get("RD_WATCHD_SCAN_TIMEOUT", "")
@@ -163,6 +163,11 @@ def managed_absent_since(mdir, start):
 
 def eligibility(repo, rec):
     """claude-socket 세션이 지금 받을 자격이 있는지 파일로 판정합니다. (참거짓, 사유)"""
+    if rec.get("channel") == "hc-prompt":
+        st = hc_state(rec.get("address") or "")
+        if st == "silent":
+            return False, "터미널이 AI 상태를 알리지 않습니다 — 확인 창이 떠 있거나 AI 가 끝났습니다"
+        return st == "ready", "" if st == "ready" else "터미널 상태를 조회하지 못했습니다 (hc get)"
     if rec.get("channel") != "claude-socket":
         return True, ""
     cfg = rec.get("config_dir") or default_config_dir()
@@ -224,10 +229,35 @@ def alive_check(rec):
             return r.returncode == 0
         except (OSError, subprocess.SubprocessError):
             return False
+    if ch == "hc-prompt":
+        # 상태가 비었거나 조회에 실패한 것은 끝난 증거가 아닙니다. 등록은 두고 eligibility 가 전달만 미룹니다.
+        return hc_state(addr) != "gone"
     return False
 
 
+def hc_state(addr):
+    """herdr app 터미널의 상태: gone(끝났거나 없음) | ready(AI 가 상태를 알림) | silent(상태 없음) | error(조회 실패).
+    silent 는 신뢰·훅 확인 창이 떠 있거나 AI 가 끝나고 셸로 돌아온 터미널입니다. 셸에 보내면 사건 글이 명령으로 실행되므로 보내지 않습니다."""
+    try:
+        r = subprocess.run(["hc", "get", addr, "--json"], stdin=subprocess.DEVNULL, env=hc_env(),
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=10)
+        # 오류 응답({"error":{"kind":…}})은 stderr 로 옵니다.
+        t = json.loads((r.stdout.strip() or r.stderr).decode("utf-8"))
+        if t.get("state") == "finished" or (t.get("error") or {}).get("kind") == "not_found":
+            return "gone"
+        if r.returncode != 0 or t.get("state") != "live":
+            return "error"
+        return "ready" if t.get("status") else "silent"
+    except (OSError, subprocess.SubprocessError, ValueError, AttributeError):
+        return "error"
+
+
 # ---------------------------------------------------------------- 통로 (D6)
+
+def hc_env():
+    """hc 를 부를 환경. 데몬을 띄운 세션의 HC_TERMINAL_ID 가 남아 있으면 hc 가 그 세션이 보낸 글로 보고 글을 태그로 감쌉니다."""
+    return {k: v for k, v in os.environ.items() if k != "HC_TERMINAL_ID"}
+
 
 def send_claude_socket(addr, text):
     payload = json.dumps({"type": "user", "message": {"role": "user", "content": text}}, ensure_ascii=False) + "\n"
@@ -262,7 +292,17 @@ def send_herdr_prompt(addr, text):
         raise OSError("herdr agent prompt 종료 코드 %d" % r.returncode)
 
 
-CHANNEL_SEND = {"claude-socket": send_claude_socket, "herdr-prompt": send_herdr_prompt}
+def send_hc_prompt(addr, text):
+    """herdr app 터미널에 한 줄로 보냅니다. 승인·질문 창이 떠 있으면 hc 가 거부하고, 사람이 치던 글이 있으면 hc 가 기다립니다.
+    기다리는 중에 시간 상한으로 끊으면 그 글은 나중에도 들어가지 않으므로, 실패로 보고 다음에 다시 보내도 두 번 들어가지 않습니다."""
+    one = " ; ".join(x for x in text.split("\n") if x)
+    r = subprocess.run(["hc", "send", "--json", "--", addr, one], stdin=subprocess.DEVNULL, env=hc_env(),
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
+    if r.returncode != 0:
+        raise OSError("hc send 종료 코드 %d" % r.returncode)
+
+
+CHANNEL_SEND = {"claude-socket": send_claude_socket, "herdr-prompt": send_herdr_prompt, "hc-prompt": send_hc_prompt}
 
 
 # ---------------------------------------------------------------- 데몬
@@ -832,7 +872,7 @@ def parse_args(argv, flags, valued):
 
 def cmd_register(argv):
     try:
-        o = parse_args(argv, ("--launcher",), ("--channel", "--address", "--herdr-pane"))
+        o = parse_args(argv, ("--launcher",), ("--channel", "--address", "--herdr-pane", "--hc-terminal"))
     except ValueError as e:
         print("감시: %s" % e)
         return 2
@@ -848,12 +888,16 @@ def cmd_register(argv):
             channel, address = "claude-socket", address or sock_env
         elif o.get("--herdr-pane"):
             channel, address = "herdr-prompt", address or o["--herdr-pane"]
+        elif o.get("--hc-terminal"):
+            channel, address = "hc-prompt", address or o["--hc-terminal"]
     elif channel == "claude-socket":
         address = address or sock_env
     elif channel == "herdr-prompt":
         address = address or o.get("--herdr-pane")
+    elif channel == "hc-prompt":
+        address = address or o.get("--hc-terminal")
     if channel not in CHANNELS or not address:
-        print("감시: 쓸 수 있는 알림 통로가 없습니다 (세션 소켓도 herdr pane 도 찾지 못했습니다)")
+        print("감시: 쓸 수 있는 알림 통로가 없습니다 (세션 소켓도 herdr pane 도 herdr app 터미널도 찾지 못했습니다)")
         return 4
     rec = {"id": address, "channel": channel, "address": address, "launcher": bool(o.get("--launcher"))}
     if channel == "claude-socket":
@@ -894,11 +938,11 @@ def cmd_register(argv):
 
 def cmd_unregister(argv):
     try:
-        o = parse_args(argv, (), ("--id", "--herdr-pane"))
+        o = parse_args(argv, (), ("--id", "--herdr-pane", "--hc-terminal"))
     except ValueError as e:
         print("감시: %s" % e)
         return 2
-    rid = o.get("--id") or os.environ.get("CLAUDE_CODE_MESSAGING_SOCKET") or o.get("--herdr-pane")
+    rid = o.get("--id") or os.environ.get("CLAUDE_CODE_MESSAGING_SOCKET") or o.get("--herdr-pane") or o.get("--hc-terminal")
     repo = default_repo()
     if not rid or not repo:
         print("감시: 뺄 세션 id 를 알 수 없습니다")

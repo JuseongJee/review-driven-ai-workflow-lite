@@ -10,6 +10,18 @@
 
 <!-- 관리 규칙(템플릿 개발 저장소): 발행 전에 마지막 VERSION 이후 완료 보고의 「사용자에게 달라진 것」 절에서 골라 `## 다음 발행` 절에 적습니다. 발행 스크립트가 이 제목을 새 VERSION 으로 바꿉니다. -->
 
+## 2026-12-15-221145
+
+- **`/fr do` 대화형이 herdr app(`hc`) 안에서도 돎**: 줄기 감시·컨텍스트 알림·자기 압축·발행 뒤 정리 대기가 줄기를 띄운 백엔드에 맞춰 동작합니다. herdr app 줄기에서는 `STREAM <줄기> error` 사건이 더 있습니다. 발행을 마친 herdr app 작업의 탭을 `rd task list` 가 닫습니다. 새 명령 `bash rd-workflow/scripts/fr_do/stream.sh backend|read <줄기>|send <줄기> "<글>"` 로 줄기 화면을 읽고 글을 보냅니다(터미널 herdr 와 herdr app 에서 같음). Claude 세션 소켓이 없는 호출 세션(Codex 등)이 herdr app 안에서도 감시 데몬에 등록됩니다(통로 `hc-prompt`).
+- **새 skill `compete`(`/compete <FR slug 또는 작업 설명>`)**: 같은 작업을 여러 AI(claude·codex·agy) 줄기에 맡기고, 시작 문답(AI·비교 명령·결과물 범위·원격 반영 확인) 뒤 AI 마다 `exp/<이름>-<AI>` 브랜치·worktree·herdr 탭을 띄웁니다. 진행 세션이 `bash rd-workflow/scripts/compete/compete.sh` 의 `measure`·`mutate`·`send` 등으로 같은 조건 측정·변이 확인·토론 3바퀴를 돌려 도출안 PR(또는 추천표)을 만들고, 건별 제기·반박·수용 흐름을 PR 본문에 정리합니다. 기존 PR 은 닫거나 merge 하지 않습니다. 줄기를 agy 로 띄울 수 있고(터미널 herdr 한정), agy 신뢰 기록에 그 worktree 가 없으면 그 탭에서 승인한 뒤 `compete.sh resend` 로 보내라고 안내합니다. full·lite 모두에 들어갑니다. 실제로 여러 AI 줄기를 끝까지 돌린 실측은 아직 없습니다.
+- **`/fr do` 자동 등록 기준에 「중요」 조건**: `fr_do_auto_register` 가 켜진 저장소에서, 마감 보고에 일을 멈추게 했다는 사실이나 시간·토큰·비용 손실의 실측값이 적힌 FR 후보는 「편의·개선」·「설계 필요」 제외와 상한에 걸리지 않고 `idea` 로 등록됩니다(설계가 필요한 것은 상세에 「방향은 사람이 정함」 을 적음). 그 밖의 후보 상한은 줄기당 2건·회차당 3건입니다.
+- **`/fr do` 호출 세션이 줄기의 대기 알림을 내지 않음**: 줄기가 자기 탭에서 사용자에게 묻는 질문·선택 창과 권한 승인 창에 대해 호출 세션이 「`<줄기>` 탭에서 답을 기다립니다」·「권한 승인을 기다립니다」 를 더는 알리지 않습니다. 사용자는 줄기 탭(herdr 탭 상태)에서 직접 보고 답합니다. 호출 세션이 권한 창을 대신 누르지 않는 것은 그대로입니다.
+- **`/fr` 하위 명령을 스크립트가 처리**: 새 `rd-workflow/scripts/fr_cmd.sh` 가 `list`·`add`·`status`·`park`·`archive`·`pri` 의 정해진 처리(표 조립, 인덱스 행 쓰기·이관·이동, 상태 전이, 등록 커밋)를 명령 한 번으로 합니다. fr skill 본문은 라우팅만 남고, GitHub 관련 공통 절은 `fr/github.md` 로 옮겨 `take`·`push` 만 읽습니다. `/fr list` 한 번의 비용이 약 20% 줄고(실측 $0.463 → $0.373), 구역 제목에 건수가 붙고 번호가 두 구역에 걸쳐 이어집니다. `/fr pri` 는 `pri collect`·`pri apply` 로 한 번에 반영하며, 모르는 제목이나 허용 값 밖이 있으면 아무 행도 바꾸지 않습니다.
+- **`/fr list` 표가 짧아짐**: 60자를 넘는 요약은 앞 60자 + `…` 로 나오고, 우선순위·GitHub 가 모든 행에서 `-` 이면 그 칸이 빠집니다(이 저장소 실측 출력 3,094 → 1,745 바이트).
+- **`/fr add` 가 다른 날짜의 같은 제목도 막음**: 이미 쓴 short-title(닫혀 인덱스에서 빠진 FR 포함)로 다른 날 등록하면 rc 1 로 등록하지 않고 그 상세 파일 경로를 알립니다. 기본 브랜치에만 있는 경우도 찾습니다.
+- **세션 시작 때 실리는 rd-workflow 규칙이 줄어듦**: `.claude/rules/rd-workflow/` 가 10,734자에서 6,725자로 줄었습니다. 뜻은 같고, 마감 단계의 FR done·완료 보고·`/clear` 안내는 `WORKFLOW.md` 「REQUEST 아카이브」 아래 절에서 읽습니다.
+- **`.lifecycle/` 의 새 런타임 파일이 발행을 막지 않음**: `.lifecycle/` 를 기본 무시하고 커밋하는 기록만 예외로 둡니다. 소비 프로젝트는 다음 `/tpl update` 에서 `.gitignore` 정리 마이그레이션(M003)이 이 줄들을 `.gitignore` 끝에 더합니다. worktree 를 지울 때 그 안 `.lifecycle/` 의 새 런타임 파일은 정리를 보류시키지 않습니다.
+
 ## 2026-12-14-134853
 
 - **줄기를 Codex 로 띄울 수 있음**: `promote.sh --agent codex`(light 줄기는 `rd light start … --agent codex`, 또는 `RD_SESSION_AGENT`·`models.json` 의 `session.agent`)로 작업 줄기를 Codex 로 돌립니다. 모델·effort 는 `session.codex` 칸입니다. 저장소마다 처음 한 번 Codex 의 폴더 신뢰 창과 hook 검토 창을 화면에서 승인해야 프로젝트 hook 이 켜지고(worktree 는 기본 체크아웃의 신뢰를 씀, promote 가 기동 전에 필요한 창만 알림), `rd task list` 가 `실행 AI: codex` 를 보입니다. Codex 줄기는 기동 때 업데이트 확인을 끄고, 커밋·마감 보고를 위해 기본 체크아웃·`.git`·그 worktree 의 git 폴더를 쓰기 허용(`--add-dir`)으로 받습니다. 그 줄기에서는 Codex 의 `.git` 보호가 꺼지며 `RD_CODEX_ADD_DIRS=0` 으로 끕니다. 호출 세션(FR 관리·감시·발행 허가)은 여전히 Claude 입니다.

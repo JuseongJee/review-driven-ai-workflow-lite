@@ -310,9 +310,9 @@ fr_register_run() { # <slug> → exit 0 (committed|already) / 3 (skipped)
   git cat-file -p "${ref}:${FR_IDX_PATH}" > "$base_f" 2>/dev/null || { _frr_skip "$slug" "$default" git-error "기본 브랜치의 인덱스를 읽을 수 없습니다"; _frr_restore_traps; return 3; }
   # base 가 개행으로 끝나지 않으면 합성 출력(개행 정규화)이 마지막 행을 수정으로 만들어 자기 검증(shape-mismatch) 에 영구히 걸린다 — 재실행으로 풀리지 않으므로 실행 가능한 사유로 낸다.
   [[ -z "$(tail -c1 "$base_f")" ]] || { _frr_skip "$slug" "$default" index-no-newline "기본 브랜치($default)의 인덱스 파일이 개행으로 끝나지 않습니다. 기본 브랜치에서 파일 끝 개행을 추가해 커밋한 뒤 재실행하십시오"; _frr_restore_traps; return 3; }
-  # 기본 브랜치 머리행과 현재 워킹트리 머리행이 다르면(예: 6-a 이관이 기본 브랜치에 아직 없음) 합성하면 칸 수가 어긋나 shape-mismatch 로 끝난다 — 먼저 알기 쉬운 사유로 건너뛴다.
+  # 기본 브랜치 머리행과 현재 워킹트리 머리행이 다르면(예: 머리행 이관이 기본 브랜치에 아직 없음) 합성하면 칸 수가 어긋나 shape-mismatch 로 끝난다 — 먼저 알기 쉬운 사유로 건너뛴다.
   hdr_base="$(_frr_header_names "$base_f")"; hdr_cur="$(_frr_header_names "$FR_IDX_PATH")"
-  [[ "$hdr_base" == "$hdr_cur" ]] || { _frr_skip "$slug" "$default" index-header-mismatch "기본 브랜치($default) 인덱스 머리행이 현재 워킹트리와 다릅니다 (기본 브랜치: $hdr_base / 현재: $hdr_cur). 옛 머리행 이관(\`/fr add\` 6-a)이 기본 브랜치에 아직 없습니다. 기본 브랜치 체크아웃에서 \`rd-workflow/claude_skills/fr/add.md\` 6-a 명령을 실행해 인덱스만 커밋한 뒤 재실행하십시오"; _frr_restore_traps; return 3; }
+  [[ "$hdr_base" == "$hdr_cur" ]] || { _frr_skip "$slug" "$default" index-header-mismatch "기본 브랜치($default) 인덱스 머리행이 현재 워킹트리와 다릅니다 (기본 브랜치: $hdr_base / 현재: $hdr_cur). 옛 머리행 이관이 기본 브랜치에 아직 없습니다. 기본 브랜치 체크아웃에서 \`bash rd-workflow/scripts/fr_cmd.sh index-migrate\` 를 실행해 인덱스만 커밋한 뒤 재실행하십시오"; _frr_restore_traps; return 3; }
   _frr_mktemp_into new_f || { _frr_skip "$slug" "$default" git-error "임시 파일 생성 실패"; _frr_restore_traps; return 3; }
   _frr_insert_row "$base_f" "$row" > "$new_f" || { _frr_skip "$slug" "$default" git-error "인덱스 합성 실패"; _frr_restore_traps; return 3; }
 

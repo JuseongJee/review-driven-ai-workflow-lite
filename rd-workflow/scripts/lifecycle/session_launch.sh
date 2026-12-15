@@ -15,8 +15,9 @@ _session_launch_build_args() {  # <model> <effort>
   return 0
 }
 
-# 실행 AI 별 기동 파일과 인자를 정합니다(spec D1): _SL_BIN(claude|codex)과 _SL_ARGS 를 채웁니다.
-#   claude 는 --model/--effort, codex 는 -m <모델> 과 -c model_reasoning_effort=<값> 입니다(칸이 비면 넘기지 않음).
+# 실행 AI 별 기동 파일과 인자를 정합니다(spec D1): _SL_BIN(claude|codex|agy)과 _SL_ARGS 를 채웁니다.
+#   claude·agy 는 --model/--effort, codex 는 -m <모델> 과 -c model_reasoning_effort=<값> 입니다(칸이 비면 넘기지 않음).
+#   agy 는 쓰기 허용 경로(--add-dir)를 더하지 않습니다 — worktree 에서 커밋을 막는지 실측하지 않았습니다(compete spec 2026-12-15-2005 D7).
 #   codex 는 늘 -c check_for_update_on_startup=false 를 붙입니다. npm·bun·brew 로 설치한 Codex 는 업데이트 확인이 켜져 있으면
 #   기동 때 업데이트 창을 띄워 입력을 막습니다(codex-cli 0.177.4 tui/src/update_prompt.rs). 사용자의 config.toml 은 바꾸지 않습니다.
 #   <worktree> 를 주면 codex 에 _session_launch_codex_add_dirs 의 쓰기 허용 경로를 더합니다.
@@ -28,6 +29,8 @@ sl_agent_argv() {  # <agent> <model> <effort> [<worktree>]
     if [[ -n "${3-}" ]]; then _SL_ARGS+=(-c "model_reasoning_effort=$3"); fi
     _SL_ARGS+=(-c check_for_update_on_startup=false)
     if [[ -n "${4-}" ]]; then _session_launch_codex_add_dirs "$4"; fi
+  elif [[ "${1:-claude}" == agy ]]; then
+    _SL_BIN=agy; _session_launch_build_args "${2-}" "${3-}"
   else
     _SL_BIN=claude; _session_launch_build_args "${2-}" "${3-}"
   fi
@@ -114,6 +117,38 @@ _session_launch_codex_trust_notice() {  # <worktree>
   return 0
 }
 
+# 재전달 안내 명령 — herdr 경로의 「승인 뒤 인계 전달·확인·인계·다시 확인」 문구가 보이는 명령입니다(compete spec D8).
+#   RD_LAUNCH_RESUME_CMD 가 있으면 그 문자열, 없으면 rd task resolve-launch 입니다. 경쟁 줄기(scripts/compete/compete.sh)는
+#   작업 색인에 행이 없어 resolve-launch 가 찾지 못하므로 자기 재전달 명령을 넘깁니다.
+_session_launch_resume_cmd() {  # <slug>
+  if [[ -n "${RD_LAUNCH_RESUME_CMD:-}" ]]; then printf '%s' "$RD_LAUNCH_RESUME_CMD"
+  else printf 'bash rd-workflow/scripts/rd task resolve-launch %s' "$1"; fi
+}
+
+# agy 신뢰 기록에 이 worktree 가 있는지 (rc 0 있음 / 1 없음·판정 불가). 읽기만 합니다(compete spec D7).
+#   <agy 홈>/settings.json 의 trustedWorkspaces 에 worktree 의 논리·물리 경로가 정확히 있을 때만 0 입니다.
+#   상위 폴더 기록은 신뢰로 보지 않습니다 — 하위에 적용되는지 실측하지 않았고, 틀리면 신뢰 창에 인계 문구가 입력됩니다.
+#   agy 홈은 RD_AGY_HOME, 없으면 ~/.gemini/antigravity-cli 입니다. 파일 없음·읽기 실패·python3 부재는 1 입니다.
+_session_launch_agy_trusted() {  # <worktree>
+  local f="${RD_AGY_HOME:-$HOME/.gemini/antigravity-cli}/settings.json" wp=""
+  [[ -f "$f" ]] || return 1
+  command -v python3 >/dev/null 2>&1 || return 1
+  wp="$(cd "$1" 2>/dev/null && pwd -P)" || wp=""
+  python3 -I - "$f" "$1" "$wp" <<'PYEOF_AGY'
+import json, sys
+try:
+    with open(sys.argv[1], encoding="utf-8") as fh:
+        d = json.load(fh)
+    lst = d.get("trustedWorkspaces") if isinstance(d, dict) else None
+    if not isinstance(lst, list):
+        sys.exit(1)
+    want = {p.rstrip("/") for p in sys.argv[2:] if p}
+    sys.exit(0 if any(isinstance(x, str) and x.rstrip("/") in want for x in lst) else 1)
+except Exception:
+    sys.exit(1)
+PYEOF_AGY
+}
+
 session_launch_command() {  # <worktree-path> <slug> [<model> [<effort> [<agent>]]]
   local model="${3-}" effort="${4-}" agent="${5:-claude}" _a
   if [[ $# -lt 3 ]]; then
@@ -121,7 +156,7 @@ session_launch_command() {  # <worktree-path> <slug> [<model> [<effort> [<agent>
     model="$SL_MODEL"; effort="$SL_EFFORT"
   fi
   sl_agent_argv "$agent" "$model" "$effort" "$1"
-  if [[ "$agent" == codex ]]; then printf 'cd %q && RD_AGENT=codex %s' "$1" "$_SL_BIN"; else printf 'cd %q && %s' "$1" "$_SL_BIN"; fi
+  if [[ "$agent" != claude ]]; then printf 'cd %q && RD_AGENT=%s %s' "$1" "$agent" "$_SL_BIN"; else printf 'cd %q && %s' "$1" "$_SL_BIN"; fi
   for _a in ${_SL_ARGS[@]+"${_SL_ARGS[@]}"}; do printf ' %q' "$_a"; done
   printf '\n'
 }
@@ -707,8 +742,13 @@ session_handoff_deliver() {  # <slug> <worktree-path> <request-path> [<backend>]
   if [[ -z "$agent" ]] && declare -F tasks_index_get >/dev/null 2>&1; then
     agent="$(tasks_index_get "$slug" agent 2>/dev/null)" || agent=""
   fi
-  [[ "$agent" == codex ]] || agent=claude
+  case "$agent" in codex|agy) ;; *) agent=claude ;; esac
   if ! session_backend_usable "$backend"; then
+    return 1
+  fi
+  # agy 는 herdr 에서만 인계를 보냅니다(compete spec D7).
+  if [[ "$agent" == agy && "$backend" != herdr ]]; then
+    SL_DELIVER_REASON="agy 세션은 터미널 herdr 에서만 인계를 보냄"
     return 1
   fi
   if [[ "$backend" == hc ]]; then
@@ -723,12 +763,13 @@ session_handoff_deliver() {  # <slug> <worktree-path> <request-path> [<backend>]
   agent_name="$(_session_launch_agent_name "$slug")"
   psecs="$(_session_launch_timeout_secs RD_LAUNCH_PROMPT_TIMEOUT 15)"
   SL_HANDOFF_LAST_STATUS=""
-  if [[ "$agent" == codex && "$mode" == recheck ]]; then
-    _session_handoff_deliver_unknown "codex 세션은 화면으로 제출 여부를 판정하지 않음 — 인계를 다시 보내지 않음"
-    printf 'codex 세션은 인계가 제출됐는지 화면으로 판정하지 않습니다 — %s 탭 화면을 직접 확인하십시오(인계는 다시 보내지 않았습니다).\n' "$slug" >&2
+  # claude 화면 전용 판정(입력창 잔존·Enter 복구·기록 흔적)은 claude 에만 씁니다 — codex·agy 는 화면으로 판정하지 않습니다.
+  if [[ "$agent" != claude && "$mode" == recheck ]]; then
+    _session_handoff_deliver_unknown "${agent} 세션은 화면으로 제출 여부를 판정하지 않음 — 인계를 다시 보내지 않음"
+    printf '%s 세션은 인계가 제출됐는지 화면으로 판정하지 않습니다 — %s 탭 화면을 직접 확인하십시오(인계는 다시 보내지 않았습니다).\n' "$agent" "$slug" >&2
     return 2
   fi
-  if [[ "$mode" != first && "$agent" != codex ]]; then
+  if [[ "$mode" != first && "$agent" == claude ]]; then
     local pre=0
     _session_handoff_enter_recover "$agent_name" "$slug" "$psecs" || pre=$?
     if [[ "$pre" -eq 0 ]]; then
@@ -799,7 +840,7 @@ session_handoff_deliver() {  # <slug> <worktree-path> <request-path> [<backend>]
     SL_DELIVER_REASON="agent prompt 거부(agent_blocked) — 세션이 확인을 기다려 인계를 보내지 않음"
     SL_DELIVER_HANDOFF="unsent"
     if [[ "$mode" == first ]]; then
-      printf '세션이 확인을 기다리고 있어 시작 프롬프트를 보내지 않았습니다 — 승인한 뒤 전달: bash rd-workflow/scripts/rd task resolve-launch %s\n' "$slug" >&2
+      printf '세션이 확인을 기다리고 있어 시작 프롬프트를 보내지 않았습니다 — 승인한 뒤 전달: %s\n' "$(_session_launch_resume_cmd "$slug")" >&2
     else
       # resolve-launch 는 이미 ok 로 확정했으므로 재실행을 권하지 않는다 — 인계 문구는 resolve-launch 가 이어서 출력한다.
       printf '세션이 확인을 기다리고 있어 인계를 보내지 않았습니다 — %s 탭에서 승인한 뒤 아래 인계 문구를 붙여 넣으십시오.\n' "$slug" >&2
@@ -813,8 +854,8 @@ session_handoff_deliver() {  # <slug> <worktree-path> <request-path> [<backend>]
   printf '시작 프롬프트가 처리됐는지 확인하지 못했습니다(%s) — 입력창을 확인합니다.\n' "$reason" >&2
   # 확인 실패 뒤 복구 — 문구가 Enter 없이 입력창에 남았으면 Enter 만 보낸다.
   local rec=0
-  if [[ "$agent" == codex ]]; then
-    rec=3; SL_HANDOFF_RECOVER_NOTE="codex 세션은 화면 판정을 하지 않음"
+  if [[ "$agent" != claude ]]; then
+    rec=3; SL_HANDOFF_RECOVER_NOTE="${agent} 세션은 화면 판정을 하지 않음"
   else
     _session_handoff_enter_recover "$agent_name" "$slug" "$psecs" || rec=$?
   fi
@@ -830,12 +871,12 @@ session_handoff_deliver() {  # <slug> <worktree-path> <request-path> [<backend>]
     1) printf '세션이 idle 이고 입력창에 인계 문구가 없습니다 — 인계가 입력되지 않았을 수 있습니다.\n' >&2 ;;
     2) printf 'Enter 를 보냈지만 처리 시작을 확인하지 못했습니다.\n' >&2 ;;
     *)
-      if [[ "$agent" == codex ]]; then printf '%s 탭 화면을 직접 확인하십시오(codex 세션은 화면으로 판정하지 않습니다).\n' "$slug" >&2
+      if [[ "$agent" != claude ]]; then printf '%s 탭 화면을 직접 확인하십시오(%s 세션은 화면으로 판정하지 않습니다).\n' "$slug" "$agent" >&2
       else printf '화면으로 판정하지 못했습니다(%s).\n' "${SL_HANDOFF_RECOVER_NOTE:-이유 모름}" >&2; fi ;;
   esac
   if [[ "$mode" == first ]]; then
     # 이 시점의 launch 는 unknown 이라 resolve-launch 를 실행할 수 있다(호출 세션 AI 도 실행 가능).
-    printf '다시 확인: bash rd-workflow/scripts/rd task resolve-launch %s — 입력창에 인계 문구가 남아 있으면 Enter 만 보내고, 이미 제출됐으면 그대로 둡니다(문구를 다시 보내지 않습니다).\n' "$slug" >&2
+    printf '다시 확인: %s — 입력창에 인계 문구가 남아 있으면 Enter 만 보내고, 이미 제출됐으면 그대로 둡니다(문구를 다시 보내지 않습니다).\n' "$(_session_launch_resume_cmd "$slug")" >&2
   else
     _session_handoff_manual_notice "$slug"
   fi
@@ -949,6 +990,12 @@ session_launch() {  # <worktree-path> <slug> <request-path> [<model>] [<backend>
     printf '%s\n' "$(session_launch_command "$wt" "$slug" "$model" "$effort" "$agent")" >&2
     printf 'none\n'; return 0
   fi
+  # agy 는 터미널 herdr 에서만 자동으로 띄웁니다(compete spec D7) — hc·orca 의 첫 입력 전달 방식은 agy 에서 확인하지 않았습니다.
+  if [[ "$agent" == agy && "$backend" != herdr ]]; then
+    printf 'agy 세션은 터미널 herdr 에서만 자동으로 띄웁니다. 아래 명령으로 시작하십시오.\n' >&2
+    printf '%s\n' "$(session_launch_command "$wt" "$slug" "$model" "$effort" "$agent")" >&2
+    printf 'none\n'; return 0
+  fi
   [[ "$agent" != codex ]] || _session_launch_codex_trust_notice "$wt"
   if [[ "$backend" == hc ]]; then
     _session_launch_hc "$wt" "$slug" "$req" "$model" "$effort" "$agent"
@@ -975,8 +1022,9 @@ session_launch() {  # <worktree-path> <slug> <request-path> [<model>] [<backend>
   # cwd·환경 전달: 새 셸에 `send-text` 로 타이핑해 넣는 방식은 그 셸이 입력을 받을 준비가
   # 됐다는 보장이 없어 경합이 생긴다(agent start 가 곧바로 이어지면 cd·export 가 씹힐 수
   # 있다). `tab create` 가 `--cwd`·`--env` 를 직접 받으므로 인자로 넘겨 경합을 없앤다.
-  local outfile rc pane_id tab_id agent_name
+  local outfile rc pane_id tab_id agent_name agy_trusted=1
   agent_name="$(_session_launch_agent_name "$slug")"
+  if [[ "$agent" == agy ]] && ! _session_launch_agy_trusted "$wt"; then agy_trusted=0; fi
   # mktemp 실패는 4상태 계약(ok/failed/none/unknown) 안에서 끝낸다 — 함수 계약이
   # stdout 한 줄이므로 exit 로 프로세스를 죽이면 호출부가 빈 값을 색인에 기록한다.
   outfile="$(mktemp)" || {
@@ -1079,7 +1127,7 @@ session_launch() {  # <worktree-path> <slug> <request-path> [<model>] [<backend>
     # 여기서는 손대지 않고 unknown 으로 넘겨 확인 방법만 알린다.
     if [[ "$_cls_out" == $'error\tagent_not_ready' || "$_cls_err" == $'error\tagent_not_ready' ]]; then
       printf '세션이 떴지만 시작 단계에서 확인을 기다리고 있습니다(blocked) — herdr 화면에서 승인해 주십시오.\n' >&2
-      printf '승인 뒤 인계 전달: bash rd-workflow/scripts/rd task resolve-launch %s\n' "$slug" >&2
+      printf '승인 뒤 인계 전달: %s\n' "$(_session_launch_resume_cmd "$slug")" >&2
       _session_launch_meta_put launch-reason "agent start 거부(agent_not_ready) — 시작 단계에서 확인 대기, 인계 보내지 않음"
       _session_launch_meta_put launch-handoff unsent
       printf 'unknown\n'; return 0
@@ -1089,7 +1137,7 @@ session_launch() {  # <worktree-path> <slug> <request-path> [<model>] [<backend>
     # 세션을 죽입니다 — 정리는 **시작되지 않았음이 확인된 오류**에만 합니다.
     if [[ $rc -eq 124 ]]; then
       printf '시작 요청 뒤 응답이 시간 안에 오지 않았습니다(agent start 타임아웃) — 세션이 살아 있을 수 있어 tab 을 닫지 않습니다.\n' >&2
-      printf '확인·인계: bash rd-workflow/scripts/rd task resolve-launch %s\n' "$slug" >&2
+      printf '확인·인계: %s\n' "$(_session_launch_resume_cmd "$slug")" >&2
       _session_launch_meta_put launch-reason "agent start 응답 시간 초과(rc=124) — 인계 보내지 않음"
       _session_launch_meta_put launch-handoff unsent
       printf 'unknown\n'; return 0
@@ -1099,6 +1147,16 @@ session_launch() {  # <worktree-path> <slug> <request-path> [<model>] [<backend>
     printf '자동 기동에 실패했습니다(agent start, rc=%s). 아래 명령으로 시작하십시오.\n' "$rc" >&2
     printf '%s\n' "$(session_launch_command "$wt" "$slug" "$model" "$effort" "$agent")" >&2
     printf 'failed\n'; return 0
+  fi
+
+  # agy 신뢰 기록이 없으면 인계를 보내지 않습니다(compete spec D7). 신뢰 창이 떠 있으면 인계 문구가 그 창에 입력됩니다.
+  #   rd 는 agy 신뢰 설정을 고치지 않고(--settings 로 세션 한정 신뢰를 넣지도 않음), 사람이 승인한 뒤 재전달합니다.
+  if [[ "$agent" == agy && "$agy_trusted" -eq 0 ]]; then
+    printf 'agy 세션이 이 폴더(%s)를 처음 열어 신뢰 창을 띄울 수 있습니다 — %s 탭에서 승인하십시오(창이 없으면 그대로 두십시오). 신뢰 창에 인계 문구가 입력되지 않도록 인계는 아직 보내지 않았습니다. rd 는 agy 신뢰 설정을 고치지 않습니다.\n' "$wt" "$slug" >&2
+    printf '승인 뒤 인계 전달: %s\n' "$(_session_launch_resume_cmd "$slug")" >&2
+    _session_launch_meta_put launch-reason "agy 신뢰 기록 없음 — 인계 보내지 않음"
+    _session_launch_meta_put launch-handoff unsent
+    printf 'unknown\n'; return 0
   fi
 
   # 인계 전달 — 문구·호출 모두 재사용 헬퍼가 담당합니다(F4). 승인 뒤 재개 경로
@@ -2274,6 +2332,7 @@ session_tab_close_if_ended() {  # <slug>
     # 채팅은 CLI 로 닫을 수 없고 터미널만 닫으면 화면 종류에 따라 동작이 갈린다(spec D7). " — " 앞까지만 목록에 보인다.
     printf 'Orca 사이드바의 %s 아래 에이전트는 직접 닫아 주십시오(채팅은 CLI 로 닫을 수 없습니다)\n' "$(_session_branch_label "$slug")"; return 1
   fi
+  if [[ "$backend" == hc ]]; then source "$(dirname "${BASH_SOURCE[0]}")/../fr_do/_tab_close_hc.sh"; fr_do_tab_close_hc "$slug"; return $?; fi
   if [[ "$backend" != herdr ]]; then
     printf '백엔드가 herdr 가 아님 — 탭을 닫지 않음\n'; return 1
   fi
