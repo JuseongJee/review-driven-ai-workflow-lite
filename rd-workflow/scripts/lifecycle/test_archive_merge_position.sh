@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # test_archive_merge_position.sh — seal 뒤 main 병합 위치 변경(change spec D2~D5)의 archive 경로 통합 테스트.
-# 케이스(T2·T3+T4·T4s·T3c·T8·T8b·T8c·T9)는 promote → 실제 리뷰 세션 → seal → archive.sh 를 그대로 거친다.
+# 케이스(T2·T3+T4·T4s·T3c·T8·T8b·T8c·T9·T10)는 promote → 실제 리뷰 세션 → seal → archive.sh 를 그대로 거친다.
 # 발행 게이트 자체를 검증하므로 단위 테스트로 대신할 수 없다.
 # 시간: promote → 리뷰 세션 → seal 까지 마친 저장소 틀은 한 번만 만들고, 케이스마다 같은 절대 경로($C)에 복사해 쓴다
 # (task-state 의 worktree-path·origin URL·worktree 연결이 절대 경로라 다른 경로로는 옮길 수 없다).
@@ -273,6 +273,25 @@ want t9 && echo "== T9: 기본 브랜치를 정할 수 없으면 전체 트리 �
     ! grep -q '^fr-changes-hash=' "$SEAL_FILE"; mark $? "T9: 마커에 fr-changes-hash 없음"
     has "$SEAL_OUT" "전체 트리 기준"; mark $? "T9: 전체 트리 기준 봉인 안내" "$SEAL_OUT"
   fi
+}
+
+# 기본 체크아웃이 기본 브랜치가 아니면 병합 전에 멈춘다. 다른 브랜치면 그 브랜치의 리뷰 안 된 커밋이 함께 발행되고,
+# detached HEAD 면 로컬 기본 브랜치가 발행을 따라가지 못한다. 작업 worktree 에서 부르는 실제 경로(기본 체크아웃 재실행)로 본다.
+want t10 && echo "== T10: 기본 체크아웃이 다른 브랜치·detached HEAD → 병합하지 않고 멈춤" && use_tpl && {
+  git -C "$R" switch -q -c other
+  printf 'unreviewed\n' > "$R/other.txt"; git -C "$R" add other.txt && git -C "$R" commit -q -m "other: 리뷰 안 된 커밋"
+  origin_before="$(git -C "$B" rev-parse main)"
+  for t10_at in other detached; do
+    [[ "$t10_at" == detached ]] && git -C "$R" switch -q --detach main
+    before="$(state_hashes)"
+    AOUT="$( cd "$W" && bash rd-workflow/scripts/lifecycle/archive.sh 2>&1 )" && ARC=0 || ARC=$?
+    after="$(state_hashes)"
+    [[ "$t10_at" == other ]] && t10_cur="other" || t10_cur="detached HEAD"
+    rc=0; { [[ "$ARC" -ne 0 ]] && has "$AOUT" "기본 브랜치(main)가 아니라 ${t10_cur} 에 있습니다"; } || rc=1
+    mark $rc "T10-${t10_at}: rc≠0 이고 현재 위치 안내" "rc=${ARC}: ${AOUT}"
+    [[ "$before" == "$after" && "$(git -C "$B" rev-parse main)" == "$origin_before" ]]
+    mark $? "T10-${t10_at}: 기본 체크아웃 HEAD·인덱스·워킹트리와 원격 main 불변" "before=${before} after=${after}"
+  done
 }
 
 echo ""

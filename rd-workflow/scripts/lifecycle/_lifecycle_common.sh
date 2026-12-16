@@ -64,6 +64,10 @@ _archive_clean_list() {
 #     커밋되지 않는다.
 #   - git 조회가 실패하면 rc 1 (판정할 수 없으면 발행하지 않는다).
 #   멈출 때는 목록을 먼저, 요약을 마지막 줄에 낸다 — 발행 큐가 archive 출력의 마지막 줄을 실패 사유로 기록한다.
+#   요약에는 변경이 있는 체크아웃 경로를 넣는다 — 작업 worktree 에서 부르면 기본 체크아웃으로 재실행되므로 호출 위치와 다르다.
+#   그 체크아웃을 다른 세션이 쓰고 있을 수 있어 직접 정리하기 전에 주인을 확인하게 한다. task-state 가 다른 작업을 가리키는
+#   경우(--no-worktree 작업의 점유)는 archive.sh 의 override 불일치 검사가 이 검사보다 먼저 멈춘다
+#   (FR archive-dirty-guard-other-session-guidance).
 archive_clean_wait() {
   local prot="$1" max="$2" step="$3"
   local start="$SECONDS" announced=0 top st untr overlap tracked left
@@ -78,7 +82,7 @@ archive_clean_wait() {
     overlap="$(archive_untracked_overlap "$prot" "$untr")"
     if [[ -n "$overlap" ]]; then
       _archive_clean_list "$overlap"
-      printf 'archive: worktree dirty — 위 미추적 파일이 이번 발행이 쓰는 경로(병합이 들여오는 파일·정리 커밋 경로)와 겹칩니다. 옮기거나 지운 뒤 재실행하십시오\n' >&2
+      printf 'archive: worktree dirty — 발행 위치인 기본 체크아웃(%s)의 위 미추적 파일이 이번 발행이 쓰는 경로(병합이 들여오는 파일·정리 커밋 경로)와 겹칩니다. 다른 세션이 그 체크아웃에서 만든 파일일 수 있으니 git -C %q status 로 확인하고, 그 세션의 파일이면 그 세션이 마친 뒤, 주인 없는 파일이면 옮기거나 지운 뒤 재실행하십시오\n' "$top" "$top" >&2
       return 1
     fi
     tracked="$(printf '%s\n' "$st" | awk 'length($0) && substr($0, 1, 3) != "?? "')"
@@ -93,9 +97,9 @@ archive_clean_wait() {
     if (( SECONDS - start >= max )); then
       _archive_clean_list "$tracked"
       if (( max > 0 )); then
-        printf 'archive: worktree dirty — 위 추적 파일 변경이 %s초를 기다린 뒤에도 남아 있습니다. git status 확인 후 commit/stash 후 재실행\n' "$max" >&2
+        printf 'archive: worktree dirty — 발행 위치인 기본 체크아웃(%s)의 위 추적 파일 변경이 %s초를 기다린 뒤에도 남아 있습니다. 다른 세션이 그 체크아웃에서 작업 중일 수 있으니 git -C %q status 로 확인하고, 그 세션의 변경이면 그 세션이 커밋하거나 마친 뒤, 주인 없는 변경이면 커밋하거나 stash 한 뒤 재실행하십시오\n' "$top" "$max" "$top" >&2
       else
-        printf 'archive: worktree dirty — 위 추적 파일 변경이 있습니다. git status 확인 후 commit/stash 후 재실행\n' >&2
+        printf 'archive: worktree dirty — 발행 위치인 기본 체크아웃(%s)에 위 추적 파일 변경이 있습니다. 다른 세션이 그 체크아웃에서 작업 중일 수 있으니 git -C %q status 로 확인하고, 그 세션의 변경이면 그 세션이 커밋하거나 마친 뒤, 주인 없는 변경이면 커밋하거나 stash 한 뒤 재실행하십시오\n' "$top" "$top" >&2
       fi
       return 1
     fi
@@ -574,8 +578,10 @@ EOF
   return 1
 }
 
-# archive_extra_commits_check <repo_root> <baseline_oid> <head_oid>
+# archive_extra_commits_check <repo_root> <baseline_oid> <head_oid> [<제외 커밋 목록>]
 #   기준선 이후 얹힌 커밋이 허용 경로 안의 변경만 담고 있는지 본다.
+#   제외 커밋 목록(줄 구분 전체 OID)은 판정하지 않는다 — 호출부가 「원격 기본 브랜치에 이미 있는 변경만 들여온 병합」 으로
+#   확인한 커밋이다(FR archive-upstream-merge-blocked). 그 병합이 들여온 내용은 이미 원격에 있어 이번 발행으로 새로 나가지 않는다.
 #   rc 0 = 통과, 1 = 차단, 2 = git 실행 오류
 #
 # **이 판정은 근사다** (change spec D1). 커밋의 출처를 구분하지 못하므로 단독으로는
@@ -590,7 +596,7 @@ EOF
 # NUL 구분 출력을 명령 치환으로 받지 않는다 — bash 가 NUL 을 제거해 경로가 이어붙는다.
 # 프로세스 치환도 쓰지 않는다 — git 종료 코드를 잃어 "명령 실행 오류" 를 판정할 수 없다.
 archive_extra_commits_check() {
-  local root="$1" baseline="$2" head_oid="$3"
+  local root="$1" baseline="$2" head_oid="$3" exempt="${4:-}"
   local allowed_set="" rel commits sha subj tmp p n blocked=0 hit
 
   # 목록을 **먼저 캡처하고 helper 의 rc 를 따로 본다.** heredoc 안 명령 치환
@@ -621,6 +627,8 @@ EOF
   while IFS= read -r sha; do
     [[ -n "$sha" ]] || continue
     subj="$(git -C "$root" log -1 --pretty=%s "$sha" 2>/dev/null)" || return 2
+    # 넷째 인자의 커밋(원격 기본 브랜치에 이미 있는 변경만 들여온 병합 — archive.sh _archive_upstream_merges)은 보지 않는다.
+    case $'\n'"$exempt"$'\n' in *$'\n'"$sha"$'\n'*) continue ;; esac
 
     if ! git -C "$root" rev-parse --verify --quiet "${sha}^1" >/dev/null 2>&1; then
       printf 'archive:   %s %s — 부모가 없는 커밋\n' "${sha:0:8}" "$subj" >&2
@@ -1093,6 +1101,54 @@ EOF
 # 명령은 **실행 위치에 결속**한다. FR promote-advice-not-target-bound 가 기록한 결함을
 # 반복하지 않는다 — 위치를 지정하지 않은 안내는 사용자가 다른 워킹트리에서 실행해
 # 엉뚱한 대상을 바꾸게 만든다.
+# archive_record_added <root> <fr_ref> <slug> <기본 브랜치> — fr 브랜치에 기록 커밋(REQUEST 보관본 추가)이 있는지 본다.
+#   rc 0 있음 / 1 없음(이 작업의 커밋이 REQUEST.md 를 바꿈 — 보관할 내용이 있다) / 3 없음(REQUEST.md 를 바꾸지 않아 보관할
+#   내용이 없다) / 2 판정 불가(기준 이력 없음·git 실패). rc 0·1·3 이면 판정에 쓴 기준 커밋을 stdout 으로 낸다.
+#   멈춤은 rc 1 만이다 — 기록 없이 발행해 기본 브랜치에 남는 것은 이 작업이 쓴 REQUEST.md 이고, 바꾸지 않은 템플릿의 보관본을
+#   만들게 하지 않는다. rc 3 은 호출부가 경고만 낸다.
+#   archive.sh Step 2 와 rd publish request 가 같이 쓴다(FR archive-missing-record-commit-warn-only).
+#   범위는 이 작업의 착수 커밋(dup_start_commit) 앞부터 fr 끝까지의 first-parent 커밋이다. 그래서 발행 뒤 더한 커밋만 다시
+#   발행할 때도 앞서 발행한 기록 커밋을 센다(FR publish-followup-record-commit-rejected). 착수 커밋을 못 구하면 기본 브랜치와의
+#   병합 기준부터 본다. 병합 커밋의 변경은 세지 않는다(--diff-merges=off) — fr 에 기본 브랜치를 합쳐도 다른 작업의 보관본이
+#   이 작업의 기록으로 세어지지 않는다. 출력을 변수에 모은 뒤 끝까지 소비하는 grep 으로 판정한다(grep -q 의 SIGPIPE 회피).
+archive_record_added() {
+  local root="$1" fr_ref="$2" slug="$3" def="${4:-}" s="" from="" added touched
+  declare -F dup_start_commit >/dev/null 2>&1 || source "$(dirname "${BASH_SOURCE[0]}")/_dup_guard.sh" >/dev/null 2>&1 || true
+  if declare -F dup_start_commit >/dev/null 2>&1; then
+    s="$(dup_start_commit "$root" "$slug" 2>/dev/null)" || s=""
+  fi
+  if [[ -n "$s" ]]; then
+    from="$(git -C "$root" rev-parse -q --verify "${s}^1" 2>/dev/null)" || from=""
+  fi
+  if [[ -z "$from" && -n "$def" ]]; then
+    from="$(git -C "$root" merge-base "$def" "$fr_ref" 2>/dev/null)" || from=""
+  fi
+  [[ -n "$from" ]] || return 2
+  added="$(git -C "$root" log --first-parent --diff-merges=off --diff-filter=A --name-only --pretty=format: "${from}..${fr_ref}" 2>/dev/null)" || return 2
+  touched="$(git -C "$root" log --first-parent --diff-merges=off --format=%H "${from}..${fr_ref}" -- REQUEST.md 2>/dev/null)" || return 2
+  printf '%s\n' "$from"
+  if grep -E '^rd-workflow-workspace/backlog/request-archive/[^/]+\.md$' <<<"$added" | grep -v '/README\.md$' >/dev/null; then
+    return 0
+  fi
+  [[ -n "$touched" ]] && return 1
+  return 3
+}
+
+# archive_record_missing_guide <줄 머리> <작업 worktree|빈 값> <slug> <기준 커밋> — 기록 커밋이 없을 때 할 일을 stdout 으로 낸다.
+#   순서는 WORKFLOW.md 「REQUEST 아카이브」 와 PUBLISH.md 「seal 직후 — 묻지 않고 하는 단계」 의 기록 커밋이다.
+archive_record_missing_guide() {
+  local p="$1" wt="$2" slug="$3" from="$4" ts
+  ts="$(date +%Y-%m-%d-%H%M)"
+  printf '%s  기록 없이 발행하면 기본 브랜치에 이 작업의 REQUEST.md 가 남고 Source FR 이 done 이 되지 않습니다.\n' "$p"
+  printf '%s  작업 worktree(%s 를 체크아웃한 곳)에서 기록 커밋을 만든 뒤 다시 실행하십시오(절차: rd-workflow/docs/flows/WORKFLOW.md 「REQUEST 아카이브」):\n' "$p" "fr/$slug"
+  [[ -z "$wt" ]] || printf '%s    cd "%s"\n' "$p" "$wt"
+  printf '%s    1. REQUEST 보관: cp REQUEST.md rd-workflow-workspace/backlog/request-archive/%s-%s.md\n' "$p" "$ts" "$slug"
+  printf '%s       그다음 REQUEST.md 를 빈 템플릿으로 되돌립니다(착수 전 내용: git show %s:REQUEST.md > REQUEST.md)\n' "$p" "${from:0:9}"
+  printf '%s    2. FR done(Source FR 이 - 가 아닐 때): bash rd-workflow/scripts/rd task fr-done\n' "$p"
+  printf '%s    3. 완료 보고(workflow.json 의 auto_completion_report): rd-workflow-workspace/reports/completions/%s-%s.md\n' "$p" "$ts" "$slug"
+  printf '%s    4. 바뀐 파일을 한 커밋으로 커밋합니다: git add -A && git commit -m "docs: %s 기록"\n' "$p" "$slug"
+}
+
 archive_block_notice() {
   local fr_ref="$1" root="$2" kind="${3:-commit}"
   printf 'archive: tag 와 push 를 실행하지 않았습니다 — 리뷰를 거치지 않은 내용이 발행될 수 있습니다\n' >&2

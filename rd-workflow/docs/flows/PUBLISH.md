@@ -178,7 +178,7 @@ Codex 처럼 Claude Code 가 아닌 AI 로 호출 세션을 돌릴 때 달라지
 
 ### 발행을 마친 작업의 탭 정리
 
-발행을 마친 작업의 탭·worktree·로컬 브랜치는 기본 체크아웃의 `rd task list --close-tab-only <slug>` 가 정리합니다. 탭을 닫는 조건은 정리 규칙(pane 하나, 탭 안 세션이 모두 입력 대기, 입력창이 빔) 그대로입니다. 호출 세션은 `rd task list` 를 직접 치지 않고 아래 경로로 부릅니다. 기다렸다가 부르는 대상은 herdr 탭을 기록한 작업(색인 `launch-backend=herdr`, `launch-tab` 있음)과 herdr app 에서 띄운 작업(`launch-backend=hc`)이고, 그 밖의 작업은 전처럼 `rd task list` 로 정리합니다.
+발행을 마친 작업의 탭·worktree·로컬 브랜치는 기본 체크아웃의 `rd task list --close-tab-only <slug>` 가 정리합니다. 탭을 닫는 조건은 정리 규칙 그대로입니다. 터미널 herdr 는 pane 하나, 탭 안 세션이 모두 입력 대기, 입력창이 빔입니다. herdr app 은 세션이 입력 대기이고 입력창이 빌 때 그 세션의 터미널을 끝냅니다(같은 탭에 나눠 둔 다른 pane 은 남습니다). 호출 세션은 `rd task list` 를 직접 치지 않고 아래 경로로 부릅니다. 기다렸다가 부르는 대상은 herdr 탭을 기록한 작업(색인 `launch-backend=herdr`, `launch-tab` 있음)과 herdr app 으로 띄운 작업(색인 `launch-backend=hc`)이고, 그 밖의 작업은 전처럼 `rd task list` 로 정리합니다.
 
 - `rd publish watch` 를 쓰는 호출 세션: 감시가 `발행 결과 <slug>: 성공` 줄 아래 `탭 정리:` 줄을 냈으면 따로 할 일이 없습니다. 다시 띄운 감시가 작업 세션이 입력 대기가 된 때 정리를 한 번 부르고, 그 결과를 사건으로 내고 끝납니다. 입력 대기가 아니면(작업 중·승인 창·상태 판정 불가) 다음 주기(10초, `RD_PQ_TIDY_POLL`)에 다시 봅니다.
 - 공유 데몬에 등록한 호출 세션: `[rd-watch]` 글의 `발행 결과 <slug>: 성공` 줄을 처리할 때 `bash rd-workflow/scripts/rd publish tidy <slug>` 를 백그라운드로 실행합니다. 감시와 같은 판정으로 기다렸다가 정리를 한 번 부르고 종료 코드 0 으로 끝납니다(`--timeout <초>` 를 넘기면 종료 코드 4). `/fr do` 줄기는 마감의 `close.sh` 가 같은 정리를 하므로 부르지 않아도 됩니다.

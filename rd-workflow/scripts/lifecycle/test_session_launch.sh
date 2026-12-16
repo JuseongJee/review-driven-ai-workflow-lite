@@ -1818,6 +1818,9 @@ TQ_TYPED="입력창에 보내지 않은 글이 있음"; TQ_UNK="입력줄을 확
 tq_input_case 0 - "빈 입력 상자면 닫는다" "$TQ_B" "$TQ_P" "$TQ_B" "${TQ_S[@]}"
 grep -qxF 'pane read wX:p1 --source visible --lines 20 --format ansi' "$TQ/calls.log" \
   && pass "입력 상자는 그 에이전트 pane 의 보이는 화면 20줄을 ANSI 로 읽는다" || fail "pane read 인자: $(grep '^pane read' "$TQ/calls.log")"
+# 위 경계에 세션 제목(claude -n)이 든 화면 — 넓은 글자를 2칸으로 세면 아래 경계와 너비(40)가 같다.
+TQ_TB=$'\e[0m\e[38;2;136;136;136m──── \e[38;2;200;200;200m개요: 작업 요약 … (fr/x)\e[38;2;136;136;136m ──────────\e[0m'
+tq_input_case 0 - "위 경계에 세션 제목이 있어도 빈 입력 상자면 닫는다" "$TQ_TB" "$TQ_P" "$TQ_B" "${TQ_S[@]}"
 tq_input_case 0 - "추천 입력어(흐린 글씨)만 있으면 닫는다" \
   "$TQ_B" "$TQ_P"$'\e[0m\e[2m추천 문장\e[0m' "$TQ_B" "${TQ_S[@]}"
 tq_input_case 1 "$TQ_TYPED" "친 글이 있으면 닫지 않는다" "$TQ_B" "${TQ_P}보내지 않은 글" "$TQ_B" "${TQ_S[@]}"

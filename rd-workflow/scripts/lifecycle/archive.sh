@@ -523,6 +523,32 @@ if git rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1; then
   exit 1
 fi
 
+# Override mismatch guard — 발행 위치의 task-state 가 발행 대상과 다른 작업을 가리키면 그 작업의 기록을 건드리지 않게 멈춘다.
+#   이 지점은 언제나 발행 위치(기본 체크아웃)이므로(위 Step -1 재실행) 불일치는 다른 작업이 기본 체크아웃을 쓰고 있다는 뜻이다 —
+#   대개 --no-worktree 로 착수한 작업이다. 안내는 그 사실과 바른 순서(그 작업을 먼저 마감하거나, 그 작업을 하는 세션이 멈춰 있을 때
+#   기본 체크아웃을 기본 브랜치로 돌린 뒤 다시 발행)만 내고, 진행 중인 작업을 취소하는 명령은 내지 않는다
+#   (FR archive-override-mismatch-wrong-guidance). 발행 큐가 마지막 줄을 실패 사유로 남기므로 마지막 줄에 원인과 순서를 함께 둔다.
+#   아래 clean 검사보다 먼저 본다 — 그 작업은 기본 체크아웃의 추적 파일을 고치는 중일 수 있고, clean 검사가 먼저 멈추면 그 진행 중
+#   변경을 commit/stash 하라는 안내가 나간다. 이 검사에 걸리는 발행은 clean 검사를 통과해도 여기서 멈추므로 멈춤·exit 1·상태 변경 없음은
+#   같다 (FR archive-dirty-guard-other-session-guidance). 진행 중인 병합 검사보다는 뒤에 둔다 — 실패한 발행이 남긴 병합은 task-state 에
+#   병합 대상의 값을 들여올 수 있다.
+if [[ -n "$FR_BRANCH_OVERRIDE" ]] && metadata_exists; then
+  ACTIVE_FR="$(metadata_read_field fr-branch)"
+  if [[ -n "$ACTIVE_FR" && "$ACTIVE_FR" != "$FR_BRANCH_OVERRIDE" ]]; then
+    _arc_occ_cur="$(git symbolic-ref --quiet --short HEAD 2>/dev/null)" || _arc_occ_cur=""
+    _arc_occ_def="$(get_default_branch 2>/dev/null)" || _arc_occ_def=""
+    printf 'archive: 발행 위치인 기본 체크아웃(%s)을 진행 중인 다른 작업(%s)이 쓰고 있어 %s 를 발행하지 않고 멈춥니다 (상태 변경 없음)\n' \
+      "$CURRENT_WT" "$ACTIVE_FR" "$FR_BRANCH_OVERRIDE" >&2
+    printf 'archive:   그 체크아웃은 %s 에 있고 task-state 가 %s 를 가리킵니다 — --no-worktree 로 착수한 작업은 마감할 때까지 기본 체크아웃을 씁니다\n' \
+      "${_arc_occ_cur:-detached HEAD}" "$ACTIVE_FR" >&2
+    printf 'archive:   %s 를 하는 세션이 멈춰 있으면: 그 변경을 커밋하고 기본 체크아웃을 기본 브랜치로 돌린 뒤(git -C %q switch %s) 발행하고, 발행이 끝나면 원래 브랜치로 되돌리십시오(git -C %q switch %s)\n' \
+      "$ACTIVE_FR" "$CURRENT_WT" "${_arc_occ_def:-<기본 브랜치>}" "$CURRENT_WT" "${_arc_occ_cur:-$ACTIVE_FR}" >&2
+    printf 'archive:   %s 가 기본 체크아웃을 쓰는 동안에는 다른 작업을 발행할 수 없습니다 — %s 를 먼저 마감하거나 기본 체크아웃을 기본 브랜치로 돌린 뒤 %s 를 다시 발행하십시오\n' \
+      "$ACTIVE_FR" "$ACTIVE_FR" "$FR_BRANCH_OVERRIDE" >&2
+    exit 1
+  fi
+fi
+
 # Step 0 — clean state (unless --force-dirty)
 # 다른 세션이 기본 체크아웃에 잠깐 남기는 중간 상태(/fr add 의 캡처·상세 파일, 인덱스 행)로 발행이 실패하지 않게 한다
 # (FR archive-clean-check-transient-untracked). 판정은 archive_clean_wait(_lifecycle_common.sh) 가 한다:
@@ -558,17 +584,6 @@ if [[ "$FORCE_DIRTY" -eq 0 ]]; then
   archive_clean_wait "$(_archive_clean_protected)" "$_clean_max" 3 || exit 1
 elif ! ensure_worktree_clean; then
   printf 'archive: WARNING — dirty state 로 진행 (--force-dirty 는 이 clean 검사만 넘깁니다)\n' >&2
-fi
-
-# Override mismatch guard — override 가 active metadata 와 다르면 unrelated FR 정리/metadata 손상을 막기 위해 중단.
-if [[ -n "$FR_BRANCH_OVERRIDE" ]] && metadata_exists; then
-  ACTIVE_FR="$(metadata_read_field fr-branch)"
-  if [[ -n "$ACTIVE_FR" && "$ACTIVE_FR" != "$FR_BRANCH_OVERRIDE" ]]; then
-    printf 'archive: --fr-branch %s 가 active metadata (%s) 와 불일치 — 중단합니다.\n' "$FR_BRANCH_OVERRIDE" "$ACTIVE_FR" >&2
-    printf '  active FR 을 archive 하려면: 인자 없이 archive.sh 호출\n' >&2
-    printf '  active FR 을 다른 ref 로 전환하려면: promote_rollback.sh 후 promote.sh 재호출\n' >&2
-    exit 1
-  fi
 fi
 
 # SLUG — tag 이름(`fr/<날짜>/<slug>`)의 재료. tag 형식은 두 모드가 같습니다 (§5.1).
@@ -696,6 +711,27 @@ if [[ "$_ARCHIVE_DPR_MODE" == "pr" ]]; then
   dpr_rerun_hint "$SLUG" "$FR_BRANCH" || exit 1
   if [[ "$DRY_RUN" -eq 1 ]]; then
     printf 'would open PR: branch=%s base=%s\n' "$FR_BRANCH" "$(get_default_branch)"; exit 0
+  fi
+fi
+
+# fr 모드 발행 위치 브랜치 검사 (FR archive-merge-into-other-fr-branch) — 원격 조회·병합·어떤 변경보다 먼저, dry-run 도 같은 검사를 거친다.
+#   Step 3 은 fr 브랜치를 이 체크아웃의 HEAD 에 병합하고 Step 6 은 그 결과를 기본 브랜치로 push 한다. 체크아웃이 다른 브랜치에
+#   있으면 그 브랜치에만 있는 리뷰 안 된 커밋이 함께 발행되고, detached HEAD 면 로컬 기본 브랜치가 발행 결과를 따라가지 못한다.
+#   진행 중인 --no-worktree 작업이 체크아웃을 쓰는 경우는 위 override 불일치 검사가 먼저 멈춘다. 그 검사는 체크아웃의 task-state 가
+#   작업을 가리킬 때만 걸리므로 기록 없는 브랜치·detached HEAD 는 여기서 막는다.
+#   빼는 경우: PR 발행(archive_publish=pr, 기본 브랜치를 건드리지 않음), fr 브랜치가 이미 없음(아래 「이미 archive 완료」 안전망),
+#   체크아웃이 발행하는 fr 브랜치 자신(--no-worktree 작업의 직접 호출 — archive_review_precheck 가 마감 순서를 안내하고,
+#   rd publish request 의 dry-run 은 그 자리에서 통과해야 한다).
+if [[ "$BRANCH_MODE" == "fr" && -n "$_dpr_commit" && "$_ARCHIVE_DPR_MODE" != "pr" ]]; then
+  _arc_pos_def="$(get_default_branch)" || { printf 'archive: 기본 브랜치 결정 실패 — 발행 위치의 브랜치를 확인할 수 없어 중단합니다 (상태 변경 없음)\n' >&2; exit 1; }
+  _arc_pos_cur="$(git symbolic-ref --quiet --short HEAD 2>/dev/null)" || _arc_pos_cur=""
+  if [[ "$_arc_pos_cur" != "$_arc_pos_def" && "$_arc_pos_cur" != "$FR_BRANCH" ]]; then
+    printf 'archive: 발행 위치 체크아웃(%s)이 기본 브랜치(%s)가 아니라 %s 에 있습니다 — 병합하지 않고 멈춥니다 (상태 변경 없음)\n' \
+      "$CURRENT_WT" "$_arc_pos_def" "${_arc_pos_cur:-detached HEAD}" >&2
+    printf 'archive:   이대로 병합하면 %s 가 그 자리에 합쳐지고, 그 자리에만 있는 커밋이 리뷰 없이 함께 %s 로 발행됩니다\n' "$FR_BRANCH" "$_arc_pos_def" >&2
+    printf 'archive:   그 체크아웃에서 하던 일을 커밋하거나 정리하고 기본 브랜치로 바꾼 뒤(git -C %q switch %s) 같은 발행을 다시 실행하십시오\n' \
+      "$CURRENT_WT" "$_arc_pos_def" >&2
+    exit 1
   fi
 fi
 
@@ -1243,6 +1279,12 @@ _archive_dup_gate() {
     dup_timeout_hint "$why" | sed 's/^/archive:/' >&2
     return 0
   fi
+  # 이 작업이 앞서 발행했고 그 뒤 커밋이 더해졌으면(자기 발행 태그) 알린다 — 발견이 아니어서 rc 를 바꾸지 않는다.
+  while IFS=$'\t' read -r kind msg; do
+    [[ "$kind" == own-published ]] && printf 'archive: %s\n' "$msg"
+  done <<ARCHIVE_DUP_OWN_EOF
+$found
+ARCHIVE_DUP_OWN_EOF
   [[ "$rc" -eq 1 ]] || return 0
   while IFS=$'\t' read -r kind msg; do
     [[ -n "$kind" ]] || continue
@@ -1287,7 +1329,7 @@ ARCHIVE_DUP_EOF
 }
 _archive_dup_gate || exit 1
 
-# Step 2 — archive content 휴리스틱 (warning만)
+# Step 2 — 기록 커밋(archive content) 확인 — fr 모드는 REQUEST.md 를 바꾼 작업에 없으면 멈춤, 그 밖은 경고만
 # no-fr 모드에는 fr tip 이 없으므로 같은 휴리스틱을 현재 HEAD 의 마지막 커밋에 적용합니다.
 # 경고일 뿐이라 판정을 바꾸지 않지만, "아카이브 내용을 커밋하지 않았다" 는 흔한 실수는
 # 두 모드에서 똑같이 일어나므로 no-fr 이라고 알림을 없애지 않습니다.
@@ -1311,11 +1353,21 @@ else
   elif [[ "$_cd_base" == "$(git rev-parse "$FR_BRANCH" 2>/dev/null)" ]]; then
     printf 'archive: archive content 감지를 건너뜁니다 (fr 브랜치가 이미 기본 브랜치에 병합됨)\n' >&2
   else
-    # 출력을 변수에 모은 뒤 끝까지 소비하는 grep 으로 판정한다 — grep -q 로 일찍 끝내면
-    # SIGPIPE 가 pipefail 아래에서 양성 판정을 뒤집을 수 있다.
-    _cd_added="$(git log --diff-filter=A --name-only --pretty=format: "$_cd_base..$FR_BRANCH" 2>/dev/null || true)"
-    if ! grep -E 'rd-workflow-workspace/backlog/request-archive/[^/]+\.md$' <<<"$_cd_added" | grep -v '/README\.md$' >/dev/null; then
-      printf 'archive: WARNING — %s 의 기본 브랜치 이후 커밋 전체에 archive content(request-archive/*.md 추가) 미감지\n' "$FR_BRANCH" >&2
+    # 이 작업이 REQUEST.md 를 바꿨는데 기록 커밋이 없으면 발행 전에 멈춘다(상태 변경 없음 — FR archive-missing-record-commit-warn-only).
+    # 경고로 넘기면 기본 브랜치에 이 작업의 REQUEST.md 가 남고 Source FR 이 done 이 되지 않는다. 판정은 archive_record_added 가 한다
+    # (착수 커밋부터 본다 — 발행 뒤 더한 커밋만 다시 발행할 때 앞서 발행한 기록 커밋을 센다). REQUEST.md 를 바꾸지 않았으면 보관할
+    # 내용이 없으므로 경고만 하고, 판정 불가도 경고하고 계속한다.
+    _cd_rc=0
+    _cd_from="$(archive_record_added "$CURRENT_WT" "$FR_BRANCH" "$SLUG" "$_cd_default")" || _cd_rc=$?
+    if [[ "$_cd_rc" -eq 1 ]]; then
+      printf 'archive: 발행하지 않습니다 — %s 에 기록 커밋(rd-workflow-workspace/backlog/request-archive/*.md 보관본 추가)이 없습니다 (상태 변경 없음)\n' "$FR_BRANCH" >&2
+      _cd_wt="$(_archive_fr_worktree "$FR_BRANCH" 2>/dev/null)" || _cd_wt=""
+      archive_record_missing_guide 'archive:' "$_cd_wt" "$SLUG" "$_cd_from" >&2
+      exit 1
+    elif [[ "$_cd_rc" -eq 3 ]]; then
+      printf 'archive: WARNING — %s 에 기록 커밋(request-archive/*.md 보관본 추가)이 없습니다 — 이 작업이 REQUEST.md 를 바꾸지 않아 보관할 내용이 없으므로 계속합니다\n' "$FR_BRANCH" >&2
+    elif [[ "$_cd_rc" -ne 0 ]]; then
+      printf 'archive: WARNING — archive content 감지를 수행하지 못했습니다 (기준 이력 없음)\n' >&2
     fi
   fi
 fi
@@ -2187,6 +2239,30 @@ MERGE_BASE_COMMIT="$(git rev-parse HEAD)" || {
 }
 _archive_auto_pin_check post || exit 1
 
+# _archive_upstream_merges <기준선> <끝> — 기준선 뒤 first-parent 병합 커밋 가운데 원격 기본 브랜치에 이미 있는 변경만
+#   들여온 것을 줄마다 낸다(FR archive-upstream-merge-blocked). 발행 push 가 원격에 밀려 거부된 뒤 기본 체크아웃에서
+#   git merge origin/<기본> 으로 이어 가는 경로다. 그 병합이 들여온 내용은 이미 원격에 있어 이번 push 로 새로 나가지 않는다.
+#   조건: 부모가 정확히 둘, 둘째 부모가 원격 추적 기본 브랜치(refs/remotes/origin/<기본>)의 조상(같음 포함), 병합 결과가
+#   자동 병합과 같다(archive_merge_commit_check rc 0 — 손 병합 거부와 같은 기준이라 기록 경로 차이만 허용한다).
+#   원격 모드에서만 본다. 원격 추적 ref 는 앞의 preflight(git fetch --tags origin)가 갱신했다.
+_archive_upstream_merges() {
+  local bl="$1" head="$2" def up line sha parents n p p2
+  [[ "$REMOTE_MODE" == "remote" && -n "$bl" ]] || return 0
+  def="$(get_default_branch 2>/dev/null)" || return 0
+  up="$(git rev-parse -q --verify "refs/remotes/origin/${def}^{commit}" 2>/dev/null)" || return 0
+  while IFS= read -r line; do
+    [[ -n "$line" ]] || continue
+    sha="${line%% *}"; parents="${line#* }"
+    [[ "$parents" == "$line" ]] && continue
+    n=0; p2=""
+    for p in $parents; do n=$((n+1)); [[ "$n" -eq 2 ]] && p2="$p"; done
+    [[ "$n" -eq 2 ]] || continue
+    git merge-base --is-ancestor "$p2" "$up" 2>/dev/null || continue
+    archive_merge_commit_check "$sha" >/dev/null 2>&1 </dev/null || continue
+    printf '%s\n' "$sha"
+  done < <(git rev-list --first-parent --parents "${bl}..${head}" 2>/dev/null)
+}
+
 # Step 3.6 — 기준선 이후 얹힌 커밋 검사 (빠른 실패)
 #
 # 재실행 경로의 구멍을 막는다: merge 직후 중단된 뒤 기본 브랜치를 직접 고쳐 재실행하면 review 종결성 검사가 예전 fr tip
@@ -2220,8 +2296,17 @@ elif [[ "$_bl_rc" -ne 0 ]]; then
 fi
 
 _ec_rc=0
+_ARCHIVE_UPSTREAM_MERGES=""
 if [[ "$BRANCH_MODE" == "fr" ]]; then
-  archive_extra_commits_check "$CURRENT_WT" "$BASELINE_OID" "$MERGE_BASE_COMMIT" || _ec_rc=$?
+  _ARCHIVE_UPSTREAM_MERGES="$(_archive_upstream_merges "$BASELINE_OID" "$MERGE_BASE_COMMIT")"
+  while IFS= read -r _um; do
+    [[ -n "$_um" ]] || continue
+    printf 'archive: %s %s — 원격 기본 브랜치에 이미 있는 변경만 들여온 병합이라 리뷰 검사에서 뺍니다\n' \
+      "$(git rev-parse --short "$_um" 2>/dev/null || printf '%s' "$_um")" "$(git log -1 --pretty=%s "$_um" 2>/dev/null)"
+  done <<EOF
+$_ARCHIVE_UPSTREAM_MERGES
+EOF
+  archive_extra_commits_check "$CURRENT_WT" "$BASELINE_OID" "$MERGE_BASE_COMMIT" "$_ARCHIVE_UPSTREAM_MERGES" || _ec_rc=$?
 fi
 if [[ "$_ec_rc" -eq 2 ]]; then
   printf 'archive: 얹힌 커밋 판정에 필요한 git 명령이 실패했습니다 — 중단합니다\n' >&2
@@ -2433,7 +2518,7 @@ PUBLISH_OID="$(git rev-parse HEAD)" || {
 # (허용 경로만 담으므로 자연히 통과한다).
 _ec2_rc=0
 if [[ "$BRANCH_MODE" == "fr" ]]; then
-  archive_extra_commits_check "$CURRENT_WT" "$BASELINE_OID" "$PUBLISH_OID" || _ec2_rc=$?
+  archive_extra_commits_check "$CURRENT_WT" "$BASELINE_OID" "$PUBLISH_OID" "$(_archive_upstream_merges "$BASELINE_OID" "$PUBLISH_OID")" || _ec2_rc=$?
 fi
 if [[ "$_ec2_rc" -eq 2 ]]; then
   printf 'archive: 발행 전 얹힌 커밋 판정에 필요한 git 명령이 실패했습니다 — 중단합니다\n' >&2
@@ -2502,9 +2587,14 @@ fi
 TARGET_TAG="$(git tag --list "fr/*/$SLUG" --points-at "$PUBLISH_OID" 2>/dev/null | head -1)"
 if [[ -z "$TARGET_TAG" ]]; then
   TS="$(date +%Y-%m-%d-%H%M)"
-  TARGET_TAG="$(resolve_unique_ref tag "fr/$TS/$SLUG")" || {
-    printf 'archive: tag ref 생성 실패 (%s, TS=%s)\n' "$SLUG" "$TS" >&2; exit 1
-  }
+  # 같은 분에 같은 slug 의 태그가 이미 있으면(발행 뒤 이어서 발행·push 거부 뒤 재실행) 시각 칸에 번호를 붙인다.
+  #   resolve_unique_ref 처럼 이름 끝(slug)에 붙이면 fr/*/<slug> 로 찾는 발행 증거·중복 확인이 새 태그를 보지 못한다.
+  #   이름 정렬 순서에는 기대지 않는다 — 발행 증거(tasks_publish_evidence)는 fr 끝을 담은 태그 가운데 발행이 확인된 것을 고른다.
+  TARGET_TAG="fr/$TS/$SLUG"; _tag_n=2
+  while git rev-parse --verify -q "refs/tags/$TARGET_TAG" >/dev/null 2>&1; do
+    [[ "$_tag_n" -le 100 ]] || { printf 'archive: tag ref 생성 실패 (%s, TS=%s)\n' "$SLUG" "$TS" >&2; exit 1; }
+    TARGET_TAG="fr/$TS-$_tag_n/$SLUG"; _tag_n=$((_tag_n + 1))
+  done
 fi
 
 if git rev-parse --verify "refs/tags/$TARGET_TAG" >/dev/null 2>&1; then
@@ -2571,6 +2661,12 @@ if [[ "$REMOTE_MODE" == "remote" ]]; then
         printf 'archive:   **force push 를 쓰지 마십시오** — 원격 이력이 사라집니다\n' >&2
         printf 'archive:   (cd %s && git fetch origin && git log --oneline %s..origin/%s) 로 원격 쪽 커밋을 먼저 확인하십시오\n' \
           "$CURRENT_WT" "$DEFAULT_BRANCH" "$DEFAULT_BRANCH" >&2
+        # 이어 가는 공식 경로(FR archive-upstream-merge-blocked): 원격 커밋을 받아 합치고 같은 발행을 다시 실행한다.
+        #   원격에 이미 있는 변경만 들여온 병합은 다음 실행의 리뷰 검사(_archive_upstream_merges)가 뺀다.
+        printf 'archive:   이어 가려면 기본 체크아웃에서 원격 커밋을 받아 합친 뒤 발행을 다시 실행하십시오:\n' >&2
+        printf 'archive:     cd "%s" && git fetch origin && git merge --no-edit origin/%s\n' "$CURRENT_WT" "$DEFAULT_BRANCH" >&2
+        printf 'archive:     병합 뒤 작업 worktree 에서 같은 발행을 다시 실행합니다(큐 경유면 rd publish run, 직접 실행이면 같은 archive.sh 명령)\n' >&2
+        printf 'archive:     병합이 충돌하면 git merge --abort 로 되돌리고 멈추십시오 — 손으로 푼 병합은 리뷰 없이 발행되지 않습니다\n' >&2
         ;;
       *)
         # 원인을 단정하지 않는다. non-fast-forward 계열이 아닌 거부는 네트워크·권한 실패일

@@ -8,7 +8,7 @@
 
 1. 인자의 `--github`·`--local` 플래그는 쓰지 않습니다. 발견하면 인자에서 제거하고 무시합니다.
 2. 대상 저장소는 `bash rd-workflow/scripts/issue_queue.sh repos` 가 정합니다. 설정 키는 `rd-workflow/config/workflow.json` 의 세 가지입니다.
-   - `issue_queue_repos`: Issue 를 가져올 저장소 배열 (`owner/repo`, `host/owner/repo`). 없으면 overlay 의 submodule URL 전부, submodule 이 없으면 `origin` 입니다.
+   - `issue_queue_repos`: Issue 를 가져올 저장소 배열 (`owner/repo`, `host/owner/repo`). 호스트 없는 값은 셸의 `GH_HOST` 와 상관없이 github.com 입니다. 없으면 overlay 의 submodule URL 전부, submodule 이 없으면 `origin` 입니다.
    - `issue_queue_labels`: 이 중 하나라도 붙은 Issue 만 고르기 화면에 보입니다. 없으면 라벨로 거르지 않습니다.
    - `issue_claim_label`: 선점할 때 assignee 와 함께 붙이는 라벨입니다. 이 라벨이 붙은 Issue 는 고르기 화면에서 빠집니다.
 3. 선점 표시는 항상 GitHub assignee 입니다. 라벨은 팀 규약이 있을 때만 함께 붙습니다.

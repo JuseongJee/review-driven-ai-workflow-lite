@@ -1122,6 +1122,12 @@ _pq_dup_check() {
     dup_timeout_hint "$why"
     return 0
   fi
+  # 이 작업이 앞서 발행했고 그 뒤 커밋이 더해졌으면 알린다(발견이 아니다 — 아래 판정을 바꾸지 않는다).
+  while IFS=$'\t' read -r kind msg; do
+    [[ "$kind" == own-published ]] && printf '%s\n' "$msg"
+  done <<EOF4
+$found
+EOF4
   if [[ "$rc" -ne 1 ]]; then
     _pq_dup_follow_rebase "$slug" || return 1
     return 0
@@ -1148,6 +1154,25 @@ EOF3
   _pq_dup_follow_rebase "$slug" || return 1
   printf '경고: 다른 clone 에서 같은 FR 이 진행 중입니다 — 먼저 발행하는 쪽이 이기고, 늦은 쪽은 발행 요청 때 멈춥니다:\n%s' "$fr"
   return 0
+}
+
+# _pq_record_check <slug> — fr 작업이 REQUEST.md 를 바꿨는데 기록 커밋(REQUEST 보관본 추가)이 없으면 거부한다
+#   (FR archive-missing-record-commit-warn-only). archive.sh Step 2 와 같은 판정(archive_record_added)이다. REQUEST.md 를 바꾸지
+#   않았으면 경고만 하고, no-fr 작업과 판정 불가는 통과시킨다(archive.sh 가 다시 본다).
+_pq_record_check() {  # <slug>
+  local slug="$1" root="${project_root:-$PWD}" frb def from rc=0
+  frb="$(state_read_field fr-branch 2>/dev/null)"
+  case "$frb" in ''|null|-) return 0 ;; esac
+  def="$(_pq_default_branch)" || def=""
+  from="$(archive_record_added "$root" "$frb" "$slug" "$def")" || rc=$?
+  if [[ "$rc" -eq 3 ]]; then
+    printf '경고: %s 에 기록 커밋(request-archive/*.md 보관본 추가)이 없습니다 — 이 작업이 REQUEST.md 를 바꾸지 않아 보관할 내용이 없으므로 계속합니다\n' "$frb"
+    return 0
+  fi
+  [[ "$rc" -eq 1 ]] || return 0
+  printf '요청할 수 없습니다 — %s 에 기록 커밋(rd-workflow-workspace/backlog/request-archive/*.md 보관본 추가)이 없습니다\n' "$frb"
+  archive_record_missing_guide '' "$root" "$slug" "$from"
+  return 1
 }
 
 # ---------------------------------------------------------------- 묻지 않고 발행 (publish_approval=auto)
@@ -1226,6 +1251,8 @@ pq_cmd_request() {
   if _tasks_shared_dir_fill && [[ -d "$_TASKS_SD_VAL/publish-queue" ]]; then _pq_prune_done; fi
   # 같은 작업의 다른 구현 확인(원격 모드만). 사용자 승인 경로(rc 10)보다 앞에 두어 거절 사유를 먼저 보이게 한다.
   _pq_dup_check "$slug" || return 1
+  # 기록 커밋(REQUEST 보관본 추가) 확인 — 없으면 발행이 기본 브랜치에 REQUEST.md 를 남기므로 받지 않는다.
+  _pq_record_check "$slug" || return 1
   mode="$(pq_approval_mode)"
   cid="$(tasks_index_get "$slug" caller-id 2>/dev/null || true)"
   launch="$(tasks_index_get "$slug" launch 2>/dev/null || true)"
@@ -1564,8 +1591,39 @@ _pq_pr_waiting() {  # <slug>
   ) 2>/dev/null
 }
 
+# --no-worktree 배치 (FR no-worktree-publish-run-ff-misjudge). 작업 worktree 가 기본 체크아웃 자신이고 그 체크아웃이 이 작업의
+#   fr 브랜치(fr/<slug>)이면 그 브랜치를 stdout 에 내고 rc 0. archive.sh 는 기본 체크아웃이 병합할 기본 브랜치에 있어야 하므로
+#   run 이 기본 브랜치로 바꾼 뒤 --task 로 부른다(PROMOTE.md 「--no-worktree 작업의 마감 경로」). 아니면 rc 1.
+_pq_nowt_branch() {  # <slug>
+  local wt="${project_root:-$PWD}" frb main cur
+  frb="$(state_read_field fr-branch 2>/dev/null)"
+  [[ "$frb" == "fr/$1" ]] || return 1
+  main="$(_pq_main_checkout)" || return 1
+  [[ "$(cd "$wt" 2>/dev/null && pwd -P)" == "$(cd "$main" 2>/dev/null && pwd -P)" ]] || return 1
+  cur="$(git -C "$wt" symbolic-ref -q --short HEAD 2>/dev/null)" || return 1
+  [[ "$cur" == "$frb" ]] || return 1
+  printf '%s\n' "$frb"
+}
+
+# --no-worktree 배치에서 발행이 끝나지 않았을 때(실패·부분 완료) 기본 체크아웃을 fr 브랜치로 되돌린다. 그 자리의 다음
+#   rd publish request·run 이 task-state 로 작업을 정하게 하려는 것이다. 병합이 진행 중이거나 미커밋 변경이 있으면 되돌리지 않고 안내만 한다.
+_pq_nowt_restore() {  # <worktree> <fr-branch>
+  local wt="$1" frb="$2" gd cur
+  cur="$(git -C "$wt" symbolic-ref -q --short HEAD 2>/dev/null)" || cur="detached HEAD"
+  [[ "$cur" == "$frb" ]] && return 0
+  gd="$(git -C "$wt" rev-parse --absolute-git-dir 2>/dev/null)" || gd=""
+  if [[ -n "$gd" && ! -f "$gd/MERGE_HEAD" && -z "$(git -C "$wt" status --porcelain 2>/dev/null)" ]] \
+     && git -C "$wt" switch -q "$frb" >/dev/null 2>&1; then
+    printf '기본 체크아웃(%s)을 작업 브랜치(%s)로 되돌렸습니다\n' "$wt" "$frb"
+    return 0
+  fi
+  printf '기본 체크아웃(%s)이 %s 에 남아 있습니다 — 진행 중인 병합·미커밋 변경을 정리한 뒤 작업 브랜치로 되돌리고(git -C %s switch %s) 이어 가십시오\n' \
+    "$wt" "$cur" "$(_pq_shq "$wt")" "$frb"
+  return 0
+}
+
 pq_cmd_run() {
-  local slug st rc=0 from token mypid wt why ev arc_rc lastline hint
+  local slug st rc=0 from token mypid wt why ev arc_rc lastline hint nowt_fr=""
   slug="$(_pq_current_slug)" || { printf 'slug 를 정할 수 없습니다 — 작업 worktree 에서 실행하십시오\n' >&2; return 2; }
   _pq_slug_ok "$slug" || { printf '올바르지 않은 slug: %s\n' "$slug" >&2; return 2; }
   pq_lock || { printf '큐 락 획득 실패 — 잠시 뒤 다시 시도하십시오\n' >&2; return 1; }
@@ -1602,9 +1660,13 @@ pq_cmd_run() {
   }
 
   wt="${project_root:-$PWD}"
+  # --no-worktree 배치면 _exec 가 기본 체크아웃을 기본 브랜치로 바꾼 뒤 archive.sh --task 로 발행한다(재검증은 fr 브랜치에서 마쳤다).
+  #   전환은 _exec 가 이 파일을 다 읽은 뒤에 한다. 여기서 바꾸면 _exec 가 기본 브랜치 판의 이 파일을 읽어, 그 판이 --task 를
+  #   모르면 대상 없이 archive.sh 를 부른다.
+  nowt_fr="$(_pq_nowt_branch "$slug")" || nowt_fr=""
   : >"$(pq_dir)/$slug.log"
   set -m
-  bash "${BASH_SOURCE[0]}" _exec "$slug" "$token" &
+  bash "${BASH_SOURCE[0]}" _exec "$slug" "$token" ${nowt_fr:+--task} &
   local epid=$!
   set +m
   wait "$epid"; arc_rc=$?
@@ -1641,7 +1703,9 @@ pq_cmd_run() {
       pq_unlock; printf '발행 완료: %s\n' "$slug"; return 0 ;;
     needs-verify)
       pq_set "$slug" state=partial "run-token=" "reason=병합됐으나 tag·push 미확인"
-      pq_unlock; printf '부분 완료: 병합됐으나 tag·push 미확인 — rd publish run 으로 복구하십시오\n'; return 1 ;;
+      pq_unlock; printf '부분 완료: 병합됐으나 tag·push 미확인 — rd publish run 으로 복구하십시오\n'
+      [[ -z "$nowt_fr" ]] || _pq_nowt_restore "$wt" "$nowt_fr"
+      return 1 ;;
     *)
       pq_set "$slug" state=failed "run-token=" "reason=archive.sh 종료 코드 ${arc_rc}${lastline:+ — $lastline}"
       [[ "$(pq_slot_get)" == "$slug" ]] && pq_slot_clear
@@ -1650,13 +1714,14 @@ pq_cmd_run() {
       grep -q -e '--allow-gitlink-drop' "$(pq_dir)/$slug.log" 2>/dev/null && hint="$hint --allow-gitlink-drop \"<사유>\""
       grep -q -e '--force-skip-review-check' "$(pq_dir)/$slug.log" 2>/dev/null && hint="$hint --force-skip-review-check \"<사유>\""
       [[ -n "$hint" ]] && printf '큐 경로에서는 사람의 결정을 받은 뒤 rd publish request%s --basis "<날짜> <결정한 사람> — <한 말>" 로 다시 요청하십시오\n' "$hint"
+      [[ -z "$nowt_fr" ]] || _pq_nowt_restore "$wt" "$nowt_fr"
       return 1 ;;
   esac
 }
 
 # 중간 실행기 (D8-3). 큐 락 안에서 running·토큰 확인 → archive-pgid 기록 → 락 해제 → archive 로 exec.
-pq_cmd_exec() {  # <slug> <token>
-  local slug="${1:-}" token="${2:-}" st pg cmd
+pq_cmd_exec() {  # <slug> <token> [--task]
+  local slug="${1:-}" token="${2:-}" task_opt="${3:-}" st pg cmd
   PQ_BP_ARGS=()
   [[ -n "$slug" && -n "$token" ]] || return 1
   _pq_slug_ok "$slug" || return 1
@@ -1677,10 +1742,23 @@ pq_cmd_exec() {  # <slug> <token>
   esac
   pq_set "$slug" "archive-pgid=$pg"
   _pq_bypass_args "$slug"
+  # --no-worktree 배치(run 이 기본 브랜치로 바꿈)는 그 체크아웃의 task-state 가 이 작업의 것이 아니므로 대상을 --task 로 정한다.
+  [[ "$task_opt" == --task ]] && PQ_BP_ARGS=(--task "$slug" ${PQ_BP_ARGS[@]+"${PQ_BP_ARGS[@]}"})
   pq_unlock
   cd "${project_root:-$PWD}" || return 1
   # 출력은 터미널과 로그 파일 둘 다로 보낸다 (run 이 실패 사유에 마지막 줄을 남긴다).
   exec > >(tee -a "$(pq_dir)/$slug.log") 2>&1
+  # --no-worktree 배치: 이 파일을 다 읽은 지금 기본 체크아웃을 기본 브랜치로 바꾼다(run 이 재검증을 마쳤다). 못 바꾸면 archive 에 들어가지 않는다.
+  if [[ "$task_opt" == --task ]]; then
+    local def from_br sw=""
+    from_br="$(git symbolic-ref -q --short HEAD 2>/dev/null)" || from_br="detached HEAD"
+    def="$(_pq_default_branch)" || def=""
+    if [[ -z "$def" ]] || ! sw="$(git switch -q "$def" 2>&1)"; then
+      printf '발행하지 않았습니다 — 기본 체크아웃을 기본 브랜치(%s)로 바꾸지 못했습니다%s\n' "${def:-판정 불가}" "${sw:+: ${sw//$'\n'/ }}"
+      return 1
+    fi
+    printf '%s\n' "--no-worktree 작업입니다 — 기본 체크아웃($PWD)을 작업 브랜치(${from_br})에서 기본 브랜치(${def})로 바꾸고 archive.sh --task ${slug} 로 발행합니다"
+  fi
   if [[ -n "${RD_PQ_ARCHIVE:-}" ]]; then
     exec env -u project_root -u TASK_STATE_PATH "$RD_PQ_ARCHIVE" ${PQ_BP_ARGS[@]+"${PQ_BP_ARGS[@]}"}
   fi
@@ -1962,7 +2040,7 @@ _pq_watch_scan() {
           # 이 감시가 알릴지는 큐 락 안에서 다시 확인해 정한다 — 다른 감시가 먼저 알렸거나 읽은 뒤 요청이 바뀌었으면
           #   알리지 않는다(_pq_claim_result).
           action="$(_pq_next_action "$s" "$st")"
-          # 발행을 마친 herdr·herdr app 작업은 알림을 확정하는 같은 락 안에서 탭 정리 대기(tidy)에 올린다 — 아래 「탭 정리」 절.
+          # 발행을 마친 탭 정리 대상 작업은 알림을 확정하는 같은 락 안에서 탭 정리 대기(tidy)에 올린다 — 아래 「탭 정리」 절.
           tidy=0; [[ "$st" == done ]] && _pq_tidy_eligible "$s" && tidy=1
           pq_lock || continue
           if [[ "$(cksum <"$d/$s.req" 2>/dev/null)" != "$c1" ]] || ! _pq_claim_result "$s" "$st" "$sq"; then pq_unlock; continue; fi
@@ -2026,21 +2104,20 @@ pq_cmd_watch() {
 #   작업 탭의 세션이 입력 대기가 된 때 기본 체크아웃의 rd task list --close-tab-only <slug> 를 한 번 부른다. 탭을 닫을지는
 #   session_tab_close_if_ended 의 정리 규칙(pane 하나, 모두 입력 대기, 입력창이 빔)이 그대로 정한다. 공유 감시 데몬을 쓰는
 #   호출 세션은 rd publish tidy <slug> 로 같은 정리를 부른다(PUBLISH.md 「호출 세션의 몫」).
-#   herdr 탭을 기록한 작업과 herdr app(hc)으로 띄운 작업만 올린다 — 그 밖의 백엔드는 세션 상태를 볼 수 없어 사람·호출 세션의
-#   rd task list 가 정리한다. hc 작업은 탭을 기록하지 않고 에이전트 이름으로 세션을 찾는다.
+#   줄기 백엔드가 탭 정리 판정 동작(tidy_target·tidy_state — docs/guides/session-backends.md)을 가진 작업만 올린다. 그 동작이 없는
+#   백엔드는 세션 상태를 볼 수 없어 지금처럼 사람·호출 세션의 rd task list 가 정리한다.
 
 # 정수 초 값 검증. 비었거나 정수가 아니면 기본값.
 _pq_int() {  # <값> <기본>
   case "$1" in ''|*[!0-9]*) printf '%s\n' "$2" ;; *) printf '%s\n' "$1" ;; esac
 }
 
-# 탭 정리 대상인지: 색인에 herdr 탭이 기록돼 있거나 herdr app 으로 띄운 작업이면 rc 0.
+# 탭 정리 대상인지: 줄기 백엔드(색인 launch-backend)의 tidy_target 이 참이면 rc 0. 색인만 보고 세션은 조회하지 않는다
+#   (herdr 는 탭이 기록된 작업). 백엔드 기록이 없거나 그 동작이 없는 백엔드는 대상이 아니다.
 _pq_tidy_eligible() {  # <slug>
-  case "$(tasks_index_get "$1" launch-backend 2>/dev/null)" in
-    herdr) [[ -n "$(tasks_index_get "$1" launch-tab 2>/dev/null)" ]] ;;
-    hc)    return 0 ;;
-    *)     return 1 ;;
-  esac
+  local be
+  be="$(tasks_index_get "$1" launch-backend 2>/dev/null)" || be=""
+  session_backend_has "$be" tidy_target && session_backend_call "$be" tidy_target "$1"
 }
 
 # tidy 파일에 그 작업의 줄이 있는지. <slug> 가 비면 아무 줄이나. rc 0 있음 / 1 없음.
@@ -2072,36 +2149,13 @@ _pq_tidy_take() {  # <slug>
   return "$rc"
 }
 
-# 작업 탭의 세션이 아직 입력 대기가 아닌지. 입력 대기(idle·done)가 아닌 에이전트(작업 중 working, 승인·질문 창 blocked,
-#   판정할 수 없는 unknown·빈 상태)가 하나라도 있거나 에이전트 목록을 읽지 못하면 rc 0(다음 반복에 다시 본다). 모두 입력
-#   대기이거나 그 탭에 에이전트가 없으면 rc 1 — 닫을지는 정리 규칙이 정한다. herdr 명령이 없으면 기다려도 달라지지 않으므로 rc 1.
-#   herdr app 작업은 hc get 의 상태로 같은 판정을 한다(_pq_tidy_busy_hc).
+# 작업 탭의 세션이 아직 입력 대기가 아닌지. 줄기 백엔드의 tidy_state 가 busy 면 rc 0(다음 반복에 다시 본다), 그 밖
+#   (ready·none, 그 동작이 없는 백엔드)이면 rc 1 — 닫을지는 정리 규칙이 정한다. busy·ready 의 기준은 백엔드 파일에 있다.
 _pq_tidy_busy() {  # <slug>
-  local tab f line busy=1
-  if [[ "$(tasks_index_get "$1" launch-backend 2>/dev/null)" == hc ]]; then _pq_tidy_busy_hc "$1"; return $?; fi
-  command -v herdr >/dev/null 2>&1 || return 1
-  tab="$(tasks_index_get "$1" launch-tab 2>/dev/null)"
-  [[ -n "$tab" ]] || return 1
-  f="$(mktemp)" || return 0
-  if ! _session_launch_tab_states_query "$tab" "$f"; then rm -f "$f"; return 0; fi
-  while IFS= read -r line || [[ -n "$line" ]]; do
-    case "${line%%$'\t'*}" in idle|done) ;; *) busy=0 ;; esac
-  done < <(tail -n +2 "$f")
-  rm -f "$f"
-  return "$busy"
-}
-
-# _pq_tidy_busy 의 herdr app 갈래. 세션이 끝났거나 없거나(finished·not_found) 입력 대기면 rc 1, 그 밖(조회 실패 포함)은 rc 0.
-_pq_tidy_busy_hc() {  # <slug>
-  local f state st kind
-  command -v hc >/dev/null 2>&1 || return 1
-  f="$(mktemp)" || return 0
-  _session_launch_hc_get "$(session_agent_name "$1")" "$f" || :
-  _session_launch_hc_read "$f" state status.state error.kind -- state st kind
-  rm -f "$f"
-  [[ "$kind" == not_found || "$state" == finished ]] && return 1
-  case "$state:$st" in live:idle|live:done) return 1 ;; esac
-  return 0
+  local be
+  be="$(tasks_index_get "$1" launch-backend 2>/dev/null)" || be=""
+  session_backend_has "$be" tidy_state || return 1
+  [[ "$(session_backend_call "$be" tidy_state "$1")" == busy ]]
 }
 
 # 기본 체크아웃에서 rd task list --close-tab-only <slug> 를 부른다. stdout 에 출력 전부, rc 는 그 명령의 종료 코드.
@@ -2171,8 +2225,8 @@ _pq_tidy_pass() {  # [<slug>]
 }
 
 # rd publish tidy [<slug>] [--timeout 초] — 공유 감시 데몬을 쓰는 호출 세션이 발행 결과 「성공」 줄을 처리할 때 부른다.
-#   <slug> 를 주면 그 작업을 tidy 파일에 올리고, 감시와 같은 판정으로 기다렸다가 정리를 한 번 부른다. 탭 정리 대상이 아닌
-#   작업(_pq_tidy_eligible)은 세션 상태를 볼 수 없으므로 기다리지 않고 바로 부른다. <slug> 가 없으면 tidy 파일에 남은 작업을 모두 처리한다.
+#   <slug> 를 주면 그 작업을 tidy 파일에 올리고, 감시와 같은 판정으로 기다렸다가 정리를 한 번 부른다. 탭 정리 대상이
+#   아닌 작업은 세션 상태를 볼 수 없으므로 기다리지 않고 바로 부른다. <slug> 가 없으면 tidy 파일에 남은 작업을 모두 처리한다.
 #   rc 0 끝남 / 4 --timeout 초과(남은 작업은 tidy 파일에 그대로) / 2 사용 오류 / 1 큐 락 실패
 pq_cmd_tidy() {
   local slug="" timeout="" tsleep start any=0 use='사용법: rd publish tidy [<slug>] [--timeout 초]'

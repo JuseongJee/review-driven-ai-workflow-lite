@@ -606,6 +606,27 @@ archive_review_precheck() {
     fi
   fi
 
+  # 판정하는 체크아웃이 fr 브랜치 자신이면(--no-worktree 작업의 기본 체크아웃) 병합할 기본 브랜치가 없습니다. 그대로 두면
+  # 아래 「이미 병합된 재실행」 판정이 fr 끝을 HEAD 의 조상으로 보아 fast-forward 병합으로 오판하고, 우회하면 병합 없이 fr 끝이
+  # 그대로 발행됩니다. 리뷰 판정과 우회보다 먼저 막고 바른 마감 순서를 알립니다 (FR no-worktree-publish-run-ff-misjudge).
+  if [[ -z "$fail_msg" && "$mode" == "fr" ]]; then
+    local cur_branch="" def_branch="" chk_root=""
+    chk_root="$(rd_repo_root 2>/dev/null)" || chk_root="."
+    cur_branch="$(git -C "$chk_root" symbolic-ref -q --short HEAD 2>/dev/null)" || cur_branch=""
+    if [[ -n "$cur_branch" && "$cur_branch" == "$fr_ref" ]]; then
+      if declare -f get_default_branch >/dev/null 2>&1; then
+        def_branch="$(cd "$chk_root" && get_default_branch 2>/dev/null)" || def_branch=""
+      else
+        def_branch="$( source "${RD_GUARD_DIR}/../lifecycle/_lifecycle_common.sh" 2>/dev/null \
+                       && cd "$chk_root" && get_default_branch 2>/dev/null )" || def_branch=""
+      fi
+      printf 'archive: 기본 체크아웃이 작업 브랜치(%s)를 체크아웃하고 있습니다(--no-worktree 작업) — 병합할 기본 브랜치에 있지 않아 발행하지 않습니다\n' "$fr_ref" >&2
+      printf 'archive:   기본 브랜치로 돌아간 뒤(git switch %s) 같은 archive.sh 명령에 --task %s 를 붙여 다시 실행하십시오. 발행 큐로 허가받은 작업이면 이 체크아웃에서 rd publish run 이 이 순서를 대신합니다.\n' \
+        "${def_branch:-<기본 브랜치>}" "${fr_ref#fr/}" >&2
+      return 1
+    fi
+  fi
+
   if [[ -z "$fail_msg" ]]; then
     # 한정 해시 검증의 기본 쪽 기준점 (spec D2 1번) — fr 이 이미 HEAD 에 병합된 재실행 경로만 해당합니다.
     # 필드 없는 마커는 이 값을 보지 않으므로 여기서 기준선 실패로 막지 않습니다.

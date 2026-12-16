@@ -717,6 +717,11 @@ _rc=0; _out="$(cd "$_cw" && archive_clean_wait "" 4 120 2>&1)" || _rc=$?
 assert_eq "$_rc" "1" "archive_clean_wait: 상한 뒤에도 남은 추적 변경은 멈춤"
 assert_eq "$(( SECONDS - _cw_t0 < 60 ))" "1" "archive_clean_wait: 간격이 상한보다 길어도 상한을 넘겨 기다리지 않음"
 assert_eq "$(printf '%s\n' "$_out" | tail -n 1 | cut -d' ' -f1-3)" "archive: worktree dirty" "archive_clean_wait: 멈출 때 마지막 줄이 worktree dirty 요약 (발행 큐 실패 사유)"
+# 요약은 변경이 있는 체크아웃을 밝히고 주인을 확인하게 한다 — 작업 worktree 에서 부르면 기본 체크아웃으로 재실행돼 호출 위치와 다르고,
+#   그 체크아웃의 변경은 다른 세션의 것일 수 있다 (archive-dirty-guard-other-session-guidance).
+_cw_last="$(printf '%s\n' "$_out" | tail -n 1)"
+assert_eq "$([[ "$_cw_last" == *"기본 체크아웃($(cd "$_cw" && pwd -P))"* && "$_cw_last" == *"다른 세션"* ]] && echo y || echo n)" "y" \
+  "archive_clean_wait: 멈춤 요약에 변경이 있는 체크아웃 경로와 주인 확인 안내"
 
 echo "== source-fr metadata (promote-source-fr-sync) =="
 SRC_T3="rd-workflow-workspace/backlog/items/2026-01-01-baz.md"
@@ -2075,6 +2080,8 @@ mk_aud_repo() { # mk_aud_repo <경로> — fr 브랜치 + 로컬 bare remote 를
   git -C "$r" switch -q -c fr/audittask
   printf 'work\n' >> "$r/src.txt"
   printf '# Change Request\n' > "$r/REQUEST.md"
+  mkdir -p "$r/rd-workflow-workspace/backlog/request-archive"
+  printf '# Change Request\n' > "$r/rd-workflow-workspace/backlog/request-archive/2026-01-01-0000-audittask.md"
   git -C "$r" add -A; git -C "$r" commit -q -m "구현"
   git -C "$r" switch -q main
   git init -q --bare "$r.git"
@@ -2400,6 +2407,33 @@ assert_eq "$(ft_precheck 1 "긴급 사유" "$FT_AUDIT2" "fr/fttask")" "0" "권�
 assert_eq "$(awk -F' \\| ' 'END{print $4}' "$FT_AUDIT2")" \
   "rd-workflow-workspace/.lifecycle/review-seals/${FT_SID}.seal" \
   "권위 tree — audit 세션참조가 repo-상대 마커 경로"
+# Case F (FR no-worktree-publish-run-ff-misjudge): --no-worktree 작업의 기본 체크아웃처럼 판정하는 체크아웃이 fr 브랜치
+# 자신이면 병합할 기본 브랜치가 없습니다. seal 판정·우회보다 먼저 막고, 기본 브랜치로 돌아가 --task 로 다시 부르라고 알립니다.
+# 없으면 새는 실수: 유효한 한정 해시 마커가 「fast-forward 병합 — main 의 병합을 되돌리라」 와 --force-skip-review-check
+# 안내로 막히고, 그 우회를 따르면 로컬 기본 브랜치는 그대로인 채 병합 없이 fr 끝이 원격 기본 브랜치로 push 됩니다.
+rm -f "$FT_SEAL"
+git -C "$FT_REPO" switch -q fr/fttask
+FT_FRC="$( ( project_root="$FT_REPO"; cd "$FT_REPO"; rd_fr_changes_hash fr/fttask ) )"
+ft_write_seal "$FT_SEAL" "$FT_HASH"
+printf 'fr-changes-hash=%s\n' "$FT_FRC" >> "$FT_SEAL"
+git -C "$FT_REPO" add "$FT_SEAL" && git -C "$FT_REPO" commit -q -m "한정 해시 마커"
+FT_AUDIT3="$FT_REPO/rd-workflow-workspace/.lifecycle/audit3.log"
+for _ft_fs in 0 1; do
+  _ft_rc=0
+  _ft_err="$( ( cd "$FT_REPO"; project_root="$FT_REPO"; TASK_STATE_PATH="$FT_TS"; \
+    archive_review_precheck "$_ft_fs" "긴급 사유" "fttask" "$FT_AUDIT3" "fr/fttask" ) 2>&1 >/dev/null )" || _ft_rc=1
+  assert_eq "$_ft_rc" "1" "권위 tree — 체크아웃이 fr 브랜치 자신(force-skip=$_ft_fs) → 차단"
+  case "$_ft_err" in *"(git switch main)"*"--task fttask"*) _ft_ok=0 ;; *) _ft_ok=1 ;; esac
+  assert_eq "$_ft_ok" "0" "권위 tree — 체크아웃이 fr 브랜치 자신(force-skip=$_ft_fs) → 기본 브랜치로 돌아가 --task 로 다시 실행하라고 안내"
+  case "$_ft_err" in *"--force-skip-review-check"*|*"fast-forward"*) _ft_ok=1 ;; *) _ft_ok=0 ;; esac
+  assert_eq "$_ft_ok" "0" "권위 tree — 체크아웃이 fr 브랜치 자신(force-skip=$_ft_fs) → 리뷰 우회·fast-forward 안내 없음"
+done
+[[ -e "$FT_AUDIT3" ]] && _ft_ok=1 || _ft_ok=0
+assert_eq "$_ft_ok" "0" "권위 tree — 체크아웃이 fr 브랜치 자신 → 우회 사유를 남기지 않음(우회하지 않음)"
+# 같은 마커를 기본 브랜치에서 판정하면 통과합니다 — 위 차단이 마커 탓이 아니라 체크아웃 배치 탓임을 확인합니다.
+git -C "$FT_REPO" switch -q main
+assert_eq "$(ft_precheck 0 "" "$FT_REPO/rd-workflow-workspace/.lifecycle/review-skip-audit.log" "fr/fttask")" "0" \
+  "권위 tree — 같은 한정 해시 마커를 기본 브랜치 체크아웃에서 판정하면 통과"
 rm -rf "$FT_REPO"
 
 # === 발행 직전 재결속 (no-fr) — precheck 승인 해시 ↔ PUBLISH_OID ===
@@ -3363,12 +3397,14 @@ printf 'pid=%s\ncmd=hold\nslug=x\nstarted-at=t\n' "\$!" > "$RL_LOCKDIR/owner"
 printf 'ok\n'
 STUBEOF
 chmod +x "$RL_STUB_HOLD"
-# L1 — 약 1초 점유 뒤 해제한다. 락 디렉터리를 먼저 지우고 점유 sleep 을 죽인다 —
+# L1 — 약 1초 점유 뒤 해제한다. 락 디렉터리를 먼저 치우고 점유 sleep 을 죽인다 —
 # 순서가 거꾸로면 점유자가 죽은 락이 rc=2(불확실)로 보여 재시도 대상이 아니게 된다.
+# 치울 때는 이름을 바꾼 뒤 지운다. `rm -r` 은 owner 를 먼저 지우고 디렉터리를 나중에
+# 지우므로, 그 사이에 promote 가 재시도하면 owner 없는 락(rc=2)을 보고 곧바로 포기한다.
 cat > "$RLREPO/stub-hold-release.sh" <<STUBEOF
 #!/usr/bin/env bash
 RL_HOLD_SECS=30 RL_HOLD_PID="$RLREPO/hold.pid" bash "$RL_STUB_HOLD"
-( sleep 1; rm -r "$RL_LOCKDIR"; kill "\$(cat "$RLREPO/hold.pid")" ) >/dev/null 2>&1 &
+( sleep 1; mv "$RL_LOCKDIR" "$RL_LOCKDIR.released" && rm -r "$RL_LOCKDIR.released"; kill "\$(cat "$RLREPO/hold.pid")" ) >/dev/null 2>&1 &
 STUBEOF
 chmod +x "$RLREPO/stub-hold-release.sh"
 out="$(RD_LAUNCH_STUB="$RLREPO/stub-hold-release.sh" bash "$RLREPO/rd-workflow/scripts/lifecycle/promote.sh" \

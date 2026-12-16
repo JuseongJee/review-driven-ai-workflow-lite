@@ -250,7 +250,8 @@ DUP_EOF
 
 # dup_scan <root> <slug> <stems> <phase> [<기준 커밋>] — 원격 조사. phase = start | publish
 #   기준 커밋은 publish 에서만 쓴다(비면 HEAD). archive.sh 는 기본 체크아웃에서 돌아 HEAD 가 기본 브랜치이므로 fr 끝을 넘긴다.
-#   stdout: 발견마다 `<kind>\t<문장>` (kind = published | claimed | claimed-fr)
+#   stdout: 발견마다 `<kind>\t<문장>` (kind = published | claimed | claimed-fr). publish 단계는 알림 줄
+#           `own-published\t<문장>`(이 작업이 앞서 발행했고 그 뒤 커밋이 더해짐 — 발견이 아니다)도 낸다.
 #   rc 0 발견 없음 / 1 발견 있음 / 3 조사 실패(사유 한 줄 stderr)
 #   전역: DUP_REMOTE_SLUG_OID · DUP_REMOTE_SLUG_LEFTOVER · DUP_REMOTE_SLUG_OWN(원격 fr/<slug> 가 자기 것이면 1) ·
 #         DUP_REMOTE_SLUG_REBASED(원격 fr/<slug> 가 rebase 전 자기 커밋이면 짝인 로컬 커밋 OID) ·
@@ -353,12 +354,32 @@ EOF
     return 0
   fi
 
-  local found=0 stem st line tg tgt
-  # (가) 원격 기본 브랜치에서 FR 이 done 이다.
+  local found=0 stem st line tg tgt own_pub="" own_pub_tgt="" own_s=""
+  # 자기 발행 — 같은 slug 의 원격 태그 대상이 이 작업의 착수 커밋을 담으면 이 작업이 앞서 발행한 것이다
+  #   (FR publish-followup-record-commit-rejected). 발행 뒤 fr 브랜치에 더한 커밋(기록 커밋 등)을 다시 발행할 때
+  #   그 태그를 「다른 구현」 으로 보지 않는다. publish 단계에서만 본다 — start 단계의 같은 이름 태그는 이름 재사용이다.
+  #   착수 커밋을 못 구하거나 태그 대상이 로컬에 없으면 자기 발행으로 보지 않는다(종전 판정 유지).
+  if [[ "$phase" == "publish" && -n "$tags" ]]; then
+    own_s="$(dup_start_commit "$root" "$slug" 2>/dev/null)" || own_s=""
+    if [[ -n "$own_s" ]] && _dup_is_ancestor "$root" "$own_s" "$base"; then
+      while IFS=' ' read -r tg oid; do
+        [[ -n "$tg" ]] || continue
+        tgt="$(printf '%s' "$peeled" | awk -v t="$tg" '($1"")==(t""){print $2; exit}')"
+        [[ -n "$tgt" ]] || tgt="$oid"
+        if _dup_is_ancestor "$root" "$own_s" "$tgt"; then own_pub="${tg#refs/tags/}"; own_pub_tgt="$tgt"; fi
+      done <<EOF
+$tags
+EOF
+    fi
+  fi
+  # (가) 원격 기본 브랜치에서 FR 이 done 이다. 자기 발행 태그의 커밋에서 이미 done 이면 이 작업이 닫은 것이다.
   if [[ "$def_known" -eq 1 ]]; then
     while IFS= read -r stem; do
       [[ -n "$stem" ]] || continue
       st="$(_dup_fr_status "$root" "$def_oid" "$stem")"
+      if [[ "$st" == "done" && -n "$own_pub_tgt" && "$(_dup_fr_status "$root" "$own_pub_tgt" "$stem")" == "done" ]]; then
+        continue
+      fi
       if [[ "$st" == "done" ]]; then
         printf 'published\t다른 곳에서 발행했습니다: 원격 %s 에서 FR %s 이 done 입니다\n' "$def" "$stem"
         found=1
@@ -368,10 +389,12 @@ $stems
 EOF
   fi
   # (나) 같은 slug 의 원격 태그 대상 커밋이 기준 커밋의 조상이 아니다. 태그 객체가 아니라 ^{} 값만 쓴다.
+  #   자기 발행 태그(위)는 세지 않는다.
   while IFS=' ' read -r tg oid; do
     [[ -n "$tg" ]] || continue
     tgt="$(printf '%s' "$peeled" | awk -v t="$tg" '($1"")==(t""){print $2; exit}')"
     [[ -n "$tgt" ]] || tgt="$oid"
+    if [[ -n "$own_s" ]] && _dup_is_ancestor "$root" "$own_s" "$tgt"; then continue; fi
     if ! _dup_is_ancestor "$root" "$tgt" "$base"; then
       printf 'published\t같은 이름의 발행 태그가 원격에 있습니다: %s (이 작업에 없는 커밋)\n' "${tg#refs/tags/}"
       found=1
@@ -379,6 +402,11 @@ EOF
   done <<EOF
 $tags
 EOF
+  # 자기 발행 뒤 더한 커밋이 있으면 알림 한 줄(발견이 아니다 — rc 를 바꾸지 않는다).
+  if [[ -n "$own_pub" ]] && ! _dup_is_ancestor "$root" "$base" "$own_pub_tgt"; then
+    printf 'own-published\t이미 발행한 작업입니다(원격 태그 %s) — 발행 뒤 fr 브랜치에 더한 커밋 %s개를 이어서 발행합니다\n' \
+      "$own_pub" "$(git -C "$root" rev-list --count "$own_pub_tgt..$base" 2>/dev/null || printf '?')"
+  fi
 
   # claimed / claimed-fr
   local own_start="" own_start_done="" own_tip="" leftover pr rstems kind ref_base author when fr_list ov rebased

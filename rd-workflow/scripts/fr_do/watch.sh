@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # 병렬 줄기 감시. 상태가 바뀔 때만 한 줄씩 출력합니다(Monitor 이벤트용). bash 3.2 호환.
-#   STREAM <slug> <idle|done|blocked|gone|error>   세션 상태 변화. error 는 herdr app 줄기에서만 나옵니다
-#     blocked 는 두 관측이 모두 blocked 여도 그 사이 상태 변화 표지(herdr 는 state_change_seq, herdr app 은 status_ms)가 바뀌었으면 다시 냅니다
-#     (질문 선택 창에 답한 직후 감시 주기 안에 권한 창이 새로 뜸). 표지를 주지 않는 herdr 에서는 상태 변화만 냅니다.
-#     세션 상태와 화면은 줄기를 띄운 백엔드에서 읽습니다(_backend.sh).
+#   STREAM <slug> <idle|done|blocked|error|gone>   세션 상태 변화
+#     blocked 는 두 관측이 모두 blocked 여도 그 사이 백엔드의 변화 표지(herdr 는 state_change_seq, herdr app 은 status_ms)가
+#     바뀌었으면 다시 냅니다(질문 선택 창에 답한 직후 감시 주기 안에 권한 창이 새로 뜸). 변화 표지를 주지 않는 백엔드에서는 상태 변화만 냅니다.
+#     세션은 줄기를 띄운 백엔드(작업 색인의 launch-backend, 빈 값은 herdr)의 동작으로 읽습니다(docs/guides/session-backends.md).
+#     상태를 읽는 동작이 없는 백엔드(orca)의 줄기와, 그 주기에 판정하지 못한 줄기(조회 시간 초과 등)는 건너뜁니다.
 #   CTX <slug> <N>% <idle|done|working> @<구간>       세션의 컨텍스트가 문턱(기본 85) 이상
 #   CTX <slug> <N>% <idle|done|working> 긴급 @<구간>  세션의 컨텍스트가 긴급 문턱(기본 100) 이상
 #     구간은 문턱을 넘은 때부터 문턱 아래로 내려갈 때까지이고, <구간> 은 그 시작 시각(epoch 초)입니다. 같은 구간의 두 줄은 같은 <구간> 을 씁니다.
@@ -53,9 +54,14 @@ if [[ "$MODE" != loop ]]; then
 fi
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$HERE/_state.sh"
-source "$HERE/_backend.sh"
 ROOT="$(fr_do_main_root)" || exit 1
 cd "$ROOT" || exit 1
+# 줄기의 세션은 그 줄기를 띄운 백엔드(작업 색인의 launch-backend, 빈 값은 herdr)의 동작으로 읽습니다.
+#   동작 표: docs/guides/session-backends.md. 색인은 기준 체크아웃의 저장소 것을 읽습니다(project_root).
+project_root="$ROOT"
+source "$HERE/../lifecycle/_lifecycle_common.sh"
+source "$HERE/../lifecycle/_tasks_index.sh"
+source "$HERE/../lifecycle/session_launch.sh"
 STATE="$(fr_do_state_dir)" || exit 1
 LIST="$STATE/active.tsv"
 REPORTS="$STATE/reports"
@@ -224,14 +230,18 @@ scan_body() {
       grc=0; git show-ref --verify --quiet "refs/heads/fr/$s" 2>/dev/null || grc=$?
       if [[ "$grc" -eq 1 ]]; then put "prev.$s" ""; put "rep.$s" ""; put "seq.$s" ""; continue; fi
       # 에이전트 이름은 slug 와 다를 수 있습니다(32자 초과면 잘림). 이벤트 줄은 slug 를 씁니다.
-      be="$(frb_of "$s")"
-      # herdr app 조회가 실패했으면 세션이 없다는 증거가 아닙니다. 기억을 바꾸지 않고 다음 반복에 다시 봅니다.
-      frb_get "$be" "$(fr_do_agent_name "$s")" || continue
-      st="$FRB_ST"; sq="$FRB_SEQ"; pn="$FRB_PANE"
+      be="$(tasks_index_get "$s" launch-backend 2>/dev/null)" || be=""
+      [[ -n "$be" ]] || be=herdr
+      # 상태를 읽는 동작이 없는 백엔드와 이번 주기에 판정하지 못한 줄기(rc 1)는 건너뜁니다. 이전 상태 기억·컨텍스트 기록을
+      #   바꾸지 않으므로 다음 주기가 이어서 판정합니다(조회가 잠깐 실패한 주기에 gone 을 내지 않음).
+      session_backend_has "$be" status || continue
+      info="$(session_backend_call "$be" status "$(fr_do_agent_name "$s")" </dev/null 2>/dev/null)" || continue
+      # 한 줄 <상태>⇥<변화 표지>⇥<화면 ID>. 빈 칸이 있을 수 있어 read 로 나누지 않습니다(탭은 이어진 구분자를 하나로 읽음).
+      st="${info%%$'\t'*}"; rest="${info#*$'\t'}"; sq="${rest%%$'\t'*}"; pn="${rest#*$'\t'}"
       [[ -z "$st" ]] && st=gone
       # working 중에도 읽습니다. subagent 를 오래 기다리는 턴은 working 이 이어지는 동안 문턱을 넘습니다(2026-11-22 107%).
       if [[ -n "$own" ]] && [[ "$st" == idle || "$st" == done || "$st" == working ]]; then
-        scr="$(frb_screen "$be" "$pn")"
+        scr="$(session_backend_call "$be" screen "$pn" 8 </dev/null 2>/dev/null)"
         # 상태줄은 입력줄(❯) 아래에 있습니다. 마지막 입력줄 아래에서만 찾아, 작업 출력에 보인 같은 형식의 수치를 읽지 않습니다.
         # 입력줄이 안 보이면(스크롤 등) 상태줄인지 확인할 수 없으므로 읽지 않습니다. 컨텍스트 표시를 끈 세션은 아무것도 찾지 않습니다.
         # self_compact.sh 의 컨텍스트 판독과 같은 식 — 바꾸면 함께 바꿉니다.
@@ -240,7 +250,7 @@ scan_body() {
         bid=""; bpn=""; bok=""; read -r bid bpn bok <<EOT
 $(cread "$s.1")
 EOT
-        # pane 이 다르면 같은 slug 로 새로 띄운 줄기이므로 이전 줄기의 기록을 지웁니다(감시를 다시 걸면 pane 은 그대로).
+        # 화면 ID(herdr 는 pane, herdr app 은 터미널 주소)가 다르면 같은 slug 로 새로 띄운 줄기이므로 이전 줄기의 기록을 지웁니다(감시를 다시 걸면 pane 은 그대로).
         if [[ -n "$bid" && "$bpn" != "$pn" ]]; then cclear "$s"; bid=""; fi
         if [[ -n "$pct" && "$pct" -ge "$CTX_LIMIT" ]]; then
           if [[ -z "$bid" ]]; then

@@ -52,6 +52,15 @@ pass() { PASS=$((PASS+1)); printf '  PASS: %s\n' "$1"; }
 # pipefail 하에서 `cmd | grep -q needle` 은 매치 성공 시 오히려 실패한다 —
 # grep 이 첫 매치에서 종료하면 상류 cmd 가 SIGPIPE(141) 로 죽고 pipefail 이 이를
 # 파이프라인 실패로 전파하기 때문이다. stdin 을 끝까지 읽어 substring 으로 판정한다.
+# ar_record — 가짜 기록 커밋을 실제 기록 커밋 모양으로 만든다: 지금 REQUEST.md 를 보관본(request-archive/*.md)으로 복사하고
+#   REQUEST.md 를 HEAD 의 내용(착수 때 템플릿)으로 되돌려 둘 다 stage 한다. archive 는 작업이 REQUEST.md 를 바꿨는데 보관본이
+#   없으면 발행하지 않고(FR archive-missing-record-commit-warn-only), 보관본이 있으면 REQUEST.md 가 빈 템플릿이어야 한다(Step 2b).
+#   보관본 이름은 작업마다 달라야 한다(같은 이름이면 기본 브랜치 병합에서 추가/추가 충돌이 난다).
+ar_record() {
+  local d=rd-workflow-workspace/backlog/request-archive f
+  mkdir -p "$d" && f="$d/ar-$RANDOM$RANDOM.md" && cp REQUEST.md "$f" \
+    && git show HEAD:REQUEST.md > REQUEST.md && git add "$d" REQUEST.md
+}
 out_has() {  # out_has <needle> — stdin 을 읽어 needle 포함 여부 반환
   local needle="$1" out
   out="$(cat)"
@@ -212,7 +221,7 @@ run_promote "$REPO" --short-title test-foo --size small --no-worktree >/dev/null
 
 # fr branch에서 archive content commit
 ( cd "$REPO" && git switch fr/test-foo -q && \
-  echo "# archived" > REQUEST.md && git add REQUEST.md && git commit -q -m "archive content" )
+  echo "# archived" > REQUEST.md && git add REQUEST.md && ar_record && git commit -q -m "archive content" )
 
 # Archive 호출 (--no-remote 모드)
 # review precheck 는 test_lifecycle.sh 가 단위 검증하므로, 여기서는 force-skip 으로 관문만 통과하고
@@ -280,7 +289,7 @@ run_promote "$REPO" --short-title test-pre --no-worktree --status "구현 중" >
 ( cd "$REPO" && echo "# archived" > REQUEST.md )
 ( cd "$REPO" && source rd-workflow/scripts/lifecycle/_lifecycle_common.sh >/dev/null 2>&1; \
   emit_current_task_baseline > CURRENT_TASK.md )
-( cd "$REPO" && git add REQUEST.md CURRENT_TASK.md && git commit -q -m "archive content (미러 baseline 포함)" )
+( cd "$REPO" && git add REQUEST.md CURRENT_TASK.md && ar_record && git commit -q -m "archive content (미러 baseline 포함)" )
 if out="$( cd "$REPO" && git switch main -q && \
      bash rd-workflow/scripts/lifecycle/archive.sh --task test-pre --no-remote --force-skip-review-check "통합 테스트 fixture" --allow-status-mismatch "테스트" 2>&1 )"; then
   pass "scenario 1b: 이미 baseline 인 미러에서 archive 성공"
@@ -504,7 +513,7 @@ git init --bare "$BARE" -q 2>/dev/null || true
 ( cd "$REPO" && git remote add origin "$BARE" )
 
 run_promote "$REPO" --short-title test-baz --size small --no-worktree >/dev/null
-( cd "$REPO" && git switch fr/test-baz -q && echo "ar" > REQUEST.md && git add REQUEST.md && git commit -q -m "ar content" )
+( cd "$REPO" && git switch fr/test-baz -q && echo "ar" > REQUEST.md && git add REQUEST.md && ar_record && git commit -q -m "ar content" )
 
 # Partial state: manually merge + cleanup commit + lightweight tag (publish 직전 상태)
 # NOTE: lightweight tag is used here so git rev-parse returns the commit SHA directly,
@@ -599,7 +608,7 @@ echo "== scenario 7: archive fetch failure preflight =="
 REPO="$(setup_repo)"
 ( cd "$REPO" && git remote add origin "/non/existent/bare-mirror-$$.git" )
 run_promote "$REPO" --short-title test-fetchfail --size small --no-worktree >/dev/null
-( cd "$REPO" && git switch fr/test-fetchfail -q && echo "ar" > REQUEST.md && git add REQUEST.md && git commit -q -m "ar content" )
+( cd "$REPO" && git switch fr/test-fetchfail -q && echo "ar" > REQUEST.md && git add REQUEST.md && ar_record && git commit -q -m "ar content" )
 ( cd "$REPO" && git switch main -q )
 
 # 기본 브랜치로 되돌아온 기본 worktree 는 baseline 이므로 대상을 `--task` 로 명시한다 (spec D13).
@@ -630,9 +639,22 @@ run_promote "$REPO" --short-title test-foo --size small --no-worktree >/dev/null
 
 # archive override mismatch
 out="$( ( cd "$REPO" && bash rd-workflow/scripts/lifecycle/archive.sh --fr-branch fr/test-bar --no-remote 2>&1 ) || true )"
-[[ "$out" == *"불일치"* ]] && pass "archive override-mismatch: hard error" || fail "archive override-mismatch: 통과 ($out)"
+[[ "$out" == *"진행 중인 다른 작업(fr/test-foo)이 쓰고 있어 fr/test-bar 를 발행하지 않고 멈춥니다"* ]] \
+  && pass "archive override-mismatch: hard error (기본 체크아웃을 쓰는 작업을 알림)" || fail "archive override-mismatch: 통과 또는 원인 안내 없음 ($out)"
+# 발행 큐는 archive 출력의 마지막 줄을 실패 사유로 남긴다 — 그 줄이 진행 중 작업을 취소하는 명령이 아니라 원인과 바른 순서여야 한다.
+_s8_last="$(printf '%s\n' "$out" | grep -v '^[[:space:]]*$' | tail -1)" || _s8_last=""
+[[ "$_s8_last" == *"fr/test-foo 를 먼저 마감하거나 기본 체크아웃을 기본 브랜치로 돌린 뒤 fr/test-bar 를 다시 발행"* ]] \
+  && pass "archive override-mismatch: 마지막 줄이 원인과 바른 순서" || fail "archive override-mismatch: 마지막 줄 ($_s8_last)"
 ( cd "$REPO" && git rev-parse --verify fr/test-foo >/dev/null 2>&1 ) && pass "archive override-mismatch: active branch 보존" || fail "archive override-mismatch: active branch 삭제됨"
 ( cd "$REPO" && grep -q "^fr-branch=fr/test-foo$" rd-workflow-workspace/.lifecycle/task-state 2>/dev/null ) && pass "archive override-mismatch: active metadata 보존 (task-state)" || fail "archive override-mismatch: metadata 삭제됨"
+# 그 작업이 기본 체크아웃의 추적 파일을 고치는 중이어도 clean 검사의 commit/stash 안내가 아니라 점유 안내로 멈춘다 — 그 변경은 진행 중인
+#   그 작업의 것이다 (archive-dirty-guard-other-session-guidance). 대기 0초: 점유 검사가 clean 검사 뒤로 밀리면 기다리지 않고 dirty 로 멈춘다.
+echo "# 진행 중 편집" >> "$REPO/CURRENT_TASK.md"
+out="$( ( cd "$REPO" && RD_ARCHIVE_CLEAN_WAIT_MAX=0 bash rd-workflow/scripts/lifecycle/archive.sh --fr-branch fr/test-bar --no-remote 2>&1 ) || true )"
+[[ "$out" == *"진행 중인 다른 작업(fr/test-foo)이 쓰고 있어 fr/test-bar 를 발행하지 않고 멈춥니다"* && "$out" != *"worktree dirty"* ]] \
+  && pass "archive override-mismatch: 기본 체크아웃에 추적 변경이 있어도 점유 안내가 먼저 (commit/stash 안내 없음)" \
+  || fail "archive override-mismatch: 추적 변경이 있을 때 점유 안내 대신 ($out)"
+git -C "$REPO" checkout -q -- CURRENT_TASK.md
 
 # rollback 쪽 「override 가 active metadata 와 불일치하면 hard error」 단언은 새 계약에서
 # 개념 자체가 사라져 제거했습니다 — rollback 은 `--fr-branch` 를 받지 않고 대상을
@@ -787,7 +809,7 @@ BARE12="$(mk_bare 12)"
 run_promote "$REPO" --short-title test-behind --size small --no-worktree >/dev/null
 # fr 을 한 번 push 해 upstream 을 설정 → 이후 로컬에만 커밋을 쌓아 origin/fr 을 뒤처지게 만든다
 ( cd "$REPO" && git commit -q --allow-empty -m "w1" && git push -q -u origin fr/test-behind )
-( cd "$REPO" && echo "ar" > REQUEST.md && git add REQUEST.md && git commit -q -m "archive content" )
+( cd "$REPO" && echo "ar" > REQUEST.md && git add REQUEST.md && ar_record && git commit -q -m "archive content" )
 ( cd "$REPO" && git switch main -q )
 
 rc12=0
@@ -823,7 +845,7 @@ BARE13="$(mk_bare 13)"
 run_promote "$REPO" --short-title test-absent --size small --no-worktree >/dev/null
 # promote 가 올린 착수 표시를 지워 "원격 정상 부재" 전제를 만든다.
 git --git-dir="$BARE13" update-ref -d refs/heads/fr/test-absent
-( cd "$REPO" && echo "ar" > REQUEST.md && git add REQUEST.md && git commit -q -m "archive content" )
+( cd "$REPO" && echo "ar" > REQUEST.md && git add REQUEST.md && ar_record && git commit -q -m "archive content" )
 ( cd "$REPO" && git switch main -q )
 cat > "$REPO/.git/hooks/post-commit" <<'HOOK'
 #!/bin/sh
@@ -853,7 +875,7 @@ rm -rf "$REPO" "$BARE13"
 REPO="$(setup_repo)"
 ( cd "$REPO" && git remote add origin "/non/existent/bare-local-only-$$.git" )
 run_promote "$REPO" --short-title test-localonly --size small --no-worktree >/dev/null
-( cd "$REPO" && echo "ar" > REQUEST.md && git add REQUEST.md && git commit -q -m "archive content" )
+( cd "$REPO" && echo "ar" > REQUEST.md && git add REQUEST.md && ar_record && git commit -q -m "archive content" )
 ( cd "$REPO" && git switch main -q )
 rc13b=0
 ( cd "$REPO" && bash rd-workflow/scripts/lifecycle/archive.sh --task test-localonly --no-remote \
@@ -871,7 +893,7 @@ rm -rf "$REPO"
 #   원래 fr tip 으로 통과하고 Step 8/9 만 하위 ref 오인 여부를 검사한다.
 REPO="$(setup_repo)"
 run_promote "$REPO" --short-title test-childref --size small --no-worktree >/dev/null
-( cd "$REPO" && echo "ar" > REQUEST.md && git add REQUEST.md && git commit -q -m "archive content" )
+( cd "$REPO" && echo "ar" > REQUEST.md && git add REQUEST.md && ar_record && git commit -q -m "archive content" )
 ( cd "$REPO" && git switch main -q )
 cat > "$REPO/.git/hooks/post-commit" <<'HOOK'
 #!/bin/sh
@@ -911,7 +933,7 @@ REPO="$(setup_repo)"
 BARE14="$(mk_bare 14)"
 ( cd "$REPO" && git remote add origin "$BARE14" && git push -q origin main )
 run_promote "$REPO" --short-title test-unmerged --size small --no-worktree >/dev/null
-( cd "$REPO" && echo "ar" > REQUEST.md && git add REQUEST.md && git commit -q -m "archive content" \
+( cd "$REPO" && echo "ar" > REQUEST.md && git add REQUEST.md && ar_record && git commit -q -m "archive content" \
   && git push -q -u origin fr/test-unmerged )
 ( cd "$REPO" && git switch main -q )
 cat > "$REPO/.git/hooks/post-commit" <<'HOOK'
@@ -952,7 +974,7 @@ BARE14B="$(mk_bare 14b)"
 ( cd "$REPO" && git remote add origin "$BARE14B" && git push -q origin main )
 WT14="$(dirname "$REPO")/wt-fail-$$"
 run_promote "$REPO" --short-title test-wtfail --size small --worktree-path "$WT14" >/dev/null
-( cd "$WT14" && echo "ar" > REQUEST.md && git add REQUEST.md && git commit -q -m "archive content" )
+( cd "$WT14" && echo "ar" > REQUEST.md && git add REQUEST.md && ar_record && git commit -q -m "archive content" )
 ( cd "$REPO" && git push -q origin fr/test-wtfail )
 echo "dirty" > "$WT14/junk-untracked.txt"
 mkdir -p "$REPO/rd-workflow-workspace/.lifecycle"
@@ -1007,7 +1029,7 @@ REPO="$(setup_repo)"
 BARE15="$(mk_bare 15)"
 ( cd "$REPO" && git remote add origin "$BARE15" && git push -q origin main )
 run_promote "$REPO" --short-title test-rdrift --size small --no-worktree >/dev/null
-( cd "$REPO" && echo "ar" > REQUEST.md && git add REQUEST.md && git commit -q -m "archive content" \
+( cd "$REPO" && echo "ar" > REQUEST.md && git add REQUEST.md && ar_record && git commit -q -m "archive content" \
   && git push -q -u origin fr/test-rdrift )
 # 로컬 fr 과 무관한 커밋을 만들어 원격 ref 만 그쪽으로 옮긴다 (worktree/index 불변)
 ALIEN15="$( cd "$REPO" && git commit-tree "$(git rev-parse HEAD^{tree})" \
@@ -1115,7 +1137,7 @@ for _br in main master; do
   BAREHB="$(mk_bare "hb-$_br")"
   ( cd "$REPO" && git remote add origin "$BAREHB" && git push -q origin "$_br" )
   run_promote "$REPO" --short-title test-hba --size small --no-worktree >/dev/null 2>&1
-  ( cd "$REPO" && echo "ar" > REQUEST.md && git add REQUEST.md && git commit -q -m "archive content" )
+  ( cd "$REPO" && echo "ar" > REQUEST.md && git add REQUEST.md && ar_record && git commit -q -m "archive content" )
   ( cd "$REPO" && git switch "$_br" -q )
   install_blocking_pre_commit "$REPO"
   arc=0
@@ -1159,7 +1181,7 @@ _hookcond_case() {  # _hookcond_case <기본 브랜치> <slug>
   fi
   install_marker_pre_commit "$repo"
   run_promote "$repo" --short-title "$slug" --size small --no-worktree >/dev/null 2>&1
-  ( cd "$repo" && echo "ar" > REQUEST.md && git add REQUEST.md && git commit -q -m "archive content" )
+  ( cd "$repo" && echo "ar" > REQUEST.md && git add REQUEST.md && ar_record && git commit -q -m "archive content" )
   ( cd "$repo" && git switch "$br" -q )
   out="$( cd "$repo" && bash rd-workflow/scripts/lifecycle/archive.sh --task "$slug" --no-remote \
       --force-skip-review-check "통합 테스트 fixture" --allow-status-mismatch "테스트" 2>&1 )" || rc=$?
@@ -1248,7 +1270,7 @@ REPO="$(setup_repo)"
 BARESA="$(mk_bare stga)"
 ( cd "$REPO" && git remote add origin "$BARESA" && git push -q origin main )
 run_promote "$REPO" --short-title test-stga --size small --no-worktree >/dev/null 2>&1
-( cd "$REPO" && echo "ar" > REQUEST.md && git add REQUEST.md && git commit -q -m "archive content" )
+( cd "$REPO" && echo "ar" > REQUEST.md && git add REQUEST.md && ar_record && git commit -q -m "archive content" )
 ( cd "$REPO" && git switch main -q )
 install_blocking_pre_commit "$REPO"
 ( cd "$REPO" && mkdir -p src && echo "user work" > src/app.js && git add src/app.js )
@@ -1292,7 +1314,7 @@ REPO="$(setup_repo)"
 BAREMS="$(mk_bare mskip)"
 ( cd "$REPO" && git remote add origin "$BAREMS" && git push -q origin main )
 run_promote "$REPO" --short-title test-mskip --size small --no-worktree >/dev/null 2>&1
-( cd "$REPO" && echo "ar" > REQUEST.md && git add REQUEST.md && git commit -q -m "archive content" )
+( cd "$REPO" && echo "ar" > REQUEST.md && git add REQUEST.md && ar_record && git commit -q -m "archive content" )
 ( cd "$REPO" && git switch main -q )
 # 선행 수동 merge — 이것이 archive.sh 의 merge skip 분기를 트리거한다.
 ( cd "$REPO" && git merge --no-ff fr/test-mskip -m "manual merge" -q )
@@ -1341,7 +1363,7 @@ run_promote "$REPO" --short-title test-legacy --size small --no-worktree >/dev/n
     && echo "test-legacy" > rd-workflow-workspace/.lifecycle/active-fr \
     && git add rd-workflow-workspace/.lifecycle/active-fr \
     && git commit -q -m "legacy active-fr fixture" )
-( cd "$REPO" && echo "ar" > REQUEST.md && git add REQUEST.md && git commit -q -m "archive content" )
+( cd "$REPO" && echo "ar" > REQUEST.md && git add REQUEST.md && ar_record && git commit -q -m "archive content" )
 ( cd "$REPO" && git switch main -q )
 install_blocking_pre_commit "$REPO"
 lg_rc=0
@@ -1375,7 +1397,7 @@ echo "== scenario: 하위 디렉터리 archive 호출 거부 =="
 REPO="$(setup_repo)"
 run_promote "$REPO" --short-title test-nested --no-worktree --status "구현 중" >/dev/null
 ( cd "$REPO" && git switch fr/test-nested -q \
-  && echo "# archived" > REQUEST.md && git add REQUEST.md && git commit -q -m "archive content" \
+  && echo "# archived" > REQUEST.md && git add REQUEST.md && ar_record && git commit -q -m "archive content" \
   && git switch main -q )
 main_before="$( cd "$REPO" && git rev-parse HEAD )"
 nst_out="$( cd "$REPO/rd-workflow/scripts/lifecycle" && bash ./archive.sh --no-remote \
@@ -2134,7 +2156,7 @@ out="$(cd "$REPO" && bash rd-workflow/scripts/rd task fr-register --slug reg-a 2
 ( cd "$REPO" && git switch -q main && printf '| 2026-02-03 | other-x | s | tooling | idea | - | [상세](items/2026-02-03-other-x.md) |\n' >> "$_IDX" \
   && printf '# other-x\n' > rd-workflow-workspace/backlog/items/2026-02-03-other-x.md && git add -A && git commit -q -m "docs: FR 등록 — other-x" && git switch -q fr/test-reg )
 # archive content commit
-( cd "$REPO" && echo "# archived" > REQUEST.md && git add REQUEST.md && git commit -q -m "archive content" )
+( cd "$REPO" && echo "# archived" > REQUEST.md && git add REQUEST.md && ar_record && git commit -q -m "archive content" )
 arc_out="$( cd "$REPO" && git switch -q main && bash rd-workflow/scripts/lifecycle/archive.sh --task test-reg --no-remote --force-skip-review-check "통합 테스트 fixture" --allow-status-mismatch "테스트" 2>&1 )" \
   && pass "s21: archive.sh 완료 (인덱스 충돌 자동 해결)" || fail "s21: archive 실패 — $arc_out"
 [[ "$arc_out" == *"행 집합 병합으로 해결"* ]] && pass "s21: 행 집합 병합 안내 출력" || fail "s21: 병합 안내 없음"
@@ -2174,7 +2196,7 @@ sm_fixture() {
     printf '| 2026-02-02 | fr-row | s | tooling | idea | - | [상세](items/fr-row.md) |\n' >> "$idx"
     echo fr-side > conflict.txt
     git add -A && git commit -q -m "fr 쪽 추가"
-    echo "# archived" > REQUEST.md && git add REQUEST.md && git commit -q -m "archive content"
+    echo "# archived" > REQUEST.md && git add REQUEST.md && ar_record && git commit -q -m "archive content"
     git switch -q main
     printf 'main-t\tX\tY\t300\nmain-t\tY\tZ\t301\n' >> "$sm"
     printf '| 2026-02-03 | main-row | s | tooling | idea | - | [상세](items/main-row.md) |\n' >> "$idx"

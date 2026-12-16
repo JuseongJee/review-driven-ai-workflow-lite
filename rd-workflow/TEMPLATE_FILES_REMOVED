@@ -27,6 +27,8 @@ rd-workflow/scripts/batch/test_headless_result.sh
 rd-workflow/scripts/batch/test_resume_candidates.sh
 rd-workflow/scripts/check_fixture_name_convention.sh
 rd-workflow/scripts/fr_do/__pycache__/handoff.cpython-315.pyc
+rd-workflow/scripts/fr_do/_backend.sh
+rd-workflow/scripts/fr_do/_tab_close_hc.sh
 rd-workflow/scripts/fr_do/pick.py
 rd-workflow/scripts/hooks/_commit_scan.awk
 rd-workflow/scripts/hooks/edit_provenance_record.sh

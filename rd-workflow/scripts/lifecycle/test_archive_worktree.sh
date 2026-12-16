@@ -790,14 +790,21 @@ ok1b_out="$( cd "$REPO/.worktrees/ok1" && bash "$ARCHIVE_SH" --no-remote --force
 [[ "$ok1b_out" != *"미감지"* ]] \
   && pass "ok1 재실행 미감지 없음" || fail "ok1 재실행 — 거짓 미감지 경고: $ok1b_out"
 
-# miss1: REQUEST.md·CURRENT_TASK.md 만 바뀐 커밋 — 진짜 누락이므로 경고한다 (AC2)
+# miss1: REQUEST.md·CURRENT_TASK.md 만 바뀐 커밋 — 기록 커밋 누락이므로 발행 전에 멈춘다 (FR archive-missing-record-commit-warn-only)
+#   없으면 새는 실수: 기록 없이 발행해 기본 브랜치에 REQUEST.md 가 남고 FR 이 done 이 되지 않는 것(2026-12-10·12-16 관측).
 bash "$PROMOTE_SH" --short-title miss1 --size large --source-fr -
 cd_commit miss1 src-miss1.txt work "구현: miss1"
 cd_commit miss1 REQUEST.md edited "request: miss1"
 cd_commit miss1 CURRENT_TASK.md edited "task: miss1"
-miss1_out="$( cd "$REPO/.worktrees/miss1" && bash "$ARCHIVE_SH" --no-remote --force-skip-review-check "테스트" --allow-status-mismatch "테스트" 2>&1 )" || true
-[[ "$miss1_out" == *"기본 브랜치 이후 커밋 전체에 archive content(request-archive/*.md 추가) 미감지"* ]] \
-  && pass "miss1 미감지 경고 있음" || fail "miss1 미감지 경고 누락: $miss1_out"
+miss1_rc=0
+miss1_out="$( cd "$REPO/.worktrees/miss1" && bash "$ARCHIVE_SH" --no-remote --force-skip-review-check "테스트" --allow-status-mismatch "테스트" 2>&1 )" || miss1_rc=$?
+if [[ "$miss1_rc" -ne 0 && "$miss1_out" == *"fr/miss1 에 기록 커밋"*"없습니다 (상태 변경 없음)"* \
+      && "$miss1_out" == *"request-archive/"*"-miss1.md"* && "$miss1_out" == *"rd task fr-done"* ]] \
+   && ! git -C "$REPO" merge-base --is-ancestor fr/miss1 main && [[ -z "$(git -C "$REPO" tag --list 'fr/*/miss1')" ]]; then
+  pass "miss1 기록 커밋 없음 → 발행 전에 멈춤(병합·태그 없음), 기록 커밋 순서 안내"
+else
+  fail "miss1 기록 커밋 누락인데 멈추지 않았다: rc=$miss1_rc out=$miss1_out"
+fi
 
 # 우회가 성립한 발행은 실패 줄을 먼저 내지 않고, 한 줄에 사유와 마커 상태를 함께 알린다 (AC3·AC4)
 for _bp in ok1 miss1; do
@@ -808,7 +815,8 @@ for _bp in ok1 miss1; do
     && pass "$_bp 우회 경고에 종결 마커 상태 포함" || fail "$_bp 우회 경고 문구 누락: $_bp_out"
 done
 
-# nobase1: 기본 브랜치를 못 얻으면 감지를 못 했다고 알리고, 마지막 커밋 판정으로 돌아가지 않는다 (AC2b)
+# nobase1: 기본 브랜치 설정이 없는 이름이면 마지막 커밋 판정으로 돌아가 발행하지 않는다 (AC2b). 설정한 기본 브랜치와 기본 체크아웃의
+#   브랜치(main)가 어긋나므로 병합 전에 멈춘다 (FR archive-merge-into-other-fr-branch — 그대로 병합하면 main 위 결과를 없는 이름으로 발행한다).
 bash "$PROMOTE_SH" --short-title nobase1 --size large --source-fr -
 cd_commit nobase1 src-nobase1.txt work "구현: nobase1"
 # archive.sh 는 기본 체크아웃으로 재실행되므로 기본 브랜치 설정은 기본 체크아웃(main)에 둔다.
@@ -817,9 +825,11 @@ mkdir -p "$REPO/rd-workflow/config"
 printf '{"default_branch": "no-such-branch"}\n' > "$REPO/rd-workflow/config/workflow.json"
 git -C "$REPO" add rd-workflow/config/workflow.json
 git -C "$REPO" commit -q -m "config: nobase1 기본 브랜치를 없는 이름으로"
-nobase1_out="$( cd "$REPO/.worktrees/nobase1" && bash "$ARCHIVE_SH" --no-remote --force-skip-review-check "테스트" --allow-status-mismatch "테스트" 2>&1 )" || true
-[[ "$nobase1_out" == *"감지를 수행하지 못했습니다"* ]] \
-  && pass "nobase1 감지를 수행하지 못했습니다 있음" || fail "nobase1 — 판정 불가 문구 누락: $nobase1_out"
+nobase1_rc=0
+nobase1_out="$( cd "$REPO/.worktrees/nobase1" && bash "$ARCHIVE_SH" --no-remote --force-skip-review-check "테스트" --allow-status-mismatch "테스트" 2>&1 )" || nobase1_rc=$?
+[[ "$nobase1_rc" -ne 0 && "$nobase1_out" == *"기본 브랜치(no-such-branch)가 아니라 main 에 있습니다"* ]] \
+  && ! git -C "$REPO" merge-base --is-ancestor fr/nobase1 main \
+  && pass "nobase1 기본 브랜치 설정과 기본 체크아웃이 어긋나면 병합 전에 멈춤" || fail "nobase1 — 병합 전 멈춤 안내 누락: rc=$nobase1_rc $nobase1_out"
 [[ "$nobase1_out" != *"미감지"* ]] \
   && pass "nobase1 미감지 없음" || fail "nobase1 — 판정 불가인데 미감지 경고: $nobase1_out"
 
@@ -2227,6 +2237,89 @@ au_nofr nf3 reg; R0="$(au_rmain)"
 au_run "$AUR"
 [[ "$au_rc" -eq 0 && "$(au_rmain)" != "$R0" && "$("$AU_REALGIT" --git-dir="$AUB" log --format=%s main | grep -c 'FR 등록 — nfreg')" == 1 ]] \
   && pass "AU no-fr: review-base 이전 미push 가 FR 등록 커밋뿐 → 발행 완료(등록 커밋 함께 push)" || fail "AU no-fr 등록 커밋: rc=$au_rc out=$au_out"
+
+echo "== 발행 엔진: 자기 발행 뒤 커밋·원격 병합 뒤 재발행 (FR publish-followup-record-commit-rejected·archive-upstream-merge-blocked) =="
+
+# pg_repo <slug> — origin(로컬 bare)을 둔 새 저장소에 작업 <slug> 를 착수하고 구현 커밋까지 만든다. 전역 PGR·PGW·PGB.
+pg_repo() {
+  local d
+  d="$(mktemp -d)" || { echo "test_archive_worktree.sh: 임시 디렉터리 생성 실패" >&2; exit 1; }
+  d="$(cd "$d" && pwd -P)"; _ast_cleanup+=("$d")
+  PGR="$d/repo"; PGB="$d/origin.git"
+  mkdir -p "$PGR/rd-workflow"; cp -R "$SCRIPT_DIR/.." "$PGR/rd-workflow/scripts"
+  git -C "$PGR" init -q -b main; git -C "$PGR" config user.email t@t; git -C "$PGR" config user.name t
+  git -C "$PGR" config core.hooksPath /dev/null
+  mkdir -p "$PGR/rd-workflow-workspace/.lifecycle" "$PGR/rd-workflow-workspace/backlog/items" "$PGR/rd-workflow-workspace/backlog/request-archive"
+  cp "$TEMPLATE_GITIGNORE" "$PGR/.gitignore"
+  bash -c "source '$SCRIPT_DIR/_lifecycle_common.sh'; emit_current_task_baseline" > "$PGR/CURRENT_TASK.md"
+  printf 'schema=1\nshort-title=-\nstatus=대기 중\nfr-branch=null\nworktree-path=null\nsource-fr=-\nbase-commit=null\nreview-session=null\n' \
+    > "$PGR/rd-workflow-workspace/.lifecycle/task-state"
+  printf '# Change Request\n\n## Source FR\n-\n' > "$PGR/REQUEST.md"
+  git -C "$PGR" add -A; git -C "$PGR" commit -q -m seed
+  git init -q --bare -b main "$PGB"; git -C "$PGR" remote add origin "$PGB"; git -C "$PGR" push -q -u origin main
+  bash "$PGR/rd-workflow/scripts/lifecycle/promote.sh" --short-title "$1" --size small --source-fr - >/dev/null 2>&1
+  PGW="$PGR/.worktrees/$1"
+  printf 'work\n' > "$PGW/src.txt"; git -C "$PGW" add -A; git -C "$PGW" commit -q -m "구현: $1"
+  mkdir -p "$PGW/rd-workflow-workspace/backlog/request-archive"
+  cp "$PGW/REQUEST.md" "$PGW/rd-workflow-workspace/backlog/request-archive/2026-12-16-0000-$1.md"
+  git -C "$PGW" add -A; git -C "$PGW" commit -q -m "docs: $1 기록"
+}
+pg_archive() { pg_rc=0; pg_out="$( cd "$PGW" && bash rd-workflow/scripts/lifecycle/archive.sh --force-skip-review-check 테스트 --allow-status-mismatch 테스트 2>&1 )" || pg_rc=$?; }
+pg_evidence() {  # <slug> — 지금 fr 끝의 발행 증거
+  ( cd "$PGR" && bash -c 'source rd-workflow/scripts/lifecycle/_tasks_index.sh; tasks_publish_evidence "$1" "$(git rev-parse "fr/$1")" main remote' _ "$1" )
+}
+
+# (1) 발행 뒤 fr 브랜치에 커밋을 더하면 작업 worktree 에서 이어서 발행한다. 없으면 새는 실수: 자기 발행 태그를 다른 구현으로
+#   보고 폐기를 안내하거나(2026-12-16 관측), 정리 대기라며 대상을 정하지 못하거나, 같은 분에 만든 두 번째 태그를 증거가
+#   보지 못해 정리되지 않는 것.
+pg_repo fu
+pg_archive
+[[ "$pg_rc" -eq 0 && -n "$(git -C "$PGR" tag --list 'fr/*/fu')" ]] || fail "fu 전제: 첫 발행 실패 rc=$pg_rc out=$pg_out"
+printf 'note\n' > "$PGW/rd-workflow-workspace/backlog/note.md"; git -C "$PGW" add -A; git -C "$PGW" commit -q -m "docs: 발행 뒤 기록 보충"
+fu_list="$( cd "$PGR" && bash rd-workflow/scripts/rd task list 2>&1 )" || true
+[[ "$fu_list" == *"더한 커밋 1개가 기본 브랜치에 없어"* && "$fu_list" == *"rd publish request 로 이어서 발행"* ]] \
+  && pass "fu rd task list: 발행 뒤 커밋을 이어서 발행하라고 안내" || fail "fu rd task list 안내 없음: $fu_list"
+pg_archive
+if [[ "$pg_rc" -eq 0 && "$pg_out" == *"이미 발행한 작업입니다"* && "$pg_out" != *"다른 구현"* \
+      && "$(git -C "$PGR" tag --list 'fr/*/fu' | wc -l | tr -d ' ')" == 2 ]] \
+   && git --git-dir="$PGB" merge-base --is-ancestor "$(git -C "$PGR" rev-parse fr/fu)" main \
+   && [[ "$(pg_evidence fu)" == cleanup-pending ]]; then
+  pass "fu 발행 뒤 커밋 → 자기 발행으로 알고 이어서 발행, 두 번째 태그도 fr/*/fu, 발행 증거 정리 대기"
+else
+  fail "fu 이어서 발행 실패: rc=$pg_rc tags=$(git -C "$PGR" tag --list 'fr/*/fu' | tr '\n' ' ') ev=$(pg_evidence fu) out=$pg_out"
+fi
+
+# (2) push 가 원격에 밀려 거부되면 이어 가는 명령을 안내하고, 그대로 원격 기본 브랜치를 합친 뒤 다시 발행하면 끝난다.
+#   원격에 없는 커밋을 합친 병합·손으로 고친 병합은 계속 막는다. 없으면 새는 실수: 원격에 이미 있는 변경을 리뷰 안 된 변경으로
+#   막아 사람이 스크립트 밖에서 push 하는 것(2026-12-12·12-15 관측), 또는 예외가 넓어 리뷰 안 된 커밋이 발행되는 것.
+pg_repo up
+pg_o="$PGR.other"; git clone -q "$PGB" "$pg_o"; git -C "$pg_o" config user.email o@o; git -C "$pg_o" config user.name o
+printf 'x\n' > "$pg_o/other.txt"; git -C "$pg_o" add -A; git -C "$pg_o" commit -q -m "다른 clone 커밋"; git -C "$pg_o" push -q origin main
+pg_archive
+[[ "$pg_rc" -ne 0 && "$pg_out" == *"git fetch origin && git merge --no-edit origin/main"* ]] \
+  && pass "up push 거부 → 원격 기본 브랜치를 합쳐 이어 가는 명령 안내" || fail "up push 거부 안내: rc=$pg_rc out=$pg_out"
+up_main0="$(git -C "$PGR" rev-parse main)"
+git -C "$PGR" checkout -q -b side; printf 'y\n' > "$PGR/y.txt"; git -C "$PGR" add y.txt; git -C "$PGR" commit -q -m "원격에 없는 커밋"
+git -C "$PGR" checkout -q main; git -C "$PGR" merge -q --no-edit side
+pg_archive
+[[ "$pg_rc" -ne 0 && "$pg_out" == *"허용 경로 밖 변경: y.txt"* ]] \
+  && pass "up 원격에 없는 커밋을 합친 병합 → 계속 막음" || fail "up 원격에 없는 병합: rc=$pg_rc out=$pg_out"
+git -C "$PGR" reset -q --keep "$up_main0"
+git -C "$PGR" fetch -q origin; git -C "$PGR" merge -q --no-commit origin/main; printf 'h\n' > "$PGR/hand.txt"; git -C "$PGR" add hand.txt
+git -C "$PGR" commit -q --no-edit
+pg_archive
+[[ "$pg_rc" -ne 0 && "$pg_out" == *"hand.txt"* ]] \
+  && pass "up 원격 병합에 손으로 더한 파일 → 계속 막음" || fail "up 손으로 고친 원격 병합: rc=$pg_rc out=$pg_out"
+git -C "$PGR" reset -q --keep "$up_main0"
+git -C "$PGR" merge -q --no-edit origin/main
+pg_archive
+if [[ "$pg_rc" -eq 0 && "$pg_out" == *"원격 기본 브랜치에 이미 있는 변경만 들여온 병합이라 리뷰 검사에서 뺍니다"* ]] \
+   && git --git-dir="$PGB" merge-base --is-ancestor "$(git -C "$PGR" rev-parse fr/up)" main \
+   && [[ "$(pg_evidence up)" == cleanup-pending ]]; then
+  pass "up 원격 기본 브랜치를 합친 뒤 재발행 → 발행 완료, 발행 증거 정리 대기"
+else
+  fail "up 원격 병합 뒤 재발행 실패: rc=$pg_rc ev=$(pg_evidence up) out=$pg_out"
+fi
 
 echo "== 결과: PASS=$PASS FAIL=$FAIL =="
 DONE=1

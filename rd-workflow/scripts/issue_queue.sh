@@ -13,6 +13,7 @@
 # issue-refs <detail> 은 같은 검사로 `[host/]owner/repo#N` 을 줄마다 낸다. `--closes` 를 주면 같은 순서로 PR 본문
 #   Closes 줄에 쓸 참조를 낸다(URL 은 적힌 그대로, 호스트 붙은 축약은 https Issue URL, 나머지는 그대로).
 # gh 는 RD_GH(기본 gh)로 바꿀 수 있다(테스트용 가짜 주입).
+# 호스트 없는 저장소(`owner/repo`)는 github.com 이다 — 셸의 GH_HOST 가 다른 호스트여도 github.com 으로 부른다(gh_api·gh_repo).
 # 장부: RD_ISSUE_LEDGER 또는 $(git rev-parse --git-common-dir)/rd-issue-claims.tsv
 #   행: repo<TAB>number<TAB>url<TAB>fr-stem|-<TAB>claimed-at
 #   claim 은 repo·url 을 gh 응답의 html_url 에서 만든다(repo = `host/owner/repo`, github.com 도 붙임). html_url 이 없던
@@ -152,15 +153,20 @@ gm_load() { # 줄마다 repo<TAB>path (상대 URL 등 해석 불가는 경고 �
 }
 
 # ---- gh ----
+# 호스트가 없으면 gh 는 셸의 GH_HOST 로 간다. 호스트 없는 저장소는 github.com 이므로(remote_to_repo·repo_url 과 같은 뜻)
+#   그때는 GH_HOST=github.com 으로 고정한다. 호스트가 적힌 저장소는 그 호스트로 부른다.
 gh_api() { # <host> <gh api 인자...>
   local host="$1"; shift
-  local a=(api)
-  [ -n "$host" ] && a+=(--hostname "$host")
-  "$GH" "${a[@]}" "$@"
+  if [ -n "$host" ]; then "$GH" api --hostname "$host" "$@"; else GH_HOST=github.com "$GH" api "$@"; fi
+}
+
+gh_repo() { # <repo> <gh 인자...> — `--repo <repo>` 를 받는 gh 명령. 호스트 없는 저장소는 github.com 으로 부른다.
+  local s="${1//[^\/]/}"; shift
+  if [ "${#s}" -ge 2 ]; then "$GH" "$@"; else GH_HOST=github.com "$GH" "$@"; fi
 }
 
 view_issue() { # <repo> <n> → "state<TAB>html_url|-<TAB>담당자수<TAB>login,login"
-  # html_url 은 gh 가 실제로 고른 호스트의 Issue URL 이다(호스트 없는 저장소도). 없으면 `-`.
+  # html_url 은 gh 가 돌려준 Issue URL 이다(호스트 없는 저장소는 github.com 의 것). 없으면 `-`.
   local out
   split_repo "$1"
   out="$(gh_api "$RHOST" "repos/$RSLUG/issues/$2")" || return 1
@@ -404,7 +410,7 @@ remote_release() { # <repo> <n>
   local a=(issue edit "$2" --repo "$1" --remove-assignee @me) label
   claim_label; label="$CLAIM_LABEL"
   [ -n "$label" ] && a+=(--remove-label "$label")
-  "$GH" "${a[@]}" >/dev/null
+  gh_repo "$1" "${a[@]}" >/dev/null
 }
 
 # ---- has-team-queue ----
@@ -497,7 +503,7 @@ cmd_claim() {
   IFS=$'\t' read -r state hurl cnt logins <<EOF
 $info
 EOF
-  # 장부 키·URL 을 gh 가 실제로 고른 호스트의 html_url 로 바꾼다(호스트 없는 저장소를 github.com 으로 추정하지 않는다).
+  # 장부 키·URL 을 gh 가 돌려준 html_url 로 바꾼다(키에 호스트를 붙인다 — github.com 도).
   #   html_url 이 없으면 적힌 저장소와 추정 URL 을 그대로 둔다. 원격 명령은 계속 적힌 저장소로 부른다(같은 셸, 같은 호스트).
   if url_repo "$hurl" && [ "$URL_NUM" != "$n" ]; then
     # 옮겨진 Issue — 적힌 번호의 원격 명령은 옮긴 곳의 다른 Issue 에 갈 수 있다. 원격을 바꾸기 전에 멈춘다.
@@ -520,7 +526,7 @@ EOF
   if [ "$cnt" -gt 0 ]; then die "이미 담당자가 있습니다: $repo#$n ($logins)"; cleanup_row "$key" "$n" 4; return $?; fi
   a=(issue edit "$n" --repo "$repo" --add-assignee @me)
   [ -n "$label" ] && a+=(--add-label "$label")
-  if ! "$GH" "${a[@]}" >/dev/null; then die "선점 호출이 실패했습니다(결과 불명). 장부 행을 남깁니다: $repo#$n"; keep_row_report "$key" "$n"; return 7; fi
+  if ! gh_repo "$repo" "${a[@]}" >/dev/null; then die "선점 호출이 실패했습니다(결과 불명). 장부 행을 남깁니다: $repo#$n"; keep_row_report "$key" "$n"; return 7; fi
   if ! info="$(view_issue "$repo" "$n")"; then die "선점 뒤 재조회가 실패했습니다(결과 불명). 장부 행을 남깁니다: $repo#$n"; keep_row_report "$key" "$n"; return 7; fi
   IFS=$'\t' read -r state _hurl cnt logins <<EOF
 $info
@@ -758,8 +764,8 @@ cmd_forget() {
 CLOSE_RESULT=""
 close_one() {
   local repo="$1" n="$2" url="$3" skip="$4" info state hurl cnt logins
-  # 원격 명령과 장부 정리는 적힌 저장소를 그대로 쓴다(호스트가 없으면 gh 가 고른다). 결과 URL 은
-  # gh 가 돌려준 html_url 을 쓴다 — 호스트를 추측하지 않는다.
+  # 원격 명령과 장부 정리는 적힌 저장소를 그대로 쓴다(호스트가 없으면 github.com — gh_api·gh_repo). 결과 URL 은
+  # gh 가 돌려준 html_url 을 쓴다.
   CLOSE_RESULT=""
   if ! info="$(view_issue "$repo" "$n")"; then die "Issue 를 조회하지 못했습니다: $repo#$n"; return 7; fi
   IFS=$'\t' read -r state hurl cnt logins <<EOF
@@ -778,9 +784,9 @@ EOF
     cleanup_closed_row "$repo" "$n" || return $?
     return 0
   fi
-  "$GH" issue comment "$n" --repo "$repo" --body "반영 커밋: $url" >/dev/null || { die "댓글을 달지 못했습니다: $repo#$n"; return 7; }
+  gh_repo "$repo" issue comment "$n" --repo "$repo" --body "반영 커밋: $url" >/dev/null || { die "댓글을 달지 못했습니다: $repo#$n"; return 7; }
   if [ "$state" != closed ]; then
-    "$GH" issue close "$n" --repo "$repo" >/dev/null || { die "Issue 를 닫지 못했습니다: $repo#$n"; return 7; }
+    gh_repo "$repo" issue close "$n" --repo "$repo" >/dev/null || { die "Issue 를 닫지 못했습니다: $repo#$n"; return 7; }
   fi
   CLOSE_RESULT=closed
   [ "$skip" = 1 ] && printf 'closed %s\n' "$REPO_URL"
@@ -949,7 +955,7 @@ if c:
 $best
 EOF
     if [ "$state" = open ]; then
-      "$GH" issue comment "$num" --repo "$repo" --body-file "$bodyfile" >/dev/null || { die "댓글 실패: $url"; return 7; }
+      gh_repo "$repo" issue comment "$num" --repo "$repo" --body-file "$bodyfile" >/dev/null || { die "댓글 실패: $url"; return 7; }
       printf 'commented %s\n' "$url"; return 0
     fi
     if [ "$reason" = not_planned ]; then printf 'skipped %s\n' "$url"; return 0; fi
@@ -958,9 +964,9 @@ EOF
   mk_tmp
   newbody="$TMPD/body.md"
   { cat "$bodyfile"; printf '\n'; [ -n "$prev" ] && printf '이전 Issue: %s\n\n' "$prev"; printf '%s\n' "$marker"; } > "$newbody"
-  if ! created="$("$GH" issue create --repo "$repo" --title "$title" --body-file "$newbody" --label "$label")"; then
-    "$GH" label create "$label" --repo "$repo" >/dev/null 2>&1 || { die "라벨을 만들지 못해 Issue 를 만들지 않았습니다: $label"; return 7; }
-    created="$("$GH" issue create --repo "$repo" --title "$title" --body-file "$newbody" --label "$label")" || { die "Issue 생성 실패: $repo"; return 7; }
+  if ! created="$(gh_repo "$repo" issue create --repo "$repo" --title "$title" --body-file "$newbody" --label "$label")"; then
+    gh_repo "$repo" label create "$label" --repo "$repo" >/dev/null 2>&1 || { die "라벨을 만들지 못해 Issue 를 만들지 않았습니다: $label"; return 7; }
+    created="$(gh_repo "$repo" issue create --repo "$repo" --title "$title" --body-file "$newbody" --label "$label")" || { die "Issue 생성 실패: $repo"; return 7; }
   fi
   c="$(printf '%s\n' "$created" | tail -1)"
   if [ -n "$prev" ]; then printf 'created %s (이전: %s)\n' "$c" "$prev"; else printf 'created %s\n' "$c"; fi

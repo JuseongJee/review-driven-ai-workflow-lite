@@ -82,6 +82,7 @@ rd-workflow/docs/guides/mutation-check.md
 rd-workflow/docs/guides/plan-parallel-phases.md
 rd-workflow/docs/guides/promote-handoff.md
 rd-workflow/docs/guides/rd-core-contract.md
+rd-workflow/docs/guides/session-backends.md
 rd-workflow/docs/guides/setup.md
 rd-workflow/docs/guides/setup_with_claude.md
 rd-workflow/docs/guides/subagent-git-safety.md
@@ -138,9 +139,7 @@ rd-workflow/scripts/fixtures/review_run_fixture.sh
 rd-workflow/scripts/fixtures/template.gitignore
 rd-workflow/scripts/fr_backlog_scan.sh
 rd-workflow/scripts/fr_cmd.sh
-rd-workflow/scripts/fr_do/_backend.sh
 rd-workflow/scripts/fr_do/_state.sh
-rd-workflow/scripts/fr_do/_tab_close_hc.sh
 rd-workflow/scripts/fr_do/batch_legacy.sh
 rd-workflow/scripts/fr_do/close.sh
 rd-workflow/scripts/fr_do/grant_check.sh
@@ -199,6 +198,9 @@ rd-workflow/scripts/lifecycle/merge_fr_index.sh
 rd-workflow/scripts/lifecycle/promote.sh
 rd-workflow/scripts/lifecycle/promote_rollback.sh
 rd-workflow/scripts/lifecycle/publish_queue.sh
+rd-workflow/scripts/lifecycle/session_backends/hc.sh
+rd-workflow/scripts/lifecycle/session_backends/herdr.sh
+rd-workflow/scripts/lifecycle/session_backends/orca.sh
 rd-workflow/scripts/lifecycle/session_launch.sh
 rd-workflow/scripts/lifecycle/slug.sh
 rd-workflow/scripts/lifecycle/start_preflight.sh

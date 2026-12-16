@@ -1333,6 +1333,81 @@ else
 fi
 _sw_cleanup tc1; _sw_cleanup tc2; _sw_cleanup tc3
 
+# ---------------------------------------------------------------------------
+# herdr app(hc) 작업의 탭 닫기 (fr-do-session-backend-herdr-app V4). 가짜 hc 는 TB 의 파일로 응답하고 호출을 남긴다.
+#   닫는 규칙은 터미널 herdr 와 같다: 세션의 기동 폴더 = 색인의 worktree-path, 입력 대기(idle·done), 입력창에 보내지 않은 글이 없음.
+#   입력창은 hc attach --observe 가 내는 색이 든 화면으로 본다(흐린 추천 입력어는 쓰던 글이 아니다). 닫기는 그 터미널의 hc kill 이다.
+# ---------------------------------------------------------------------------
+th_paint() { printf '본문\r\n\033[0m\033[38;2;136;136;136m──────────\033[0m\r\n❯\302\240%b\r\n\033[0m\033[38;2;136;136;136m──────────\033[0m\r\n  87%% 174k/200k' "$1"; }
+th_stub() {  # <slug> <status.state> [<세션의 cwd>(기본: 그 작업 worktree)] [<입력창의 글>(기본: 빈 입력)]
+  local cwd="${3:-$TMP/.worktrees/$1}"
+  : > "$TB/hc.log"; rm -f "$TB/holder.pid"
+  printf '{"address":"t7","name":"%s","state":"live","status":{"app":"claude-code","state":"%s"},"status_ms":1,"cwd":"%s","turn":3}' "$1" "$2" "$cwd" > "$TB/hcget.out"
+  th_paint "${4:-}" > "$TB/hcpaint.out"
+  cat > "$TB/bin/hc" <<THEOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$TB/hc.log"
+case "\$1" in
+  get)    cat "$TB/hcget.out" ;;
+  attach) cat "$TB/hcpaint.out"; exec /bin/sleep 30 ;;
+  kill)   [[ -f "$TB/holder.pid" ]] && kill "\$(cat "$TB/holder.pid")" 2>/dev/null; echo '{"state":"finished"}' ;;
+esac
+exit 0
+THEOF
+  chmod +x "$TB/bin/hc"
+}
+th_kept() {  # <slug> <기대 사유> <설명> — 닫지 않고 보류하며 hc kill 을 부르지 않는다
+  if _sw_all_kept "$1" && grep -E "^정리 보류: $1 — " <<<"$out" | grep -qF "(탭: $2)" && ! grep -q '^kill ' "$TB/hc.log"; then
+    pass "$3"
+  else
+    fail "$3 — 실패 (hc 호출: $(tr '\n' '|' < "$TB/hc.log")): $out"
+  fi
+}
+
+# 입력 대기 세션이고 입력창에 흐린 추천 입력어만 있다: 그 세션의 터미널을 hc kill 로 끝낸 뒤 정리한다.
+_sw_mk th1
+tasks_index_upsert th1 launch-backend=hc launch=ok
+th_stub th1 idle "" '\033[2m추천 입력어\033[0m'; tb_holder th1
+out="$(tb_run)"
+tb_holder_stop
+if _sw_all_gone th1 && grep -qxF '탭 닫음: th1' <<<"$out" && [[ "$(grep -c '^kill t7 ' "$TB/hc.log")" == 1 ]]; then
+  pass "hc 작업: 입력 대기이고 입력창이 빈(추천 입력어만 있는) 세션은 hc kill 로 끝낸 뒤 정리한다"
+else
+  fail "hc 대기 세션 닫기 실패 (hc 호출: $(tr '\n' '|' < "$TB/hc.log")): $out"
+fi
+_sw_cleanup th1
+
+_sw_mk th2
+tasks_index_upsert th2 launch-backend=hc launch=ok
+th_stub th2 working; tb_holder th2
+out="$(tb_run)"; tb_holder_stop
+th_kept th2 "세션이 작업 중" "hc 작업: 작업 중인 세션은 끝내지 않고 보류한다"
+_sw_cleanup th2
+
+_sw_mk th3
+tasks_index_upsert th3 launch-backend=hc launch=ok
+th_stub th3 blocked; tb_holder th3
+out="$(tb_run)"; tb_holder_stop
+th_kept th3 "세션이 승인·질문 창을 띄움" "hc 작업: 승인·질문 창이 뜬 세션은 끝내지 않고 보류한다"
+_sw_cleanup th3
+
+# 같은 이름의 세션이 다른 폴더에서 돈다(다른 저장소의 같은 slug). 이 작업의 세션이 아니므로 끝내지 않는다.
+_sw_mk th4
+tasks_index_upsert th4 launch-backend=hc launch=ok
+th_stub th4 idle "$TMP/other-repo"; tb_holder th4
+out="$(tb_run)"; tb_holder_stop
+th_kept th4 "같은 이름의 다른 작업 세션임" "hc 작업: 기동 폴더가 다른 같은 이름의 세션은 끝내지 않는다"
+_sw_cleanup th4
+
+# 입력창에 보내지 않은 글이 있다. 끝내지 않는다.
+_sw_mk th5
+tasks_index_upsert th5 launch-backend=hc launch=ok
+th_stub th5 idle "" '쓰던 글'; tb_holder th5
+out="$(tb_run)"; tb_holder_stop
+th_kept th5 "입력창에 보내지 않은 글이 있음" "hc 작업: 입력창에 쓰던 글이 있으면 끝내지 않는다"
+_sw_cleanup th5
+rm -f "$TB/bin/hc"
+
 # test_list_shows_queue_summary: 요청 1 + done 1 + 슬롯 없음 → 「요청 1 · 허가 없음」, 요청이 없으면 줄이 없다
 out="$(bash "$SCRIPT_DIR/tasks_list.sh" 2>&1 || true)"
 [[ "$out" != *"발행 큐:"* ]] && pass "큐 디렉터리가 없으면 요약 줄을 내지 않는다" || fail "큐 없는데 요약 줄: $out"

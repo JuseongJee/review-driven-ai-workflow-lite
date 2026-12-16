@@ -139,6 +139,7 @@ bash rd-workflow/scripts/lifecycle/archive.sh \
 **점유 검사:** Step 7 이 작업 worktree 를 지우기 전에 `tasks_path_occupied` 로 그 안에 작업 디렉터리를 둔 내 계정 프로세스(세션)가 있는지 봅니다. 점유이거나 판정 불가이면 지우지 않고 정리 잔여 `worktree` 로 기록하며(로컬 브랜치도 남음), 세션이 끝난 뒤 기본 체크아웃의 `rd task list` 가 지연 정리합니다. 복구 명령은 `cd <기본 체크아웃> && bash rd-workflow/scripts/rd task list` 입니다.
 
 **호출 위치:** 작업 worktree 에서 부르면 기본 체크아웃에서 다시 실행합니다(호출자 worktree·로컬 브랜치는 정리 대기). 기본 체크아웃에서 `--task <slug>` 로 불러도 됩니다.
+fr 모드는 기본 체크아웃이 기본 브랜치에 있어야 합니다. 다른 브랜치나 detached HEAD 면 원격 조회·병합 전에 `archive: 발행 위치 체크아웃(<경로>)이 기본 브랜치(<X>)가 아니라 <Y> 에 있습니다` 로 멈춥니다. 그대로 병합하면 그 브랜치에만 있는 리뷰 안 된 커밋이 함께 발행되기 때문입니다. PR 발행(`archive_publish: pr`)과, `--no-worktree` 작업이 자기 fr 브랜치에서 부른 경우(`archive_review_precheck` 가 마감 순서를 안내)는 이 검사에서 빠집니다.
 호출 전에 archive content commit
 (REQUEST.md 비우기, archive 파일, FR done 등) 완료해야 함 — fr 모드는 fr branch 에서, no-fr 모드는 기본 브랜치에서 커밋한다.
 CURRENT_TASK.md 미러는 archive.sh 가 baseline 으로 되돌리므로 호출 전 준비 대상이 아님.

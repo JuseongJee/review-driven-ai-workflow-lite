@@ -50,8 +50,8 @@ Execution rules:
 - Author 턴은 Reviewer 지적에 응답하기 전에 지적마다 사실을 확인하고 「수용 / 반박 / 보류」 와 근거를 적는다 (`FILE_BASED_REVIEW_PIPELINE.md` 턴 규칙).
   - 드문 환경에서만 생기는 지적이라고 보면 고치지 않고 `- F2 — 범위 밖 요청. 근거: <생기는 조건>` 으로 적는다. 리뷰가 길어지거나 범위 밖 요청이 열려 있으면 `run_review_turn.sh` 가 Reviewer 턴 뒤에 판정 턴을 스스로 부르며 따로 실행할 명령은 없다. 판정 턴이 정한 이의는 `지금 고침` 이면 고치고, `알려진 한계` 는 `- F3 — 판정(알려진 한계). 고치지 않음`, `걷어냄` 은 장치를 걷어낸 뒤 `- F7 — 판정(걷어냄). <걷어낸 것과 바꾼 것>` 으로 적는다 (`FILE_BASED_REVIEW_PIPELINE.md` 「판정 턴」).
 - 독립 reviewer가 없어 self-review(claude)로 fallback될 때, 기본 정책 `self_review_policy=block`이면 일반 모드에서 차단된다. 독립 reviewer 없이 진행하려면 `RD_SELF_REVIEW_APPROVE=1`로 재실행하거나 `review-tools.json`에서 정책을 `warn`/`off`로 바꾼다.
-- **범위 밖 항목**: 리뷰어는 첫 Reviewer 턴부터 드문 환경에서만 생기는 문제를 이의가 아니라 `범위 밖:` 줄로 적는다(`FILE_BASED_REVIEW_PIPELINE.md` 「범위 규칙」). Author 는 이 줄의 항목을 이 작업에서 고치지 않는다. 한두 줄로 끝나는 수정도 고치지 않는다. `run_review_turn.sh` 가 Reviewer 턴 뒤에 출력하는 「범위 밖으로 돌린 항목」 목록을 세션이 끝날 때 리뷰 보고서(`rd-workflow-workspace/reports/reviews/`)에 옮기고, completion report 「정리 후보」 에도 목록으로 남긴다.
-- **마감 때 FR 등록 여부 묻기**: 발행까지 끝낸 뒤의 마감 응답에서, 이 작업의 리뷰 세션들(spec/plan review 포함)의 `범위 밖:` 줄을 모아 목록으로 보이고 FR 로 등록할지 한 번에 묻는다. 이 질문은 병합·발행을 막지 않는다. 사용자가 고른 것만 `/fr add` 절차로 등록하고, 답이 없으면 등록하지 않는다. `/fr do` 줄기는 마감 보고에 이 목록을 싣고 호출 세션이 묻는다. 무인 실행(autopilot, `/fr do --headless`)은 묻지 않고 완료 보고에 목록만 남긴다. 그 밖의 정리 후보는 목록만 남기며 묻지 않는다.
+- **범위 밖 항목**: 리뷰어는 첫 Reviewer 턴부터 드문 환경에서만 생기는 문제를 이의가 아니라 `범위 밖:` 줄로 적는다(`FILE_BASED_REVIEW_PIPELINE.md` 「범위 규칙」). Author 는 이 줄의 항목을 이 작업에서 고치지 않는다. 한두 줄로 끝나는 수정도 고치지 않는다. `run_review_turn.sh` 가 Reviewer 턴 뒤에 출력하는 「범위 밖으로 돌린 항목」 목록을 세션이 끝날 때 리뷰 보고서(`rd-workflow-workspace/reports/reviews/`)에 옮기고, completion report 「정리 후보」 에도 옮긴다.
+- **마감 때 FR 등록 여부 묻기**: 발행까지 끝낸 뒤의 마감 응답에서, 이 작업의 정리 후보 전부(리뷰 세션들(spec/plan review 포함)의 `범위 밖:` 줄과 그 밖의 정리 후보)를 모아 후보마다 FR 등록을 추천하는지와 이유를 붙여 보이고, 둘을 가르지 않고 선택 창(여러 개 고르기, 후보가 많으면 질문을 나눔. 선택 창이 없으면 대화 글)으로 등록할 것을 한 번에 묻는다. 이 질문은 병합·발행을 막지 않는다. 사용자가 고른 것만 `/fr add` 절차로 등록하고, 답이 없으면 등록하지 않는다. `/fr do` 줄기는 마감 보고에 후보와 추천·이유를 싣고 호출 세션이 묻는다. 무인 실행(autopilot, `/fr do --headless`)은 묻지 않고 완료 보고에 추천과 이유만 남긴다.
 - Update `CURRENT_TASK.md` if the task status changes.
 
 Final output:
@@ -59,5 +59,5 @@ Final output:
 - 변이 확인을 했으면 그 결과 요약
 - PR 본문 위치 (`## PR 본문` 절을 담은 가장 최근 Author 턴 경로)
 - final diff review session path
-- 정리 후보 (Reviewer 턴의 `정리 후보:`·`범위 밖:`·`제거:` 줄과 Author 가 본 범위 밖 정리거리, 없으면 `없음`) — 완료 보고 `## 정리 후보` 에 목록으로 옮긴다. `범위 밖:` 줄은 마감 응답에서 FR 등록 여부를 묻는다. 나머지 FR 등록은 사용자가 `/fr add` 로 고른다
+- 정리 후보 (Reviewer 턴의 `정리 후보:`·`범위 밖:`·`제거:` 줄과 Author 가 본 범위 밖 정리거리, 없으면 `없음`) — 완료 보고 `## 정리 후보` 에 후보마다 FR 등록 추천과 이유를 붙여 옮긴다. 마감 응답에서 후보 전부의 FR 등록 여부를 묻는다(위 「마감 때 FR 등록 여부 묻기」)
 - merge readiness or the exact user decision still needed

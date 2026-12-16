@@ -64,6 +64,13 @@ rd-workflow 워크플로 템플릿을 사용하는 소비 프로젝트에서, �
 **설정 파일이 없으면 sync 는 파일을 만들지 않고 이 단계를 건너뜁니다** — 그 경우 전달 대상은
 발행 시 `--upstream <owner/repo>` 로 지정합니다. **이미 값이 설정돼 있으면 덮어쓰지 않습니다** — 소비 프로젝트가 다른 대상(예: 사내 미러, 검토용 fork)을 의도적으로 지정했을 수 있기 때문입니다. 값이 비어 있으면 전달을 보류하며, 값을 수동으로 채우려면 `bash rd-workflow/scripts/defect_reports.sh set-upstream <repo-url>`을 실행합니다.
 
+보고에는 소비 프로젝트의 경로·작업 이름이 들어갈 수 있습니다. 이 내용을 공개 저장소에 남기지 않으려면 `defect_report_upstream` 에 비공개 저장소를 직접 적습니다. 위 규칙대로 업그레이드는 이 값을 덮어쓰지 않습니다. 비공개 저장소로 바꿀 때는 아래 두 가지를 확인합니다.
+
+- 그 저장소의 Issue 를 rd-workflow 정본 운영자가 흡수하는지 운영자와 맞춥니다. 운영자가 읽지 않는 저장소로 보낸 보고는 흡수되지 않습니다(「7. 정본 흡수」).
+- 그 저장소에 `defect-report` 라벨이 있어야 발행 때 라벨이 붙습니다. 없으면 `gh label create defect-report --repo <host>/<owner>/<repo>` 로 한 번 만듭니다.
+
+대상이 비공개 저장소이면 `defect_report_auto_publish` 가 `true` 일 때 묻지 않고 발행됩니다(「2. 전달 시작」).
+
 ### 2. 전달 시작
 
 보고 파일을 만든 직후 다음 순서로 진행합니다. `rd-workflow/config/workflow.json` 의 `defect_report_auto_publish` 가 `true` 가 아니면(파일·키가 없거나 다른 값 — 기본) 아래 두 단계입니다.

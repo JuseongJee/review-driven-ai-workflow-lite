@@ -17,7 +17,11 @@ set -uo pipefail
 export HERDR_ENV= HC_TERMINAL_ID= ORCA_AGENT_SESSION_ID= ORCA_TERMINAL_HANDLE= RD_CHILD_SESSION=1
 unset project_root TASK_STATE_PATH
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
-export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=protocol.file.allow GIT_CONFIG_VALUE_0=always
+# 자동 유지보수를 끕니다. commit·push 뒤 백그라운드로 뜨는 repack 이 틀 복사(cp) 도중 느슨한 객체를 지우면
+# 「fixture 생성 실패」 로 묶음이 결과 줄 없이 끝납니다. gc.auto=0 은 gc --auto 를 직접 부르는 옛 git 용입니다.
+# 로컬 push 를 받는 원격의 receive-pack 에는 이 환경 설정이 넘어가지 않으므로 틀의 팀 원격은 receive.autogc 로 끕니다(_seed_overlay).
+export GIT_CONFIG_COUNT=3 GIT_CONFIG_KEY_0=protocol.file.allow GIT_CONFIG_VALUE_0=always \
+  GIT_CONFIG_KEY_1=maintenance.auto GIT_CONFIG_VALUE_1=false GIT_CONFIG_KEY_2=gc.auto GIT_CONFIG_VALUE_2=0
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -102,7 +106,7 @@ _seed_overlay() {
   rm -rf "${W:?}" "$TMP"/src-?
   mkdir -p "$W"
   for n in $subs; do
-    git init -q --bare -b main "$W/team-$n.git"
+    git init -q --bare -b main "$W/team-$n.git"; git --git-dir="$W/team-$n.git" config receive.autogc false
     s="$TMP/src-$n"; git init -q -b main "$s"
     echo "$n" >"$s/f.txt"; git -C "$s" add -A; git -C "$s" commit -q -m init; git -C "$s" push -q "$W/team-$n.git" main
   done

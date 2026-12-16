@@ -46,9 +46,10 @@ fr_do_worktree_of() {
     END{exit found?0:1}'
 }
 
-# promote 가 띄운 줄기의 herdr 에이전트 이름. slug 가 32자 이하면 그대로, 길면 앞 32자에서 끝의 `-` 를 뗍니다.
+# promote 가 띄운 줄기의 에이전트 이름(터미널 herdr·herdr app 공통). slug 가 32자 이하면 그대로, 길면 앞 32자에서 끝의 `-` 를 뗍니다.
 # lifecycle/session_launch.sh 의 session_agent_name 과 같은 규칙 — 바꾸면 함께 바꿉니다.
-# (session_launch.sh 를 source 하지 않습니다: 부수 효과와 fixture 의존을 만들지 않기 위함)
+# (이 파일은 session_launch.sh 를 source 하지 않습니다. pick.sh 처럼 세션을 다루지 않는 스크립트도 이 파일을 쓰기 때문입니다.
+#  세션을 읽고 다루는 watch.sh·close.sh·stream.sh 는 session_launch.sh 를 직접 source 합니다.)
 fr_do_agent_name() {
   local s="$1"
   if [[ "${#s}" -le 32 ]]; then printf '%s\n' "$s"; return 0; fi

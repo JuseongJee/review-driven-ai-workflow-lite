@@ -1573,6 +1573,16 @@ dq_other() {
   git -C "$o" config user.name other; git -C "$o" config user.email other@example.invalid
   printf '%s\n' "$o"
 }
+# 기록 커밋(REQUEST 보관본 추가)이 없는 fr 작업은 요청하지 않는다(FR archive-missing-record-commit-warn-only).
+#   없으면 새는 실수: 기록 없는 발행 요청이 허가까지 가서 사용자 승인·허가를 받은 뒤에야 archive 에서 멈추는 것.
+test_request_no_record() {
+  local W; W="$(mk_work rq40 nr)"
+  printf '# Change Request\n\n## User Goal\n기록 없는 작업\n' >"$W/REQUEST.md"; git -C "$W" add -A && git -C "$W" commit -q -m "request: nr"
+  pq "$W" request
+  [[ "$RC" -eq 1 && "$OUT" == *"fr/nr 에 기록 커밋"*"없습니다"* && "$OUT" == *"rd task fr-done"* ]] \
+    && pass "R1 기록 커밋 없음 → rc 1·기록 커밋 순서 안내" || fail "R1: rc=$RC out=$OUT"
+  [[ -z "$(pqf "$W" "pq_get nr state" 2>/dev/null)" ]] && pass "R1 .req 없음" || fail "R1 .req 있음"
+}
 test_request_dup_published() {
   local W o; W="$(dq_work rq30 dq-a)"; o="$(dq_other rq30)"
   printf -- '- status: done\n' >"$o/$DQ_FR"; git -C "$o" commit -q -am "fr done" && git -C "$o" push -q origin master 2>/dev/null
@@ -1643,20 +1653,25 @@ test_request_dup_own_rebased() {
 }
 
 # 원격 중복 확인의 시간 초과(FR publish-request-remote-dup-check-timeout spec D1~D3). 원격 응답 지연은 remote.origin.uploadpack 으로
-#   만들고(2026-12-10 의 실제 증상과 같은 조건), 상한은 RD_DUP_CHECK_TIMEOUT=1 로 둡니다.
-# dq_slow <work> <mode> — first: 첫 호출만 10초 늦춤 / always: 매번 늦춤 / fail: 호출마다 <work>.calls 에 한 줄 쓰고 곧바로 실패.
+#   만들고(2026-12-10 의 실제 증상과 같은 조건), 상한은 RD_DUP_CHECK_TIMEOUT 으로 둡니다.
+# 다시 시도가 확인을 마쳐야 하는 사례(Q6·Q9)는 상한을 DQ_RETRY_LIM 으로 넉넉히 둡니다. 상한은 첫 조회와 다시 시도에 같은 값이 걸리고,
+#   이 파일은 사례를 한꺼번에 병렬로 돌려 부하가 몰리면 다시 시도한 조회가 1초를 넘깁니다(FR publish-queue-q9-load-timeout).
+#   첫 조회는 상한에서 끊기므로 상한을 늘린 만큼 사례만 길어집니다. 두 번 모두 시간 초과여야 하는 사례(Q7)는 1초로 둡니다.
+DQ_RETRY_LIM=10
+# dq_slow <work> <mode> — first: 첫 호출만 30초 늦춤 / always: 매번 늦춤 / fail: 호출마다 <work>.calls 에 한 줄 쓰고 곧바로 실패.
+#   늦추는 시간은 상한(DQ_RETRY_LIM 포함)보다 길어야 시간 초과가 납니다.
 #   git 은 이 명령 끝에 원격 경로를 붙여 셸로 돌리므로 마지막 명령은 인자를 받아도 되는 것(git-upload-pack·false)으로 둡니다.
 dq_slow() {
   local W="$1" mk="$1.slow-mark" ck="$1.calls"
   case "$2" in
-    first) git -C "$W" config remote.origin.uploadpack "if [ ! -e '$mk' ]; then : >'$mk'; sleep 10; fi; git-upload-pack" ;;
-    always) git -C "$W" config remote.origin.uploadpack "sleep 10; git-upload-pack" ;;
+    first) git -C "$W" config remote.origin.uploadpack "if [ ! -e '$mk' ]; then : >'$mk'; sleep 30; fi; git-upload-pack" ;;
+    always) git -C "$W" config remote.origin.uploadpack "sleep 30; git-upload-pack" ;;
     fail) git -C "$W" config remote.origin.uploadpack "echo x >>'$ck'; false" ;;
   esac
 }
 test_request_dup_timeout_retry() {
   local W; W="$(dq_work rq36 dq-h)"
-  local -x RD_DUP_CHECK_TIMEOUT=1
+  local -x RD_DUP_CHECK_TIMEOUT="$DQ_RETRY_LIM"
   dq_slow "$W" first
   pq "$W" request
   [[ "$RC" -eq 0 && "$OUT" == *"한 번 다시 시도합니다"* && "$OUT" != *"확인 없이 요청합니다"* && "$OUT" == *"요청했습니다"* ]] \
@@ -1684,7 +1699,7 @@ test_request_dup_timeout_unverified() {
 }
 test_request_dup_timeout_then_found() {
   local W o; W="$(dq_work rq38 dq-j)"; o="$(dq_other rq38)"
-  local -x RD_DUP_CHECK_TIMEOUT=1
+  local -x RD_DUP_CHECK_TIMEOUT="$DQ_RETRY_LIM"
   printf -- '- status: done\n' >"$o/$DQ_FR"; git -C "$o" commit -q -am "fr done" && git -C "$o" push -q origin master 2>/dev/null
   dq_slow "$W" first
   pq "$W" request
@@ -2295,18 +2310,95 @@ test_tidy_cmd() {
     && pass "herdr 탭을 기록하지 않은 작업은 기다리지 않고 바로 정리를 부름" || fail "tidy 비 herdr: out=$out calls=$(cat "$TIDY_DIR/calls")"
 }
 
+# hc(herdr app) 작업도 발행 성공 뒤 탭 정리 대기에 오른다. 세션 상태는 실제 판정(_pq_tidy_busy → 백엔드 tidy_state)으로 보고
+#   hc 대역이 working 에서 idle 로 바뀐다 — working 주기는 부르지 않고 idle 주기에 정리를 한 번 부른다(fr-do-session-backend-herdr-app V5).
+test_tidy_hc() {
+  local M d b f out stub
+  M="$(mk_repo td5)"; d="$(pqf "$M" pq_dir)"; b="$TMP/td5.bin"; f="$TMP/td5.hcget"; mkdir -p "$b"
+  export TIDY_DIR="$TMP/td5.tidy"; mkdir -p "$TIDY_DIR"
+  printf '#!/usr/bin/env bash\n[[ "$1" == get ]] && cat "%s"\nexit 0\n' "$f" >"$b/hc"; chmod +x "$b/hc"
+  stub='_pq_tidy_tasks_list() { printf "%s\n" "$1" >>"$TIDY_DIR/calls"; printf "탭 닫음: %s\n" "$1"; }'
+  pqf "$M" "tasks_index_upsert th launch=ok launch-backend=hc" >/dev/null
+  mkreq "$M" th state=done seq=1
+  out="$(pqf "$M" _pq_watch_scan)"
+  [[ "$(cut -f1 "$d/tidy" 2>/dev/null | tr '\n' ' ')" == "th " ]] \
+    && pass "hc 작업의 발행 성공도 탭 정리 대기에 올림" || fail "hc 탭 정리 올리기: tidy=$(cat "$d/tidy" 2>&1) out=$out"
+  printf '{"address":"t7","state":"live","status":{"state":"working"},"status_ms":1}' >"$f"
+  out="$(PATH="$b:$PATH" pqf "$M" "$stub; _pq_tidy_pass; echo rc=\$?")"
+  [[ "$out" == "rc=1" && ! -f "$TIDY_DIR/calls" ]] && _tidy_has_line "$d" th \
+    && pass "hc 세션이 작업 중이면 정리를 부르지 않고 대기에 남김" || fail "hc 작업 중: out=$out calls=$(cat "$TIDY_DIR/calls" 2>&1)"
+  printf '{"address":"t7","state":"live","status":{"state":"idle"},"status_ms":2}' >"$f"
+  out="$(PATH="$b:$PATH" pqf "$M" "$stub; _pq_tidy_pass; echo rc=\$?")"
+  [[ "$out" == *"탭 정리 th:"$'\n'"  탭 닫음: th"*"rc=0" && "$(cat "$TIDY_DIR/calls" 2>/dev/null)" == th ]] && ! _tidy_has_line "$d" th \
+    && pass "hc 세션이 입력 대기가 되면 정리를 한 번 부름" || fail "hc 입력 대기: out=$out calls=$(cat "$TIDY_DIR/calls" 2>&1) tidy=$(cat "$d/tidy" 2>&1)"
+}
+
+# --no-worktree 배치(FR no-worktree-publish-run-ff-misjudge) — 작업 worktree 가 기본 체크아웃 자신이고 fr/<slug> 를 체크아웃했다.
+# mk_nowt <name> <slug>: 기준 저장소 사본에서 fr/<slug> 로 바꾼 기본 체크아웃 경로를 낸다. Status·호출 세션·감시 생존 표시는 mk_work 와 같다.
+mk_nowt() {
+  local name="$1" slug="$2" main="$TMP/$1"
+  cp -R "$TMP/base.git" "$TMP/$name.git"
+  git clone -q --local "$TMP/$name.git" "$main" 2>/dev/null
+  git -C "$main" config user.name rd-test; git -C "$main" config user.email rd-test@example.invalid
+  git -C "$main" switch -q -c "fr/$slug"
+  mkdir -p "$main/rd-workflow-workspace/.lifecycle"
+  printf 'schema=1\nshort-title=%s\nstatus=아카이브 보류\nfr-branch=fr/%s\nworktree-path=%s\nsource-fr=-\nreview-session=null\nbase-commit=x\ncreated-at=2026-12-16-0000\n' "$slug" "$slug" "$main" >"$main/rd-workflow-workspace/.lifecycle/task-state"
+  git -C "$main" add -A && git -C "$main" commit -q -m task-state
+  pqf "$main" "tasks_index_upsert '$slug' launch=ok caller-backend=herdr caller-id=wX:p1" >/dev/null
+  pqf "$main" "pq_beat watch"
+  printf '%s\n' "$main"
+}
+# archive 대역: 부른 위치의 브랜치와 인자를 PQ_ARCH_LOG 에 남긴다. PQ_NOWT_FAIL 이 있으면 병합 없이 실패하고,
+#   기본 브랜치(master)가 아닌 곳에서 부르면 실제 archive.sh 처럼 병합할 수 없어 실패한다.
+cat >"$TMP/archive_nowt.sh" <<'AEOF'
+#!/usr/bin/env bash
+printf 'branch=%s args=%s\n' "$(git symbolic-ref -q --short HEAD)" "$*" >>"$PQ_ARCH_LOG"
+[[ -z "${PQ_NOWT_FAIL:-}" ]] || { echo "archive: 대역 실패" >&2; exit 1; }
+[[ "$(git symbolic-ref -q --short HEAD)" == master ]] || { echo "archive: 기본 브랜치가 아닙니다" >&2; exit 1; }
+git merge -q --no-ff -m merge "fr/$PQ_SLUG" || exit 1
+git tag "fr/t/$PQ_SLUG"
+git push -q origin master "fr/t/$PQ_SLUG" 2>&1 || exit 1
+AEOF
+chmod +x "$TMP/archive_nowt.sh"
+# 없으면 새는 실수: run 이 fr 브랜치 위에서 archive.sh 를 불러 병합할 기본 브랜치가 없고, 리뷰 우회 안내로 막힌다(옛 결함).
+test_run_no_worktree() {
+  W="$(mk_nowt rnw1 nwa)"
+  export RD_PQ_ARCHIVE="$TMP/archive_nowt.sh" PQ_MAIN="$W" PQ_SLUG=nwa PQ_ARCH_LOG="$TMP/rnw1.log"
+  mkstate nwa granted
+  pq "$W" run
+  local log; log="$(cat "$PQ_ARCH_LOG" 2>/dev/null)"
+  [[ "$RC" -eq 0 && "$(getk nwa state)" == done && "$log" == "branch=master args=--task nwa" && "$(git -C "$W" symbolic-ref -q --short HEAD)" == master ]] \
+    && pass "--no-worktree 배치의 run → 기본 브랜치로 바꾼 뒤 archive.sh --task nwa 로 발행, done" \
+    || fail "--no-worktree run: rc=$RC state=$(getk nwa state) log=$log branch=$(git -C "$W" symbolic-ref -q --short HEAD) out=$OUT"
+}
+# 없으면 새는 실수: 발행이 실패한 뒤 체크아웃이 기본 브랜치에 남아, 그 자리의 rd publish request·run 이 slug 를 정하지 못한다.
+test_run_no_worktree_fail_restores() {
+  W="$(mk_nowt rnw2 nwb)"
+  export RD_PQ_ARCHIVE="$TMP/archive_nowt.sh" PQ_MAIN="$W" PQ_SLUG=nwb PQ_ARCH_LOG="$TMP/rnw2.log" PQ_NOWT_FAIL=1
+  mkstate nwb granted
+  pq "$W" run
+  [[ "$RC" -eq 1 && "$(getk nwb state)" == failed && "$(cat "$PQ_ARCH_LOG" 2>/dev/null)" == "branch=master args=--task nwb" \
+     && "$(git -C "$W" symbolic-ref -q --short HEAD)" == fr/nwb && "$OUT" == *"작업 브랜치(fr/nwb)로 되돌렸습니다"* ]] \
+    && pass "--no-worktree 배치의 발행 실패 → 체크아웃을 fr/nwb 로 되돌리고 failed" \
+    || fail "--no-worktree 실패 복귀: rc=$RC state=$(getk nwb state) log=$(cat "$PQ_ARCH_LOG" 2>&1) branch=$(git -C "$W" symbolic-ref -q --short HEAD) out=$OUT"
+}
+
 SEQ_CASES="test_config_default_caller test_config_invalid_user test_config_file_without_key test_cancel_granted_releases_slot test_cancel_running_refused test_cancel_terminal_and_missing test_cancel_more_states test_status_line test_status_orders_by_seq test_corrupt_req_is_undecidable test_stale_lock_reclaimed test_stale_guard_cleared test_lock_reclaim_rechecks_pid test_lock_without_pid test_unlock_not_owner test_live_lock_blocks test_unimplemented_and_usage"
-PAR_CASES="test_scan_stage_and_commit test_scan_rerequest_seq test_scan_check_and_exit_codes test_scan_write_failures test_scan_archived test_scan_archive_boundary test_request_seq_after_archive test_scan_rerequest_race test_scan_same_seq_change_race test_watch_same_seq_change_race test_poke_after_request test_slot_state_must_hold test_prune_done_path_with_space test_request_user_mode test_request_no_caller test_request_preconditions test_request_auto_files_ok test_request_hangul_conflict test_request_auto_plus_code test_request_newline_path test_precheck_task_state_auto test_precheck_index_merge_fails test_precheck_index_merge_ok test_precheck_merger_missing test_gitlink_desc_and_optin test_gitlink_pr_mode_no_auto test_gitlink_diverged test_gitlink_fetch_timeout test_gitlink_rollback test_gitlink_crisscross test_gitlink_base_not_gitlink test_request_undecidable test_request_caller_lost test_request_parks_stray test_request_duplicate_updates test_next_blocked_by_merge_head test_next_oldest_first test_next_parallel_single_grant test_next_refuses_with_corrupt test_approve_user_approval test_run_without_grant test_run_twice test_run_head_changed test_run_success test_partial_retry test_partial_reverify_keeps_slot test_partial_recover_with_worktree test_detached_request_branch test_partial_other_checkout test_partial_orphan_recover_published test_partial_orphan_unpublished test_partial_orphan_publish_choice test_recover_alive_pid test_recover_not_merged test_recover_orphan_archive test_recover_lock_owner test_exec_refused_after_recover test_exec_records_pgid_then_recover_refused test_exec_stale_token_next_generation test_exec_refused_non_running_state test_run_failed_reason_last_line test_wait_wakes_on_grant test_wait_timeout test_wait_caller_lost test_request_watch_warning test_wait_watch_gone test_watch_no_default_timeout test_watch_on_request test_watch_on_result test_watch_result_between_watches test_watch_claim_rechecks test_real_archive_partial_recovery test_status_wait_reason test_recover_ps_fail test_exec_ps_fail test_request_bypass_rejects test_request_bypass_passes test_request_bypass_cleared test_run_bypass_hint test_user_approval_bypass_shown test_request_dup_published test_request_dup_same_slug test_request_dup_rerun_ok test_request_dup_claim_warns test_request_dup_own_remote_ahead test_request_dup_own_rebased test_request_dup_timeout_retry test_request_dup_timeout_unverified test_request_dup_timeout_then_found test_grant_shows_dup_unverified test_auto_mode_source test_auto_request_direct test_auto_request_pr_mode test_auto_request_preconditions test_auto_request_ineligible test_auto_nofr test_auto_request_lost test_auto_wait_lost"
+PAR_CASES="test_scan_stage_and_commit test_scan_rerequest_seq test_scan_check_and_exit_codes test_scan_write_failures test_scan_archived test_scan_archive_boundary test_request_seq_after_archive test_scan_rerequest_race test_scan_same_seq_change_race test_watch_same_seq_change_race test_poke_after_request test_slot_state_must_hold test_prune_done_path_with_space test_request_user_mode test_request_no_caller test_request_preconditions test_request_auto_files_ok test_request_hangul_conflict test_request_auto_plus_code test_request_newline_path test_precheck_task_state_auto test_precheck_index_merge_fails test_precheck_index_merge_ok test_precheck_merger_missing test_gitlink_desc_and_optin test_gitlink_pr_mode_no_auto test_gitlink_diverged test_gitlink_fetch_timeout test_gitlink_rollback test_gitlink_crisscross test_gitlink_base_not_gitlink test_request_undecidable test_request_caller_lost test_request_parks_stray test_request_duplicate_updates test_next_blocked_by_merge_head test_next_oldest_first test_next_parallel_single_grant test_next_refuses_with_corrupt test_approve_user_approval test_run_without_grant test_run_twice test_run_head_changed test_run_success test_partial_retry test_partial_reverify_keeps_slot test_partial_recover_with_worktree test_detached_request_branch test_partial_other_checkout test_partial_orphan_recover_published test_partial_orphan_unpublished test_partial_orphan_publish_choice test_recover_alive_pid test_recover_not_merged test_recover_orphan_archive test_recover_lock_owner test_exec_refused_after_recover test_exec_records_pgid_then_recover_refused test_exec_stale_token_next_generation test_exec_refused_non_running_state test_run_failed_reason_last_line test_wait_wakes_on_grant test_wait_timeout test_wait_caller_lost test_request_watch_warning test_wait_watch_gone test_watch_no_default_timeout test_watch_on_request test_watch_on_result test_watch_result_between_watches test_watch_claim_rechecks test_real_archive_partial_recovery test_status_wait_reason test_recover_ps_fail test_exec_ps_fail test_request_bypass_rejects test_request_bypass_passes test_request_bypass_cleared test_run_bypass_hint test_user_approval_bypass_shown test_request_no_record test_request_dup_published test_request_dup_same_slug test_request_dup_rerun_ok test_request_dup_claim_warns test_request_dup_own_remote_ahead test_request_dup_own_rebased test_request_dup_timeout_retry test_request_dup_timeout_unverified test_request_dup_timeout_then_found test_grant_shows_dup_unverified test_auto_mode_source test_auto_request_direct test_auto_request_pr_mode test_auto_request_preconditions test_auto_request_ineligible test_auto_nofr test_auto_request_lost test_auto_wait_lost"
 want() { [[ -z "${PQ_TEST_ONLY:-}" || "$PQ_TEST_ONLY" == "$1" ]]; }
 # 탭 정리 사례(publish-watch-close-finished-tab) — 다른 줄기가 고치는 사례 목록 줄과 병합 충돌하지 않게 따로 덧붙임
 PAR_CASES="$PAR_CASES test_tidy_watch test_tidy_busy_states test_tidy_cmd test_tidy_real_call"
+# herdr app 탭 정리 사례(fr-do-session-backend-herdr-app) — 위와 같은 이유로 따로 덧붙임
+PAR_CASES="$PAR_CASES test_tidy_hc"
 # 읽을 수 없는 요청 파일 사례(publish-queue-unreadable-front-skip) — 다른 줄기가 고치는 사례 목록 줄과 병합 충돌하지 않게 따로 덧붙임
 PAR_CASES="$PAR_CASES test_next_refuses_unreadable"
+# --no-worktree 배치의 run 사례(no-worktree-publish-run-ff-misjudge) — 같은 이유로 따로 덧붙임. 둘 다 ps 로 프로세스 그룹을 확인한다
+PAR_CASES="$PAR_CASES test_run_no_worktree test_run_no_worktree_fail_restores"
 # 실제 ps 를 한 번 실행해 쓸 수 있는지 정한다(샌드박스 등에서는 실패).
 PQ_PS_OK=0
 ps -o pgid= -p $$ >/dev/null 2>&1 && PQ_PS_OK=1
 # ps 로 프로세스 그룹을 확인해야 하는 사례. 병렬 사례만 담는다(순차 루프는 표식이 stderr 에 닿지 않음).
-PQ_NEEDS_PS="test_run_twice test_partial_other_checkout test_run_success test_partial_retry test_partial_reverify_keeps_slot test_recover_alive_pid test_recover_orphan_archive test_exec_records_pgid_then_recover_refused test_run_failed_reason_last_line test_real_archive_partial_recovery test_partial_orphan_publish_choice test_request_bypass_passes test_run_bypass_hint"
+PQ_NEEDS_PS="test_run_no_worktree test_run_no_worktree_fail_restores test_run_twice test_partial_other_checkout test_run_success test_partial_retry test_partial_reverify_keeps_slot test_recover_alive_pid test_recover_orphan_archive test_exec_records_pgid_then_recover_refused test_run_failed_reason_last_line test_real_archive_partial_recovery test_partial_orphan_publish_choice test_request_bypass_passes test_run_bypass_hint"
 # pq_env_skip <사례>: ps 불가 환경이고 목록에 있으면 건너뜀 표식을 내고 0 을 반환한다.
 pq_env_skip() {
   [[ "$PQ_PS_OK" -eq 0 ]] || return 1

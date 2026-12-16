@@ -278,7 +278,7 @@ bash rd-workflow/scripts/run_review_turn.sh <session-path>
 - `rd review converged <세션>` 이 `converged` 를 낼 때까지 반복한다(최신 Reviewer 턴의 "이의 없음"에 더해 남은 후보의 확인 턴이 끝나야 한다)
 - 종결을 막는 이의가 남아 있으면 사람 없이 턴을 잇는다. 결함인지 아닌지에 대한 이견은 코드·실행으로 확인해 고치거나 반박한다
 - 50턴 도달 시 `awaiting-user`로 전환하고 사용자에게 보고한다 (일반 review의 20턴 대신 50턴)
-- 리뷰어의 `범위 밖:` 줄(드문 환경 지적)은 고치지 않는다. 묻지 않고 완료 보고 「정리 후보」 에 목록으로 남긴다
+- 리뷰어의 `범위 밖:` 줄(드문 환경 지적)은 고치지 않는다. 묻지 않고 완료 보고 「정리 후보」 에 FR 등록 추천과 이유를 붙여 남긴다
 - Reviewer 피드백으로 수정이 필요하면 자율적으로 반영한다
 
 ### 3. fr 브랜치 승격 (promote)
@@ -442,7 +442,7 @@ compact 후에도 한계에 가까워지면:
 - Final diff review: [한줄 요약] → `rd-workflow-workspace/reports/reviews/...-diff-review.md`
 
 ## 정리 후보
-<!-- final-diff-review Final output 의 정리 후보를 목록으로 옮긴다. 없으면 `없음`. autopilot 은 후보를 FR 로 등록하지 않는다. 등록은 사람이 `/fr add` 로 고른다. -->
+<!-- final-diff-review Final output 의 정리 후보를 옮기고 후보마다 FR 등록 추천과 이유를 붙인다. 없으면 `없음`. autopilot 은 묻지 않고 후보를 FR 로 등록하지 않는다. 등록은 사람이 `/fr add` 로 고른다. -->
 
 ## 정리 잔여
 <!-- 무인 분기: `무인 발행 — 결과는 wrapper 출력과 발행 로그에 남습니다` 한 줄만 적는다. 대화형 경로: `bash rd-workflow/scripts/lifecycle/cleanup_pending.sh show <slug>` 출력을 그대로 옮긴다. 기록이 없으면 `없음`. rc 2 면 `조회 실패 — <사유>`.

@@ -156,8 +156,16 @@ sleep 0.3
 out="$(cpx "$BIN:$PATH" measure t4 --targets base,claude,codex --label first 2>"$TMP/c3.err")"; rc=$?
 wait "$busy_pid" 2>/dev/null
 seq="$(tr '\n' ' ' < "$MLOG")"
-[[ "$seq" == "FAKE-END S base E base S claude E claude S codex E codex " ]] \
-  && pass "C3-1 measure 는 다른 무거운 테스트가 끝난 뒤 시작하고 대상을 하나씩 차례로 돈다" || fail "C3-1 seq=$seq err=$(cat "$TMP/c3.err")"
+# 프로세스 목록(ps)을 못 읽는 환경(Codex 리뷰어 샌드박스 등)에서는 compete.sh 가 기다리지 않고 경고만 냅니다(cp_busy_procs rc 3).
+#   그 환경에서는 차례 실행과 경고를 보고, 「다른 테스트가 끝난 뒤 시작」 은 env-skip 으로 집계합니다. 시험은 compete.sh 와 같은 명령입니다.
+if [[ -n "$(ps -A -o pid=,ppid=,command= 2>/dev/null)" ]]; then
+  [[ "$seq" == "FAKE-END S base E base S claude E claude S codex E codex " ]] \
+    && pass "C3-1 measure 는 다른 무거운 테스트가 끝난 뒤 시작하고 대상을 하나씩 차례로 돈다" || fail "C3-1 seq=$seq err=$(cat "$TMP/c3.err")"
+else
+  [[ "${seq/FAKE-END /}" == "S base E base S claude E claude S codex E codex " && "$(cat "$TMP/c3.err")" == *"프로세스 목록(ps)을 읽지 못해"* ]] \
+    && pass "C3-1 (ps 불가) measure 는 대상을 하나씩 차례로 돌고 기다리지 못한 사실을 알린다" || fail "C3-1 (ps 불가) seq=$seq err=$(cat "$TMP/c3.err")"
+  printf 'env-skip: test_compete C3-1 다른 테스트가 끝난 뒤 시작 — ps 를 쓸 수 없는 환경(프로세스 목록 조회 불가)\n' >&2
+fi
 SUM="$STATE/t4/measure/first/summary.tsv"
 [[ "$rc" -eq 1 && "$(awk -F'\t' 'NR > 1' "$SUM" | wc -l | tr -d ' ')" == 3 \
    && "$(awk -F'\t' '$1 == "base" { print $5 }' "$SUM")" == 통과 && "$(awk -F'\t' '$1 == "claude" { print $5 }' "$SUM")" == 통과 \

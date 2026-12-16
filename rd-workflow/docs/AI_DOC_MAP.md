@@ -30,6 +30,7 @@
 | [guides/team-overlay-fresh-install.md](guides/team-overlay-fresh-install.md) | 팀 프로젝트 개인 설치 (submodule 구조) |
 | [guides/team-overlay-migration.md](guides/team-overlay-migration.md) | 기존 설치를 submodule 구조로 이관 |
 | [guides/mutation-check.md](guides/mutation-check.md) | 변이 확인 규약 (새 부정 명제·회귀 단언의 FAIL 확인) |
+| [guides/session-backends.md](guides/session-backends.md) | 세션 백엔드(터미널 herdr·herdr app·Orca) 동작 표와 백엔드를 더하는 순서 |
 
 ## rd-workflow-workspace/
 

@@ -4,7 +4,10 @@
 set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
-export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=protocol.file.allow GIT_CONFIG_VALUE_0=always
+# 자동 유지보수를 끕니다. commit 뒤 백그라운드로 뜨는 repack 이 root.tpl 복사(cp -R) 도중 느슨한 객체를 지우면
+# 복사가 실패하거나 객체가 빠진 사본으로 뒤 케이스가 엉뚱하게 FAIL 합니다. gc.auto=0 은 gc --auto 를 직접 부르는 옛 git 용입니다.
+export GIT_CONFIG_COUNT=3 GIT_CONFIG_KEY_0=protocol.file.allow GIT_CONFIG_VALUE_0=always \
+  GIT_CONFIG_KEY_1=maintenance.auto GIT_CONFIG_VALUE_1=false GIT_CONFIG_KEY_2=gc.auto GIT_CONFIG_VALUE_2=0
 PASS=0; FAIL=0
 pass() { PASS=$((PASS + 1)); printf '  PASS: %s\n' "$1"; }
 fail() { FAIL=$((FAIL + 1)); printf '  FAIL: %s\n' "$1" >&2; }

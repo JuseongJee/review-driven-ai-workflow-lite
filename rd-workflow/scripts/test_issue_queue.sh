@@ -66,7 +66,7 @@ if [ "$CMD" = issue ] && [ "$SUB" = edit ]; then
     while IFS= read -r l; do case "$l" in "${repo}	${num}	"*) suffix=" ledger=yes" ;; esac; done < "$RD_ISSUE_LEDGER"
   fi
 fi
-echo "$ALL$suffix" >> "$D/gh.log"
+echo "${GH_HOST:+GH_HOST=$GH_HOST }$ALL$suffix" >> "$D/gh.log"
 if [ "$CMD" = api ] && [ -f "$D/delay" ]; then case "$k" in api_repos_*) sleep "$(<"$D/delay")" ;; esac; fi
 for k in $keys; do [ -f "$D/fail/$k" ] && { echo "fake gh: $k 실패" >&2; exit 1; }; done
 if [ "$CMD" = issue ] && [ -n "$bodyfile" ]; then cp "$bodyfile" "$D/body.$SUB"; fi
@@ -618,6 +618,17 @@ has   close_fr_url.view "$(glog)" "api --hostname github.com repos/a/b/issues/7"
 has   close_fr_url.close "$(glog)" "issue close 7 --repo github.com/a/b"
 check close_fr_url.rows "$(ledger | cut -f1 | tr '\n' ' ')" "a/b ghe.example.com/a/b "
 has   close_fr_url.keep_notice "$ERR" "호스트 없는 선점 행 a/b#7 이 남았습니다"
+
+# 셸의 GH_HOST 가 다른 호스트여도 호스트 없는 참조(a/b#7)는 github.com 에서 조회·댓글·닫기를 한다.
+newcase close_fr_hostless_gh_host
+detail 'a/b#7'; resp api_repos_a_b_issues_7 "$(ij open me)"
+export GH_HOST=ghe.example
+run close-fr "$R/detail.md" --commit-url "$CURL"
+unset GH_HOST
+check close_fr_hostless_gh_host.rc "$RC" 0
+has   close_fr_hostless_gh_host.view "$(glog)" "GH_HOST=github.com api repos/a/b/issues/7"
+has   close_fr_hostless_gh_host.comment "$(glog)" "GH_HOST=github.com issue comment 7 --repo a/b"
+has   close_fr_hostless_gh_host.close "$(glog)" "GH_HOST=github.com issue close 7 --repo a/b"
 
 # 호스트 없는 값은 같은 키(호스트 없는 옛 행)와 html_url 키(claim 이 쓴 행)만 지운다. 결과 URL 은 gh 가 돌려준 html_url 이다.
 newcase close_fr_ledger_gh_host

@@ -79,13 +79,25 @@ else
 fi
 rm -rf "$(tasks_shared_dir)/tasks.lock"
 
-# 8) owner 가 없는 락(mkdir 직후 중단)도 같은 "불확실" 로 다룬다
+# 8) owner 가 없는 락(mkdir 직후 중단)도 약 1초 다시 본 뒤 같은 "불확실" 로 다룬다
 mkdir -p "$(tasks_shared_dir)/tasks.lock"
 if tasks_lock_acquire promote delta 2>/dev/null; then
   fail "owner 부재 락을 그냥 가져갔다"
 else
   pass "owner 부재 락도 중단한다"
 fi
+rm -rf "$(tasks_shared_dir)/tasks.lock"
+
+# 8b) owner 를 쓰기 전의 락(다른 프로세스가 mkdir 직후)은 바로 불확실로 보지 않고 다시 봐서
+#     owner 가 생기면 그 점유자로 판정한다. 백그라운드 서브셸의 $$ 는 이 셸 pid 라 살아 있다.
+mkdir -p "$(tasks_shared_dir)/tasks.lock"
+( sleep 0.3; printf 'pid=%s\ncmd=promote\nslug=late\nstarted-at=x\n' "$$" >"$(tasks_shared_dir)/tasks.lock/owner" ) &
+_late=$!
+rc=0; tasks_lock_acquire archive eps 2>"$TMP/err3" || rc=$?
+wait "$_late" || true
+[[ "$rc" -eq 1 ]] && grep -q "slug=late" "$TMP/err3" \
+  && pass "owner 를 쓰는 중인 락은 불확실로 보지 않고 점유자로 판정한다" \
+  || fail "owner 를 쓰는 중인 락: rc=$rc err=$(cat "$TMP/err3")"
 rm -rf "$(tasks_shared_dir)/tasks.lock"
 
 # 9) 공유 위치는 브랜치 체크아웃과 무관하다

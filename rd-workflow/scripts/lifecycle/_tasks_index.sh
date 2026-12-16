@@ -243,24 +243,38 @@ _tasks_lock_owner_field() {
   return 1
 }
 
-# 락 — mkdir 은 원자적이다. 대기하지 않고 즉시 실패한다.
+# 락 — mkdir 은 원자적이다. 점유 중이면 기다리지 않고 바로 실패한다.
 # rc 0: 획득 / rc 1: 정상 점유 중(살아 있는 pid) / rc 2: 오류·불확실
 #   (owner 부재, 또는 owner 의 pid 가 죽어 있음 — 자동 회수하지 않는다. 「검사 → 삭제
 #   → 재생성」이 원자적이지 않아 두 회수자가 서로의 새 락을 지울 수 있기 때문이다.)
+# owner 가 없거나 pid 가 비어 있으면 0.1초 간격으로 최대 10회(약 1초) 다시 본다. 다른 프로세스가
+# mkdir 뒤 owner 를 쓰기 전이거나, owner 를 확인한 직후 그 락을 해제한 순간일 수 있어서다.
+# 그동안 락이 사라지면 다시 잡고, owner 가 생기면 그 점유자로 판정한다. 그래도 그대로면 rc 2 다.
+# pid 가 적힌 죽은 점유자는 다시 보지 않는다 — 점유자는 끝나기 전에 해제하므로 버려진 락이다.
 tasks_lock_acquire() {
   local cmd="$1" slug="$2"
-  local shared lockdir ownerfile
+  local shared lockdir ownerfile started recheck=0
   _tasks_shared_dir_fill || return 2; shared="$_TASKS_SD_VAL"
   lockdir="$shared/tasks.lock"
   ownerfile="$lockdir/owner"
+  # mkdir 과 owner 쓰기 사이(owner 없는 틈)에 명령 치환을 두지 않으려고 시각을 먼저 만든다.
+  started="$(date -u '+%Y-%m-%d-%H%M')"
 
-  if mkdir "$lockdir" 2>/dev/null; then
-    printf 'pid=%s\ncmd=%s\nslug=%s\nstarted-at=%s\n' \
-      "$$" "$cmd" "$slug" "$(date -u '+%Y-%m-%d-%H%M')" >"$ownerfile"
-    return 0
-  fi
+  local owner_pid
+  while :; do
+    if mkdir "$lockdir" 2>/dev/null; then
+      printf 'pid=%s\ncmd=%s\nslug=%s\nstarted-at=%s\n' "$$" "$cmd" "$slug" "$started" >"$ownerfile"
+      return 0
+    fi
+    owner_pid="$(_tasks_lock_owner_field "$ownerfile" pid || true)"
+    [[ -z "$owner_pid" && "$recheck" -lt 10 ]] || break
+    recheck=$((recheck + 1))
+    [[ -d "$lockdir" ]] || continue
+    sleep 0.1
+  done
 
-  if [[ ! -f "$ownerfile" ]]; then
+  # pid 를 읽었으면 그 뒤 owner 가 지워져도(해제) 아래에서 그 pid 로 판정한다.
+  if [[ -z "$owner_pid" && ! -f "$ownerfile" ]]; then
     {
       printf '락 디렉터리는 있지만 점유자 정보(owner)가 없습니다 — 불확실한 상태입니다.\n'
       printf '이전 실행이 mkdir 직후 중단됐을 수 있습니다. 다른 프로세스가 작업 중이 아님을 직접 확인한 뒤 회수하십시오:\n'
@@ -269,8 +283,7 @@ tasks_lock_acquire() {
     return 2
   fi
 
-  local owner_pid owner_cmd owner_slug owner_started
-  owner_pid="$(_tasks_lock_owner_field "$ownerfile" pid || true)"
+  local owner_cmd owner_slug owner_started
   owner_cmd="$(_tasks_lock_owner_field "$ownerfile" cmd || true)"
   owner_slug="$(_tasks_lock_owner_field "$ownerfile" slug || true)"
   owner_started="$(_tasks_lock_owner_field "$ownerfile" started-at || true)"
@@ -370,8 +383,11 @@ tasks_lock_acquire_wait() {
 }
 
 # 자기 pid 가 소유자일 때만 지운다. 남의 락을 지우지 않는다.
+# 이름을 먼저 바꾼 뒤 지운다. 바로 rm -rf 하면 owner 가 먼저 지워져 다른 프로세스가 owner 없는
+# 락을 보지만, 이름 바꾸기는 원자적이라 owner 가 있는 락이나 락 없음만 보인다. 이름 바꾸기가
+# 실패하면(락이 이미 사라짐) 지우지 않는다 — 그 자리에 다른 프로세스가 새로 잡은 락일 수 있다.
 tasks_lock_release() {
-  local shared lockdir ownerfile owner_pid
+  local shared lockdir ownerfile owner_pid gone
   _tasks_shared_dir_fill || return 1; shared="$_TASKS_SD_VAL"
   lockdir="$shared/tasks.lock"
   ownerfile="$lockdir/owner"
@@ -379,7 +395,8 @@ tasks_lock_release() {
   [[ -d "$lockdir" ]] || return 0
   owner_pid="$(_tasks_lock_owner_field "$ownerfile" pid || true)"
   if [[ "$owner_pid" == "$$" ]]; then
-    rm -rf "$lockdir"
+    gone="$lockdir.released.$$"
+    mv "$lockdir" "$gone" 2>/dev/null && rm -rf "$gone"
     return 0
   fi
   return 1
@@ -432,26 +449,22 @@ tasks_publish_evidence() {
     printf 'in-progress\n'; return 0
   }
 
+  # fr 끝을 담은 발행 태그 가운데 하나라도 발행이 확인되면 cleanup-pending 이다. 이름 정렬로 태그 하나만 고르면
+  #   같은 작업의 태그가 둘일 때(발행 뒤 이어서 발행, push 거부 뒤 재실행이 남긴 로컬 태그) fr 끝을 담지 않았거나
+  #   원격에 없는 태그를 골라 발행을 확인하지 못한다(FR publish-followup-record-commit-rejected·archive-upstream-merge-blocked).
   local tag tag_oid
-  tag="$(git tag --list "fr/*/${slug}" 2>/dev/null | sort | tail -1)"
-  if [[ -z "$tag" ]]; then
-    printf 'needs-verify\n'; return 0
-  fi
-  tag_oid="$(git rev-parse --verify --quiet "refs/tags/${tag}^{commit}" 2>/dev/null)" || {
-    printf 'needs-verify\n'; return 0
-  }
-  git merge-base --is-ancestor "$fr_tip" "$tag_oid" 2>/dev/null || {
-    printf 'needs-verify\n'; return 0
-  }
+  while IFS= read -r tag; do
+    [[ -n "$tag" ]] || continue
+    tag_oid="$(git rev-parse --verify --quiet "refs/tags/${tag}^{commit}" 2>/dev/null)" || continue
+    git merge-base --is-ancestor "$fr_tip" "$tag_oid" 2>/dev/null || continue
+    if [[ "$remote_mode" == "remote" ]]; then
+      git merge-base --is-ancestor "$tag_oid" "refs/remotes/origin/${default_branch}" 2>/dev/null || continue
+      _tasks_remote_tag_is "$tag" "$tag_oid" || continue
+    fi
+    printf 'cleanup-pending\n'; return 0
+  done < <(git tag --list "fr/*/${slug}" 2>/dev/null | sort -r)
 
-  if [[ "$remote_mode" == "remote" ]]; then
-    git merge-base --is-ancestor "$tag_oid" "refs/remotes/origin/${default_branch}" 2>/dev/null || {
-      printf 'needs-verify\n'; return 0
-    }
-    _tasks_remote_tag_is "$tag" "$tag_oid" || { printf 'needs-verify\n'; return 0; }
-  fi
-
-  printf 'cleanup-pending\n'
+  printf 'needs-verify\n'
 }
 
 # tasks_path_occupied <path>

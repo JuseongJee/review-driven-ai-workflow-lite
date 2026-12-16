@@ -338,6 +338,20 @@ _tl_sweep_one() {  # <slug>
     return 0
   fi
   if ! _tl_evidence_ok "$slug" "$oid"; then
+    # 발행한 작업의 fr 브랜치에 발행 뒤 커밋을 더했으면(기록 커밋 등) 그 커밋을 이어서 발행하라고 알린다
+    #   (FR publish-followup-record-commit-rejected). 버리라고 하지 않는다 — 발행된 작업의 기록이 사라진다.
+    local fu_tag fu_tc fu_n fu_rc=0
+    fu_tag="$(tasks_index_get "$slug" publish-tag 2>/dev/null)" || fu_tag=""
+    if [[ "$_TL_EV" == in-progress && -n "$fu_tag" ]] \
+       && fu_tc="$(git rev-parse --verify -q "refs/tags/${fu_tag}^{commit}" 2>/dev/null)"; then
+      git merge-base --is-ancestor "$oid" "$fu_tc" >/dev/null 2>&1 || fu_rc=$?
+      if [[ "$fu_rc" -eq 1 ]]; then
+        fu_n="$(git rev-list --count "${fu_tc}..${oid}" 2>/dev/null)" || fu_n="?"
+        _tl_hold "$slug" "발행(${fu_tag}) 뒤 ${fr} 에 더한 커밋 ${fu_n}개가 기본 브랜치에 없어 지우지 않음" \
+          "작업 worktree(${wt:-경로 기록 없음})에서 bash rd-workflow/scripts/rd publish request 로 이어서 발행한 뒤 rd task list 를 다시 실행"
+        return 0
+      fi
+    fi
     _tl_hold "$slug" "발행 증거가 ${_TL_EV} 라 지우지 않음" "발행을 마치거나 원인을 해소한 뒤 rd task list 를 다시 실행"
     return 0
   fi

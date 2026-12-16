@@ -29,7 +29,10 @@ case "$1 $2" in
     n=$(( $(cat "$d/n.$3" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$d/n.$3"
     [ -e "$d/fail.$3.$n" ] && exit 1
     f="$d/screen.$3.$n"; [ -f "$f" ] || f="$d/screen.$3"
-    [ -f "$f" ] && cat "$f"; exit 0 ;;
+    [ -f "$f" ] || exit 0
+    # 실제 herdr 처럼 --format ansi 를 줄 때만 색(ESC 순서)이 든 화면을 줍니다.
+    case " $* " in *" --format ansi "*) cat "$f" ;; *) LC_ALL=C sed $'s#\x1b\\[[0-?]*[ -/]*[@-~]##g' "$f" ;; esac
+    exit 0 ;;
   "agent prompt") echo "$*" >> "$d/prompt.log" ;;
   "agent wait")
     echo "$*" >> "$d/wait.log"
@@ -40,32 +43,33 @@ esac
 exit 0
 FAKE
 chmod +x "$FB/herdr"
-# 가짜 hc(herdr app). 응답 모양은 hc 0.1.21 실측입니다. 터미널 이름 <n> 의 주소는 t-<n> 이고 어느 쪽으로도 부를 수 있습니다.
-#   FAKE_DIR 의 hst.<n>(status.state, 빈 파일이면 null) hms.<n>(status_ms) hcwd.<n>(시작 폴더) hfin.<n>(있으면 finished) hscr.<n>(화면 글자)
-#   hpaint.<n>(색이 든 화면, 부른 차례 k 의 것은 hpaint.<n>.<k>) hfail(있으면 모든 조회 실패) hsend.kind(보내기 거부 사유) hwait.json
+# --- 가짜 hc (herdr app) ----------------------------------------------------
 cat > "$FB/hc" <<'FAKE'
 #!/bin/bash
-d="${FAKE_DIR:?}"; verb="$1"; shift
-t=""; for a in "$@"; do case "$a" in --) ;; --*) ;; *) t="$a"; break ;; esac; done
-n="${t#t-}"
-[ "$verb" = get ] || echo "$verb $* id=${HC_TERMINAL_ID:-none}" >> "$d/hc.log"
-err() { printf '{"error":{"kind":"%s","message":"x"}}\n' "$1" >&2; exit "$2"; }
-[ -e "$d/hfail" ] && exit 1
-case "$verb" in
-  get)
-    [ -f "$d/hst.$n" ] || err not_found 3
-    st="null"; s="$(cat "$d/hst.$n")"; [ -n "$s" ] && st="{\"app\":\"claude-code\",\"state\":\"$s\"}"
-    live=live; [ -e "$d/hfin.$n" ] && { live=finished; st=null; }
-    printf '{"address":"t-%s","cwd":"%s","name":"%s","state":"%s","status":%s,"status_ms":%s}\n' \
-      "$n" "$(cat "$d/hcwd.$n" 2>/dev/null)" "$n" "$live" "$st" "$(cat "$d/hms.$n" 2>/dev/null || echo 1)" ;;
-  read) cat "$d/hscr.$n" ;;
-  send) [ -f "$d/hsend.kind" ] && err "$(cat "$d/hsend.kind")" 9; echo '{"turn":1}' ;;
-  wait) cat "$d/hwait.json" 2>/dev/null || echo '{"ended":true,"reason":"status"}' ;;
-  kill) : > "$d/hfin.$n"; echo '{"state":"finished"}' ;;
-  attach)
-    k=$(( $(cat "$d/hk.$n" 2>/dev/null || echo 0) + 1 )); echo "$k" > "$d/hk.$n"
-    f="$d/hpaint.$n.$k"; [ -f "$f" ] || f="$d/hpaint.$n"; cat "$f"; exec sleep 30 ;;
+# FAKE_DIR 의 파일로 응답합니다. get 은 가짜 herdr 의 agent get 과 같은 calls 파일에 호출을 남깁니다(settle 이 감시 반복을 셈).
+d="${FAKE_DIR:?}"
+case "$1" in
+  get)   # get <대상> --json
+    echo . >> "$d/calls"
+    [ -e "$d/hcfail.$2" ] && exit 1                     # 일시 조회 실패: 응답 없이 rc 1
+    if [ ! -f "$d/hcstatus.$2" ]; then echo '{"error":{"kind":"not_found"}}' >&2; exit 3; fi
+    ms=1; [ -f "$d/hcms.$2" ] && ms="$(cat "$d/hcms.$2")"
+    printf '{"address":"t-%s","state":"live","status":{"app":"claude-code","state":"%s"},"status_ms":%s,"turn":1}\n' "$2" "$(cat "$d/hcstatus.$2")" "$ms" ;;
+  read)  # read <대상> --lines 0 — 색 없는 글자
+    [ -f "$d/hcscreen.$2" ] || exit 1
+    cat "$d/hcscreen.$2" ;;
+  attach)  # attach --observe <대상> — 색이 든 화면
+    [ -f "$d/hcpaint.$3" ] || exit 1
+    cat "$d/hcpaint.$3" ;;
+  send)  # send --json -- <대상> <글>. 부른 쪽의 HC_TERMINAL_ID 를 함께 남깁니다(남아 있으면 hc 가 글을 태그로 감싸 /compact 가 먹지 않음)
+    echo "$* id=${HC_TERMINAL_ID:-none}" >> "$d/hcsend.log"
+    [ -f "$d/hcsend.rc" ] && exit "$(cat "$d/hcsend.rc")"
+    echo '{"started":true}' ;;
+  wait)  # wait <대상> --timeout <초> --json — 상한에 닿아도 rc 0 이고 ended 가 false 입니다(2026-12-15 실측)
+    echo "$* id=${HC_TERMINAL_ID:-none}" >> "$d/hcwait.log"
+    if [ -e "$d/hcwait.timeout" ]; then echo '{"ended":false,"reason":"timeout"}'; else echo '{"ended":true,"reason":"status","status":"idle"}'; fi ;;
 esac
+exit 0
 FAKE
 chmod +x "$FB/hc"
 export PATH="$FB:$PATH"
@@ -832,7 +836,11 @@ print(repr(m.active_row({"slug":"s1","owns_paths":["a.txt","b/"],"frs":["2026-11
 }
 
 # --- self_compact ---------------------------------------------------------
-SCR_OK=$'❯ \n87% 174k/200k'
+# 자기 압축은 탭 닫기와 같이 색이 든 화면의 입력 상자(같은 색 테두리 두 줄 사이의 ❯ 줄)로 입력줄을 읽습니다.
+SC_BD=$'\e[38;2;136;136;136m────────\e[0m'
+sc_box() { printf '%s\n❯\xc2\xa0%s\n%s\n' "$SC_BD" "$1" "$SC_BD"; }   # <입력 상자 안의 글>
+SC_GHOST=$'\e[2m줄기 끝나면 전수 돌리고 publish 해\e[0m'          # 흐린 추천 입력어
+SCR_OK="$(sc_box '')"$'\n87% 174k/200k'
 # sc_run <이름> <대기초> [회차] — SC_OUT(마지막 줄) 과 prompt 횟수 SC_N 을 정합니다. 호출 전에 $T/$name.fake 에 상태·화면을 둡니다.
 sc_run() {
   local d="$T/$1.fake"
@@ -851,22 +859,28 @@ compact_sent() {
 compact_status_below_input() {
   # 지난 입력(❯)과 본문의 문턱 아래 수치가 입력줄 위에 있습니다. 마지막 ❯ 아래 상태줄(87%)만 비율입니다.
   local n=compact_status_below_input d="$T/compact_status_below_input.fake"; sc_case $n idle
-  printf '❯ 지난 입력\n본문 예시 40%% 80k/200k\n❯ \n87%% 174k/200k\n' > "$d/screen.p1"
+  { printf '❯ 지난 입력\n본문 예시 40%% 80k/200k\n'; sc_box ''; printf '87%% 174k/200k\n'; } > "$d/screen.p1"
   sc_run $n 5; sc_expect $n "SENT 87%" 1
 }
 compact_no_status_after_input() {
   # 문턱 이상 수치는 입력줄 위 본문에만 있고 마지막 ❯ 아래에는 상태줄이 없습니다. 비율을 모르므로 보내지 않습니다.
   local n=compact_no_status_after_input d="$T/compact_no_status_after_input.fake"; sc_case $n idle
-  printf '❯ 지난 입력\n본문 예시 87%% 174k/200k\n❯ \n' > "$d/screen.p1"
+  { printf '❯ 지난 입력\n본문 예시 87%% 174k/200k\n'; sc_box ''; } > "$d/screen.p1"
   sc_run $n 2; sc_expect $n "SKIP 대기 상한 2초 — 상태줄의 컨텍스트 표시를 읽지 못함" 0
 }
 compact_below_limit() {
-  local n=compact_below_limit d="$T/compact_below_limit.fake"; sc_case $n idle; printf '❯ \n40%% 80k/200k\n' > "$d/screen.p1"
+  local n=compact_below_limit d="$T/compact_below_limit.fake"; sc_case $n idle; { sc_box ''; printf '40%% 80k/200k\n'; } > "$d/screen.p1"
   sc_run $n 5; sc_expect $n "SKIP 컨텍스트 40% < 80%" 0
 }
 compact_typing_waits() {
-  local n=compact_typing_waits d="$T/compact_typing_waits.fake"; sc_case $n idle; printf '❯ 안녕\n87%% 174k/200k\n' > "$d/screen.p1"
+  local n=compact_typing_waits d="$T/compact_typing_waits.fake"; sc_case $n idle; { sc_box '안녕'; printf '87%% 174k/200k\n'; } > "$d/screen.p1"
   sc_run $n 2; sc_expect $n "SKIP 대기 상한 2초 — 입력창에 글이 남아 있음" 0
+}
+compact_ghost_suggestion() {
+  # 입력 상자에 흐린 추천 입력어만 떠 있으면 빈 입력줄입니다(색 없는 화면으로는 쓰던 글과 같아 보임).
+  local n=compact_ghost_suggestion d="$T/compact_ghost_suggestion.fake"; sc_case $n idle
+  { sc_box "$SC_GHOST"; printf '87%% 174k/200k\n'; } > "$d/screen.p1"
+  sc_run $n 5; sc_expect $n "SENT 87%" 1
 }
 compact_working() {
   local n=compact_working d="$T/compact_working.fake"; sc_case $n working; printf '%s\n' "$SCR_OK" > "$d/screen.p1"
@@ -874,13 +888,13 @@ compact_working() {
 }
 compact_unreadable() {
   # 회차를 주면 마지막 줄 끝에 붙습니다(완료 알림을 건 회차에 연결하는 값).
-  local n=compact_unreadable d="$T/compact_unreadable.fake"; sc_case $n idle; printf '❯ \n' > "$d/screen.p1"
+  local n=compact_unreadable d="$T/compact_unreadable.fake"; sc_case $n idle; sc_box '' > "$d/screen.p1"
   sc_run $n 2 w7; sc_expect $n "SKIP 대기 상한 2초 — 상태줄의 컨텍스트 표시를 읽지 못함" 0
   case "$SC_OUT" in *" 회차=w7") P "$n 회차 표지";; *) F "$n" "회차 표지 없음: '$SC_OUT'";; esac
 }
 compact_typing_from_start() {
   # 처음부터 입력창에 글이 있고 상태줄이 없습니다. 비율을 못 읽었어도 입력 중(일시 사유)입니다.
-  local n=compact_typing_from_start d="$T/compact_typing_from_start.fake"; sc_case $n idle; printf '❯ 아직 보내지 않은 입력\n' > "$d/screen.p1"
+  local n=compact_typing_from_start d="$T/compact_typing_from_start.fake"; sc_case $n idle; sc_box '아직 보내지 않은 입력' > "$d/screen.p1"
   sc_run $n 2; sc_expect $n "SKIP 대기 상한 2초 — 입력창에 글이 남아 있음" 0
 }
 compact_no_input_line_from_start() {
@@ -896,31 +910,31 @@ compact_blocked_from_start() {
 }
 compact_recheck_typing() {
   local n=compact_recheck_typing d="$T/compact_recheck_typing.fake"; sc_case $n idle
-  printf '%s\n' "$SCR_OK" > "$d/screen.p1.1"; printf '❯ a\n87%% 174k/200k\n' > "$d/screen.p1.2"; printf '❯ a\n87%% 174k/200k\n' > "$d/screen.p1"
+  printf '%s\n' "$SCR_OK" > "$d/screen.p1.1"; { sc_box a; printf '87%% 174k/200k\n'; } > "$d/screen.p1.2"; cp "$d/screen.p1.2" "$d/screen.p1"
   sc_run $n 2; sc_expect $n "SKIP" 0
 }
 compact_missing_input_line() {
   # 첫 판독: 입력줄 없음. 둘째 판독: 빈 입력(다음 회차의 첫 판독). 셋째 이후(재확인): 글자 있음.
   local n=compact_missing_input_line d="$T/compact_missing_input_line.fake"; sc_case $n idle
-  printf '87%% 174k/200k\n' > "$d/screen.p1.1"; printf '%s\n' "$SCR_OK" > "$d/screen.p1.2"; printf '❯ x\n87%% 174k/200k\n' > "$d/screen.p1"
+  printf '87%% 174k/200k\n' > "$d/screen.p1.1"; printf '%s\n' "$SCR_OK" > "$d/screen.p1.2"; { sc_box x; printf '87%% 174k/200k\n'; } > "$d/screen.p1"
   sc_run $n 2; sc_expect $n "SKIP" 0
 }
 compact_recheck_read_fail() {
   local n=compact_recheck_read_fail d="$T/compact_recheck_read_fail.fake"; sc_case $n idle
-  printf '%s\n' "$SCR_OK" > "$d/screen.p1.1"; : > "$d/fail.p1.2"; printf '❯ x\n87%% 174k/200k\n' > "$d/screen.p1"
+  printf '%s\n' "$SCR_OK" > "$d/screen.p1.1"; : > "$d/fail.p1.2"; { sc_box x; printf '87%% 174k/200k\n'; } > "$d/screen.p1"
   sc_run $n 2; sc_expect $n "SKIP" 0
 }
 compact_recheck_status_gone() {
   # 첫 판독은 상태줄 87%, 재확인은 빈 입력줄만 있고 문턱 이상 수치가 입력줄 위 본문에만 남습니다(화면이 다시 그려진 경우).
   local n=compact_recheck_status_gone d="$T/compact_recheck_status_gone.fake"; sc_case $n idle
-  printf '%s\n' "$SCR_OK" > "$d/screen.p1.1"; printf '본문 예시 87%% 174k/200k\n❯ \n' > "$d/screen.p1"
+  printf '%s\n' "$SCR_OK" > "$d/screen.p1.1"; { printf '본문 예시 87%% 174k/200k\n'; sc_box ''; } > "$d/screen.p1"
   sc_run $n 2; sc_expect $n "SKIP 대기 상한 2초 — 상태줄·입력줄이 화면에서 가려짐" 0
 }
 compact_recheck_below_limit() {
   # 첫 판독은 상태줄 87%, 재확인 상태줄은 40%(그 사이 컨텍스트가 줄어든 경우)입니다. 재확인 비율이 기준 아래면 보내지 않습니다.
   # 대기 상한 0초로 재확인과 상한이 같은 반복에 겹치게 합니다. 이때도 사유는 기준 미만이어야 합니다(화면 가림으로 알리지 않음).
   local n=compact_recheck_below_limit d="$T/compact_recheck_below_limit.fake"; sc_case $n idle
-  printf '%s\n' "$SCR_OK" > "$d/screen.p1.1"; printf '❯ \n40%% 80k/200k\n' > "$d/screen.p1"
+  printf '%s\n' "$SCR_OK" > "$d/screen.p1.1"; { sc_box ''; printf '40%% 80k/200k\n'; } > "$d/screen.p1"
   sc_run $n 0; sc_expect $n "SKIP 컨텍스트 40% < 80%" 0
 }
 compact_recheck_line_gone() {
@@ -929,82 +943,89 @@ compact_recheck_line_gone() {
   sc_run $n 2; sc_expect $n "SKIP 대기 상한 2초 — 상태줄·입력줄이 화면에서 가려짐" 0
 }
 
-# --- herdr app(hc) 백엔드 ---------------------------------------------------
-# hc_row <저장소> <slug> [worktree] — 작업 색인에 herdr app 으로 띄운 작업을 남깁니다.
-hc_row() { mkdir -p "$1/.git/rd-workflow"; printf 'schema=1\nslug=%s\tlaunch-backend=hc\tworktree-path=%s\n' "$2" "${3:-/x}" > "$1/.git/rd-workflow/tasks.local"; }
-no_herdr() { [ ! -e "$2/calls" ] && [ ! -e "$2/prompt.log" ] && P "$1 (herdr 를 부르지 않음)" || F "$1" "herdr 호출됨"; }
-# 상태 변화·컨텍스트를 hc 로 읽습니다. 같은 묶음 폴더로 --once 를 이어 부르면 감시 반복 여러 번과 같습니다.
-hc_watch_events() {
-  local n=hc_watch_events a; once_start $n; printf 's1\t\n' > "$WS/active.tsv"; hc_row "$WR" s1; a="$(nstage $n a)"
-  echo done > "$WD/hst.s1"; printf '본문 99%% 198k/200k\n❯ \n87%% 174k/200k\n' > "$WD/hscr.s1"; once_run "$a"
-  has "$n" "$a/lines" "STREAM s1 done"; has "$n" "$a/lines" "CTX s1 87% done @"
-  echo blocked > "$WD/hst.s1"; echo 5 > "$WD/hms.s1"; once_run "$a"; once_run "$a"; count_is "$n" "$a/lines" "STREAM s1 blocked" 1
-  echo 6 > "$WD/hms.s1"; once_run "$a"; count_is "$n" "$a/lines" "STREAM s1 blocked" 2
-  # 조회 실패는 세션이 없다는 증거가 아니고, 회복해도 같은 상태면 다시 알리지 않습니다.
-  : > "$WD/hfail"; once_run "$a"; rm "$WD/hfail"; once_run "$a"
-  count_is "$n" "$a/lines" "STREAM s1 gone" 0; count_is "$n" "$a/lines" "STREAM s1 blocked" 2
-  echo error > "$WD/hst.s1"; once_run "$a"; count_is "$n" "$a/lines" "STREAM s1 error" 1
-  : > "$WD/hst.s1"; once_run "$a"; : > "$WD/hfin.s1"; once_run "$a"; count_is "$n" "$a/lines" "STREAM s1 gone" 1
-  count_is "$n" "$a/lines" "STREAM" 5; no_herdr "$n" "$WD"
+# --- herdr app(hc) 줄기 (fr-do-session-backend-herdr-app) -----------------------
+# hc_row <저장소> <slug> — 작업 색인에 그 줄기를 herdr app 으로 띄운 기록을 둡니다(줄기의 백엔드는 색인의 launch-backend 로 정함).
+hc_row() { ( cd "$1" && project_root="$1" bash -c 'source rd-workflow/scripts/lifecycle/_tasks_index.sh && tasks_index_upsert "$1" launch=ok launch-backend=hc' _ "$2" ) > /dev/null; }
+# 색인의 launch-backend 가 hc 인 줄기는 hc get 의 상태로 STREAM 을, hc read 화면의 상태줄로 CTX 를 냅니다. blocked 가 이어져도
+# status_ms 가 바뀌면 다시 알리고, 조회가 실패한 주기에는 gone 을 내지 않으며, 터미널이 없어지면(not_found) gone 을 냅니다.
+watch_hc_stream() {
+  local n=watch_hc_stream; local o="$T/$n.out"; watch_start $n; hc_row "$WR" s1
+  printf 's1\t\n' > "$WS/active.tsv"; echo idle > "$WD/hcstatus.s1"
+  printf '응답 끝\n❯ \n  87%% 390k/450k  $0.01\n' > "$WD/hcscreen.t-s1"
+  watch_run "$o"; wait_for "$o" "STREAM s1 idle"; wait_for "$o" "CTX s1 87% idle"; settle 1
+  echo blocked > "$WD/hcstatus.s1"; echo 5 > "$WD/hcms.s1"; wait_for "$o" "STREAM s1 blocked"; settle 2
+  echo 7 > "$WD/hcms.s1"; wait_for "$o" "STREAM s1 blocked" 2; settle 2
+  : > "$WD/hcfail.s1"; settle 3; rm -f "$WD/hcfail.s1"; settle 2
+  count_is "$n" "$o" "STREAM s1 gone" 0
+  echo error > "$WD/hcstatus.s1"; wait_for "$o" "STREAM s1 error"; settle 1
+  rm -f "$WD/hcstatus.s1"; wait_for "$o" "STREAM s1 gone"; settle 1; watch_stop
+  count_is "$n" "$o" "STREAM s1 idle" 1; count_is "$n" "$o" "STREAM s1 blocked" 2; count_is "$n" "$o" "STREAM s1 error" 1; count_is "$n" "$o" "STREAM s1 gone" 1
+  count_is "$n" "$o" "CTX s1 87% idle" 1
 }
-hc_close_waits() {
-  local n=hc_close_waits r o; close_case $n "$LONG" x; hc_row "$r" "$LONG"; echo working > "$FAKE_DIR/hst.$LONG_AGENT"
-  HC_TERMINAL_ID=t-me bash "$r/rd-workflow/scripts/fr_do/close.sh" "$LONG" > "$o" 2>&1
-  has "$n" "$FAKE_DIR/hc.log" "wait $LONG_AGENT --json --timeout 60 id=none"
-  grep -qF "더 기다리지 않음" "$o" && F "$n" "상한 줄이 나옴" || P "$n 상한 줄 없음"
-  has "$n" "$FAKE_DIR/rd.log" "task list --close-tab-only $LONG"; close_closed_tail $n "$LONG"; no_herdr "$n" "$FAKE_DIR"
+# hc 줄기의 마감: 작업 중이면 hc wait 로 기다린 뒤 목록 정리를 부릅니다. 상한으로 끝나면 hc wait 라고 알립니다.
+close_hc_waits_then_lists() {
+  local n=close_hc_waits_then_lists r o; close_case $n s1 working
+  hc_row "$r" s1; rm -f "$FAKE_DIR/status.s1"; echo working > "$FAKE_DIR/hcstatus.s1"; : > "$FAKE_DIR/hcwait.timeout"
+  # 호출 세션이 herdr app 터미널 안이어도 HC_TERMINAL_ID 없이 기다립니다(남아 있으면 호출 세션에 온 글이 기다림을 끝냄).
+  HC_TERMINAL_ID=t-me RD_FR_DO_CLOSE_WAIT=5 bash "$r/rd-workflow/scripts/fr_do/close.sh" s1 > "$o" 2>&1
+  [ "$(cat "$FAKE_DIR/hcwait.log" 2>/dev/null)" = "wait s1 --timeout 5 --json id=none" ] && [ ! -e "$FAKE_DIR/wait.log" ] \
+    && P "$n hc wait 한 번" || F "$n" "hcwait.log: $(cat "$FAKE_DIR/hcwait.log" 2>/dev/null) / wait.log: $(cat "$FAKE_DIR/wait.log" 2>/dev/null)"
+  has "$n" "$o" "세션을 더 기다리지 않음: s1 — hc wait 종료 코드 1 (최대 5초)"
+  [ "$(cat "$FAKE_DIR/rd.log" 2>/dev/null)" = "task list --close-tab-only s1 waited=0" ] && P "$n 대기 뒤 목록 정리" || F "$n" "rd.log: $(cat "$FAKE_DIR/rd.log" 2>/dev/null)"
+  close_closed_tail $n s1
 }
-# hc wait 는 상한이 지나도 종료 코드가 0 이므로 ended 로 판정합니다.
-hc_close_wait_timeout() {
-  local n=hc_close_wait_timeout r o; close_case $n s1 x; hc_row "$r" s1; echo working > "$FAKE_DIR/hst.s1"
-  echo '{"ended":false,"reason":"timeout"}' > "$FAKE_DIR/hwait.json"
-  RD_FR_DO_CLOSE_WAIT=5 bash "$r/rd-workflow/scripts/fr_do/close.sh" s1 > "$o" 2>&1
-  has "$n" "$o" "세션을 더 기다리지 않음: s1 — hc wait 종료 코드 0, timeout (최대 5초)"; close_closed_tail $n s1
+# herdr app 터미널 안(HC_TERMINAL_ID 만 있음)의 자기 압축은 hc get·attach --observe(색이 든 화면)·send 로 같은 판정을 거쳐 /compact 를 보냅니다.
+# 입력 상자의 흐린 추천 입력어는 빈 입력줄로 봅니다.
+# 터미널 herdr 도 herdr app 도 아니면 지금의 SKIP 입니다.
+compact_hc_sent() {
+  local n=compact_hc_sent d="$T/compact_hc_sent.fake" o; mkdir -p "$d"; echo idle > "$d/hcstatus.tH"; { sc_box "$SC_GHOST"; printf '87%% 174k/200k\n'; } > "$d/hcpaint.tH"
+  o="$(FAKE_DIR="$d" HC_TERMINAL_ID=tH RD_FR_DO_COMPACT_POLL=1 bash "$SRC/fr_do/self_compact.sh" 80 5 2>&1 | tail -1)"
+  [ "$o" = "SENT 87%" ] && P "$n (SENT 87%)" || F "$n" "마지막 줄 '$o'"
+  [ "$(cat "$d/hcsend.log" 2>/dev/null)" = "send --json -- tH /compact id=none" ] && [ ! -e "$d/prompt.log" ] \
+    && P "$n hc send 1회, herdr 는 부르지 않음" || F "$n" "hcsend.log: $(cat "$d/hcsend.log" 2>/dev/null) / prompt.log: $(cat "$d/prompt.log" 2>/dev/null)"
+  o="$(FAKE_DIR="$d" bash "$SRC/fr_do/self_compact.sh" 80 1 2>&1 | tail -1)"
+  [ "$o" = "SKIP herdr pane 아님(HERDR_PANE_ID·HC_TERMINAL_ID 없음)" ] && P "$n 세션 백엔드가 없으면 SKIP" || F "$n" "마지막 줄 '$o'"
 }
-hc_compact() {
-  local n=hc_compact d="$T/hc_compact.fake" o; mkdir -p "$d"; echo done > "$d/hst.p1"; printf '%s\n' "$SCR_OK" > "$d/hscr.p1"
-  o="$(FAKE_DIR="$d" HC_TERMINAL_ID=t-p1 RD_FR_DO_COMPACT_POLL=1 bash "$SRC/fr_do/self_compact.sh" 80 5 2>&1 | tail -1)"
-  same "$n" "마지막 줄" "$o" "SENT 87%"
-  # HC_TERMINAL_ID 가 남아 있으면 hc 가 글을 태그로 감싸 /compact 가 명령으로 먹지 않습니다.
-  count_is "$n" "$d/hc.log" "send --json -- t-p1 /compact id=none" 1
-  printf '❯ 쓰던 글\n87%% 174k/200k\n' > "$d/hscr.p1"
-  o="$(FAKE_DIR="$d" HC_TERMINAL_ID=t-p1 RD_FR_DO_COMPACT_POLL=1 bash "$SRC/fr_do/self_compact.sh" 80 0 2>&1 | tail -1)"
-  case "$o" in *"입력창에 글이 남아 있음"*) P "$n 쓰던 글" ;; *) F "$n" "마지막 줄: $o" ;; esac
-  count_is "$n" "$d/hc.log" "send " 1; no_herdr "$n" "$d"
+# stream.sh backend: 이 세션의 백엔드와 종료 코드(herdr·hc 는 0 — 대화형 병렬, 그 밖은 1).
+stream_backend() {
+  local n=stream_backend o rc
+  o="$(HERDR_ENV=1 bash "$SRC/fr_do/stream.sh" backend 2>&1)"; rc=$?
+  [ "$o $rc" = "herdr 0" ] && P "$n 터미널 herdr → herdr, rc 0" || F "$n" "herdr: '$o' rc=$rc"
+  o="$(HC_TERMINAL_ID=t1 bash "$SRC/fr_do/stream.sh" backend 2>&1)"; rc=$?
+  [ "$o $rc" = "hc 0" ] && P "$n herdr app → hc, rc 0" || F "$n" "hc: '$o' rc=$rc"
+  o="$(bash "$SRC/fr_do/stream.sh" backend 2>&1)"; rc=$?
+  [ "$o $rc" = "none 1" ] && P "$n 둘 다 아니면 none, rc 1" || F "$n" "none: '$o' rc=$rc"
 }
-hc_stream_cli() {
-  local n=hc_stream_cli o="$T/hc_stream_cli.out" rc; watch_start $n; hc_row "$WR" s1; set -- bash "$WR/rd-workflow/scripts/fr_do/stream.sh"
-  HC_TERMINAL_ID=t-me "$@" send s1 "답: 그대로" > "$o" 2>&1; has "$n" "$o" "보냄: s1"; has "$n" "$WD/hc.log" "send --json -- s1 답: 그대로 id=none"; no_herdr "$n" "$WD"
-  echo blocked > "$WD/hsend.kind"; rc=0; "$@" send s1 x > "$o" 2>&1 || rc=$?; same "$n" "거부 rc" "$rc" 1; has "$n" "$o" "보내지 못함: s1 — 승인·질문 창이 떠 있음"
-  # 색인에 hc 로 남지 않은 줄기는 터미널 herdr 명령을 씁니다.
-  "$@" send "$LONG" "/compact" > "$o" 2>&1; has "$n" "$WD/prompt.log" "agent prompt $LONG_AGENT /compact"
-  same "$n" "backend hc" "$(HC_TERMINAL_ID=t-me "$@" backend)" hc; same "$n" "backend 없음" "$(env -u ORCA_TERMINAL_HANDLE "$@" backend)" none
-}
-# 탭 닫기. 호출부(session_launch.sh)처럼 두 파일을 source 한 뒤 부릅니다. TC_RC·TC_OUT 에 결과, 끝낸 터미널은 hc.log 의 kill 줄입니다.
-tc_run() { rm -f "$WD/hk.s1"; TC_RC=0; TC_OUT="$(cd "$WR" && bash -c 'cd rd-workflow/scripts && source lifecycle/_tasks_index.sh && source lifecycle/session_launch.sh && source fr_do/_tab_close_hc.sh && fr_do_tab_close_hc s1' 2>&1)" || TC_RC=$?; }
-tc_paint() { printf '본문\r\n\033[0m\033[38;2;136;136;136m──────────\033[0m\r\n❯\302\240%b\r\n\033[0m\033[38;2;136;136;136m──────────\033[0m\r\n  87%% 174k/200k' "$1"; }
-tc_setup() { watch_start "$1"; hc_row "$WR" s1 "$WR-wt"; echo "$WR-wt" > "$WD/hcwd.s1"; echo done > "$WD/hst.s1"; tc_paint '' > "$WD/hpaint.s1"; }
-tc_kept() { same "$1" "$2 rc" "$TC_RC" 1; case "$TC_OUT" in *"$3"*) P "$1 $2 사유" ;; *) F "$1" "$2 사유: $TC_OUT" ;; esac; grep -q '^kill' "$WD/hc.log" 2>/dev/null && F "$1" "$2: 세션을 끝냄" || P "$1 $2 끝내지 않음"; }
-hc_tab_close() {
-  local n=hc_tab_close; tc_setup $n
-  echo working > "$WD/hst.s1"; tc_run; tc_kept $n "작업 중" "세션이 작업 중"
-  echo blocked > "$WD/hst.s1"; tc_run; tc_kept $n "승인 창" "승인·질문 창"
-  : > "$WD/hst.s1"; tc_run; tc_kept $n "상태 없음" "판정하지 못함"
-  echo done > "$WD/hst.s1"; echo /other > "$WD/hcwd.s1"; tc_run; tc_kept $n "다른 작업" "다른 작업 세션"
-  echo "$WR-wt" > "$WD/hcwd.s1"; : > "$WD/hfail"; tc_run; rm "$WD/hfail"; tc_kept $n "조회 실패" "조회하지 못함"
-  printf '승인 화면' > "$WD/hpaint.s1.1"; tc_run; tc_kept $n "입력줄 없음" "입력줄을 확인하지 못함"; rm "$WD/hpaint.s1.1"
-  # 첫 판정 뒤에 글을 쓰기 시작한 경우입니다. 닫기 직전 재판정이 잡습니다.
-  tc_paint '쓰던 글' > "$WD/hpaint.s1.2"; tc_run; tc_kept $n "쓰던 글" "보내지 않은 글"; rm "$WD/hpaint.s1.2"
-  # 흐린 글씨의 추천 입력어는 쓰던 글이 아닙니다.
-  tc_paint '\033[2m추천 입력어\033[0m' > "$WD/hpaint.s1"; tc_run; same $n "닫음 rc" "$TC_RC" 0; count_is $n "$WD/hc.log" "kill t-s1 --json" 1
-  tc_run; same $n "끝난 세션 rc" "$TC_RC" 2; rm -f "$WD/hst.s1" "$WD/hfin.s1"; tc_run; same $n "없는 세션 rc" "$TC_RC" 2
+# stream.sh send: 대상이 승인·질문 창(blocked)이면 어느 백엔드에서도 보내지 않고 9, 입력 대기면 그 백엔드의 명령으로 보냅니다.
+# hc 가 스스로 거절해도(상태를 본 뒤 창이 뜸) 9 입니다. read 는 그 줄기의 화면 ID 로 읽습니다.
+stream_send_blocked() {
+  local n=stream_send_blocked r="$T/stream_send_blocked" o="$T/stream_send_blocked.out" rc S; mkrepo "$r"
+  FAKE_DIR="$T/$n.fake"; mkdir -p "$FAKE_DIR"; export FAKE_DIR; S="$r/rd-workflow/scripts/fr_do/stream.sh"
+  echo blocked > "$FAKE_DIR/status.s1"
+  bash "$S" send s1 "안녕" > "$o" 2>&1; rc=$?
+  [ "$rc" = 9 ] && [ ! -e "$FAKE_DIR/prompt.log" ] && P "$n herdr blocked → rc 9, 보내지 않음" || F "$n" "herdr blocked: rc=$rc prompt.log=$(cat "$FAKE_DIR/prompt.log" 2>/dev/null)"
+  has "$n" "$o" "s1 세션이 승인·질문 창을 띄워 보내지 않았습니다"
+  echo idle > "$FAKE_DIR/status.s1"
+  bash "$S" send s1 "안녕" > "$o" 2>&1; rc=$?
+  [ "$rc" = 0 ] && [ "$(cat "$FAKE_DIR/prompt.log" 2>/dev/null)" = "agent prompt s1 안녕" ] && P "$n herdr 입력 대기 → 보냄" || F "$n" "herdr idle: rc=$rc prompt.log=$(cat "$FAKE_DIR/prompt.log" 2>/dev/null) out=$(tr '\n' '|' < "$o")"
+  hc_row "$r" s2; echo blocked > "$FAKE_DIR/hcstatus.s2"
+  bash "$S" send s2 "안녕" > "$o" 2>&1; rc=$?
+  [ "$rc" = 9 ] && [ ! -e "$FAKE_DIR/hcsend.log" ] && P "$n hc blocked → rc 9, 보내지 않음" || F "$n" "hc blocked: rc=$rc hcsend.log=$(cat "$FAKE_DIR/hcsend.log" 2>/dev/null)"
+  echo idle > "$FAKE_DIR/hcstatus.s2"
+  bash "$S" send s2 "안녕" > "$o" 2>&1; rc=$?
+  [ "$rc" = 0 ] && [ "$(cat "$FAKE_DIR/hcsend.log" 2>/dev/null)" = "send --json -- s2 안녕 id=none" ] && P "$n hc 입력 대기 → 보냄" || F "$n" "hc idle: rc=$rc hcsend.log=$(cat "$FAKE_DIR/hcsend.log" 2>/dev/null) out=$(tr '\n' '|' < "$o")"
+  echo 9 > "$FAKE_DIR/hcsend.rc"
+  bash "$S" send s2 "안녕" > "$o" 2>&1; rc=$?
+  [ "$rc" = 9 ] && P "$n hc 가 거절하면 rc 9" || F "$n" "hc 거절: rc=$rc out=$(tr '\n' '|' < "$o")"
+  printf '화면 첫 줄\n화면 끝 줄\n' > "$FAKE_DIR/hcscreen.t-s2"
+  [ "$(bash "$S" read s2 1 2>&1)" = "화면 끝 줄" ] && P "$n read 는 줄기 화면의 마지막 줄들" || F "$n" "read: $(bash "$S" read s2 1 2>&1 | tr '\n' '|')"
 }
 
-CASES="hc_watch_events hc_close_waits hc_close_wait_timeout hc_compact hc_stream_cli hc_tab_close
-grant_not_archive_hold grant_dirty_main_hold grant_dirty_state_dir_hint grant_merging_main_hold grant_conflict_hold grant_mergetree_error_holds grant_no_branch_skips_merge grant_auto_only_ok
+CASES="grant_not_archive_hold grant_dirty_main_hold grant_dirty_state_dir_hint grant_merging_main_hold grant_conflict_hold grant_mergetree_error_holds grant_no_branch_skips_merge grant_auto_only_ok
 watch_blocked_once watch_blocked_seq_change watch_two_streams_both_seen watch_report_once watch_report_across_restart watch_report_answered_skipped watch_idle_skipped_while_user_qa watch_idle_again_after_working watch_ctx_threshold watch_ctx_working watch_queue_change watch_queue_ignores_action_path watch_long_slug_agent_name watch_beats_queue watch_queue_fail_no_beat watch_queue_recover_reemits watch_stale_row_skipped watch_stale_then_relaunch_reports once_commit_then_fresh once_same_stage_no_dup once_blocked_then_working_keeps_line once_queue_reason_and_fail once_unwritable_stage_fails
 close_not_closed_keeps_row close_closed_removes_row close_numeric_slug_string_compare close_stale_branch_back_keeps_tab close_stale_branch_back_during_pull close_stale_never_closes_tab close_passes_task_list_tab_note close_passes_tab_only_through_rd close_waits_then_lists close_wait_timeout close_no_wait_when_idle close_wait_zero handoff_generate_paths handoff_design_qa report_reask_rule handoff_bad_slug_rejected handoff_launch_session_env handoff_bad_session_value_rejected handoff_wave_reserved handoff_launch_verdict handoff_launch_dup_lines handoff_claim_state handoff_active_row
-compact_sent compact_status_below_input compact_no_status_after_input compact_below_limit compact_typing_waits compact_working compact_unreadable compact_typing_from_start compact_no_input_line_from_start compact_blocked_from_start compact_recheck_typing compact_missing_input_line compact_recheck_read_fail compact_recheck_status_gone compact_recheck_below_limit compact_recheck_line_gone"
+compact_sent compact_status_below_input compact_no_status_after_input compact_below_limit compact_typing_waits compact_ghost_suggestion compact_working compact_unreadable compact_typing_from_start compact_no_input_line_from_start compact_blocked_from_start compact_recheck_typing compact_missing_input_line compact_recheck_read_fail compact_recheck_status_gone compact_recheck_below_limit compact_recheck_line_gone
+watch_hc_stream close_hc_waits_then_lists compact_hc_sent stream_backend stream_send_blocked"
 # 환경변수(FAKE_DIR 등)가 섞이지 않게 케이스마다 서브셸로 병렬 실행합니다.
 for c in $CASES; do ( "$c" ) > "$T/log.$c" 2>&1 & PIDS="$PIDS $!"; done
 wait

@@ -255,6 +255,19 @@ _task_nofr_default_checkout() {
   return 0
 }
 
+# _task_published_followup <slug> — 정리 대기(발행 끝) 행인데 fr/<slug> 끝에 그 발행 태그 커밋에 없는 커밋이 있으면 rc 0.
+#   발행 뒤 fr 브랜치에 기록 커밋 등을 더한 경우다. 그 작업을 다시 대상으로 삼아 rd publish request 로 이어서 발행하게 한다
+#   (FR publish-followup-record-commit-rejected). 태그·브랜치를 읽지 못하거나 판정이 실패하면 rc 1 — 종전대로 정리 대기로 본다.
+_task_published_followup() {
+  local slug="$1" tag tc tip rc=0
+  tag="$(tasks_index_get "$slug" publish-tag 2>/dev/null)" || return 1
+  [[ -n "$tag" ]] || return 1
+  tc="$(git -C "$project_root" rev-parse --verify -q "refs/tags/${tag}^{commit}" 2>/dev/null)" || return 1
+  tip="$(git -C "$project_root" rev-parse --verify -q "refs/heads/fr/${slug}^{commit}" 2>/dev/null)" || return 1
+  git -C "$project_root" merge-base --is-ancestor "$tip" "$tc" >/dev/null 2>&1 || rc=$?
+  [[ "$rc" -eq 1 ]]
+}
+
 # task_resolve_target <op:read|write> [<slug>] — 여러 worktree 작업 중 대상 선택 (spec D4·D13)
 # 단일 출처: archive.sh·promote_rollback.sh 도 이 함수를 source 해 쓴다 — 판정 로직을
 # 복제하지 않는다.
@@ -337,7 +350,8 @@ task_resolve_target() {
   elif [[ -n "$cwd_slug" ]]; then
     # 정리 대기(발행 끝, worktree 정리만 남음) worktree 는 작업 대상이 아니다. 다른 작업으로
     # 대체하지 않고 read·write 모두 명시적 대상 선택을 요구한다(진행 중 작업 수와 무관).
-    if [[ "$(tasks_index_get "$cwd_slug" state 2>/dev/null)" == "cleanup-pending" ]]; then
+    # 단, 발행 뒤 fr 브랜치에 커밋을 더했으면(기록 커밋 등) 그 작업을 대상으로 삼는다 — 이어서 발행할 수 있어야 한다.
+    if [[ "$(tasks_index_get "$cwd_slug" state 2>/dev/null)" == "cleanup-pending" ]] && ! _task_published_followup "$cwd_slug"; then
       echo "이 worktree 의 작업('${cwd_slug}')은 발행을 마치고 정리 대기 상태입니다 — 다른 작업을 대신 고르지 않습니다. --task <slug> 로 대상을 지정하세요." >&2
       return 1
     fi

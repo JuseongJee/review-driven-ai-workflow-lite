@@ -200,6 +200,8 @@ Orca 에서 띄운 작업 세션은 Orca 사이드바의 `fr/<slug>` 아래 에�
 2. `git switch <기본 브랜치>` 로 되돌립니다.
 3. `bash rd-workflow/scripts/lifecycle/archive.sh --task <slug>` 로 마감합니다 — `--task` 로 대상을 명시해야 하며, 되돌린 체크아웃에는 이제 그 작업의 파일이 없으므로 경로가 아니라 fr 브랜치 tip 에 커밋된 상태를 읽습니다.
 
+발행 큐로 발행하는 작업(`rd publish request` → 허가 → `rd publish run`)은 2·3 단계를 손으로 하지 않습니다. 체크아웃을 fr 브랜치에 둔 채 그 자리에서 `rd publish run` 을 실행하면, run 이 재검증 뒤 체크아웃을 기본 브랜치로 바꾸고 `archive.sh --task <slug>` 로 발행합니다. 발행이 끝나지 않으면(실패·부분 완료) 체크아웃을 fr 브랜치로 되돌리므로 그 자리에서 다시 요청하거나 `rd publish run` 으로 복구합니다. `rd publish run` 전에 먼저 `git switch` 하면 그 체크아웃의 task-state 가 기본 브랜치의 것이 되어 run 이 작업을 정하지 못합니다. 체크아웃이 fr 브랜치인 채로 `archive.sh` 를 직접 부르면 리뷰 판정 전에 멈추고 2·3 단계를 안내합니다.
+
 마감이 아니라 **취소**할 때도 기본 worktree 를 지우지 않습니다. `bash rd-workflow/scripts/lifecycle/promote_rollback.sh --task <slug>` 는 대상이 기본 worktree 이면 worktree 제거 대신 **체크아웃을 기본 브랜치로 되돌린 뒤** fr 브랜치와 색인 행만 정리합니다(되돌릴 수 없으면 — 예: 커밋되지 않은 변경 — 아무것도 바꾸지 않고 멈춥니다).
 
 ## 취소(rollback)가 보존하는 것과 `--force`
