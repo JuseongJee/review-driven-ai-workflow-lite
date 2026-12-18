@@ -156,7 +156,7 @@ EOF
 }
 
 # --- config fixture ---
-# self_review_policy=warn 으로 두어 claude 경로가 게이트에 막히지 않게 한다.
+# self_review_policy=warn 으로 두어 자기 리뷰 경로(작업 AI 와 같은 계열의 claude·codex)가 게이트에 막히지 않게 한다.
 write_cfg() { # write_cfg <priority tool> <codex effort 값|""> — effort 는 models.json 의 review.codex.effort
   local tool="$1" effort="$2"
   # agy 는 최종 모델이 비면 계열 불명으로 후보에서 빠지므로(spec D7) Gemini 모델을 정해 둔다.
@@ -167,7 +167,7 @@ write_cfg() { # write_cfg <priority tool> <codex effort 값|""> — effort 는 m
 {
   "default_priority": ["$tool"],
   "tools": {
-    "codex": { "bin": "$TMP/stub_codex" },
+    "codex": { "bin": "$TMP/stub_codex", "self_review_policy": "warn" },
     "claude": { "bin": "$TMP/stub_claude", "self_review_policy": "warn", "self_review_warning": false },
     "agy": { "bin": "$TMP/stub_agy" }
   }
@@ -235,12 +235,26 @@ r="$(run_turn agy c4_agy '' 200000)"
 eq "$r" "rc=0" "agy 경로 정상 완료 (독립 리뷰어 — self-review 게이트 없음)"
 # stdin 은 후행 개행이 있고 -p 인자는 $(cat) 이라 후행 개행이 없다 — 개행을 뗀 본문으로 비교한다.
 eq "$(cat "$TMP/cap/agy")" "$(cat "$TMP/cap/c1_codex")" "agy 가 -p 인자로 받은 지시문이 codex 의 stdin 과 같은 본문"
-eq "$(tr '\n' ' ' < "$TMP/cap/agy.args")" "-p --model gemini-test --mode accept-edits --output-format json " "agy 고정 옵션과 정한 모델 (effort 가 비면 붙이지 않음)"
+eq "$(tr '\n' ' ' < "$TMP/cap/agy.args")" "-p --model gemini-test --mode auto --output-format json " "agy 고정 옵션과 정한 모델 (effort 가 비면 붙이지 않음)"
+
+echo "=== 케이스 4b: 자기 리뷰 표시 — 도구와 상관없이 턴 파일 첫 줄에 한 번 붙는가 ==="
+# 표시는 RUN_SELF 를 아는 run_review_turn.sh 가 넣는다. 어댑터가 넣던 때는 claude 만 붙고 codex 자기 리뷰 턴에는 빠졌다.
+for t in codex claude; do
+  reset_session
+  write_cfg "$t" ""
+  r="$(cd "$TMP" && RD_AGENT="$t" CODEX_HOME="$TMP/no-codex-home" REVIEW_PROMPT_INLINE_MAX_BYTES=200000 \
+    bash "$TMP/rd-workflow/scripts/run_review_turn.sh" sess >"$TMP/out_c4b_$t" 2>"$TMP/err_c4b_$t"; echo "rc=$?")"
+  eq "$r" "rc=0" "$t 자기 리뷰 경로 정상 완료"
+  eq "$(head -1 "$TMP/sess/turns/002_reviewer.md" 2>/dev/null)" \
+     "> **⚠️ Self-Review Notice:** 이 턴은 독립 리뷰어 대신 작업 AI 와 같은 계열의 $t(self-review)가 작성했습니다. 독립성이 보장되지 않으므로 결과를 비판적으로 검토하세요." \
+     "$t 자기 리뷰 턴 파일 첫 줄이 도구 이름이 든 Self-Review Notice"
+  eq "$(grep -c 'Self-Review Notice' "$TMP/sess/turns/002_reviewer.md" 2>/dev/null)" "1" "$t 자기 리뷰 턴의 Notice 는 한 번만"
+done
 
 echo "=== 케이스 5: stub 고정 — 실 CLI 에 닿지 않았는가 ==="
 # 위 세 케이스는 stub 이 걷히면 결국 실패하지만, 실패하기까지 호출당 워치독 만료(600초)를
 # 기다립니다. 그 대기 자체가 결함이므로 "실 CLI 를 부르려 했다" 를 별도로 단언합니다.
-assert_no_real_cli "케이스 1~4 전 구간에서 실제 codex·claude·agy CLI 가 호출되지 않음 (stub 만 사용)"
+assert_no_real_cli "케이스 1~4b 전 구간에서 실제 codex·claude·agy CLI 가 호출되지 않음 (stub 만 사용)"
 
 echo "=== 케이스 6: 가드 자체가 살아 있는가 ==="
 # 이 결함의 본질은 "stub 이 걷혔는데도 테스트가 조용히 기다린 것" 입니다. 그래서 가드가

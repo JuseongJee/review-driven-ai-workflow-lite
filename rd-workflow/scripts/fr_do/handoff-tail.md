@@ -4,15 +4,18 @@
 - `rd publish request`·`wait` 가 종료 코드 10·11 을 내면(사용자 승인 대상) 사용자에게 묻습니다. 11 은 승인 뒤 `rd publish approve` → `rd publish run` 으로 잇고, 10 은 승인 뒤 `archive.sh` 를 실행합니다. `archive.sh --auto-publish` 가 「자동 발행 자격이 없습니다」 나 「자동 발행 자격을 확인한 뒤 … 멈춥니다」 로 멈춰도 그 사유를 보이고 사용자에게 승인을 묻습니다. 그 밖에는 묻지 않습니다.
 - `rd publish request`·`wait` 가 종료 코드 12 를 내면(`publish_approval: auto` 의 묻지 않고 발행) 묻지 않고 `bash rd-workflow/scripts/lifecycle/archive.sh --auto-publish` 를 실행합니다. 마감 보고에는 PUBLISH.md 「묻는 대신 보고」 대로 옮깁니다: 12 의 예고 줄, 성공이면 `archive: push 완료 — …` 와 `archive: 완료. tag=…` 또는 `archive: core 완료 (정리 잔여 있음). tag=…`(정리 잔여 줄 포함), PR 방식이면 원격 fr 브랜치 줄과 `archive: PR 발행 완료 — <URL>`(기본 브랜치·tag 는 그대로), 실패·부분 실패면 그 전의 push 완료 줄과 마지막 `archive:` 줄들, 그리고 그 안내가 말한 다음 행동입니다.
 - `rd publish request`·`wait` 가 「호출 세션의 감시가 없습니다」 경고를 내면 사용자에게 알립니다. `wait` 가 종료 코드 5 로 끝났으면 알린 뒤 `rd publish wait` 를 다시 백그라운드로 실행합니다(PUBLISH.md 「감시 없음 경고」).
-- `archive.sh` 의 자동 해소 대상은 `CURRENT_TASK.md`·`stage_metrics.tsv`·`FUTURE_REQUESTS.md`·`review-seals/verify-evidence`·`task-state` 다섯 파일입니다. `stage_metrics.tsv` 는 기본 브랜치에 파일이 없을 때 줄기끼리 같은 파일을 새로 만든 충돌(add/add)도 행 합집합으로 풉니다. 그 밖의 충돌이 예상되면(`git merge-tree --write-tree <기본 브랜치> HEAD`) 요청 대신 호출 세션에 충돌 보고를 보냅니다.
+- `archive.sh` 의 자동 해소 대상은 `CURRENT_TASK.md`·`stage_metrics.tsv`·`FUTURE_REQUESTS.md`·`review-seals/verify-evidence`·`task-state` 다섯 파일입니다. `stage_metrics.tsv` 는 기본 브랜치에 파일이 없을 때 줄기끼리 같은 파일을 새로 만든 충돌(add/add)도 행 합집합으로 풉니다. 그 밖의 충돌은 이 줄기가 기본 브랜치를 병합해 풉니다. 호출 세션에 묻지 않습니다(아래 「호출 세션에 보내는 질문」 의 발행 충돌에 들지 않습니다).
+  - final diff review 를 열기 전에 `git merge-tree --write-tree <기본 브랜치> HEAD` 로 충돌을 봅니다. 다섯 파일 밖이 충돌하면 먼저 `git merge <기본 브랜치>` 로 풀어 커밋하고 검증한 뒤 리뷰를 엽니다. 리뷰가 병합한 결과를 보므로 재리뷰가 생기지 않습니다.
+  - seal 뒤 `rd publish request` 가 「요청할 수 없습니다 — 기본 브랜치(…)와 병합 충돌하는 파일이 있습니다」 로 거절하거나 `rd publish run` 이 같은 충돌로 멈추면, 출력된 안내 순서대로 합니다: `구현 중` 으로 되돌림 → `git merge <기본 브랜치>` 로 풀고 커밋 → 검증과 `verify_record.sh` → 새 final diff review 세션 종결 → `rd review seal` → `아카이브 보류` → 기록 커밋 → 다시 요청. 호출 세션이 같은 충돌로 요청을 거두라고 알리면 `bash rd-workflow/scripts/rd publish cancel` 뒤 같은 순서로 합니다. 병합 뒤의 리뷰 세션은 `--base` 없이 `bash rd-workflow/scripts/prepare_review_pipeline.sh diff` 로 엽니다. 기준이 병합한 기본 브랜치 끝이 되어 이 작업의 변경과 충돌 해소만 봅니다. `--base <이전 리뷰 head>` 로 열면 병합해 들어온 다른 작업의 변경까지 리뷰 대상이 됩니다. 직접 PR 발행처럼 `origin/<기본 브랜치>` 를 병합했어도 같습니다(직접 PR 발행 작업은 `origin/<기본 브랜치>` 쪽 분기점을 기준으로 씁니다).
+  - 충돌을 풀 때 기본 브랜치 쪽 변경(먼저 발행된 다른 작업)을 지우지 않습니다.
 
 ## 실행 규칙 (반드시 지킵니다)
 
-- 검증·커밋·테스트 등록은 프로젝트 `CLAUDE.md` 의 검증·커밋 규칙을 따릅니다.
+- 검증·커밋·테스트 등록은 프로젝트 규칙(`AGENTS.md`, 옛 배치면 `CLAUDE.md`)의 검증·커밋 규칙을 따릅니다.
 - **오래 걸리는 명령(전체 테스트, 리뷰 턴)은 `run_in_background` 와 로그 파일로 실행하고 `&` 로 직접 분리하지 않습니다.** 백그라운드 명령 끝의 `echo "exit=$?"` 는 알림 종료 코드를 `echo` 의 것으로 만드니 로그의 `exit=` 줄로 판단합니다.
 - 시간 의존 단언이 한 번 실패하면 재실행으로 확인하고 보고에 적습니다.
 - 테스트는 **임시 저장소와 로컬 bare 원격에서만** 시험합니다. 이 저장소에 시험용 worktree·브랜치를 만들지 않습니다. 새 회귀 단언이 실수를 잡는지 의심되면 변이를 주입해 FAIL 을 확인할 수 있습니다(선택 — `docs/guides/mutation-check.md`).
-- **fr 브랜치에 기본 브랜치를 먼저 병합하지 않습니다**(seal 의 보호 트리 해시가 깨집니다).
+- **자동 해소 밖 충돌이 없으면 fr 브랜치에 기본 브랜치를 미리 병합하지 않습니다**(seal 의 보호 트리 해시가 깨지고, 다섯 파일의 충돌은 발행 때 `archive.sh` 가 풉니다). 자동 해소 밖 충돌은 「발행 방법」 대로 병합하고 재리뷰·재seal 합니다.
 - **리뷰 종결(seal) 뒤에는 `specs/`·`plans/`·`reports/verifications/` 를 고치지 않습니다.** 증거 파일은 `reports/reviews/` 에 둡니다. 마감 검증은 `verify_record.sh` 증거 기록을 거쳐야 `rd review seal` 이 통과합니다.
 - **`rd task list` 를 실행하지 않습니다**(지연 정리는 호출 세션 몫). 상태 확인은 `rd task status` 나 `CURRENT_TASK.md` 로 합니다.
 - **기본 체크아웃에 쓰기 전에 `MERGE_HEAD` 와 `git status` 를 확인합니다.**

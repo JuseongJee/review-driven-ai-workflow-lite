@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# test_sync_template_m013.sh — migrate M013 시험 (C6b: template 절 걷어내기·목차 보충·modified 질문·결정 반영·기준본 변경·fence·서두 keep)
+# test_sync_template_m013.sh — migrate M013 시험 (C6b: template 절 걷어내기·목차 보충·modified 질문·결정 반영·기준본 변경·fence·서두 keep·AGENTS.md 제목 keep)
 # fixture 는 mktemp -d 아래에만 만든다. 네트워크·실제 프로젝트 접근 없음.
 # 호출 경로: _tpl_migrate.py 가 소스 디렉터리에 있으면 `migrate M013` 하위 명령, 없으면 _tpl_m013.run 직접 호출 보조(M013<TAB>상태 + 세부 줄).
 set -u
@@ -257,6 +257,50 @@ m013 "$PJ9B" "$CL9"
 tpl_check "9b 실제 (서두) 제목: 재실행 NOOP·ambiguous 없음" \
   "$(printf '%s\n' "$TPL_OUT" | head -1):$(printf '%s\n' "$TPL_OUT" | grep -c '^ambiguous')" "M013${TAB}NOOP:0"
 tpl_check "9b 실제 (서두) 제목: 재실행 바이트 무변경" "$(cmp -s "$PJ9B/CLAUDE.md" "$WORK/after9b.md" && echo same || echo diff)" "same"
+
+# 10: 지시 파일을 나눈 템플릿(M025)에서는 프로젝트가 채우는 절 제목(`## 프로젝트 규칙` 등)이 clone 의 AGENTS.md 에만 있습니다.
+#     아직 나누지 않은 프로젝트 CLAUDE.md 의 같은 제목 절은 지금처럼 keep 이어야 합니다. clone CLAUDE.md 이력에 그 제목이
+#     있으므로, AGENTS.md 의 제목을 보지 않으면 본문을 고친 절이 modified 로 나와 갱신마다 「지울지」 를 묻습니다.
+CL10="$WORK/clone10"; PJ10="$WORK/proj10"
+tpl_make_clone "$CL10"
+tpl_put "$CL10" CLAUDE.md "# P
+
+## 프로젝트 규칙
+
+## rd-workflow 규칙
+
+- core.md"
+tpl_put "$CL10" .claude/rules/rd-workflow/core.md "## Intake 규칙
+
+본문 A"
+git -C "$CL10" init -q
+tpl_commit "$CL10"   # 이력 판: 나누기 전 템플릿(`## 프로젝트 규칙` 이 CLAUDE.md 에 있음)
+tpl_put "$CL10" CLAUDE.md "@AGENTS.md
+
+# P
+
+## rd-workflow 규칙
+
+- core.md"
+tpl_put "$CL10" AGENTS.md "# A
+
+## 프로젝트 규칙"
+tpl_commit "$CL10"
+tpl_make_project "$PJ10" "$CL10"
+tpl_put "$PJ10" CLAUDE.md "# P
+
+## 프로젝트 규칙
+
+- 우리 규칙
+
+## rd-workflow 규칙
+
+- core.md"
+tpl_commit "$PJ10"
+cp -p "$PJ10/CLAUDE.md" "$WORK/before10.md"
+m013 "$PJ10" "$CL10"
+tpl_check "10 AGENTS.md 에만 있는 제목: modified 질문 없음" "$(printf '%s\n' "$TPL_OUT" | grep -c '^modified	프로젝트 규칙')" "0"
+tpl_check "10 AGENTS.md 에만 있는 제목: 절을 걷어내지 않음" "$(cmp -s "$PJ10/CLAUDE.md" "$WORK/before10.md" && echo same || echo diff)" "same"
 
 # 8: 실제 템플릿 CLAUDE.md 의 목차 절을 `## 프로젝트 규칙` 절이 없는 프로젝트에 붙여도, 대체 규칙을 적을 곳을
 #    알 수 있어야 합니다 — 목차 절 끝 문장이 없는 절을 「위」 로 가리키던 결함(결함 6). 템플릿 CLAUDE.md 는

@@ -53,6 +53,11 @@ usage() {
   herdr pane 안에서 실행하면 판정이 도는 동안 그 과정을 옆 pane 에 보이고 판정이 끝나면 닫습니다(무인 실행·herdr 밖에서는
   뜨지 않음). 보이지 않게 하려면 RD_JUDGE_PANE=0 을 붙여 실행합니다.
 
+병렬 첫 리뷰: full 등급 spec/plan review·final diff review 의 첫 Reviewer 턴은 rd-workflow/config/models.json 의 parallel_review
+  칸에 적은 리뷰어 자리들이 동시에 독립으로 리뷰하고, 그 턴의 리뷰어가 Reviewer 턴 하나로 합칩니다(옵션 없음. 칸이 없으면 꺼짐).
+  herdr pane 안에서 실행하면 자리마다 pane 에 과정을 보이고 끝나면 닫습니다. 한 번만 끄려면 RD_PARALLEL_REVIEW=0, pane 만 끄려면
+  RD_PARALLEL_PANE=0 을 붙여 실행합니다. 지금 설정은 bash rd-workflow/scripts/model_select.sh show parallel 로 봅니다.
+
 예:
   bash rd-workflow/scripts/run_review_turn.sh rd-workflow-workspace/handoffs/review_pipeline/20260313_120000_1200-image-compression-spec-plan-review
   bash rd-workflow/scripts/run_review_turn.sh rd-workflow-workspace/handoffs/review_pipeline/20260313_120000_final-diff-review --reopen "기록 커밋에서 gitlink 가 바뀜"
@@ -680,6 +685,8 @@ session_unresolved_confirmed() {
 # closed_session_notice <session-dir> — 종결(closed) 세션 거부 안내.
 # 종결 세션은 --reopen·--decision 으로 다시 열지 않습니다. 재확인은 새 세션으로 하고,
 # diff 리뷰는 마지막으로 리뷰한 head 를 base 로 주어 그 뒤의 변경만 리뷰합니다.
+# 종결 뒤 기본 브랜치를 병합했으면 그 head 를 base 로 주면 병합해 들어온 다른 작업의 변경까지 리뷰하므로,
+# base 를 빼라는 안내(원격 추적 브랜치를 병합했으면 그 브랜치와의 merge-base)를 함께 냅니다.
 closed_session_notice() {
   local head
   echo "리뷰 세션이 종결됐습니다 (status=closed). 종결된 세션은 --reopen·--decision 으로 다시 열지 않습니다. 다시 리뷰하려면 새 세션을 만드십시오." >&2
@@ -694,6 +701,7 @@ closed_session_notice() {
   echo "  2. bash rd-workflow/scripts/rd task set-status \"검증 중\" → verify_record.sh 로 검증 → bash rd-workflow/scripts/rd task set-status \"diff review 대기\"" >&2
   echo "  3. bash rd-workflow/scripts/prepare_review_pipeline.sh diff --base ${head}" >&2
   echo "     (마지막으로 리뷰한 커밋 뒤의 변경만 리뷰합니다. --base 를 빼면 diff 전체를 처음부터 다시 리뷰합니다.)" >&2
+  echo "     종결 뒤 기본 브랜치를 병합했으면 --base 를 빼고 bash rd-workflow/scripts/prepare_review_pipeline.sh diff 로 엽니다. 기준이 병합한 기본 브랜치 끝이 되어 이 작업의 변경과 충돌 해소만 봅니다. --base ${head} 로 열면 병합해 들어온 다른 작업의 변경까지 리뷰합니다." >&2
   echo "  4. 새 세션을 만든 뒤 상태 파일(task-state·CURRENT_TASK.md)을 커밋합니다. 종결된 세션이 최신인 동안에는 커밋 게이트가 'diff review 대기' 커밋을 막습니다." >&2
   echo "  5. 새 세션의 turns/001_author.md 를 쓰고 bash rd-workflow/scripts/run_review_turn.sh <새 세션> 을 실행합니다." >&2
 }
@@ -1747,6 +1755,554 @@ rr_spawn_and_wait() {
   return "$rc"
 }
 
+# === 병렬 첫 리뷰 턴 (spec 2026-12-18-0010-parallel-first-review-turn) ===
+# full 등급 spec-plan-review·diff-review 의 첫 Reviewer 턴에서, 설정한 자리(models.json 의 parallel_review)마다 세션 사본을
+# 주고 평소 Reviewer 턴을 동시에 돌린다. 끝나면 그 턴의 리뷰어(아래 fallback 루프)가 독립 리뷰들을 Reviewer 턴 하나로 합친다.
+# 이 단계의 실패는 턴을 실패로 끝내지 않는다 — 단일 리뷰로 간다. 예외는 중단 신호뿐이다.
+# 메인의 전역(session_dir, relative_session_dir, NEXT_TURN_NUMBER, TARGET_SIG, SEL_*, RUN_ORDER, RUN_SELF, AUTHOR_*,
+# turn_limit, REVIEW_TYPE, REVIEW_TARGET, REVIEW_GOAL, LATEST_TURN_FILE)을 읽는다.
+PAR_MERGE_BLOCK=""   # 합침 지시 블록. 비어 있으면 리뷰어 지시문이 지금과 같다
+PAR_RAN=0            # 1 이면 이번 실행에서 병렬 단계가 돌았거나 그 결과를 다시 썼다
+PAR_SLOT_N=0         # 자리 수
+PAR_OK_N=0           # 성공한 독립 리뷰 수
+PAR_TOKENS=""        # 병렬 자리의 토큰 합(숫자로 읽힌 것만). 읽힌 것이 없으면 빈 값
+PAR_DIR=""           # <세션>/turns/parallel/<NNN>
+PAR_REUSE=0          # 1 이면 같은 대상의 끝난 병렬 결과를 다시 쓴다
+PAR_SIG=""           # 병렬 단계에서 처음 받은 신호
+PAR_SIG_RC=""
+PAR_SKIP_LINES=""    # 뺀 후보 표시 줄
+PAR_LOGIN_SEEN=" "   # 도구별 로그인 확인 결과 (" codex=in agy=out ")
+PAR_LOGIN_STATE=""
+PAR_TOOL=(); PAR_MODEL=(); PAR_MODEL_ARG=(); PAR_EFFORT_ARG=(); PAR_BIN=()
+PAR_SLOT_DIR=(); PAR_READY=(); PAR_PID=(); PAR_RC=(); PAR_START=(); PAR_END=()
+# 지시문의 병렬 블록(build_review_prompt 가 읽는다)은 이 실행기만 채운다. 호출자 환경에 같은 이름의 변수가 남아 있어도
+# 리뷰어 지시문에 섞이지 않게 비운다.
+REVIEW_PARALLEL_BLOCK=""
+
+# parallel_first_turn_wanted — 병렬 단계를 돌릴 조건(spec D1 의 1~6). 아니면 rc 1 이고 아무 줄도 내지 않는다.
+parallel_first_turn_wanted() {
+  [[ "${RD_PARALLEL_REVIEW:-}" != "0" ]] || return 1
+  case "$REVIEW_TYPE" in spec-plan-review|diff-review) ;; *) return 1 ;; esac
+  [[ "${SEL_TIER:-}" == "full" ]] || return 1
+  [[ "$(judge_round "$TURNS_DIR")" -eq 0 ]] || return 1
+  if [[ -f "${session_dir}/reviewer_runs.tsv" ]] \
+     && grep -qv -e '^#' -e '^[[:space:]]*$' "${session_dir}/reviewer_runs.tsv" 2>/dev/null; then
+    return 1
+  fi
+  [[ ${#RUN_ORDER[@]} -gt 0 && "$RUN_SELF" -eq 0 ]] || return 1
+  ms_parallel_config
+  [[ "$MS_PAR_ENABLED" -eq 1 ]]
+}
+
+# --- 신호 (spec D8) ---
+# trap 은 처음 받은 신호와 종료 코드만 기록한다. 신호를 무시 상태로 바꾸지 않는다(자식이 상속한다 — 위 rr_* 머리 주석).
+# 기록된 신호는 parallel_check_abort 를 부르는 경계에서 처리하고, 병렬 단계에서 나갈 때는 parallel_release 가 처리한다.
+parallel_on_signal() {
+  if [[ -z "$PAR_SIG" ]]; then PAR_SIG="$1"; PAR_SIG_RC="$2"; fi
+}
+
+# 중단 정리: 그때까지 띄운 어댑터 pid 모두에 TERM, 대기 상한 뒤 KILL, 수거, pane 닫기, 신호 종료 코드로 끝낸다.
+# 대상은 이 실행이 띄운 pid 뿐이다(이름 매칭·프로세스 그룹 전체 kill 을 쓰지 않는다).
+parallel_abort() {
+  local pid i=0 max_ticks alive
+  max_ticks=$(( $(rr_term_grace) * 2 ))
+  echo "중단 신호 ${PAR_SIG} 수신 — 병렬 리뷰어 정리 중 (최대 $(rr_term_grace)초)" >&2
+  for pid in ${PAR_PID[@]+"${PAR_PID[@]}"}; do
+    if [[ -n "$pid" ]]; then kill -TERM "$pid" 2>/dev/null || true; fi
+  done
+  while :; do
+    alive=0
+    for pid in ${PAR_PID[@]+"${PAR_PID[@]}"}; do
+      if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then alive=1; fi
+    done
+    [[ "$alive" -eq 1 ]] || break
+    if [[ "$i" -ge "$max_ticks" ]]; then
+      for pid in ${PAR_PID[@]+"${PAR_PID[@]}"}; do
+        if [[ -n "$pid" ]]; then kill -KILL "$pid" 2>/dev/null || true; fi
+      done
+      echo "    병렬 리뷰어 정리 결과: 대기 초과 후 어댑터를 강제 종료했습니다 — 리뷰 도구 프로세스가 남았을 수 있습니다." >&2
+      break
+    fi
+    sleep 0.5
+    i=$(( i + 1 ))
+  done
+  for pid in ${PAR_PID[@]+"${PAR_PID[@]}"}; do
+    if [[ -n "$pid" ]]; then wait "$pid" 2>/dev/null || true; fi
+  done
+  parallel_pane_close_all
+  echo "병렬 리뷰가 중단됐습니다 (signal exit ${PAR_SIG_RC}). 세션은 Reviewer 차례 그대로입니다 — 같은 명령으로 다시 실행하십시오." >&2
+  if [[ -n "$PAR_DIR" && -d "$PAR_DIR" ]]; then
+    echo "    남은 사본: ${PAR_DIR#${project_root}/} (다시 실행하면 ${NEXT_TURN_NUMBER}.old-<n> 으로 옮기고 새로 돕니다)" >&2
+  fi
+  trap - HUP INT TERM
+  exit "$PAR_SIG_RC"
+}
+
+parallel_check_abort() {
+  if [[ -n "$PAR_SIG" ]]; then parallel_abort; fi
+  return 0
+}
+
+# 병렬 단계에서 나가는 유일한 자리. trap 을 기본 동작으로 되돌린 뒤에 기록된 신호를 본다 — 되돌리기 전에 온 신호는
+# PAR_SIG 에 있고, 되돌린 뒤에 오는 신호는 기본 동작으로 실행기를 끝낸다. 이 자리에는 실행 중인 어댑터가 없다.
+parallel_release() {
+  parallel_pane_close_all
+  trap - HUP INT TERM
+  if [[ -n "$PAR_SIG" ]]; then parallel_abort; fi
+  return 0
+}
+
+# parallel_skip <도구> <kind|-> <사유> <표시 이름> — 뺀 후보를 기록하고 표시 줄을 모은다.
+parallel_skip() {
+  review_note_skip "$1" "$2" "병렬 자리: $3"
+  PAR_SKIP_LINES+="병렬 첫 리뷰: 뺀 후보 — ${4}: ${3}"$'\n'
+  return 0
+}
+
+# parallel_login <도구> <바이너리> → PAR_LOGIN_STATE(in|out|unknown). 도구마다 한 번만 확인한다.
+parallel_login() {
+  local tool="$1" rest
+  case "$PAR_LOGIN_SEEN" in
+    *" ${tool}="*)
+      rest="${PAR_LOGIN_SEEN#* ${tool}=}"
+      PAR_LOGIN_STATE="${rest%% *}"
+      return 0 ;;
+  esac
+  PAR_LOGIN_STATE="$(review_tool_login_state "$tool" "$2")"
+  PAR_LOGIN_SEEN="${PAR_LOGIN_SEEN}${tool}=${PAR_LOGIN_STATE} "
+  return 0
+}
+
+# parallel_login_wait <도구>:<바이너리>… — 풀린 도구마다 로그인용 pane 을 띄우고, 모두 로그인되거나 대기 시간이 지날 때까지
+# 3초마다(남은 시간이 그보다 짧으면 남은 시간만큼) 다시 확인한다(spec D5). 마감 뒤의 확인 결과는 받지 않는다.
+# pane 을 하나도 띄우지 못하면 기다리지 않는다. 끝나면 로그인용 pane 을 닫는다.
+parallel_login_wait() {
+  local pair t b anchor="$HERDR_PANE_ID" dir="right" opened=0 deadline now left pending st names=""
+  for pair in "$@"; do names="${names:+${names}·}${pair%%:*}"; done
+  echo "병렬 첫 리뷰: ${names} 로그인이 풀려 있습니다 — herdr pane 에서 로그인하십시오(최대 ${MS_PAR_LOGIN_WAIT}초 기다립니다)." >&2
+  for pair in "$@"; do
+    parallel_check_abort
+    t="${pair%%:*}"; b="${pair#*:}"
+    parallel_pane_open "$anchor" "$dir" parallel_login_view "$t" "$b" "$$" "병렬 첫 리뷰 — ${t} 로그인 (${b} $(review_tool_login_argv "$t"))"
+    if [[ -n "$PAR_PANE_LAST" ]]; then anchor="$PAR_PANE_LAST"; dir="down"; opened=$((opened + 1)); fi
+  done
+  if [[ "$opened" -eq 0 ]]; then return 0; fi
+  now="$(date +%s 2>/dev/null)" || now=0
+  deadline=$(( now + MS_PAR_LOGIN_WAIT ))
+  while :; do
+    parallel_check_abort
+    pending=0
+    for pair in "$@"; do
+      t="${pair%%:*}"; b="${pair#*:}"
+      case "$PAR_LOGIN_SEEN" in *" ${t}=out "*) ;; *) continue ;; esac
+      st="$(review_tool_login_state "$t" "$b")"
+      # 마감 뒤에 나온 확인 결과는 받지 않는다(확인 명령이 늦게 끝난 경우 포함) — 그 자리는 로그인 풀림으로 빠진다.
+      now="$(date +%s 2>/dev/null)" || now=$(( deadline + 1 ))
+      if [[ "$st" != "out" && "$now" -le "$deadline" ]]; then
+        PAR_LOGIN_SEEN="${PAR_LOGIN_SEEN/ ${t}=out / ${t}=${st} }"
+        echo "병렬 첫 리뷰: ${t} 로그인을 확인했습니다." >&2
+      else
+        pending=1
+      fi
+    done
+    [[ "$pending" -eq 1 ]] || break
+    now="$(date +%s 2>/dev/null)" || break
+    left=$(( deadline - now ))
+    [[ "$left" -gt 0 ]] || break
+    if [[ "$left" -gt 3 ]]; then left=3; fi
+    sleep "$left"
+  done
+  parallel_pane_close_all
+  return 0
+}
+
+# parallel_select_slots — 자리 뽑기(spec D3·D5). 결과는 PAR_TOOL·PAR_MODEL·PAR_MODEL_ARG·PAR_EFFORT_ARG·PAR_BIN 과 PAR_SLOT_N.
+parallel_select_slots() {
+  local tool model effort fam fm bin name why seen=" " author_model="" author_done=0
+  local n i picked=0 count=0 hint wseen=" " dup
+  local -a s_tool=() s_model=() s_marg=() s_earg=() s_bin=() s_name=() c_use=() waits=()
+  PAR_TOOL=(); PAR_MODEL=(); PAR_MODEL_ARG=(); PAR_EFFORT_ARG=(); PAR_BIN=(); PAR_SLOT_N=0
+  PAR_SKIP_LINES=""; PAR_LOGIN_SEEN=" "
+
+  # 1. 정적 검사
+  while IFS=: read -r tool model effort; do
+    [[ -n "$tool" ]] || continue
+    parallel_check_abort
+    fm="$model"; if [[ "$fm" == "-" ]]; then fm=""; fi
+    name="$tool"; if [[ -n "$fm" ]]; then name="${tool}(${fm})"; fi
+    if [[ ! -f "${script_dir}/adapter_${tool}.sh" ]]; then parallel_skip "$tool" - "어댑터 없음" "$name"; continue; fi
+    bin="$(get_tool_config "$tool" "bin" "")"; bin="${bin:-$tool}"
+    if ! command -v "$bin" &>/dev/null; then parallel_skip "$tool" - "바이너리 없음 (${bin})" "$name"; continue; fi
+    if ! ms_resolve_parallel "$tool" "$model" "$effort"; then
+      parallel_skip "$tool" - "Codex 모델 목록에서 계열 '${model}' 을 찾지 못함(다른 모델로 대신 실행하지 않습니다)" "$name"; continue
+    fi
+    # 앞 후보와 도구·모델이 같으면 뺀다(기록 없음). 계열 이름을 푼 뒤의 모델로 본다 — sol 과 그것이 가리키는 고정 이름은 같은 자리다.
+    dup="${tool}:${MS_MODEL_VALUE:-$fm}"
+    case "$seen" in *" ${dup} "*) continue ;; esac
+    seen="${seen}${dup} "
+    fam="$(review_tool_family "$tool" "$fm")"
+    if [[ -z "$fam" ]]; then parallel_skip "$tool" - "모델 계열 불명(후보에 모델을 적으십시오)" "$name"; continue; fi
+    if [[ "$fam" == "$AUTHOR_FAMILY" ]]; then
+      if [[ "$author_done" -eq 0 ]]; then author_model="$(review_author_model "$AUTHOR_TOOL")"; author_done=1; fi
+      if ! why="$(review_rank_reason "$fam" "${MS_MODEL_VALUE:-$fm}" "$author_model")"; then
+        parallel_skip "$tool" rank "작업 AI 와 같은 계열 — ${why}" "$name"; continue
+      fi
+    fi
+    s_tool+=("$tool"); s_model+=("${fm:--}"); s_marg+=("$MS_MODEL_VALUE"); s_earg+=("$MS_EFFORT_VALUE"); s_bin+=("$bin"); s_name+=("$name")
+  done <<<"$MS_PAR_CANDS"
+  n=${#s_tool[@]}
+
+  # 2·3. 앞에서 max 개가 1차 선택. 도구마다 로그인을 확인한다(w = 풀려 있어 기다릴 자리).
+  for ((i = 0; i < n; i++)); do c_use[i]=0; done
+  for ((i = 0; i < n && picked < MS_PAR_MAX; i++)); do
+    parallel_check_abort
+    parallel_login "${s_tool[i]}" "${s_bin[i]}"
+    if [[ "$PAR_LOGIN_STATE" == "out" ]]; then
+      c_use[i]=w
+      case "$wseen" in
+        *" ${s_tool[i]} "*) ;;
+        *) wseen="${wseen}${s_tool[i]} "; waits+=("${s_tool[i]}:${s_bin[i]}") ;;
+      esac
+    else
+      c_use[i]=1
+    fi
+    picked=$((picked + 1))
+  done
+  if [[ ${#waits[@]} -gt 0 && "$MS_PAR_LOGIN_WAIT" -gt 0 ]] && parallel_pane_wanted; then
+    parallel_login_wait "${waits[@]}"
+  fi
+
+  # 4. 여전히 풀린 도구의 자리는 뺀다.
+  for ((i = 0; i < n; i++)); do
+    [[ "${c_use[i]}" == "w" ]] || continue
+    parallel_login "${s_tool[i]}" "${s_bin[i]}"
+    if [[ "$PAR_LOGIN_STATE" == "out" ]]; then
+      hint="${s_bin[i]} $(review_tool_login_argv "${s_tool[i]}")"
+      parallel_skip "${s_tool[i]}" login "로그인 풀림(${hint} 으로 로그인하십시오)" "${s_name[i]}"
+      c_use[i]=x
+    else
+      c_use[i]=1
+    fi
+  done
+
+  # 5. 빈 자리는 예비 후보로 채운다. 예비 후보의 로그인은 기다리지 않는다.
+  for ((i = 0; i < n; i++)); do
+    if [[ "${c_use[i]}" == "1" ]]; then count=$((count + 1)); fi
+  done
+  for ((i = 0; i < n && count < MS_PAR_MAX; i++)); do
+    [[ "${c_use[i]}" == "0" ]] || continue
+    parallel_check_abort
+    parallel_login "${s_tool[i]}" "${s_bin[i]}"
+    if [[ "$PAR_LOGIN_STATE" == "out" ]]; then
+      hint="${s_bin[i]} $(review_tool_login_argv "${s_tool[i]}")"
+      parallel_skip "${s_tool[i]}" login "로그인 풀림(${hint} 으로 로그인하십시오)" "${s_name[i]}"
+      c_use[i]=x
+    else
+      c_use[i]=1; count=$((count + 1))
+    fi
+  done
+
+  for ((i = 0; i < n; i++)); do
+    [[ "${c_use[i]}" == "1" ]] || continue
+    PAR_TOOL+=("${s_tool[i]}"); PAR_MODEL+=("${s_model[i]}"); PAR_MODEL_ARG+=("${s_marg[i]}")
+    PAR_EFFORT_ARG+=("${s_earg[i]}"); PAR_BIN+=("${s_bin[i]}")
+  done
+  PAR_SLOT_N=${#PAR_TOOL[@]}
+  return 0
+}
+
+# parallel_locate — 병렬 폴더 경로를 정하고, 같은 대상의 끝난 결과가 있으면 PAR_REUSE=1 (spec D8).
+parallel_locate() {
+  local sig=""
+  PAR_DIR="${session_dir}/turns/parallel/${NEXT_TURN_NUMBER}"; PAR_REUSE=0
+  if [[ -f "${PAR_DIR}/result.tsv" && "${RD_REVIEW_RETRY_SKIPPED:-}" != "1" ]]; then
+    sig="$(awk -F'\t' 'NR == 1 && $1 == "# target-sig" { print $2 }' "${PAR_DIR}/result.tsv" 2>/dev/null)" || sig=""
+    if [[ -n "$sig" && "$sig" == "$TARGET_SIG" ]]; then PAR_REUSE=1; fi
+  fi
+  return 0
+}
+
+# parallel_prepare_dir — 새로 돌 병렬 폴더를 만든다. 앞선 폴더(중단됐거나 대상이 바뀜)는 지우지 않고 <NNN>.old-<n> 으로 옮긴다.
+# 만들지 못하면 rc 1.
+parallel_prepare_dir() {
+  local n=1 rel="${PAR_DIR#${project_root}/}"
+  case "$PAR_DIR" in
+    "${session_dir}/turns/parallel/"?*) ;;
+    *) echo "병렬 첫 리뷰: 병렬 폴더 경로가 올바르지 않아 단일 리뷰로 진행합니다 (${rel})." >&2; return 1 ;;
+  esac
+  if [[ -e "$PAR_DIR" || -L "$PAR_DIR" ]]; then
+    while [[ -e "${PAR_DIR}.old-${n}" || -L "${PAR_DIR}.old-${n}" ]]; do n=$((n + 1)); done
+    if ! mv "$PAR_DIR" "${PAR_DIR}.old-${n}" 2>/dev/null; then
+      echo "병렬 첫 리뷰: 앞선 병렬 폴더를 옮기지 못해 단일 리뷰로 진행합니다 (${rel})." >&2
+      return 1
+    fi
+    echo "병렬 첫 리뷰: 앞선 병렬 폴더를 ${NEXT_TURN_NUMBER}.old-${n} 으로 옮겼습니다(중단됐거나 대상이 바뀌었습니다)." >&2
+  fi
+  if ! mkdir -p "$PAR_DIR" 2>/dev/null; then
+    echo "병렬 첫 리뷰: 병렬 폴더를 만들지 못해 단일 리뷰로 진행합니다 (${rel})." >&2
+    return 1
+  fi
+  return 0
+}
+
+# parallel_slot_prompt <k> — 자리 k 의 사본 경로로 리뷰어 지시문을 만든다(<사본>/PROMPT.md). 실패하면 rc 1.
+parallel_slot_prompt() {
+  local slot="${PAR_SLOT_DIR[$1]}" rel rc=0
+  rel="${slot#${project_root}/}"
+  REVIEW_PARALLEL_BLOCK="PARALLEL INDEPENDENT REVIEW (this run only):
+- Several reviewers are reviewing this same target at the same time, independently of each other. You are one of them.
+- SESSION_DIR below is your private copy of the review session. Follow the session execution contract below exactly as written, inside your SESSION_DIR only. Another reviewer merges all results into the real session after every reviewer has finished.
+- Do not read or write anything under ${relative_session_dir}/turns/parallel/ except your own SESSION_DIR (${rel}). Do not write to the original session files in ${relative_session_dir}/."
+  build_review_prompt "${slot}/PROMPT.md" \
+    "$rel" "${rel}/SESSION.md" "${rel}/CHECKPOINT.md" "${rel}/USER_ACTION.md" \
+    "${rel}/turns/$(basename "$LATEST_TURN_FILE")" "${rel}/turns/${NEXT_TURN_NUMBER}_reviewer.md" \
+    "$REVIEW_TYPE" "$REVIEW_TARGET" "$REVIEW_GOAL" "$turn_limit" "$NEXT_TURN_NUMBER" 2>/dev/null || rc=$?
+  REVIEW_PARALLEL_BLOCK=""
+  [[ "$rc" -eq 0 && -s "${slot}/PROMPT.md" ]]
+}
+
+# parallel_launch — 준비(모든 자리의 사본·지시문) → pane → 어댑터 연속 실행(spec D6). 어댑터를 하나라도 띄우기 전에
+# 준비와 pane 을 끝낸다. 단계마다 자리 루프의 첫머리에서, 그리고 pid 를 넣은 직후에 기록된 신호를 본다.
+parallel_launch() {
+  local k tool slot f ok anchor dir title p1="" opened=0
+  local -a env_k
+  PAR_SLOT_DIR=(); PAR_READY=(); PAR_PID=(); PAR_RC=(); PAR_START=(); PAR_END=()
+  for ((k = 0; k < PAR_SLOT_N; k++)); do
+    parallel_check_abort
+    tool="${PAR_TOOL[k]}"; slot="${PAR_DIR}/$((k + 1))-${tool}"
+    PAR_SLOT_DIR[k]="$slot"; PAR_READY[k]=0; PAR_PID[k]=""; PAR_RC[k]=""; PAR_START[k]=""; PAR_END[k]=""
+    ok=1
+    mkdir -p "${slot}/turns" 2>/dev/null || ok=0
+    if [[ "$ok" -eq 1 ]]; then cp "$SESSION_FILE" "$CHECKPOINT_FILE" "$USER_ACTION_FILE" "${slot}/" 2>/dev/null || ok=0; fi
+    if [[ "$ok" -eq 1 ]]; then
+      for f in "$TURNS_DIR"/*.md; do
+        [[ -f "$f" ]] || continue
+        cp "$f" "${slot}/turns/" 2>/dev/null || ok=0
+      done
+    fi
+    # 지시문과 어댑터 출력은 세션·Author 기록을 담는다. 메인 지시문(chmod 600)과 같이 소유자만 읽는 파일로 먼저 만든다
+    # (뒤의 쓰기는 이 파일을 다시 쓰므로 권한이 그대로다).
+    if [[ "$ok" -eq 1 ]]; then
+      ( umask 077; : > "${slot}/PROMPT.md"; : > "${slot}/adapter.log" ) 2>/dev/null || ok=0
+    fi
+    if [[ "$ok" -eq 1 ]] && parallel_slot_prompt "$k"; then
+      PAR_READY[k]=1
+    else
+      echo "병렬 첫 리뷰: R$((k + 1)) ${tool} 의 사본·지시문을 만들지 못해 그 자리를 실패로 둡니다 (${slot#${project_root}/})." >&2
+    fi
+  done
+
+  if parallel_pane_wanted; then
+    for ((k = 0; k < PAR_SLOT_N; k++)); do
+      parallel_check_abort
+      [[ "${PAR_READY[k]}" -eq 1 ]] || continue
+      tool="${PAR_TOOL[k]}"
+      case "$k" in
+        0) anchor="$HERDR_PANE_ID"; dir="right" ;;
+        1) anchor="${p1:-$HERDR_PANE_ID}"; dir="down" ;;
+        *) anchor="$HERDR_PANE_ID"; dir="down" ;;
+      esac
+      title="병렬 리뷰 R$((k + 1)) — ${tool} / 모델 ${PAR_MODEL_ARG[k]:-CLI 기본값} (${relative_session_dir})"
+      if [[ "$tool" == "agy" ]]; then title="${title} — agy 는 끝날 때 한 번에 출력합니다"; fi
+      parallel_pane_open "$anchor" "$dir" judge_pane_view "${PAR_SLOT_DIR[k]}" "$tool" /dev/null "$$" "$title" "이 pane 은 병렬 리뷰가 끝나면 닫힙니다."
+      if [[ -n "$PAR_PANE_LAST" ]]; then
+        opened=$((opened + 1))
+        if [[ "$k" -eq 0 ]]; then p1="$PAR_PANE_LAST"; fi
+      fi
+    done
+    if [[ "$opened" -gt 0 ]]; then
+      echo "병렬 첫 리뷰: 과정을 herdr pane ${opened}개에 보입니다(끝나면 닫힘, 끄기: RD_PARALLEL_PANE=0)." >&2
+    fi
+  fi
+
+  for ((k = 0; k < PAR_SLOT_N; k++)); do
+    [[ "${PAR_READY[k]}" -eq 1 ]] || continue
+    parallel_check_abort
+    tool="${PAR_TOOL[k]}"; slot="${PAR_SLOT_DIR[k]}"
+    # 평소 Reviewer 턴과 같은 환경 변수다. 상속값은 지우고 이 자리의 모델·effort 만 넣는다(메인 루프와 같은 이유).
+    env_k=(env -u TOOL_MODEL -u TOOL_EFFORT -u EFFORT_SOURCE -u TOOL_ANSWER_ONLY
+      "SESSION_PATH=${slot}" "PROMPT_FILE=${slot}/PROMPT.md" "EXPECTED_TURN_FILE=${slot}/turns/${NEXT_TURN_NUMBER}_reviewer.md"
+      "TOOL_BIN=$(get_tool_config "$tool" "bin" "")" "PROJECT_ROOT=${project_root}")
+    if [[ -n "${PAR_MODEL_ARG[k]}" ]]; then env_k+=("TOOL_MODEL=${PAR_MODEL_ARG[k]}"); fi
+    if [[ -n "${PAR_EFFORT_ARG[k]}" ]]; then env_k+=("TOOL_EFFORT=${PAR_EFFORT_ARG[k]}" "EFFORT_SOURCE=parallel"); fi
+    PAR_START[k]="$(date +%s 2>/dev/null)" || PAR_START[k]=""
+    "${env_k[@]}" bash "${script_dir}/adapter_${tool}.sh" > "${slot}/adapter.log" 2>&1 &
+    PAR_PID[k]=$!
+    parallel_check_abort
+  done
+  return 0
+}
+
+# parallel_wait — 띄운 어댑터가 모두 끝날 때까지 기다린다. 0.2초마다 기록된 신호와 종료를 보고, RD_REVIEW_HEARTBEAT 초마다 진행 줄을 낸다.
+parallel_wait() {
+  local k alive t0 now last=0 hb="${RD_REVIEW_HEARTBEAT:-60}" line rc
+  [[ "$hb" =~ ^[0-9]+$ && "$hb" -ge 1 ]] || hb=60
+  t0="$(date +%s 2>/dev/null)" || t0=0
+  while :; do
+    parallel_check_abort
+    alive=0; line=""
+    for ((k = 0; k < PAR_SLOT_N; k++)); do
+      if [[ -z "${PAR_PID[k]}" ]]; then line="${line:+${line} · }R$((k + 1)) ${PAR_TOOL[k]} 준비 실패"; continue; fi
+      if [[ -z "${PAR_END[k]}" ]]; then
+        if kill -0 "${PAR_PID[k]}" 2>/dev/null; then
+          alive=1; line="${line:+${line} · }R$((k + 1)) ${PAR_TOOL[k]} 실행 중"; continue
+        fi
+        PAR_END[k]="$(date +%s 2>/dev/null)" || PAR_END[k]="-"
+      fi
+      line="${line:+${line} · }R$((k + 1)) ${PAR_TOOL[k]} 끝남"
+    done
+    [[ "$alive" -eq 1 ]] || break
+    now="$(date +%s 2>/dev/null)" || now="$t0"
+    if (( now - t0 - last >= hb )); then
+      last=$(( now - t0 ))
+      echo "병렬 첫 리뷰 진행: ${line} (경과 ${last}s)" >&2
+    fi
+    sleep 0.2
+  done
+  for ((k = 0; k < PAR_SLOT_N; k++)); do
+    [[ -n "${PAR_PID[k]}" ]] || continue
+    rc=0
+    wait "${PAR_PID[k]}" 2>/dev/null || rc=$?
+    PAR_RC[k]="$rc"
+  done
+  return 0
+}
+
+# parallel_record — 자리별 결과를 판정해 turn_metrics.tsv·reviewer_skips.tsv·Tool History·result.tsv 에 남기고 결과 줄을 낸다(spec D10).
+parallel_record() {
+  local k tool slot tf rc st verdict nfind obs model tok wall desc piece line="" hist="" rows="" tmp pb tb
+  tb="$(compute_target_bytes)"
+  for ((k = 0; k < PAR_SLOT_N; k++)); do
+    tool="${PAR_TOOL[k]}"; slot="${PAR_SLOT_DIR[k]}"; rc="${PAR_RC[k]}"
+    tf="${slot}/turns/${NEXT_TURN_NUMBER}_reviewer.md"
+    if [[ "${PAR_READY[k]}" -ne 1 ]]; then st="fail"; desc="준비 실패"
+    elif [[ "$rc" == "0" && -s "$tf" ]]; then st="ok"; desc=""
+    elif [[ "$rc" == "124" ]]; then st="timeout"; desc="대기 초과"
+    elif [[ "$rc" == "0" ]]; then st="fail"; desc="턴 파일 없음"
+    else st="fail"; desc="exit ${rc:-?}"; fi
+    nfind="-"; verdict="fail"
+    if [[ "$st" == "ok" ]]; then
+      nfind="$( { _rf_parse_findings "$tf" 2>/dev/null | awk -F'\t' '$1 == "H" && $2 == "main" { n++ } END { print n + 0 }'; } || true )"
+      [[ "$nfind" =~ ^[0-9]+$ ]] || nfind=0
+      if [[ "$nfind" -gt 0 ]]; then verdict="objection"; else verdict="no-objection"; fi
+    else
+      review_note_skip "$tool" parallel-fail "병렬 자리: R$((k + 1)) 실행 실패(${desc})"
+    fi
+    wall="-"; tok="-"
+    if [[ -n "${PAR_PID[k]}" ]]; then
+      obs="$(observe_actual "$tool" "$slot" "-" 2>/dev/null)" || obs=""
+      [[ "$obs" == *$'\t'* ]] || obs=$'unknown\tunknown'
+      model="${obs%%$'\t'*}"
+      tok="$(observe_turn_tokens "$tool" "$slot" 2>/dev/null)" || tok="-"
+      if [[ "${PAR_START[k]}" =~ ^[0-9]+$ && "${PAR_END[k]}" =~ ^[0-9]+$ ]]; then
+        wall="$(( PAR_END[k] - PAR_START[k] ))s"
+        pb="$(wc -c < "${slot}/PROMPT.md" 2>/dev/null | tr -d ' ' || printf '-')"
+        append_turn_metric "$NEXT_TURN_NUMBER" "parallel" "$tool" "${PAR_EFFORT_ARG[k]}" "$pb" "$tb" \
+          "${PAR_START[k]}" "${PAR_END[k]}" "$st" "$model" "$tok" \
+          "$AUTHOR_TOOL" "parallel_review" "parallel_review" "$SEL_TIER" "${SEL_LINES:--}" "${SEL_FILES:--}" "${SEL_CONTENT:--}" "$TARGET_SIG" \
+          "$verdict" "-" "-" "-" || true
+        if [[ "$METRIC_WRITE_OK" -ne 1 ]]; then
+          echo "⚠️  병렬 자리 계측 기록 실패 — R$((k + 1)) ${tool} 은 turn_metrics.tsv 에 남지 않습니다 (리뷰 진행에는 영향 없음)" >&2
+        fi
+      fi
+    fi
+    if [[ "$st" == "ok" ]]; then piece="R$((k + 1)) ${tool} ok ${wall} 지적 ${nfind}"
+    else piece="R$((k + 1)) ${tool} ${st}(${desc}) ${wall} — 출력: ${slot#${project_root}/}/adapter.log"; fi
+    line="${line:+${line} · }${piece}"
+    hist="${hist:+${hist}, }R$((k + 1)) ${tool} ${st}"
+    rows+="$((k + 1))"$'\t'"${tool}"$'\t'"${PAR_MODEL_ARG[k]:--}"$'\t'"${PAR_EFFORT_ARG[k]:--}"$'\t'"${st}"$'\t'"${tf#${project_root}/}"$'\t'"${tok}"$'\n'
+  done
+  echo "병렬 첫 리뷰 결과: ${line}" >&2
+  append_tool_note "$SESSION_FILE" "parallel ${NEXT_TURN_NUMBER}: ${hist}"
+  tmp="$(mktemp "${PAR_DIR}/.result.XXXXXX" 2>/dev/null)" || { echo "병렬 첫 리뷰: 결과 파일을 쓰지 못했습니다 — 다시 실행하면 병렬 단계가 새로 돕니다 (${PAR_DIR#${project_root}/})." >&2; return 0; }
+  if { printf '# target-sig\t%s\n' "$TARGET_SIG"; printf '%s' "$rows"; } > "$tmp" 2>/dev/null && mv "$tmp" "${PAR_DIR}/result.tsv" 2>/dev/null; then
+    return 0
+  fi
+  rm -f "$tmp" 2>/dev/null || true
+  echo "병렬 첫 리뷰: 결과 파일을 쓰지 못했습니다 — 다시 실행하면 병렬 단계가 새로 돕니다 (${PAR_DIR#${project_root}/})." >&2
+  return 0
+}
+
+# parallel_build_block — result.tsv 의 성공한 독립 리뷰로 합침 지시 블록(PAR_MERGE_BLOCK)을 만든다(spec D7).
+# 성공한 것이 없으면 블록이 비고 그 턴은 단일 리뷰다. PAR_SLOT_N·PAR_OK_N 과 자리의 토큰 합(PAR_TOKENS)도 이 파일에서 다시 센다 —
+# 끝난 결과를 다시 쓰는 실행도 「이번 턴」 토큰에 자리의 토큰을 한 번씩 넣기 위해서다(실패한 자리가 쓴 토큰 포함).
+parallel_build_block() {
+  local f="${PAR_DIR}/result.tsv" k tool model effort st tf tok fm note lines="" n=0 total=0 tsum=0 tany=0
+  PAR_MERGE_BLOCK=""; PAR_OK_N=0; PAR_TOKENS=""
+  [[ -f "$f" ]] || return 0
+  while IFS=$'\t' read -r k tool model effort st tf tok; do
+    case "$k" in ''|'#'*) continue ;; esac
+    total=$((total + 1))
+    if [[ "${tok:-}" =~ ^[0-9]+$ ]]; then tsum=$(( tsum + tok )); tany=1; fi
+    if [[ "$st" != "ok" || ! -s "${project_root}/${tf}" ]]; then continue; fi
+    n=$((n + 1))
+    fm="$model"; if [[ "$fm" == "-" ]]; then fm=""; fi
+    note=""
+    if [[ "$(review_tool_family "$tool" "$fm")" == "$AUTHOR_FAMILY" ]]; then note="; same model family as the Author, higher-ranked model"; fi
+    lines+="- R${k} ${tool} (model ${fm:-CLI default}${note}): ${tf}"$'\n'
+  done < "$f"
+  PAR_SLOT_N="$total"; PAR_OK_N="$n"
+  if [[ "$tany" -eq 1 ]]; then PAR_TOKENS="$tsum"; fi
+  [[ "$n" -gt 0 ]] || return 0
+  PAR_MERGE_BLOCK="PARALLEL INDEPENDENT REVIEWS (this turn only):
+${n} reviewer(s) reviewed this same target independently and in parallel before this turn. Each one wrote a full reviewer turn in a private copy of the session:
+${lines}Your task in this turn is to merge these reviews into the single Reviewer turn of this session (EXPECTED_TURN_FILE, CHECKPOINT_FILE and SESSION_FILE, as described below). Do not review the target again from scratch.
+- Read every file listed above. Before you carry a finding over, open the lines it cites and check that the citation is real.
+- Findings that describe the same defect (the same cause at the same place) become one finding. Keep the strongest evidence lines.
+- Under each finding add two lines: \"  - 출처: R1 codex, R2 agy\" (the reviewers that raised it) and \"  - 신뢰도: 높음\" when two or more reviewers raised it, otherwise \"  - 신뢰도: 보통\".
+- Do not drop a finding because only one reviewer raised it. Leave a finding out only when (a) UNWANTED POINTS forbids it, (b) SCOPE RULES turn it into a \"범위 밖:\" or \"메모:\" line, or (c) you checked its citation and the stated fact is wrong. For (c), write one line in Disagreement: \"기각: R2 agy 의 <finding title> — <what you checked>\".
+- If the reviewers disagree on whether something is a defect, keep it as a finding and state the disagreement inside that finding. Do not settle it yourself and do not ask the user: the Author answers it, and a judge turn decides it if it stays open.
+- Carry the reviewers' \"메모:\" and \"범위 밖:\" lines over to the end of Summary, and merge duplicates.
+- Number the merged findings F1, F2, ... in this turn, and write CHECKPOINT_FILE Open Issues from the merged findings.
+- If no finding survives, close with no objections as usual.
+- Do not write inside the reviewers' directories."
+  return 0
+}
+
+# parallel_first_turn — 병렬 단계 전체. 신호 trap 을 건 뒤 갈래별 작업을 하고, 어느 갈래든 parallel_release 를 지나서만 돌아온다.
+# 중단 신호 말고는 항상 rc 0 이다.
+parallel_first_turn() {
+  local k names=""
+  PAR_MERGE_BLOCK=""; PAR_RAN=0; PAR_TOKENS=""; PAR_SIG=""; PAR_SIG_RC=""; PAR_PID=()
+  trap 'parallel_on_signal HUP 129' HUP
+  trap 'parallel_on_signal INT 130' INT
+  trap 'parallel_on_signal TERM 143' TERM
+  # SIGINT 가 무시된 채 시작된 실행(부모가 백그라운드로 띄움)은 INT 로 정리되지 않는다 — 단일 실행과 같은 안내를 한 번 낸다.
+  rr_warn_int_ignored
+  parallel_locate
+  if [[ "$PAR_REUSE" -eq 1 ]]; then
+    parallel_build_block
+    PAR_RAN=1
+    if [[ "$PAR_OK_N" -gt 0 ]]; then
+      echo "병렬 첫 리뷰: 같은 대상의 독립 리뷰 ${PAR_OK_N}개를 다시 씁니다(${PAR_DIR#${project_root}/}). 새로 돌리려면 RD_REVIEW_RETRY_SKIPPED=1" >&2
+    else
+      echo "병렬 첫 리뷰: 앞선 병렬 실행에 성공한 독립 리뷰가 없어 단일 리뷰로 진행합니다. 병렬 단계를 새로 돌리려면 RD_REVIEW_RETRY_SKIPPED=1" >&2
+    fi
+  else
+    parallel_select_slots
+    if [[ -n "$PAR_SKIP_LINES" ]]; then printf '%s' "$PAR_SKIP_LINES" >&2; fi
+    if [[ "$PAR_SLOT_N" -lt 2 ]]; then
+      echo "병렬 첫 리뷰: 쓸 수 있는 자리가 ${PAR_SLOT_N}개라 단일 리뷰로 진행합니다." >&2
+    elif parallel_prepare_dir; then
+      for ((k = 0; k < PAR_SLOT_N; k++)); do
+        names="${names:+${names} · }R$((k + 1)) ${PAR_TOOL[k]}(${PAR_MODEL_ARG[k]:-CLI 기본값})"
+      done
+      echo "병렬 첫 리뷰: 자리 ${PAR_SLOT_N}개 — ${names} (설정: ${MS_PAR_SOURCE}, 끄기: RD_PARALLEL_REVIEW=0)" >&2
+      parallel_launch
+      parallel_wait
+      parallel_pane_close_all
+      parallel_record
+      parallel_build_block
+      PAR_RAN=1
+      if [[ "$PAR_OK_N" -eq 0 ]]; then
+        echo "병렬 첫 리뷰: 성공한 독립 리뷰가 없어 단일 리뷰로 진행합니다." >&2
+      fi
+    fi
+  fi
+  parallel_release
+  return 0
+}
+
 # === 판정 턴 (review-judge-turn, spec D1·D6·D8·D10) ===
 # 리뷰어 턴이 끝나고 실행 기록까지 쓴 뒤에 부른다. 이 단계의 실패는 리뷰어 턴의 결과·세션 상태·종료 코드를
 # 바꾸지 않는다(신호 종료만 예외). 그래서 호출부는 `run_judge_step || true` 다 — 이 함수 안에서는 errexit 가
@@ -1817,7 +2373,7 @@ run_judge_step() {
   local j_env=(env -u TOOL_MODEL -u TOOL_EFFORT -u EFFORT_SOURCE
     "SESSION_PATH=${session_dir}" "PROMPT_FILE=${prompt_file}" "EXPECTED_TURN_FILE=${judge_file}"
     "TOOL_BIN=$(get_tool_config "$j_tool" "bin" "")" "PROJECT_ROOT=${project_root}"
-    "SELF_REVIEW_WARNING=false" "TOOL_ANSWER_ONLY=1")
+    "TOOL_ANSWER_ONLY=1")
   if [[ -n "$j_model_value" ]]; then j_env+=("TOOL_MODEL=${j_model_value}"); fi
   if [[ -n "$j_effort_value" ]]; then j_env+=("TOOL_EFFORT=${j_effort_value}"); fi
   local j_start j_end j_rc=0 j_status="ok" j_stale=0
@@ -2217,7 +2773,11 @@ compute_selection_inputs
 prompt_file="$(mktemp)" || { echo "run_review_turn: 임시 파일 생성 실패 (mktemp rc≠0, TMPDIR='${TMPDIR:-}')" >&2; exit 1; }
 [[ -n "$prompt_file" && -f "$prompt_file" ]] || { echo "run_review_turn: 임시 파일 경로 검증 실패 (TMPDIR='${TMPDIR:-}')" >&2; exit 1; }
 chmod 600 "$prompt_file"
-cleanup() { rm -f "$prompt_file"; }
+cleanup() {
+  rm -f "$prompt_file"
+  # 병렬 첫 리뷰 턴이 띄운 pane 이 남았으면 닫는다(예기치 않은 종료 — 평소에는 이미 닫혀 있다).
+  if declare -f parallel_pane_close_all >/dev/null 2>&1; then parallel_pane_close_all; fi
+}
 trap cleanup EXIT
 
 build_review_prompt "$prompt_file" \
@@ -2227,6 +2787,24 @@ build_review_prompt "$prompt_file" \
   "$REVIEW_TYPE" "$REVIEW_TARGET" "$REVIEW_GOAL" \
   "$turn_limit" "$NEXT_TURN_NUMBER"
 
+# 자기 리뷰 턴(RUN_SELF=1)의 턴 파일 첫 줄에 Self-Review Notice 를 넣는다. 도구와 상관없이 여기 한 곳에서 넣는다 — 어댑터는 넣지 않는다.
+# 어댑터가 성공한 뒤(리뷰 도구의 프로세스 그룹이 끝난 것을 어댑터가 확인한 뒤)에만 부른다. 넣지 못해도 턴을 실패로 돌리지 않는다 —
+# 자기 리뷰라는 사실은 reviewer_runs.tsv 의 mode=self-review 와 Tool History 에 남는다.
+insert_self_review_notice() { # insert_self_review_notice <턴 파일> <리뷰 도구> <세션 폴더>
+  local turn="$1" tool="$2" dir="$3" tmp
+  tmp="$(mktemp "${dir}/.self_review_notice.XXXXXX")" || tmp=""
+  if [[ -n "$tmp" ]] \
+     && { printf '> **⚠️ Self-Review Notice:** 이 턴은 독립 리뷰어 대신 작업 AI 와 같은 계열의 %s(self-review)가 작성했습니다. 독립성이 보장되지 않으므로 결과를 비판적으로 검토하세요.\n\n' "$tool"
+          cat "$turn"; } > "$tmp" \
+     && mv "$tmp" "$turn"; then
+    return 0
+  fi
+  [[ -z "$tmp" ]] || rm -f "$tmp" 2>/dev/null || true
+  echo "⚠️  자기 리뷰 표시(Self-Review Notice)를 턴 파일에 넣지 못했습니다: ${turn}" >&2
+  echo "    이 턴은 ${tool} 의 자기 리뷰입니다. reviewer_runs.tsv 에는 mode=self-review 로 남습니다." >&2
+  return 0
+}
+
 # --- Fallback 루프 ---
 succeeded=false
 used_tool=""
@@ -2234,6 +2812,32 @@ used_tool=""
 # 후보: PRIORITY 에서 작업 AI 와 모델 계열이 같은 도구를 뺀 목록을 원형 순서로 돈다. 쓸 수 없는 후보(어댑터·바이너리 없음, 모델 계열 불명)는
 # 건너뛰고 skipped 줄을 남긴다. 쓸 수 있는 독립 후보가 없을 때만 작업 AI 와 같은 계열의 도구를 자기 리뷰로 쓴다 (spec D6).
 review_build_run_order
+
+# --- 병렬 첫 리뷰 턴 (spec parallel-first-review-turn D1·D7) ---
+# 조건이 맞으면 자리마다 독립 리뷰를 동시에 돌리고, 성공한 것이 있으면 합침 지시 블록을 실어 지시문을 다시 만든다.
+# 아래 fallback 루프는 그대로다 — 그 턴의 리뷰어가 세션 폴더에 Reviewer 턴 하나를 쓴다.
+if parallel_first_turn_wanted; then
+  parallel_first_turn || true
+fi
+if [[ -n "$PAR_MERGE_BLOCK" ]]; then
+  REVIEW_PARALLEL_BLOCK="$PAR_MERGE_BLOCK"
+  if ! build_review_prompt "$prompt_file" \
+    "$relative_session_dir" "$relative_session_file" \
+    "$relative_checkpoint_file" "$relative_user_action_file" \
+    "$relative_latest_turn_file" "$relative_expected_turn_file" \
+    "$REVIEW_TYPE" "$REVIEW_TARGET" "$REVIEW_GOAL" \
+    "$turn_limit" "$NEXT_TURN_NUMBER" 2>/dev/null; then
+    echo "병렬 첫 리뷰: 합침 지시문을 만들지 못해 합침 없이 단일 리뷰로 진행합니다." >&2
+    PAR_MERGE_BLOCK=""; REVIEW_PARALLEL_BLOCK=""
+    build_review_prompt "$prompt_file" \
+    "$relative_session_dir" "$relative_session_file" \
+    "$relative_checkpoint_file" "$relative_user_action_file" \
+    "$relative_latest_turn_file" "$relative_expected_turn_file" \
+    "$REVIEW_TYPE" "$REVIEW_TARGET" "$REVIEW_GOAL" \
+    "$turn_limit" "$NEXT_TURN_NUMBER" 2>/dev/null
+  fi
+  REVIEW_PARALLEL_BLOCK=""
+fi
 
 for ((ri = 0; ri < ${#RUN_ORDER[@]}; ri++)); do
   tool="${RUN_ORDER[$ri]}"
@@ -2269,16 +2873,23 @@ for ((ri = 0; ri < ${#RUN_ORDER[@]}; ri++)); do
         echo "autopilot: self-review 차단 정책이나 자율성 보존을 위해 자동 진행합니다 (mode=self-review 기록)." >&2
         ;;
     esac
+    # 자기 리뷰 경고는 도구와 상관없이 여기서 낸다. 턴 파일의 Self-Review Notice 는 어댑터가 성공한 뒤 넣는다.
+    if [[ "$self_review_warning" == "true" ]]; then
+      echo "⚠️  독립 리뷰어를 사용할 수 없어 ${tool}(self-review)로 fallback합니다." >&2
+      echo "    셀프 리뷰는 독립성이 보장되지 않습니다." >&2
+    fi
   fi
 
   echo "--- 리뷰 도구 실행: ${tool} ---" >&2
+  if [[ -n "$PAR_MERGE_BLOCK" ]]; then
+    echo "    이 실행이 독립 리뷰 ${PAR_OK_N}개를 Reviewer 턴 하나로 합칩니다." >&2
+  fi
 
   export SESSION_PATH="$session_dir"
   export PROMPT_FILE="$prompt_file"
   export EXPECTED_TURN_FILE="$EXPECTED_TURN_FILE"
   export TOOL_BIN="$tool_bin"
   export PROJECT_ROOT="$project_root"
-  export SELF_REVIEW_WARNING="$self_review_warning"
 
   # 모델·effort 는 도구마다 해석해 해석값만 어댑터에 넘긴다 (spec D4·D5).
   # `env -u` 로 먼저 **제거**하는 것이 핵심이다. 호출자 환경에 이 변수들이 남아 있으면
@@ -2378,6 +2989,10 @@ for ((ri = 0; ri < ${#RUN_ORDER[@]}; ri++)); do
   echo "turn time: ${metric_wall} (status: ${metric_status}) / 실제 모델: ${actual_model} / 실제 effort: ${actual_effort}" >&2
 
   if [[ "$adapter_rc" -eq 0 ]]; then
+    # 독립 리뷰어(RUN_SELF=0)의 턴은 자기 리뷰가 아니므로 넣지 않는다. 판정은 리뷰어가 쓴 본문으로 이미 끝났다(compute_turn_outcome).
+    if [[ "$RUN_SELF" -eq 1 && "$self_review_warning" == "true" && -f "$EXPECTED_TURN_FILE" ]]; then
+      insert_self_review_notice "$EXPECTED_TURN_FILE" "$tool" "$session_dir"
+    fi
     succeeded=true
     used_tool="$tool"
     break
@@ -2563,7 +3178,13 @@ echo "status: ${updated_status}"
 echo "owner: ${updated_owner}"
 echo "turn time: ${metric_wall}"
 echo "effort override: $(compute_effort_status)"
+if [[ "$PAR_RAN" -eq 1 ]]; then echo "parallel reviewers: ${PAR_OK_N}/${PAR_SLOT_N}"; fi
 [[ -z "$CONFIRM_NOTE" ]] || echo "$CONFIRM_NOTE"
+
+# 리뷰 비용 줄의 「이번 턴」 토큰에 병렬 자리의 토큰을 더한다 (둘 다 숫자일 때만).
+if [[ "${metric_tokens:-}" =~ ^[0-9]+$ && "${PAR_TOKENS:-}" =~ ^[0-9]+$ ]]; then
+  metric_tokens=$(( metric_tokens + PAR_TOKENS ))
+fi
 
 # --- 판정 턴 (review-judge-turn) — 리뷰 비용 줄보다 먼저 돈다. 그래야 그 줄이 이 판정의 시간·토큰을 포함한다 ---
 run_judge_step || true

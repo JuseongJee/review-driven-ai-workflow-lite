@@ -2,7 +2,8 @@
 # check_promote_call_args.sh — 활성 자료의 promote.sh 실행 예시가 시작 상태 인자를
 # 갖는지 정적으로 점검한다. 사용: bash check_promote_call_args.sh [root]
 #
-# 활성 자료의 정의 (change spec D2-3): _ROOT_FILES/ · rd-workflow/ · scripts/ · CLAUDE.md
+# 활성 자료의 정의 (change spec D2-3): _ROOT_FILES/ · rd-workflow/ · scripts/ · CLAUDE.md · AGENTS.md
+# (프로젝트 규칙은 AGENTS.md 에 있고 CLAUDE.md 가 그 파일을 import 한다. 없는 대상은 건너뛴다.)
 # 제외: rd-workflow-workspace/ — 과거 plan·report·handoffs 는 그 시점의 사실을 적은
 #       불변 이력이다. 지금 계약에 맞춰 고치면 이력이 아니게 된다.
 # 이 경계를 바꾸려면 change spec D2-3 을 함께 고친다.
@@ -14,7 +15,7 @@
 # 하기 때문이다. 2 를 0 으로 뭉개면 게이트가 조용히 죽는다.
 set -uo pipefail
 ROOT="${1:-.}"
-TARGETS="_ROOT_FILES rd-workflow scripts CLAUDE.md"
+TARGETS="_ROOT_FILES rd-workflow scripts CLAUDE.md AGENTS.md"
 FIND_MARKER="__FIND_FAILED__"
 # 실행 예시 판정 (change spec §2): `bash` 직후(옵션 토큰은 건너뜀) 같은 토큰이
 # promote.sh 로 끝나야 실행 예시로 본다. 토큰은 공백과 셸 구분자(; | & < > ( ))에서 끊긴다.
@@ -48,7 +49,8 @@ rc=0
 # "위반을 실제로 잡는가" 를 검증하는 케이스가 검증력을 잃는다.
 #   ① 이 스크립트 자신 — 패턴 문자열(`*bash*promote.sh*`)이 자기 검사에 걸리는 순환.
 #   ② `test_*.sh` — 의도적 위반 fixture 를 만드는 것이 그 파일의 일이다.
-#   ③ `promote.sh "$@"` 형태 — 인자를 그대로 넘기는 래퍼는 시작 상태를 호칭할 수 없다.
+#   ③ `promote.sh "$@"`·`promote.sh "${배열[@]}"`(재실행 안내용 `$(printf ' %q' "${배열[@]}")` 포함) 형태 — 인자를
+#      그대로 넘기는 래퍼는 시작 상태를 그 줄에 적지 않는다. 시작 상태는 배열을 만드는 줄이 갖는다.
 # ①②는 파일 단위, ③은 줄 단위 제외다.
 SELF_BASE="$(basename "${BASH_SOURCE[0]}")"
 # 논리 줄 이어붙이기 + 후보 추림을 awk 1회로 한다. getline 대신 보류 버퍼를 쓴다 —
@@ -72,6 +74,7 @@ done | while IFS=$'\034' read -r f logical; do
   [[ "$logical" =~ $PROMOTE_CALL_RE ]] || continue
   case "$logical" in *usage:*) continue ;; esac
   case "$logical" in *promote.sh\ \"\$@\"*) continue ;; esac
+  case "$logical" in *promote.sh\ \"\$\{*\[@\]\}\"*|*promote.sh\$\(printf\ *\"\$\{*\[@\]\}\"*) continue ;; esac
   case "$logical" in *--size*|*--status*) continue ;; esac
   printf '%s: %s\n' "${f#$ROOT/}" "$logical"
 done >> "$TMP" || { echo "check_promote_call_args: 점검 실행이 실패했습니다." >&2; exit 2; }

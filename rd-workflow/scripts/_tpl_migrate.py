@@ -1,6 +1,6 @@
-"""migrate 하위 명령 — 마이그레이션 M000~M024 (spec 4.6).
+"""migrate 하위 명령 — 마이그레이션 M000~M025 (spec 4.6).
 
-`migrate pre|post|<Mxxx> [--decide '<제목>=adopt|keep|defer']...`
+`migrate pre|post|<Mxxx> [--decide '<제목>=adopt|keep|defer']... [--apply]`
 항목마다 첫 줄 `<Mxxx><TAB><APPLIED|NOOP|ASK|NOTICE|FAIL><TAB><한 줄 요약>`, 그 아래 세부 줄은 두 칸 들여씁니다.
 옮긴 항목(M003·M005·M008·M009·M015)의 세부 줄은 MIGRATIONS.md 옛 스니펫의 출력 줄에 두 칸을 더한 것입니다.
 """
@@ -23,11 +23,12 @@ MARKER_MSG = "스크립트에 없는 항목 — MIGRATIONS.md 를 읽고 처리�
 
 
 class Ctx:
-    def __init__(self, clone: str, project: str, decisions: dict, prev: str) -> None:
+    def __init__(self, clone: str, project: str, decisions: dict, prev: str, apply: bool = False) -> None:
         self.clone = clone
         self.project = project
         self.decisions = decisions
         self.prev = prev
+        self.apply = apply  # migrate M025 --apply
 
     def p(self, rel: str) -> str:
         return os.path.join(self.project, rel)
@@ -785,16 +786,17 @@ def _m021(ctx: Ctx) -> list:
 
 
 def _m023(ctx: Ctx) -> list:
-    """이미 있던 AGENTS.md 에 rd 안내 줄이 없으면 알린다. AGENTS.md 는 프로젝트 소유라 쓰지 않는다.
+    """이미 있던 AGENTS.md 에 rd 안내 줄이 없으면 알린다. AGENTS.md 는 프로젝트 소유라 이 항목은 쓰지 않는다.
 
-    판정은 `.claude/rules/rd-workflow` 를 언급하는지다. Claude 가 아닌 AI 는 이 폴더를 스스로 읽지 않으므로 AGENTS.md 가 가리켜야 한다.
-    링크(예: CLAUDE.md 를 가리키는 AGENTS.md)는 가리키는 파일의 내용으로 판정한다."""
+    판정은 `.claude/rules/rd-workflow` 를 언급하는지다. Claude Code 가 아닌 AI 는 이 폴더를 스스로 읽지 않으므로 AGENTS.md 가 가리켜야 한다.
+    링크(예: CLAUDE.md 를 가리키는 AGENTS.md)는 가리키는 파일의 내용으로 판정한다. M025 가 지시 파일을 나누며 안내 절을 넣으므로
+    M025 뒤에 실행한다."""
     path = ctx.p("AGENTS.md")
     if not os.path.lexists(path):
         return [Result("M023", "NOOP", "해당 없음 (AGENTS.md 없음)", [])]
     how = [
-        "작업을 시작할 때 CLAUDE.md → .claude/rules/rd-workflow/*.md → rd-workflow/docs/AGENTS.md 를 이 순서로 읽고 따르라는 줄을 AGENTS.md 에 넣으십시오",
-        "본보기: 배포 저장소의 AGENTS.md 「작업을 시작할 때」 절",
+        "Claude Code 가 아닌 AI 가 작업을 시작할 때 .claude/rules/rd-workflow/*.md → rd-workflow/docs/AGENTS.md 를 이 순서로 읽고 따르라는 줄을 AGENTS.md 에 넣으십시오",
+        "본보기: 배포 저장소의 AGENTS.md 「Claude Code 가 아닌 AI 가 읽을 것」 절",
         "Codex 등 Claude 가 아닌 AI 로 이 프로젝트를 쓰지 않으면 넣지 않아도 됩니다. 넣을 때까지 갱신마다 다시 알립니다",
     ]
     try:
@@ -805,6 +807,18 @@ def _m023(ctx: Ctx) -> list:
     if ".claude/rules/rd-workflow" in text:
         return [Result("M023", "NOOP", "AGENTS.md 에 rd 안내 줄이 있습니다", [])]
     return [Result("M023", "ASK", "AGENTS.md 에 rd 안내 줄이 없습니다 — Claude 가 아닌 AI 가 rd 규칙을 읽지 않습니다", how)]
+
+
+def _m025(ctx: Ctx) -> list:
+    """지시 파일 나누기 — CLAUDE.md 의 프로젝트 절을 AGENTS.md 로 옮기고 CLAUDE.md 에 @AGENTS.md import 를 둔다.
+
+    M013 이 CLAUDE.md 의 템플릿 규칙 절을 정리한 뒤, M023 이 AGENTS.md 의 rd 안내 줄을 보기 전에 실행한다."""
+    try:
+        import _tpl_m025  # 조건이 맞을 때만 지연 import (M013 과 같은 방식)
+    except ImportError as e:
+        return [Result("M025", "FAIL", "M025 모듈을 불러오지 못했습니다", [str(e)])]
+    status, summary, details = _tpl_m025.run(ctx.clone, ctx.project, ctx.apply)
+    return [Result("M025", status, summary, list(details))]
 
 
 def _m013(ctx: Ctx) -> list:
@@ -824,6 +838,8 @@ def _m013(ctx: Ctx) -> list:
 M024_PATH = "rd-workflow/config/workflow.json"
 M024_KEYS = (
     ("fr_do_auto_register", "/fr do 줄기 마감 때 FR 후보 가운데 기준과 상한(줄기당 2건·회차당 3건, 일을 멈추게 했거나 손실이 실측된 「중요」 후보는 상한 없음)을 통과한 것을 idea 로 등록합니다. "
+                            "인자 없이 시작한 대화형 /fr do 회차에서는 등록한 FR 을 같은 회차에서 묻지 않고 groom 해 "
+                            "validated 로 정해진 것을 새 줄기로 띄웁니다(세대 3까지). "
                             "끄면 지금처럼 후보 목록만 보입니다"),
     ("fr_do_auto_push", "/fr do 회차가 끝날 때 호출 세션이 기본 브랜치의 미push 커밋을 origin 에 push 합니다"
                         "(강제 push 없음, archive_publish 가 pr 이면 하지 않음). 기본 브랜치 push 가 배포를 일으키는 저장소라면 "
@@ -927,10 +943,11 @@ REGISTRY: dict = {
     "M022": _entry("auto", "pre", None, detect=_m022),
     "M023": _entry("ask", "post", None, detect=_m023),
     "M024": _entry("ask", "post", None, detect=_m024),
+    "M025": _entry("mixed", "post", None, detect=_m025),
 }
 
 PRE_ORDER = ["M000", "M001", "M002", "M005", "M008", "M003", "M015", "M009", "M022"]
-POST_DETECT = ["M004", "M013", "M011", "M014", "M017", "M020", "M021", "M023", "M024"]
+POST_DETECT = ["M004", "M013", "M011", "M014", "M017", "M020", "M021", "M025", "M023", "M024"]
 POST_NOTICE = ["M006", "M007", "M010", "M011", "M012", "M016", "M017", "M018", "M019", "M020"]
 
 
@@ -992,6 +1009,7 @@ def _run_post(ctx: Ctx) -> int:
 def _parse(argv: list) -> tuple:
     target = None
     decisions: dict = {}
+    apply = False
     i = 0
     while i < len(argv):
         a = argv[i]
@@ -1004,26 +1022,31 @@ def _parse(argv: list) -> tuple:
                 raise TplError(2, "사용법: --decide '<제목>=adopt|keep|defer' (받은 값: %s)" % spec)
             decisions[title] = val
             i += 2
+        elif a == "--apply":
+            apply = True
+            i += 1
         elif target is None and not a.startswith("-"):
             target = a
             i += 1
         else:
-            raise TplError(2, "사용법: migrate pre|post|<Mxxx> [--decide '<제목>=adopt|keep|defer']...")
+            raise TplError(2, "사용법: migrate pre|post|<Mxxx> [--decide '<제목>=adopt|keep|defer']... [--apply]")
     if target is None:
-        raise TplError(2, "사용법: migrate pre|post|<Mxxx> [--decide '<제목>=adopt|keep|defer']...")
+        raise TplError(2, "사용법: migrate pre|post|<Mxxx> [--decide '<제목>=adopt|keep|defer']... [--apply]")
     if decisions and target != "M013":
         raise TplError(2, "오류: --decide 는 migrate M013 에만 쓸 수 있습니다")
-    return target, decisions
+    if apply and target != "M025":
+        raise TplError(2, "오류: --apply 는 migrate M025 에만 쓸 수 있습니다")
+    return target, decisions, apply
 
 
 def main(sub: str, clone: str, project: str, argv: list) -> int:
     require_clone(clone, project)
     git_path(project, "rd-tpl-prev-version")  # git 저장소가 아니면 exit 2
-    target, decisions = _parse(argv)
+    target, decisions, apply = _parse(argv)
     if target not in ("pre", "post") and target not in REGISTRY:
         raise TplError(2, "오류: 알 수 없는 마이그레이션입니다: %s" % target)
     prev = _prev_date(project)
-    ctx = Ctx(clone, project, decisions, prev_version(project))
+    ctx = Ctx(clone, project, decisions, prev_version(project), apply)
     ctx.prev_date = prev
     if target == "pre":
         return _run_pre(ctx)

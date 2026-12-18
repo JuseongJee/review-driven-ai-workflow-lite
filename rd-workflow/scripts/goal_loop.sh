@@ -493,7 +493,7 @@ gl_cmd_judge() {
     "$RD_GOAL_JUDGE_CMD" "$prompt" "$verdict" >/dev/null 2>&1 || true
   else
     env -u TOOL_MODEL -u TOOL_EFFORT -u EFFORT_SOURCE SESSION_PATH="$GL_D/judge" PROMPT_FILE="$prompt" EXPECTED_TURN_FILE="$verdict" \
-      TOOL_BIN="$tbin" PROJECT_ROOT="$wt" SELF_REVIEW_WARNING=false TOOL_ANSWER_ONLY=1 bash "$GL_DIR/adapter_${tool}.sh" >"$GL_D/judge/${n}-adapter.log" 2>&1 || true
+      TOOL_BIN="$tbin" PROJECT_ROOT="$wt" TOOL_ANSWER_ONLY=1 bash "$GL_DIR/adapter_${tool}.sh" >"$GL_D/judge/${n}-adapter.log" 2>&1 || true
   fi
   if [[ ! -s "$verdict" ]] || ! grep -Eq '^판정: (완료|미완료)[[:space:]]*$' "$verdict"; then
     printf '목표 완료 판정: 답을 읽지 못했습니다 (%s) — 단계는 그대로입니다. rd goal judge 를 다시 실행할 수 있습니다\n' "$verdict" >&2

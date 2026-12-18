@@ -111,6 +111,7 @@ rd-workflow/scripts/_tpl_apply.py
 rd-workflow/scripts/_tpl_classify.py
 rd-workflow/scripts/_tpl_common.py
 rd-workflow/scripts/_tpl_m013.py
+rd-workflow/scripts/_tpl_m025.py
 rd-workflow/scripts/_tpl_migrate.py
 rd-workflow/scripts/_tpl_reinstall.py
 rd-workflow/scripts/_tpl_test_common.sh
@@ -146,6 +147,7 @@ rd-workflow/scripts/fr_do/grant_check.sh
 rd-workflow/scripts/fr_do/handoff-tail.md
 rd-workflow/scripts/fr_do/handoff.py
 rd-workflow/scripts/fr_do/pick.sh
+rd-workflow/scripts/fr_do/relaunch.sh
 rd-workflow/scripts/fr_do/self_compact.sh
 rd-workflow/scripts/fr_do/stream.sh
 rd-workflow/scripts/fr_do/test_batch_legacy.sh
@@ -302,6 +304,7 @@ rd-workflow/scripts/test_review_effort_override.sh
 rd-workflow/scripts/test_review_findings_check.sh
 rd-workflow/scripts/test_review_judge_turn.sh
 rd-workflow/scripts/test_review_metrics.sh
+rd-workflow/scripts/test_review_parallel_turn.sh
 rd-workflow/scripts/test_review_prompt_inline.sh
 rd-workflow/scripts/test_review_turn_handoff.sh
 rd-workflow/scripts/test_review_turn_signal.sh
@@ -315,6 +318,7 @@ rd-workflow/scripts/test_sync_template.sh
 rd-workflow/scripts/test_sync_template_apply.sh
 rd-workflow/scripts/test_sync_template_classify.sh
 rd-workflow/scripts/test_sync_template_m013.sh
+rd-workflow/scripts/test_sync_template_m025.sh
 rd-workflow/scripts/test_sync_template_reinstall.sh
 rd-workflow/scripts/test_task_cli.sh
 rd-workflow/scripts/test_verify_record.sh

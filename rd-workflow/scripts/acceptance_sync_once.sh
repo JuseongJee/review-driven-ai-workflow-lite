@@ -16,9 +16,11 @@
 #   (B) dangling symlink   -> 링크 자체 보존 (`-e` 만 보면 "부재" 로 오판해 덮어씁니다)
 #   (C) 유효 symlink       -> 링크 정체성 + target 내용 보존 (역참조 덮어쓰기 방지)
 #
-#   (D) 프로젝트 소유 CLAUDE.md · .claude/rules/mine.md 보존 + 템플릿 소유 rules 폴더 미러
-#       (낡은 .claude/rules/rd-workflow/old.md 는 삭제, mine.md 는 byte 동일, CLAUDE.md 는 원문이
-#       접두로 남고 `migrate post` 가 목차 절 하나만 덧붙임)
+#   (D) 프로젝트 소유 CLAUDE.md · .claude/rules/mine.md 보존 + 템플릿 소유 rules 폴더 정리
+#       (템플릿이 지운 .claude/rules/rd-workflow/commit.md 는 삭제, 템플릿이 배포한 적 없는 같은 폴더의
+#       project-only.md 와 mine.md 는 byte 동일. CLAUDE.md 의 프로젝트 절은
+#       `migrate post` 의 M025 가 원문 그대로 AGENTS.md 로 옮기고, CLAUDE.md 에는 첫 줄 `@AGENTS.md` 와
+#       M013 이 덧붙인 목차 절 하나만 남음)
 #
 # 절차는 sync_template.md 의 단계 순서를 그대로 따른다:
 #   1단계 sync_template.sh(clone) -> 4단계 마이그레이션 -> 5단계 복사 -> 5.1 -> 6단계 검증
@@ -27,7 +29,7 @@
 #
 # **self_test.sh 스텝으로 등록하지 않는다.** 등록하면 self_test 가 self_test 를 호출하는
 # 재귀가 된다. 릴리즈 수용 검증이므로 검증 단계에서 1회 직접 실행한다.
-# **정본 저장소 전용** — remote 구성에 _ROOT_FILES/ 배포 루트가 필요하다.
+# **정본 저장소 전용** — remote 를 _ROOT_FILES/ 배포 루트의 빌드 산출물(scripts/build_template.sh full)로 만든다.
 set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # 배포 원본(_ROOT_FILES) 위치를 실행 레이아웃에 따라 판별한다.
@@ -150,11 +152,16 @@ REMOTE="$WORK/remote"
 PROJ="$WORK/proj"
 
 echo "== fixture 준비 =="
-# remote: 배포 루트 **전체**를 담는다. rd-workflow/ 하위만 담으면 consumer 가 요구하는
-# 루트 파일(CLAUDE.md 등)이 없다.
-mkdir -p "$REMOTE"
-copy_into "$DIST_ROOT" "$REMOTE"
-rm -f "$REMOTE/.DS_Store"
+# remote: 실제 배포(scripts/publish.sh)와 같은 빌드 산출물을 담는다. 배포 루트를 그대로 복사하면 빌드가 넣는
+# 파일(rd-workflow/scripts/fixtures/template.gitignore, TEMPLATE_FILES, TEMPLATE_FILES_REMOVED)이 없고 마커도
+# 처리되지 않아, 배포되지 않는 트리를 시험하게 된다(consumer 의 archive·발행 테스트가 template.gitignore 부재로 FAIL).
+# 배포 변환(deploy-assets 추가·URL 치환)은 하지 않는다 — consumer 가 기대는 파일을 바꾸지 않는다.
+if ! BT_SOURCE_DIR="$DIST_ROOT" bash "$REPO_ROOT/scripts/build_template.sh" full "$REMOTE" > "$WORK/build.out" 2>&1; then
+  echo "acceptance_sync_once: remote 빌드(scripts/build_template.sh full) 실패 — 중단합니다." >&2
+  cat "$WORK/build.out" >&2
+  echo "acceptance_sync_once: FAIL"
+  exit 1
+fi
 printf '9999-12-31-000000
 ' > "$REMOTE/rd-workflow/VERSION"
 git -C "$REMOTE" init --quiet
@@ -402,37 +409,44 @@ check "C 5.1 이 추가한 것이 defect_report_upstream 줄뿐" \
   "$( cmp -s "$WORK/symlink_target_before.json" "$WORK/symlink_target_after_stripped.json" \
         && echo same || echo differ )" "same"
 
-echo "== 보존 시나리오 D: 프로젝트 소유 CLAUDE.md · rules/mine.md + rules 미러 =="
-# CLAUDE.md 는 프로젝트 소유라 5단계가 덮으면 안 되고, `.claude/rules/rd-workflow/` 는 템플릿
-# 소유라 clone 과 같아져야 합니다 (낡은 파일 삭제). `.claude/rules/` 의 그 밖 파일은 보존입니다.
+echo "== 보존 시나리오 D: 프로젝트 소유 CLAUDE.md · rules/mine.md + rules 폴더 정리 =="
+# CLAUDE.md 는 프로젝트 소유라 5단계가 덮으면 안 됩니다. `.claude/rules/rd-workflow/` 는 템플릿 소유라
+# 템플릿이 지운 규칙은 지우고, 템플릿이 배포한 적 없는 파일은 프로젝트 것으로 보존합니다(전파 정책 표의
+# `.claude/rules/rd-workflow/` 행). commit.md 는 템플릿이 지운 규칙이라 clone 의 예전 배포 경로 목록
+# (`rd-workflow/TEMPLATE_FILES_REMOVED`)에 있습니다. `.claude/rules/` 의 그 밖 파일도 보존입니다.
+# fixture 는 프로젝트 규칙이 CLAUDE.md 에 있는 옛 배치입니다 (AGENTS.md 없음 — 5단계가 배포본을 둡니다).
 PRJ="$WORK/proj_owned"
 mkdir -p "$PRJ/.claude/rules/rd-workflow"
-printf '프로젝트 고유 문장 하나
+printf '## 우리 규칙
+
+프로젝트 고유 문장 하나
 ' > "$PRJ/CLAUDE.md"
 printf '프로젝트 고유 규칙
 ' > "$PRJ/.claude/rules/mine.md"
-printf '낡은 템플릿 규칙
-' > "$PRJ/.claude/rules/rd-workflow/old.md"
+printf '템플릿이 지운 옛 규칙
+' > "$PRJ/.claude/rules/rd-workflow/commit.md"
+printf '프로젝트가 넣은 규칙
+' > "$PRJ/.claude/rules/rd-workflow/project-only.md"
 cp "$PRJ/CLAUDE.md" "$WORK/owned_claude_before.md"
 cp "$PRJ/.claude/rules/mine.md" "$WORK/owned_mine_before.md"
+cp "$PRJ/.claude/rules/rd-workflow/project-only.md" "$WORK/owned_project_only_before.md"
 sync_copy_step "$CLONE" "$PRJ"
 check "D 복사 종료코드 0" "$?" "0"
-# migrate post 의 M013 이 템플릿 규칙 목차 절을 끝에 덧붙이므로 「byte 동일」이 아니라
-# 「프로젝트 원문이 byte 접두로 남고, 덧붙은 꼬리는 목차 절뿐」이 계약입니다.
+# migrate post 의 M013 이 목차 절을 덧붙이고, 이어서 M025 가 프로젝트 절을 AGENTS.md 로 옮깁니다.
+# 계약은 「프로젝트 원문이 AGENTS.md 끝에 byte 그대로 있고, CLAUDE.md 는 import 줄과 목차 절뿐」 입니다.
 _owned_n="$(wc -c < "$WORK/owned_claude_before.md" | tr -d ' ')"
-check "D CLAUDE.md 원문이 byte 접두로 보존됨" \
-  "$( head -c "$_owned_n" "$PRJ/CLAUDE.md" | cmp -s - "$WORK/owned_claude_before.md" && echo same || echo differ )" "same"
-check "D CLAUDE.md 에 덧붙은 것은 목차 절뿐" \
-  "$( tail -c +"$((_owned_n + 1))" "$PRJ/CLAUDE.md" | grep -c '^## ' )" "1"
-check "D 덧붙은 절이 rd-workflow 규칙 목차" \
-  "$( tail -c +"$((_owned_n + 1))" "$PRJ/CLAUDE.md" | grep -c '^## rd-workflow 규칙$' )" "1"
+check "D 프로젝트 절 원문이 AGENTS.md 끝에 byte 그대로 있음" \
+  "$( tail -c "$_owned_n" "$PRJ/AGENTS.md" | cmp -s - "$WORK/owned_claude_before.md" && echo same || echo differ )" "same"
+check "D CLAUDE.md 첫 줄이 @AGENTS.md" \
+  "$( head -n 1 "$PRJ/CLAUDE.md" )" "@AGENTS.md"
+check "D CLAUDE.md 의 ## 절은 rd-workflow 규칙 목차 하나" \
+  "$( grep '^## ' "$PRJ/CLAUDE.md" | tr '\n' '|' )" "## rd-workflow 규칙|"
 check "D rules/mine.md 가 byte-for-byte 동일" \
   "$( cmp -s "$WORK/owned_mine_before.md" "$PRJ/.claude/rules/mine.md" && echo same || echo differ )" "same"
-check "D 낡은 rules/rd-workflow/old.md 삭제" \
-  "$( [ -e "$PRJ/.claude/rules/rd-workflow/old.md" ] && echo yes || echo no )" "no"
-check "D rules 폴더 목록이 clone 과 같음" \
-  "$( cd "$PRJ/.claude/rules/rd-workflow" 2>/dev/null && ls | sort | tr '\n' ' ' )" \
-  "$( cd "$CLONE/.claude/rules/rd-workflow" 2>/dev/null && ls | sort | tr '\n' ' ' )"
+check "D 템플릿이 지운 rules/rd-workflow/commit.md 삭제" \
+  "$( [ -e "$PRJ/.claude/rules/rd-workflow/commit.md" ] && echo yes || echo no )" "no"
+check "D 템플릿이 배포한 적 없는 rules/rd-workflow/project-only.md 가 byte-for-byte 동일" \
+  "$( cmp -s "$WORK/owned_project_only_before.md" "$PRJ/.claude/rules/rd-workflow/project-only.md" && echo same || echo differ )" "same"
 
 # 임시 clone 정리 — 삭제 직전에 조건을 다시 확인한다. 이 지점에 오기까지 clone 부모의
 # 내용은 바뀌지 않지만(5단계는 clone 에서 읽기만 한다), 재귀 삭제 앞에서 존재 여부만 보고

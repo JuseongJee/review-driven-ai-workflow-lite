@@ -386,7 +386,7 @@ final diff review 의 base 는 고정되어 있지 않습니다. `bash rd-workfl
 | 순위 | 입력 | base |
 |---|---|---|
 | 1 | `--base <ref>` | `<ref>^{commit}` |
-| 2 | task-state `fr-branch` | `merge-base <기본 브랜치> <fr-branch tip>` — `fr-branch` 는 **merge-base 계산의 입력이지 base 자체가 아닙니다** |
+| 2 | task-state `fr-branch` | `merge-base <기본 브랜치> <fr-branch tip>` — `fr-branch` 는 **merge-base 계산의 입력이지 base 자체가 아닙니다**. 직접 PR 발행(fr tip 의 `archive_publish` 가 `pr`) 작업은 `merge-base origin/<기본 브랜치> <fr-branch tip>` 이 이보다 앞(자손)이면 그것을 씁니다(`origin/<기본 브랜치>` 를 병합한 뒤 뒤처진 로컬 기본 브랜치가 기준이 되지 않게) |
 | 3 | task-state `base-commit` | 저장된 OID 그대로 |
 | 4 | 없음 | **세션을 만들지 않고 중단 (exit 1)** |
 

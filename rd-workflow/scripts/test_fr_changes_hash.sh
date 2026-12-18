@@ -204,6 +204,26 @@ echo "changed" > "$R/a.txt"; g commit -qam "보호 파일 변경"
 r="$(verify_msg_err HEAD null)"
 assert_eq "T7b: 옛 목록 전체 해시 마커 뒤 보호 파일 변경 → hash-mismatch" "hash-mismatch" "${r%%|*}"
 
+echo "--- T8: seal 뒤 바뀐 보호 경로 안내 (FR seal-scope-excludes-handoff-docs) ---"
+# 없으면 새는 실수: 발행 거부가 무엇이 바뀌었는지 보이지 않거나(경로 누락), seal 전에 fr 이 바꾼 경로·기록 경로·
+# 기본 브랜치 병합으로 들어온 경로까지 「seal 뒤 바뀜」 으로 보여 사용자가 재리뷰 필요 여부를 잘못 판단합니다.
+R="$(mk_repo)"; SH="$(git -C "$R" rev-parse HEAD)"; mk_marker "fr-changes-hash=$(fh fr/x)"
+g checkout -q main; echo c > "$R/c.txt"; g add -A; g commit -qm "main: c.txt"
+g checkout -q fr/x; g merge -q --no-edit main
+mkdir -p "$R/rd-workflow-workspace/handoff"; echo "결과" > "$R/rd-workflow-workspace/handoff/d.md"
+echo more >> "$R/CURRENT_TASK.md"; g add -A; g commit -qm "fr: 인계 문서·기록"
+assert_eq "T8a: 인계 문서만 바뀌어도 막고 보호 경로 문구로 알림" \
+  "hash-mismatch|리뷰 대상 불일치 — 종결 후 보호 경로가 변경되었습니다. 재리뷰 후 seal 을 다시 실행하세요" "$(verify_msg fr/x fr/x)"
+g checkout -q main
+t8="$( ( project_root="$R"; export project_root; cd "$R"
+  export TASK_STATE_PATH="$R/rd-workflow-workspace/.lifecycle/task-state"
+  source "$GUARD" 2>/dev/null || exit 99
+  archive_review_precheck 0 "" x "$TROOT/t8-audit.log" fr/x; echo "rc=$?" >&2 ) 2>&1 )"
+assert_eq "T8b: archive 가 막음" "rc=1" "$(printf '%s\n' "$t8" | grep '^rc=')"
+assert_eq "T8c: 바뀐 보호 경로는 인계 문서 하나만" \
+  "archive:   seal 뒤 바뀐 보호 경로 (1개, seal 때 커밋 ${SH:0:12} 기준):"$'\n'"archive:     rd-workflow-workspace/handoff/d.md" \
+  "$(printf '%s\n' "$t8" | grep -e '^archive:   seal 뒤' -e '^archive:     ')"
+
 echo ""
 echo "PASS=${PASS} FAIL=${FAIL}"
 [[ "$FAIL" -eq 0 ]]

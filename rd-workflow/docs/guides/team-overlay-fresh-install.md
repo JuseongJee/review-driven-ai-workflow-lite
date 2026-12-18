@@ -5,14 +5,14 @@
 ## 언제 사용하는가
 
 - 팀 프로젝트에서 나만 이 템플릿을 사용한다
-- 템플릿 관련 파일(`rd-workflow/`, `CLAUDE.md`, `.claude/`)을 팀 repo에 커밋하고 싶지 않다
+- 템플릿 관련 파일(`rd-workflow/`, `CLAUDE.md`, `AGENTS.md`, `.claude/`)을 팀 repo에 커밋하고 싶지 않다
 - 여러 컴퓨터에서 워크플로 산출물(handoffs, workspace 등)에 접근하고 싶다
 
 이 가이드는 팀 저장소를 overlay 아래에 **새로 clone** 합니다. 기존 클론(예: `~/work/myproject`)은 옮기지 않고 그대로 남으므로 두 벌이 됩니다.
 기존 클론을 그대로 overlay 아래로 옮겨 쓰려면(브랜치·stash·미커밋 작업 유지) [이관 가이드의 「rd-workflow 가 없는 기존 클론」 절](team-overlay-migration.md#plain-clone)을 따릅니다.
 rd-workflow 가 이미 팀 저장소에 커밋돼 있거나 옛 심링크 방식으로 설치돼 있으면 [이관 가이드](team-overlay-migration.md)를 따릅니다.
 
-**실행 위치**: 설치가 끝나면 overlay 루트(`~/work/rd-myproject`)에서 새 AI 세션을 띄웁니다. 기존 클론에서 띄운 세션에는 overlay 의 `CLAUDE.md`·`.claude/` 가 로드되지 않습니다.
+**실행 위치**: 설치가 끝나면 overlay 루트(`~/work/rd-myproject`)에서 새 AI 세션을 띄웁니다. 기존 클론에서 띄운 세션에는 overlay 의 `CLAUDE.md`·`AGENTS.md`·`.claude/` 가 로드되지 않습니다.
 
 <a id="structure"></a>
 ## 구조 — 무엇이 어디에 놓이는가
@@ -23,7 +23,8 @@ rd-workflow 가 이미 팀 저장소에 커밋돼 있거나 옛 심링크 방식
 ├── .claudeignore
 ├── .gitignore
 ├── .gitmodules                   ← submodule 등록 정보
-├── CLAUDE.md
+├── AGENTS.md                     ← 프로젝트 규칙 (모든 AI 공통)
+├── CLAUDE.md                     ← 첫 줄 @AGENTS.md + Claude Code 전용 내용
 ├── CURRENT_TASK.md
 ├── PROJECT_CONTEXT.md
 ├── REQUEST.md
@@ -115,7 +116,7 @@ git push -u origin main
 
 ```bash
 # 배포 자산이 다 왔는가
-ls .claude/settings.json .claude/rules/rd-workflow WORKING_WITH_AI.md .gitignore CLAUDE.md PROJECT_CONTEXT.md
+ls .claude/settings.json .claude/rules/rd-workflow WORKING_WITH_AI.md .gitignore CLAUDE.md AGENTS.md PROJECT_CONTEXT.md
 
 # submodule 이 등록되고 소스가 체크아웃되었는가
 git submodule status

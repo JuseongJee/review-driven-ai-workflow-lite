@@ -39,14 +39,14 @@
 | `probe` | `<slug> <worktree>` | stdout 한 줄 `alive`·`dead`·`unknown` | 있음 | 있음 | 있음 |
 | `observe_name` | `<slug> <worktree> <worktree 물리 경로>` | 종료 판정용 이름 관측. stdout `absent`, `alive<TAB><근거>`, `unknown<TAB><원인>` | 있음 | 있음 | 있음 |
 | `caller_alive` | `<호출 세션 ID>` | 종료 코드 0 생존 / 1 소실 / 2 판정 불가 | 있음 | 있음 | 있음 |
-| `tab_close` | `<slug>` | 발행을 마친 작업의 탭을 판정해 닫음. 종료 코드 0 닫음 / 1 닫지 않음(사유 stdout 한 줄) / 2 이미 없음 | 있음 | 있음 | 닫지 않고 안내만 냄 |
+| `tab_close` | `<slug>` | 발행을 마친 작업의 탭, 또는 `/fr do` 재기동의 설계 탭을 판정해 닫음. 종료 코드 0 닫음 / 1 닫지 않음(사유 stdout 한 줄) / 2 이미 없음 | 있음 | 있음 | 닫지 않고 안내만 냄 |
 | `is_child` | 없음 | 내가 이 백엔드로 띄운 자식 세션이면 종료 코드 0 | 없음 | 없음 | 있음 |
 
 `tab_close` 의 규칙은 두 백엔드가 같고 화면을 얻는 방법만 다릅니다.
 
 - 터미널 herdr: 탭 이름이 작업과 같고, pane 이 하나이고, 탭 안의 세션이 모두 입력 대기(`idle`·`done`)이고, 입력창에 보내지 않은 글이 없을 때 닫습니다. 입력창은 화면의 색 정보(`paint`)로 봅니다.
 - herdr app: 세션의 기동 폴더가 색인의 `worktree-path`(논리 경로나 물리 경로)와 같고, 세션이 입력 대기이고, 입력창에 보내지 않은 글이 없을 때 그 세션의 터미널을 `hc kill` 로 끝냅니다. 입력창은 `hc attach --observe` 가 내는 색이 든 화면으로 봅니다(`hc read` 는 색을 주지 않아 흐린 추천 입력어와 쓰다 만 글을 구분하지 못함). 터미널이 끝나면 앱이 그 탭을 없애고, 같은 탭에 나눠 둔 다른 pane 은 다른 터미널이라 남습니다. 같은 이름을 쓰는 다른 저장소의 세션은 기동 폴더가 달라 끝내지 않습니다.
-- 두 백엔드 모두 닫기 직전에 판정을 한 번 더 합니다. 「발행을 마친」 은 부르는 쪽(`tasks_list.sh` 의 지연 정리)이 확인합니다.
+- 두 백엔드 모두 닫기 직전에 판정을 한 번 더 합니다. 「발행을 마친」 은 부르는 쪽(`tasks_list.sh` 의 지연 정리)이 확인합니다. `/fr do` 재기동(`fr_do/relaunch.sh`)은 전환 요청 보고와 작업 상태 `구현 대기` 를 확인한 뒤 부릅니다.
 
 ### 줄기를 읽고 다루는 동작
 
@@ -71,6 +71,7 @@
 |---|---|
 | `fr_do/watch.sh` (줄기 감시) | `status`, `screen` |
 | `fr_do/close.sh` (줄기 마감) | `status`, `wait` — 탭은 `rd task list --close-tab-only` 의 `tab_close` 가 닫음 |
+| `fr_do/relaunch.sh` (재기동) | `status`, `wait`, `tab_close`, `probe` — 설계 탭을 닫고 promote 를 다시 불러 같은 worktree 에 구현 세션을 띄움 |
 | `fr_do/self_compact.sh` (호출 세션 자기 압축) | `self_id`, `status`, `paint`, `send` — 입력줄은 탭 닫기와 같은 색 판독(`_session_launch_input_state`)으로 봐서 흐린 추천 입력어만 있으면 빈 입력줄 |
 | `fr_do/stream.sh` (호출 세션이 줄기를 읽고 말 걸기) | `status`, `screen`, `send` |
 | `lifecycle/publish_queue.sh` (발행 뒤 탭 정리) | `tidy_target`, `tidy_state` — 이 스크립트는 `send` 를 부르지 않음 |

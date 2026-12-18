@@ -111,6 +111,7 @@ bash rd-workflow/scripts/sync_template.sh <배포 repo URL>
 | `apply [--delete] [--exclude <경로>]...` | 5, 6 | 복사·추가·삭제, 마지막에 VERSION 갱신 |
 | `migrate post` | 6 | 동기화 후 마이그레이션과 안내 |
 | `migrate M013 [--decide '<제목>=adopt\|keep\|defer']...` | 6 | `CLAUDE.md` 절 정리와 사용자 결정 반영 |
+| `migrate M025 [--apply]` | 6 | 지시 파일 나누기(`CLAUDE.md` 의 프로젝트 절을 `AGENTS.md` 로 옮김). `--apply` 는 사용자가 승인했을 때 프로젝트가 쓴 `AGENTS.md` 뒤에 덧붙임 |
 | `reinstall` | 7 | skill 재설치 |
 
 ### 2. 파일 분류
@@ -329,7 +330,7 @@ bash "$C/rd-workflow/scripts/sync_template.sh" classify --no-save
 bash "$C/rd-workflow/scripts/sync_template.sh" migrate post
 ```
 
-- 감지 항목은 M004 → M013 → M011 → M014 → M017 → M020 → M021 → M023 → M024 순서로 실행합니다. 그다음 안내 항목(M006·M007·M010·M011·M012·M016·M017·M018·M019·M020)을 냅니다.
+- 감지 항목은 M004 → M013 → M011 → M014 → M017 → M020 → M021 → M025 → M023 → M024 순서로 실행합니다. 그다음 안내 항목(M006·M007·M010·M011·M012·M016·M017·M018·M019·M020)을 냅니다.
 - 안내(`NOTICE`)는 1단계에 기록한 이전 VERSION 의 날짜가 그 항목의 기준 날짜 이하일 때만 나옵니다. 이전 VERSION 을 모르면 안내를 모두 내고 `NOTICE<TAB>-<TAB>이전 VERSION 을 몰라 안내를 모두 보였습니다` 를 덧붙입니다.
 - exit 0 은 정상이고, exit 1 은 `FAIL` 이 하나 이상 있다는 뜻입니다.
 
@@ -337,6 +338,14 @@ bash "$C/rd-workflow/scripts/sync_template.sh" migrate post
 - `NOTICE` — clone 의 `MIGRATIONS.md` 에서 그 항목의 「동작 변화」·「사용자가 할 일」 을 읽고 9단계 보고에 요약합니다.
 - `ASK` M004 — `rd task status` 가 exit 3 입니다. `CURRENT_TASK.md` 의 `## Status` 를 canonical 값으로 수동 복구한 뒤 `bash rd-workflow/scripts/rd task status` 를 다시 실행합니다 (`rd-workflow/docs/guides/task-state-guide.md` 「실패 시 복구」).
 - `ASK` M011·M014·M017·M023 — 세부 줄의 안내(고칠 `.gitignore` 규칙, 추적 해제 명령, 남은 batch manifest 처리, `AGENTS.md` 에 넣을 rd 안내 줄)를 사용자에게 그대로 보입니다. 사용자 파일 편집과 커밋은 사용자 몫입니다.
+- `APPLIED` M025 — 지시 파일을 나눴습니다. 세부 줄의 옮긴 절(`moved`)·옮긴 제목 줄(`title`)·`AGENTS.md` 처리(`agents`)·겹친 제목(`dup`)을 9단계 보고에 옮기고, `next` 줄대로 `git diff -- AGENTS.md CLAUDE.md` 확인을 안내합니다.
+- `ASK` M025 — `AGENTS.md` 에 프로젝트가 쓴 내용이 있어 나누지 않았습니다. `pending` 줄의 절 목록과 「이 절들을 `AGENTS.md` 끝에 덧붙이고 `CLAUDE.md` 에는 첫 줄 `@AGENTS.md` 와 목차 절만 남긴다」 를 사용자에게 보이고, 승인받으면 아래 명령을 실행합니다. 승인하지 않으면 두 파일은 그대로이고 다음 갱신에서 다시 묻습니다. 무인 실행이라 물을 수 없으면 실행하지 않습니다.
+
+  ```bash
+  bash "$C/rd-workflow/scripts/sync_template.sh" migrate M025 --apply
+  ```
+
+- `NOTICE` M025 — `CLAUDE.md` 에 M013 이 정리하지 않은 절(`blocked` 줄)이 있어 나누지 않았습니다. 아래 M013 의 결정을 반영한 뒤 `migrate M025` 를 다시 실행합니다. 그 실행이 `APPLIED` 이고 앞서 M023 이 `ASK` 였으면 `migrate M023` 도 다시 실행해 안내 절이 들어갔는지 봅니다. code fence 때문에 M013 이 멈춘 파일(`abort`)이면 `how` 줄의 방법을 사용자에게 그대로 보입니다.
 - `ASK` M024 — 세부 줄의 설정마다 켤지 사용자에게 묻고(선택 창), 답대로 `workflow.json` 에 `true`·`false` 를 넣습니다. 끈 것도 `false` 로 적습니다.
 - `ASK` M020 — 작업 worktree 에서 이 갱신을 들여온 경우입니다. 그 worktree 는 이유 `rd-turns-carry:` 로 잠깁니다(옛 정리 함수가 턴 파일째 지우지 못하게). 세부 줄의 발행 순서(이 작업은 작업 worktree 안에서 `archive.sh` 로 발행하고, 무인 발행하지 않고, 발행 뒤 기본 체크아웃에서 `rd task list` 로 정리)를 사용자에게 그대로 보이고 그 작업의 마감에서 따릅니다.
 - `<Mxxx><TAB>ASK<TAB>스크립트에 없는 항목 — MIGRATIONS.md 를 읽고 처리하십시오` — 스크립트가 모르는 새 항목입니다. clone 의 `MIGRATIONS.md` 에서 그 항목을 읽고, 조건과 절차를 사용자와 함께 처리합니다. 건너뛰지 않습니다.
@@ -376,7 +385,7 @@ bash "$C/rd-workflow/scripts/sync_template.sh" migrate M013 --decide '<제목>=a
 bash "$C/rd-workflow/scripts/sync_template.sh" reinstall
 ```
 
-- `bash rd-workflow/scripts/install_claude_skills.sh project` 를 실행합니다. `.claude/skills/` 와 같은 링크를 `.agents/skills/`(Codex 용)에도 만듭니다. `AGENTS.md` 는 부재 시에만 만들어지는 파일이라 이미 있으면 갱신되지 않습니다. rd 안내 줄이 없으면 6단계 `migrate post` 가 M023 으로 알립니다. `.codex/hooks.json` 은 4단계 `migrate pre` 의 M022 가 템플릿의 hook 등록에 맞춰 병합합니다(없으면 복사). Codex 는 폴더 신뢰 승인이 있어야 hook 이 켜집니다. copy 모드로 설치된 스킬이 템플릿과 다르면 기존 사본을 `.claude/skills-backup/<스킬>-<타임스탬프>/` 로 백업한 뒤 갱신합니다. 스킬을 프로젝트에서 직접 수정했다면 백업본에서 수정분을 병합하고, 확인이 끝나면 `.claude/skills-backup/` 을 지웁니다. 규칙의 정본은 `rd-workflow/scripts/_tpl_reinstall.py` 입니다.
+- `bash rd-workflow/scripts/install_claude_skills.sh project` 를 실행합니다. `.claude/skills/` 와 같은 링크를 `.agents/skills/`(Codex 용)에도 만듭니다. `AGENTS.md` 는 부재 시에만 만들어지는 프로젝트 소유 파일이라 5단계가 덮어쓰지 않습니다. 프로젝트 규칙이 아직 `CLAUDE.md` 에 있는 프로젝트는 6단계 `migrate post` 의 M025 가 두 파일을 나누고, rd 안내 줄이 없으면 M023 이 알립니다. `.codex/hooks.json` 은 4단계 `migrate pre` 의 M022 가 템플릿의 hook 등록에 맞춰 병합합니다(없으면 복사). Codex 는 폴더 신뢰 승인이 있어야 hook 이 켜집니다. copy 모드로 설치된 스킬이 템플릿과 다르면 기존 사본을 `.claude/skills-backup/<스킬>-<타임스탬프>/` 로 백업한 뒤 갱신합니다. 스킬을 프로젝트에서 직접 수정했다면 백업본에서 수정분을 병합하고, 확인이 끝나면 `.claude/skills-backup/` 을 지웁니다. 규칙의 정본은 `rd-workflow/scripts/_tpl_reinstall.py` 입니다.
 - exit 0 은 정상입니다. exit 2 는 인자를 준 경우입니다. exit 1 은 skill 설치 실패이며 stderr 에 `FAIL<TAB><대상><TAB><원인>` 을 냅니다.
 
 출력 줄:
@@ -395,6 +404,7 @@ bash "$C/rd-workflow/scripts/sync_template.sh" reinstall
 - 복사/추가/삭제된 파일 수
 - 마이그레이션 실행 여부와 결과
 - M013 결과 — 걷어낸 절, 유지(override)한 절, 보류한 절, 두 벌 로드 여부(보류·`ambiguous`·`abort` 절이 남아 rules 와 함께 로드되는 상태인지), 다음 행동
+- M025 결과 — `AGENTS.md` 로 옮긴 절과 제목 줄, `AGENTS.md` 를 새로 만들었는지·템플릿 본을 바꿨는지·덧붙였는지, 겹친 제목, 확인 방법(`git diff -- AGENTS.md CLAUDE.md`). 나누지 않았으면 이유(`ASK`·`NOTICE`)와 다음 행동
 - 보존된 파일 요약
 - `rd-workflow/config/workflow.json` 의 5단계 복사 결과 — `신규 생성`(경로가 없어 배포본을 새로 두었습니다. 다음 작업부터 기본 실행 모드가 `semi-auto` 입니다) 또는 `기존 파일 보존`(경로가 있어 내용도 경로 종류도 손대지 않았습니다. 현재 판정 모드는 그 파일 내용이 정합니다). 이 결과는 복사 단계에 대한 것이며, 아래 `defect_report_upstream` 항목은 5.1 절이 같은 파일에 키 하나를 채운 별도 결과입니다
 - `defect_report_upstream` 결과 — `설정됨: <값>` 또는 `미설정 — <사유>`(사유와 함께 수동 지정 방법을 적습니다: 결함 보고 발행 시 `--upstream <owner/repo>` 로 지정하거나 `rd-workflow/config/workflow.json` 에 직접 기입). 유도 실패로 보류했더라도 sync 자체는 끝까지 진행된 것이므로 실패가 아니라 이 항목으로 보고합니다
@@ -407,6 +417,7 @@ bash "$C/rd-workflow/scripts/sync_template.sh" reinstall
 | 덮어쓰기·추가·삭제·보존 수와 목록 | `apply` 의 `copied`·`added`·`deleted`·`skipped` 줄, `classify` 의 `keep` 줄 |
 | 마이그레이션 결과 | `migrate pre`·`post` 의 항목 줄(`APPLIED`·`NOOP`·`ASK`·`NOTICE`·`FAIL`) |
 | M013 결과 | `migrate post`·`migrate M013` 의 세부 줄 |
+| M025 결과 | `migrate post`·`migrate M025` 의 세부 줄 |
 | `workflow.json` 복사 결과 | `classify` 의 그 경로 줄(`add` → `신규 생성`, `keep` → `기존 파일 보존`) |
 | `defect_report_upstream` 결과 | 5.1 명령 출력 |
 | skill 재설치 결과 | `reinstall` 의 `skills` 줄 |
@@ -424,6 +435,8 @@ bash "$C/rd-workflow/scripts/sync_template.sh" reinstall
   (removed: PreToolUse / Bash / bash rd-workflow/scripts/hooks/pre_commit_verify.sh). 나머지 NOOP
 - M013: 걷어낸 절 2개(## 절대 규칙, ## Review 규칙). 보류 1개(## 커밋 메시지) —
   이 절과 rules 판이 두 벌로 로드되는 상태입니다. 다음 /tpl update 에서 다시 묻습니다
+- M025: 보류한 절이 있어 지시 파일을 나누지 않았습니다(## 커밋 메시지 — modified).
+  그 절을 정한 뒤 다음 /tpl update 에서 CLAUDE.md 의 프로젝트 절을 AGENTS.md 로 옮깁니다
 - workflow.json: 기존 파일 보존
 - defect_report_upstream: 설정됨: example/rd-workflow
 - Skill 재설치: 설치 1 · 갱신 0 · 건너뜀 22

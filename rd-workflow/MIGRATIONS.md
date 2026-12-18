@@ -369,7 +369,7 @@ cat rd-workflow/config/workflow.json            # 내용과 default_execution_mo
 **동작 변화**
 
 1. **`CLAUDE.md` 가 프로젝트 소유가 됩니다.** 동기화 대상에서 빠지고 보존 대상이 됩니다. 경로가 없으면 배포본이 새로 놓이고, 있으면 5단계 복사가 손대지 않습니다.
-2. **템플릿 규칙이 `.claude/rules/rd-workflow/{core,task-tracking,writing-style,efficiency,commit}.md` 로 옮겨 갑니다.** 이 폴더는 템플릿 소유라 동기화가 통째로 템플릿과 같게 맞춥니다. 폴더 안에서 템플릿에 없는 파일은 삭제 후보입니다. `.claude/rules/` 의 그 밖 파일은 프로젝트 소유이며 보존합니다.
+2. **템플릿 규칙이 `.claude/rules/rd-workflow/{core,task-tracking,writing-style,efficiency,commit}.md` 로 옮겨 갑니다.** 이 폴더는 템플릿 소유라 동기화가 템플릿 파일을 템플릿과 같게 맞춥니다. 폴더 안에서 템플릿에 없는 파일은 템플릿이 예전에 배포한 경로(프로젝트의 이전 배포 목록 `rd-workflow/TEMPLATE_FILES` 나 clone 의 예전 배포 경로 목록 `rd-workflow/TEMPLATE_FILES_REMOVED` 에 있음)일 때만 삭제 후보이고, 템플릿이 배포한 적 없는 파일은 프로젝트 소유로 보존합니다. `.claude/rules/` 의 그 밖 파일도 프로젝트 소유이며 보존합니다.
 3. **기존 프로젝트의 `CLAUDE.md` 에 남은 템플릿 규칙 절은 이 항목이 정리합니다.** 그대로 두면 같은 규칙이 `CLAUDE.md` 와 rules 에서 두 벌로 로드됩니다.
 
 **적용 시점**: 동기화 후(6단계, M004 와 같은 자리). rules 가 먼저 배치된 뒤에 `CLAUDE.md` 의 절을 걷어냅니다. 그래서 중간에 끊겨도 규칙이 빠지는 창이 없습니다. 끊긴 경우 최악의 상태는 "두 벌 로드" 입니다.
@@ -389,7 +389,7 @@ bash rd-workflow/scripts/claudemd_rules_migrate.sh classify <project CLAUDE.md> 
 - 종료코드는 0(정상), 2(사용법 오류), 1(입력 부재·읽기/비교 오류)입니다.
 - fence 줄(앞 공백 0~3칸 뒤 ```` ``` ```` 또는 `~~~` 로 시작하는 줄)이 하나라도 있으면 `abort<TAB>fence-present` 한 줄만 냅니다. 이 경우 어떤 절도 분류하지 않고 파일 전체를 보존합니다.
 - class 는 다섯입니다.
-  - `keep` — 새 템플릿 `CLAUDE.md` 에도 있는 제목(`## 언어` 등), 또는 제목 다음 줄에 `<!-- rd-workflow:project-override -->` 표식이 있는 절. `(서두)` 는 제목 줄이 없으므로 맨 앞 `#` 제목 줄을 뺀 첫 비지 않은 줄이 표식이면 `keep` 입니다. 손대지 않습니다.
+  - `keep` — 새 템플릿 `CLAUDE.md` 또는 `AGENTS.md` 에도 있는 제목(`## rd-workflow 규칙`·`## 언어`·`## 프로젝트 규칙` 등. 지시 파일을 나눈 템플릿은 프로젝트가 채우는 절을 `AGENTS.md` 에 두며, 그 절을 옮기는 것은 M025 입니다), 또는 제목 다음 줄에 `<!-- rd-workflow:project-override -->` 표식이 있는 절. `(서두)` 는 제목 줄이 없으므로 맨 앞 `#` 제목 줄을 뺀 첫 비지 않은 줄이 표식이면 `keep` 입니다. 손대지 않습니다.
   - `template` — 현재 또는 과거 템플릿의 같은 제목 절과 본문이 정확히 같은 절(구버전 미수정 포함). 걷어냅니다. `dest` 는 그 절이 옮겨 간 rules 파일입니다.
   - `modified` — 어느 판의 템플릿 제목과 같지만 본문이 어느 판과도 다른 절. 사용자에게 묻습니다.
   - `project` — 어느 판의 템플릿에도 없는 제목. 손대지 않습니다.
@@ -619,9 +619,9 @@ git commit -m "chore: 리뷰 턴 파일 추적 해제"
 
 **조건**: 프로젝트에 `AGENTS.md` 가 있을 때. `AGENTS.md` 는 「부재 시 생성」 파일이라, 템플릿을 설치하기 전부터 있던 `AGENTS.md` 에는 rd 안내 줄이 들어가지 않습니다.
 
-**동작 변화**: Codex 등 Claude 가 아닌 AI 는 `.claude/rules/rd-workflow/` 를 스스로 읽지 않습니다. 템플릿의 `AGENTS.md` 는 작업을 시작할 때 `CLAUDE.md` → `.claude/rules/rd-workflow/*.md` → `rd-workflow/docs/AGENTS.md` 를 읽으라고 안내합니다. 이 줄이 없으면 그 AI 는 rd 규칙 없이 일합니다.
+**동작 변화**: Codex 등 Claude 가 아닌 AI 는 `.claude/rules/rd-workflow/` 를 스스로 읽지 않습니다. 템플릿의 `AGENTS.md` 는 「Claude Code 가 아닌 AI 가 읽을 것」 절에서 작업을 시작할 때 `.claude/rules/rd-workflow/*.md` → `rd-workflow/docs/AGENTS.md` 를 읽으라고 안내합니다. 이 줄이 없으면 그 AI 는 rd 규칙 없이 일합니다. M025 가 지시 파일을 나누며 이 절을 넣으므로, 그 실행에서 나뉜 프로젝트는 이 항목이 `NOOP` 입니다.
 
-**사용자가 할 일**: `ASK` 이면 위 세 파일을 그 순서로 읽고 따르라는 줄을 `AGENTS.md` 에 넣습니다. 본보기는 배포 저장소의 `AGENTS.md` 「작업을 시작할 때」 절입니다. Claude 가 아닌 AI 로 이 프로젝트를 쓰지 않으면 넣지 않아도 되며, 그 경우 갱신마다 같은 `ASK` 가 다시 나옵니다. `AGENTS.md` 가 다른 파일(예: `CLAUDE.md`)을 가리키는 링크면 가리키는 파일의 내용으로 판정합니다.
+**사용자가 할 일**: `ASK` 이면 위 두 곳을 그 순서로 읽고 따르라는 줄을 `AGENTS.md` 에 넣습니다. 본보기는 배포 저장소의 `AGENTS.md` 「Claude Code 가 아닌 AI 가 읽을 것」 절입니다. Claude 가 아닌 AI 로 이 프로젝트를 쓰지 않으면 넣지 않아도 되며, 그 경우 갱신마다 같은 `ASK` 가 다시 나옵니다. `AGENTS.md` 가 다른 파일(예: `CLAUDE.md`)을 가리키는 링크면 가리키는 파일의 내용으로 판정합니다.
 
 **보존 범위**: `AGENTS.md` 는 프로젝트 소유라 스크립트가 쓰지 않습니다.
 
@@ -633,10 +633,45 @@ git commit -m "chore: 리뷰 턴 파일 추적 해제"
 
 | 키 | 켜면 | 끄면(키 없음과 같음) |
 |---|---|---|
-| `fr_do_auto_register` | `/fr do` 줄기 마감 때 FR 후보 가운데 기준과 상한(줄기당 1건·회차당 3건)을 통과한 것을 `idea` 로 등록합니다(`rd-workflow/claude_skills/fr/do.md` 3절 4단계) | 후보 목록만 보이고 등록은 사용자가 고릅니다 |
+| `fr_do_auto_register` | `/fr do` 줄기 마감 때 FR 후보 가운데 기준과 상한(줄기당 2건·회차당 3건, 일을 멈추게 했거나 손실이 실측된 「중요」 후보는 상한 없음)을 통과한 것을 `idea` 로 등록합니다(`rd-workflow/claude_skills/fr/do.md` 3절 4단계). 인자 없이(`<slug들>` 없이) 시작한 대화형 `/fr do` 회차에서는 이렇게 등록·합침한 FR 을 같은 회차에서 묻지 않고 groom 해, `validated` 로 정해진 것을 새 줄기로 띄웁니다(세대 3까지, 같은 파일 3절 8단계 1항) | 후보 목록만 보이고 등록은 사용자가 고릅니다 |
 | `fr_do_auto_push` | 회차가 끝날 때 호출 세션이 기본 브랜치의 미push 커밋을 origin 에 push 합니다. 강제 push 는 하지 않고, `archive_publish` 가 `pr` 이면 하지 않습니다(같은 파일 3절 9단계). 기본 브랜치 push 가 배포를 일으키는 저장소라면 그 배포도 승인하는 것입니다 | push 는 다음 발행이나 사용자 몫입니다 |
 | `defect_report_auto_publish` | rd-workflow 결함 보고를 만든 뒤 묻지 않고 Issue 로 발행합니다. 전달 대상이 공개 저장소면 지금처럼 묻습니다(`rd-workflow/docs/guides/workflow-defect-reporting.md` 「2. 전달 시작」) | 발행마다 승인을 묻습니다 |
 
 **사용자가 할 일**: 세부 줄의 설정마다 켤지 사용자에게 묻고(선택 창), 답대로 `workflow.json` 에 `true` 또는 `false` 를 넣습니다. 끄기로 한 것도 `false` 로 적어야 다음 갱신에서 다시 묻지 않습니다. 답하지 않으면 키를 넣지 않고 다음 갱신에서 다시 묻습니다.
 
 **보존 범위**: `workflow.json` 은 사용자 서식·심링크일 수 있어 스크립트가 쓰지 않습니다(M021 과 같은 이유). 사용자가 키를 넣을 때도 다른 키와 서식은 그대로 둡니다.
+
+## M025: 지시 파일 나누기 — `AGENTS.md` 공통 본문 · `CLAUDE.md` 의 `@AGENTS.md` import
+
+**처리**: 혼합 (`migrate post` + `migrate M025 --apply`). `AGENTS.md` 가 없거나 템플릿이 만든 그대로이면 묻지 않고 나눕니다. `AGENTS.md` 에 프로젝트가 쓴 내용이 있으면 `ASK` 를 내고, 사용자가 승인하면 `--apply` 로 덧붙여 나눕니다.
+
+**조건**: 프로젝트에 `CLAUDE.md` 가 있고 그 파일이 `AGENTS.md` 를 import 하지 않을 때. import 는 code fence 와 인라인 코드 밖에 `@AGENTS.md` 또는 `@./AGENTS.md` 토큰이 있는 것입니다. `CLAUDE.md` 가 없거나, 두 파일이 같은 파일(한쪽이 다른 쪽의 링크)이거나, 이미 import 가 있으면 `NOOP` 입니다.
+
+**동작 변화**
+
+1. **프로젝트 규칙을 적는 곳이 `AGENTS.md` 로 바뀝니다.** 템플릿의 `AGENTS.md` 는 모든 AI 가 읽는 공통 본문(「Claude Code 가 아닌 AI 가 읽을 것」 절과 `## 언어`·`## 프로젝트 규칙` 자리)이고, `CLAUDE.md` 는 첫 줄 `@AGENTS.md` 와 `## rd-workflow 규칙` 목차만 갖습니다. Claude Code 는 import 로 `AGENTS.md` 를 읽으므로 받는 프로젝트 지시는 전과 같고, Codex 처럼 `AGENTS.md` 를 읽는 AI 는 프로젝트 규칙을 처음부터 받습니다.
+2. **Claude 전용 도구 대응표가 `rd-workflow/docs/AGENTS.md` 로 옮겨 갑니다.** 이 문서는 템플릿 소유라 갱신 때 표가 템플릿을 따라갑니다. `AGENTS.md` 의 「Claude Code 가 아닌 AI 가 읽을 것」 절이 이 문서를 읽으라고 안내합니다.
+3. **이 항목이 옛 배치 프로젝트의 두 파일을 나눕니다.** `CLAUDE.md` 에서 `## rd-workflow 규칙` 절만 남기고 나머지 절과 서두를 원문 그대로 `AGENTS.md` 로 옮깁니다.
+
+**적용 시점**: 동기화 후(6단계). M013 다음, M023 앞입니다. M013 이 템플릿 규칙 절을 걷어낸 뒤에 옮기고, 이 항목이 안내 절을 넣은 뒤에 M023 이 봅니다.
+
+**스크립트가 하는 것** (`migrate post`, `--apply` 없이 실행):
+
+1. `CLAUDE.md` 를 M013 분류기로 절 단위로 나눕니다. code fence 는 이 항목이 줄 수를 그대로 둔 채 중화한 사본으로 분류하므로, fence 때문에 M013 이 멈춘 파일도 절을 나눕니다. 분류기가 실패하면 `FAIL` 이고 파일을 바꾸지 않습니다.
+2. 분류 결과에 `template`·`modified`·`ambiguous` 절이 있으면 나누지 않고 `NOTICE`(세부 줄 `blocked<TAB><제목><TAB><class>`)를 냅니다. 그 절을 옮기면 M013 이 다시 보지 못하기 때문입니다. `--apply` 를 줘도 이 경우에는 나누지 않습니다.
+3. `AGENTS.md` 가 없거나 템플릿이 만든 그대로이면 두 파일을 쓰고 `APPLIED` 를 냅니다. 「템플릿이 만든 그대로」 는 줄 끝 공백과 앞뒤 빈 줄을 뺀 본문이 clone 의 현재 판 또는 나누기 전 배포 판과 같은 것입니다.
+   - 새 `AGENTS.md`: clone `AGENTS.md` 의 머리 → 프로젝트의 서두 → clone 의 「Claude Code 가 아닌 AI 가 읽을 것」 절 → 옮긴 `##` 절(원래 순서). 옮길 `##` 절이 없으면 clone 의 나머지 절을 그대로 둡니다.
+   - 새 `CLAUDE.md`: clone `CLAUDE.md` 의 머리(`@AGENTS.md`, 제목, 서두) → 프로젝트의 `## rd-workflow 규칙` 절(없으면 clone 의 절).
+4. 그 밖(`AGENTS.md` 에 프로젝트가 쓴 내용이 있음)이면 `ASK` 와 옮길 절 목록(`pending<TAB><제목>`)을 내고 파일을 바꾸지 않습니다.
+
+**옮기는 것**: `## rd-workflow 규칙` 이 아닌 모든 `##` 절과 첫 `##` 앞의 서두 본문을 바이트 그대로 옮깁니다. 맨 앞 `#` 제목 줄은 템플릿 제목(`# Claude Project Rules`)이면 버리고, 프로젝트가 고친 줄이면 `AGENTS.md` 의 제목 줄 자리에 원문 그대로 옮깁니다(세부 줄 `title`). `## rd-workflow 규칙` 절의 끝 문장이 템플릿의 옛 문장(「…위 `## 프로젝트 규칙` 에…」 또는 「…이 파일의 `## 프로젝트 규칙` 절(없으면 만든다)에…」)과 글자 그대로 같으면 `AGENTS.md` 의 그 절을 가리키는 문장으로 바꿉니다(세부 줄 `index`). 그 절의 다른 줄은 바꾸지 않습니다.
+
+**사용자가 할 일**
+
+- `APPLIED`: `git diff -- AGENTS.md CLAUDE.md` 로 확인합니다. Claude Code 에만 해당하는 절이 옮겨졌으면 `CLAUDE.md` 의 `@AGENTS.md` 아래로 되돌립니다. 세부 줄은 `moved<TAB><제목>`(옮긴 절마다)·`agents<TAB><새로 만듦|템플릿 본을 공통 본문으로 바꿈|기존 내용 뒤에 덧붙임>`·`title`·`index`·`dup`·`next` 입니다.
+- `ASK`: 옮길 절 목록을 보고 승인하면 Claude 가 `sync_template.sh migrate M025 --apply` 를 실행합니다. 기존 `AGENTS.md` 내용 뒤에 옮긴 절을 덧붙이고, `.claude/rules/rd-workflow` 를 언급하는 줄이 없으면 안내 절도 덧붙입니다. `CLAUDE.md` 는 자동 적용과 같게 씁니다. 같은 제목의 절이 `AGENTS.md` 에 이미 있으면 `dup<TAB><제목>` 줄로 알리며, 합치는 것은 사용자가 합니다. 승인하지 않으면 두 파일은 그대로이고 갱신마다 같은 `ASK` 가 다시 나옵니다.
+- `NOTICE`: M013 의 결정을 끝낸 뒤 `migrate M025` 를 다시 실행합니다. code fence 때문에 M013 이 멈춘 파일이면 `blocked` 줄의 절을 지우거나 제목 다음 줄에 `<!-- rd-workflow:project-override -->` 표식을 넣은 뒤 다시 실행합니다.
+
+**보존 범위**: 옮기는 절은 원문 그대로이고 절 안의 줄과 절 사이 빈 줄 수도 그대로입니다. 프로젝트가 쓴 `AGENTS.md` 는 `--apply` 없이는 바꾸지 않고, `--apply` 도 기존 내용을 지우지 않고 뒤에 덧붙입니다. 쓰기는 `AGENTS.md` 먼저 `CLAUDE.md` 나중이고, 같은 디렉터리 임시 파일 + 교체이며 링크면 실경로에서 교체합니다. 팀 overlay 에서는 overlay 루트의 두 파일만 나누고 submodule(팀 저장소) 안의 파일은 읽지도 쓰지도 않습니다.
+
+**재실행 성질**: 나눈 뒤에는 `CLAUDE.md` 에 import 가 있어 `NOOP` 입니다. `AGENTS.md` 를 쓰고 `CLAUDE.md` 를 쓰기 전에 끊기면 프로젝트 절이 두 파일에 다 있는 상태가 되며, 다시 실행하면 `AGENTS.md` 는 그대로 두고 `CLAUDE.md` 만 씁니다. `--apply` 도 덧붙일 내용이 이미 `AGENTS.md` 끝에 있으면 다시 덧붙이지 않습니다.

@@ -243,6 +243,15 @@ _rd_seal_extend_note() {
   echo "      턴 한도에 닿은 세션입니다. <N> 은 연장 턴 수이며 다음 리뷰어 턴이 들어가려면 ${RD_SEAL_EXTEND_MIN} 이상이어야 합니다. 이의를 이어 가는 연장은 사람이 정하고, 수렴한 세션의 --reopen 재확인은 이 최솟값을 그대로 씁니다." >&2
 }
 
+# _rd_seal_review_changed_report <frc|tree> <리뷰한 commit> — seal 검사 4 가 거부할 때 리뷰한 커밋 뒤 바뀐 보호 경로를 보입니다.
+# 표시용이며 판정에 쓰지 않습니다. 검사 4 의 해시 비교와 같은 짝(frc: fr 변경 레코드, tree: 전체 보호 트리)으로 구하고
+# archive 거부 안내와 같은 출력 함수를 씁니다. 두 값은 지역 변수로 가려 rd_seal_verify 결과 전역을 건드리지 않습니다.
+_rd_seal_review_changed_report() {
+  local RD_SEAL_CHANGED_FROM="$2" RD_SEAL_CHANGED_PATHS
+  RD_SEAL_CHANGED_PATHS="$(_rd_seal_changed_paths "$1" "$2" HEAD 2>/dev/null)" || RD_SEAL_CHANGED_PATHS=""
+  _rd_seal_changed_paths_report "review seal: " "리뷰" "리뷰한 커밋"
+}
+
 # _rd_seal_review_changed <session-dir> — 마지막 리뷰(review-head-oid) 뒤 보호 경로가 바뀌었는가.
 #   rc 0 = 바뀜 / 1 = 그대로 / 2 = 판정 불가 / 3 = 두 OID 가 모두 없는 이전 형식 세션 / 4 = OID 가 한쪽만 있는 손상 세션
 # 3 은 override_seal_precheck 가 대조 없이 받는 세션이고(seal 은 --legacy-unverified), 4 는 seal 검사 3 이 막는 세션입니다.
@@ -843,6 +852,7 @@ rd_review_seal() {
     if [[ -n "$fr_cur" ]]; then
       if [[ "$fr_rev" != "$fr_cur" ]]; then
         echo "review seal: 리뷰 종결 후 보호 경로가 변경되었습니다 — 재리뷰가 필요합니다." >&2
+        _rd_seal_review_changed_report frc "$reviewed_oid"
         return 1
       fi
     else
@@ -853,6 +863,7 @@ rd_review_seal() {
       }
       if [[ "$reviewed_hash" != "$cur_hash" ]]; then
         echo "review seal: 리뷰 종결 후 보호 경로가 변경되었습니다 — 재리뷰가 필요합니다." >&2
+        _rd_seal_review_changed_report tree "$reviewed_oid"
         return 1
       fi
     fi
@@ -947,7 +958,7 @@ EOF
 # 발행 안전성은 그대로입니다 — 워킹트리 조회는 안내에만 쓰이고, `발행` 을 안내하는 경우는
 # 판정 대상 commit 이 유효할 때뿐입니다.
 _rd_status_pending_guidance() {
-  local fr_val mode target advice="" c_kind="" c_msg="" legacy=0
+  local fr_val mode target advice="" c_kind="" c_msg="" legacy=0 c_paths="" c_from="" show_changed=0
   fr_val="$(state_read_field "fr-branch")"
   if ! mode="$(rd_branch_mode "$fr_val" 2>/dev/null)"; then
     advice="task-state fr-branch 값이 canonical 이 아닙니다 ('${fr_val}') — 'fr/<slug>' 또는 'null' 로 고치세요"
@@ -967,13 +978,15 @@ _rd_status_pending_guidance() {
       [[ "$RD_SEAL_VERIFIED" == "legacy-unverified" ]] && legacy=1
     else
       c_kind="$RD_SEAL_FAIL_KIND"; c_msg="$RD_SEAL_FAIL_MSG"
+      # 바로 아래 워킹트리 검증이 바뀐 경로 값을 비우므로 판정 대상 commit 쪽 값을 먼저 보관합니다.
+      c_paths="${RD_SEAL_CHANGED_PATHS-}"; c_from="${RD_SEAL_CHANGED_FROM-}"
       if _rd_seal_verify "worktree" "" "$fr_val"; then
         advice="seal 과 archive 기록을 커밋하세요"
         [[ "$RD_SEAL_VERIFIED" == "legacy-unverified" ]] && legacy=1
       else
         case "$c_kind" in
           missing)        advice="먼저 실행: bash rd-workflow/scripts/rd review seal <세션>" ;;
-          hash-mismatch)  advice="재리뷰 필요 — 종결 후 코드가 변경되었습니다" ;;
+          hash-mismatch)  advice="재리뷰 필요 — 종결 후 보호 경로가 변경되었습니다"; show_changed=1 ;;
           pointer-missing) advice="final diff review 세션이 지정되지 않았습니다 — prepare_review_pipeline.sh diff 로 세션을 만드십시오" ;;
           hash-error)     advice="보호 트리 해시를 계산할 수 없습니다 — 판정 불가" ;;
           *)              advice="$c_msg" ;;
@@ -984,6 +997,10 @@ _rd_status_pending_guidance() {
 
   echo "아카이브 보류 — 리뷰는 끝났고 발행이 남았습니다." >&2
   echo "  ${advice}" >&2
+  if [[ "$show_changed" == "1" ]]; then
+    RD_SEAL_CHANGED_PATHS="$c_paths"; RD_SEAL_CHANGED_FROM="$c_from"
+    _rd_seal_changed_paths_report "  "
+  fi
   echo "  되돌리기: bash rd-workflow/scripts/rd task set-status \"구현 중\"" >&2
   echo "  외부 검증 대기: bash rd-workflow/scripts/rd task set-status \"검증 중\"" >&2
   [[ "$legacy" == "1" ]] && _rd_seal_legacy_warning

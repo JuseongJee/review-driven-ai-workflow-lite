@@ -78,6 +78,23 @@ _ot="$(session_handoff_text s1 /r "$_ow")"
 printf '# Change Request\n\n## User Goal\n-\n\n## Change Description\n- 다른 절\n' > "$_ow/REQUEST.md"
 [[ "$(session_handoff_text s1 /r "$_ow")" == "작업(FR): s1"$'\n'* ]] \
   && pass "개요 — FR·목표가 모두 없으면 현행 문구" || fail "개요 — 빈 목표: $(session_handoff_text s1 /r "$_ow")"
+
+# 3-3) 구현 세션 줄 — 작업 상태가 `구현 대기` 면 Worktree 줄 다음에 구현 세션 줄과 실제 있는 spec·plan 경로가 오고, 그 밖의 상태면 없다.
+#      /fr do 재기동으로 뜬 세션이 설계·리뷰를 다시 하지 않고 구현부터 잇게 하는 첫 입력이다.
+_iw="$TMP/impl"; mkdir -p "$_iw/rd-workflow-workspace/.lifecycle" "$_iw/rd-workflow-workspace/specs/changes" "$_iw/rd-workflow-workspace/plans"
+: > "$_iw/rd-workflow-workspace/specs/changes/s-change-spec.md"; : > "$_iw/rd-workflow-workspace/plans/s-plan.md"
+printf '# Current Task\n\n## Spec\n<!-- 주석 -->\nrd-workflow-workspace/specs/changes/s-change-spec.md\n\n## Plan\n`rd-workflow-workspace/plans/s-plan.md`\n\n## Notes\n-\n' > "$_iw/CURRENT_TASK.md"
+printf 'schema=1\nstatus=구현 대기\nsource-fr=-\n' > "$_iw/rd-workflow-workspace/.lifecycle/task-state"
+_it="$(session_handoff_text s1 /r "$_iw")"
+[[ "$_it" == *"Worktree: $_iw"$'\n'"구현 세션: spec/plan 리뷰를 마친 작업입니다(상태 구현 대기)."*$'\n'"Spec: rd-workflow-workspace/specs/changes/s-change-spec.md"$'\n'"Plan: rd-workflow-workspace/plans/s-plan.md"$'\n'"이 작업을 이어서 진행해 주십시오." ]] \
+  && pass "구현 대기 — Worktree 줄 다음에 구현 세션 줄과 spec·plan 경로" || fail "구현 세션 줄: $_it"
+rm -f "$_iw/rd-workflow-workspace/specs/changes/s-change-spec.md"
+_it="$(session_handoff_text s1 /r "$_iw")"
+[[ "$_it" == *"구현 세션:"* && "$_it" != *"Spec:"* && "$_it" == *"Plan: rd-workflow-workspace/plans/s-plan.md"* ]] \
+  && pass "구현 대기 — 없는 spec 파일의 경로는 싣지 않는다" || fail "없는 spec: $_it"
+printf 'schema=1\nstatus=구현 중\nsource-fr=-\n' > "$_iw/rd-workflow-workspace/.lifecycle/task-state"
+[[ "$(session_handoff_text s1 /r "$_iw")" != *"구현 세션:"* ]] \
+  && pass "구현 중 — 구현 세션 줄이 없다" || fail "구현 중에 구현 세션 줄: $(session_handoff_text s1 /r "$_iw")"
 printf '## User Goal\n<!-- 초안 --> 결제 화면을 보여 줍니다.\n\n## X\n' > "$_ow/REQUEST.md"
 [[ "$(session_handoff_text s1 /r "$_ow")" == "개요: 결제 화면을 보여 줍니다."$'\n'* ]] \
   && pass "개요 — 주석 뒤 같은 줄의 목표는 남긴다" || fail "개요 — 주석 뒤 목표: $(session_handoff_text s1 /r "$_ow")"

@@ -54,7 +54,7 @@ worktree 를 만든 뒤 `promote.sh` 는 **그 worktree 에서 작업할 에이�
 | tab 이름 | 작업 slug | 번호로 생긴 tab 을 기동 직후 작업 slug 로 바꿈 | 이름을 붙이지 않음. 사이드바의 `fr/<slug>` worktree 아래에 나타남 |
 | 인계 전달 | 세션이 뜬 뒤 인계 문구를 입력으로 보냄 | 인계 문구를 기동 인자로 넘기고, 첫 턴이 시작됐는지로 처리를 확인 | 인계 문구를 기동 인자(`--prompt`)로 넘기고, 첫 턴이 시작됐는지로 처리를 확인 |
 | 생존 조회 | `herdr` 의 agent 상태 | `hc get` 의 상태(`finished` 면 종료) | 채팅은 `orca agent show`, 터미널은 `orca terminal show` 로 그 worktree 에 붙어 있는지 확인 |
-| 세션 종료 시 tab | 발행을 마친 작업의 tab 은 pane 하나이고 세션이 입력 대기(`idle`·`done`)이며 입력창이 비어 있으면 기본 체크아웃의 `rd task list` 가 닫음. `/fr do` 마감의 `close.sh` 는 `rd task list --close-tab-only <slug>` 로 그 줄기 tab 만 닫음. 그 밖에는 남음(사람이 닫음) | 저절로 사라짐. 발행을 마친 작업은 세션이 입력 대기(`idle`·`done`)이고 입력창이 비어 있으면 기본 체크아웃의 `rd task list` 가 그 세션을 끝냄(같은 tab 에 나눠 둔 다른 pane 은 남음) | 남음(사람이 닫음). 채팅은 CLI 로 닫을 수 없음 |
+| 세션 종료 시 tab | 발행을 마친 작업의 tab 은 pane 하나이고 세션이 입력 대기(`idle`·`done`)이며 입력창이 비어 있으면 기본 체크아웃의 `rd task list` 가 닫음. `/fr do` 마감의 `close.sh` 는 `rd task list --close-tab-only <slug>` 로 그 줄기 tab 만 닫음. `/fr do` 재기동(`fr_do/relaunch.sh`)은 설계를 마친 줄기의 tab 을 같은 규칙으로 닫음. 그 밖에는 남음(사람이 닫음) | 저절로 사라짐. 발행을 마친 작업은 세션이 입력 대기(`idle`·`done`)이고 입력창이 비어 있으면 기본 체크아웃의 `rd task list` 가 그 세션을 끝냄(같은 tab 에 나눠 둔 다른 pane 은 남음) | 남음(사람이 닫음). 채팅은 CLI 로 닫을 수 없음 |
 | 확인한 OS | macOS | macOS | macOS 에서 확인함(Orca 1.4.271) |
 
 herdr app 에서 띄운 작업 세션은 앱 왼쪽 Agents 패널에 부모 세션의 하위 항목으로 나타납니다. Claude Code 의 Agent 도구 subagent 는 같은 프로세스 안에서 돌므로 이 패널에 나타나지 않습니다. 진행 상황은 Claude Code 하단 표시줄에서 확인합니다.
@@ -117,11 +117,14 @@ Orca 에서 띄운 작업 세션은 Orca 사이드바의 `fr/<slug>` 아래 에�
 | 방향은 정해졌고 세부 선택만 남음 | `opus` |
 | 설계 없이 바로 구현함(`standard`) | `opus` |
 
-- `fable` 은 첫 행의 두 조건이 모두 맞을 때만 씁니다(Opus 의 두 배 비용). 애매하면 `opus` 입니다. brainstorming 이나 설계 문답을 한다는 것만으로는 `fable` 을 쓰지 않습니다.
+- `fable` 은 첫 행의 두 조건이 모두 맞을 때만 씁니다(출력·캐시 쓰기 단가가 Opus 의 두 배, 캐시 읽기는 같음). 애매하면 `opus` 입니다. brainstorming 이나 설계 문답을 한다는 것만으로는 `fable` 을 쓰지 않습니다.
 - `opus` 도 생략하지 않고 넘깁니다. 넘기지 않으면 부모 세션을 상속해 fable 세션이 띄운 작업이 모두 fable 로 뜹니다.
 - 넘기는 형식은 `RD_SESSION_MODEL=<모델> bash rd-workflow/scripts/lifecycle/promote.sh --size large|small …` 입니다. effort 는 이 기준으로 정하지 않습니다.
 - 시작 보고 블록의 `작업 세션 모델` 에 `fable — 프로젝트 사이의 약속을 새로 정함` 처럼 모델과 이유를 적습니다. 2번이면 `<설정값> — 프로젝트 설정` 으로 적습니다. 이 줄이 있는 시작 보고 블록을 내지 않았으면(`light` 에서 올린 작업 포함) promote 직전에 같은 줄을 냅니다.
-- 띄운 세션은 구현까지 같은 모델로 돕니다.
+- 띄운 세션은 구현까지 같은 모델로 돕니다. 예외는 대화형 `/fr do` 줄기입니다 — `fable` 로 띄운 줄기는 spec/plan 리뷰를 마치면 호출 세션이 설계 탭을 닫고 같은 worktree 에 `opus` 세션을 다시 띄워 구현을 잇습니다(`claude_skills/fr/do.md` 1절 7단계의 구현 모델과 「감시 이벤트 처리」 의 「전환 요청 처리」, `scripts/fr_do/relaunch.sh`). 다시 띄우는 것은 이 promote 를 같은 slug·같은 인계 파일로 다시 부르는 것이라 작업 상태·브랜치·worktree 는 그대로이고, 새 세션의 첫 입력에 「구현 세션:」 줄과 spec·plan 경로가 들어갑니다.
+  - 실측(2026-12-18, 설계 단계가 있던 `fable` 작업 5건): 구현 이후(spec/plan 리뷰 종결부터 발행까지)가 작업 비용의 약 70% 였습니다. 같은 세션에서 `opus` 로 바꿨다면 약 20%(전환 때 그 시점 대화를 한 번 다시 캐시하는 비용 포함), 문서만 읽는 새 `opus` 세션으로 넘겼다면 그보다 더 줄었을 것으로 추정합니다.
+  - 그래서 대화형 `/fr do` 는 위 예외로 재기동합니다. 그 밖의 경로(사람이 부른 promote, 무인 실행)는 자동으로 다시 띄우지 않습니다.
+  - 설계 탭에서 `/model` 로 모델을 바꾸지 않습니다. Claude Code 의 `/model` 은 고른 모델을 새 세션의 기본값으로도 저장해, 사용자가 직접 여는 세션의 모델까지 바뀝니다(2.1.352 기준). `/fr do` 밖에서 사람이 구현을 `opus` 로 넘기려면 설계 세션을 끝내고 같은 worktree 에서 `claude --model opus` 로 새 세션을 열어 「REQUEST.md·CURRENT_TASK.md·spec·plan 을 읽고 `구현 대기` 에서 이어서 구현」 을 입력합니다.
 - 무인 실행(`--headless`)에는 쓰지 않습니다. 세션을 띄우지 않고 `headless.claude` 값을 씁니다.
 
 기동 직후 세션이 신뢰 확인 같은 다이얼로그를 띄워 `blocked` 로 들어가는 경우가 있습니다 — worktree 는 늘 처음 여는 경로라 드문 일이 아닙니다. 이때 결과는 `unknown` 이고 **tab 은 닫지 않습니다.** 승인은 사람이 합니다. 다만 **승인만으로 작업이 이어지지는 않습니다** — 인계 문구는 승인 뒤에야 전달할 수 있으므로, 그 세션은 승인 직후 지시를 기다리는 상태입니다. 승인한 뒤 `bash rd-workflow/scripts/rd task resolve-launch <slug>` 를 실행하면 세션 생존을 확인해 `launch=ok` 로 확정하고 **그 자리에서 인계 문구를 전달**합니다. 전달에 실패해도 생존 확정은 유효하며, 그때는 인계 문구를 화면에 출력하므로 세션에 직접 붙여 넣으면 됩니다. 시작 요청 뒤 응답이 늦어 시간 초과된 경우(`unknown`)도 같습니다 — tab 을 닫지 않고 같은 명령으로 확인·인계합니다.

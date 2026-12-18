@@ -114,6 +114,8 @@ skill 진입 직후, Step 0 이전에 `REQUEST.md` 상태를 확인한다:
 | 시점 | 옮길 값 | 출발 Status |
 |---|---|---|
 | spec/plan 작성을 시작할 때 | `spec/plan 작성 중` | `대기 중` |
+| `--size small` 로 승격한 작업을 full 로 진행해 spec/plan 작성을 시작할 때 (`CURRENT_TASK.md ## Notes` 에 `spec/plan review 종결:` 기록이 없을 때만) | `spec/plan 작성 중` | `구현 중` |
+| `/small-task-implement` 커밋 전 재분류에서 full 로 올려 넘어왔을 때 (`## Notes` 에 `spec/plan review 종결:` 기록이 없을 때만). 이어서 둘째 행을 실행한다 | `구현 중` | `검증 중` |
 | spec/plan review 세션을 만들기 직전 | `spec/plan review 대기` | `spec/plan 작성 중` |
 | spec/plan review 를 `rd review converged <세션>` 이 `converged` 로 판정할 때 | `구현 대기` | `spec/plan review 대기` |
 | 종결 뒤 spec/plan 변경이 필요해질 때 | `spec/plan 작성 중` | `구현 대기` |
@@ -124,7 +126,7 @@ skill 진입 직후, Step 0 이전에 `REQUEST.md` 상태를 확인한다:
   spec/plan review 가 REQUEST.md 도 리뷰하므로 `request=` 를 함께 남긴다. 종결 뒤 REQUEST 의 범위·AC 를 바꾸면 이 값이 달라져 `/implement-reviewed-plan` 이 재리뷰로 보낸다.
   이전 종결 기록이 있으면 새 기록으로 바꾼다.
 - `구현 대기` 에서 이 skill 이 끝난다. `구현 중` 전이는 `/implement-reviewed-plan` 이 착수할 때 한다.
-- 재진입은 현재 Status 의 단계부터 재개한다: `spec/plan 작성 중` → spec·plan 작성 계속 / `spec/plan review 대기` → spec/plan review 계속 / `구현 대기` → 사용자가 spec/plan 변경 또는 재리뷰를 요청했거나 `/implement-reviewed-plan` 이 증거 무효로 재리뷰를 안내해 온 경우에는 표의 마지막 행(`spec/plan 작성 중`)을 먼저 실행해 (내용 수정 없이도) 작성·재리뷰로 진행하고 재리뷰 수렴 뒤 새 종결 기록을 남긴다. 그런 요청이 없을 때만 `/implement-reviewed-plan` 을 안내 / `구현 중` 이후 → 이 skill 의 대상이 아니므로 중단한다. `대기 중` 에서 시작하면 첫 행부터 실행한다.
+- 재진입은 현재 Status 의 단계부터 재개한다: `spec/plan 작성 중` → spec·plan 작성 계속 / `spec/plan review 대기` → spec/plan review 계속 / `구현 대기` → 사용자가 spec/plan 변경 또는 재리뷰를 요청했거나 `/implement-reviewed-plan` 이 증거 무효로 재리뷰를 안내해 온 경우에는 표의 마지막 행(`spec/plan 작성 중`)을 먼저 실행해 (내용 수정 없이도) 작성·재리뷰로 진행하고 재리뷰 수렴 뒤 새 종결 기록을 남긴다. 그런 요청이 없을 때만 `/implement-reviewed-plan` 을 안내 / `구현 중` → `CURRENT_TASK.md ## Notes` 에 `spec/plan review 종결:` 기록이 없으면 `--size small` 로 승격한 작업을 full 로 진행하는 진입이다(`/fr do` 가 띄운 줄기를 full 로 판정함, standard 로 구현하던 중 등급을 올림). 표의 둘째 행을 실행해 spec·plan 작성부터 진행한다. 기록이 있으면 reviewed plan 의 구현이 진행 중이므로 이 skill 의 대상이 아니다 — 중단한다 / `검증 중` → `## Notes` 에 `spec/plan review 종결:` 기록이 없고 `/small-task-implement` 커밋 전 재분류에서 full 로 올려 넘어온 진입이면 표의 셋째 행으로 `구현 중` 에 옮긴 뒤 둘째 행을 실행해 spec·plan 작성부터 진행한다(`검증 중` 에서 `spec/plan 작성 중` 으로 바로 갈 수 없다). 기록이 있으면 reviewed plan 구현의 검증이고, 재분류 상향이 아닌 `검증 중`(외부 검증 대기 등)도 이 skill 의 대상이 아니다 — 중단한다 / `diff review 대기` 이후 → 이 skill 의 대상이 아니므로 중단한다. `대기 중` 에서 시작하면 첫 행부터 실행한다.
 
 ## Execution rules
 
@@ -132,7 +134,7 @@ skill 진입 직후, Step 0 이전에 `REQUEST.md` 상태를 확인한다:
 - Ask only when a missing fact is required to create `REQUEST.md` or to choose the execution path safely.
 - 이 skill 은 `full` 등급 경로다. 진행 중(`구현 대기` 전까지) `standard` 로 보이면 WORKFLOW.md 위험 등급 절의 하향 조건을 확인해 하향하고, 주체·근거를 `REQUEST.md ## Risk Tier` 이력에 적는다. Status 는 바꾸지 않고 넘긴다 — `/small-task-implement` 의 「이어받기」 가 리뷰 단계 Status 에서 `구현 중` 으로 바로 전이한다. 진행 중이던 리뷰 세션은 고치지 않고 두며 그 경로를 이력에 「하향으로 중단」 과 함께 적는다. 그 뒤 `/small-task-implement` 의 「이어받기」 로 넘긴다.
 - If `Execution Path` is `existing-code-change` or `new-feature-or-large-task`, continue through spec or change spec, plan, and spec / plan review. There is no separate REQUEST review: the spec / plan review also checks REQUEST.md (requirements, scope, AC).
-- spec 작성을 시작하기 전에 `REQUEST.md ## Risk Tier` 6항목을 즉시 채운다 — `- 최종 등급: full`(이 skill 의 경로는 `full`), 최초 등급, baseline HEAD(`git rev-parse HEAD`), 근거 신호, override·상향 이력, 변경 파일 요약. `-` 로 두면 `prepare_review_pipeline.sh` 가 malformed 경고를 낸다.
+- spec 작성을 시작하기 전에 `REQUEST.md ## Risk Tier` 6항목을 즉시 채운다 — `- 최종 등급: full`(이 skill 의 경로는 `full`), 최초 등급, baseline HEAD(`git rev-parse HEAD`), 근거 신호, override·상향 이력, 변경 파일 요약. `-` 로 두면 `prepare_review_pipeline.sh` 가 malformed 경고를 낸다. 표의 둘째·셋째 행(`구현 중`·`검증 중` 출발)으로 들어온 작업은 이미 적힌 최초 등급·baseline HEAD 를 그대로 두고, standard 에서 올렸으면 이력에 `standard → full` 과 주체·근거를 적는다.
 - Use `bash rd-workflow/scripts/prepare_review_pipeline.sh spec-plan` or the explicit spec / plan paths plus `bash rd-workflow/scripts/run_review_turn.sh ...` for spec / plan review.
 - Do not edit the SESSION.md Status or Current Owner by hand after writing an Author turn. `run_review_turn.sh` hands them over, and tells you the next action when it cannot.
 - spec/plan review 가 REQUEST 의 요구·범위·AC 를 고치라고 하면 Author 턴에서 REQUEST.md 를 함께 고친다. 범위를 좁혀 뗀 기능은 `## Constraints` 에 `- 정리 후보: <기능> — <사유>` 줄로 적고 완료 보고 `## 정리 후보` 로 넘긴다. FR 로 등록하지 않는다.

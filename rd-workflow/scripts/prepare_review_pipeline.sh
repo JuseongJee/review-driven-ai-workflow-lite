@@ -131,6 +131,26 @@ diff_merge_base() {
   rd_resolve_commit_oid "$mb"
 }
 
+# diff_direct_pr_origin_base <기본 브랜치> <fr tip> — 직접 PR 발행 작업이면 origin/<기본 브랜치> 와 <fr tip> 의 merge-base 를 냅니다.
+#   직접 PR 발행(archive_publish=pr)은 PR 을 origin/<기본> 으로 올리고 충돌도 origin/<기본> 을 병합해 풉니다. 로컬 기본 브랜치는
+#   그동안 갱신되지 않아 뒤처질 수 있습니다. 발행 방식은 archive.sh 처럼 <fr tip> 에 커밋된 workflow.json 으로 판정합니다.
+#   rc 1: 직접 PR 발행이 아님 / origin/<기본> 추적 ref 가 없음 / merge-base 를 구하지 못함. 발행 방식을 판정할 수 없으면
+#   사유 한 줄을 stderr 로 알리고 rc 1 — 어느 경우든 부르는 쪽은 로컬 기본 브랜치 기준으로 남습니다.
+diff_direct_pr_origin_base() {
+  local def="$1" tip="$2" mode rc=0 origin
+  mode="$( ( set +e +u
+    source "${script_dir}/lifecycle/_direct_pr_common.sh" >/dev/null 2>&1 \
+      || { echo "_direct_pr_common.sh 를 불러올 수 없습니다"; exit 2; }
+    dpr_archive_mode "$project_root" "$tip" 2>&1 ) )" || rc=$?
+  if [[ "$rc" -ne 0 ]]; then
+    echo "diff review: WARNING — 발행 방식(archive_publish)을 판정할 수 없어 로컬 ${def} 쪽 분기점을 기준으로 씁니다: ${mode}" >&2
+    return 1
+  fi
+  [[ "$mode" == pr ]] || return 1
+  origin="$(rd_resolve_commit_oid "refs/remotes/origin/${def}" 2>/dev/null)" || return 1
+  diff_merge_base "$origin" "$tip"
+}
+
 # diff_change_state <base> <head> — 두 커밋 사이에 실제 변경이 있는지 판정합니다.
 #   0 = 변경 있음 / 1 = 빈 diff / 2 = 판정 오류
 # `git diff --quiet` 의 종료 코드는 일반 명령과 의미가 반대입니다 — 0 이 "차이 없음",
@@ -295,6 +315,9 @@ REVIEW_HEAD_OID=""
 # 재snapshot 하면 사용자가 지정한 검토 대상이 조용히 현재 HEAD 로 바뀌므로 갱신하지 않습니다.
 REVIEW_HEAD_POLICY="auto"
 DIFF_TARGET_UNRESOLVED=0
+# 직접 PR 발행이라 origin/<기본> 과의 분기점을 base 로 골랐으면 그 ref 이름과 로컬 기본 브랜치와의 분기점(알림용)
+DIFF_ORIGIN_BASE_REF=""
+DIFF_LOCAL_BASE_OID=""
 
 case "$review_kind" in
   project-context|project-context-review)
@@ -476,6 +499,15 @@ ${plan_path}"
           || diff_fail "기본 브랜치 '${_default_branch}' 를 커밋으로 해석할 수 없습니다"
         _base_oid="$(diff_merge_base "$_default_oid" "$_fr_tip")" \
           || diff_fail "merge-base 계산 실패 (얕은 clone 등) — '${_default_branch}' 와 '${_fr_val}' 의 공통 조상을 찾을 수 없습니다"
+        # 직접 PR 발행: origin/<기본> 과의 분기점이 로컬 분기점보다 앞(자손)이면 그것을 씁니다. origin/<기본> 을 병합한 뒤
+        # 뒤처진 로컬 기본 브랜치를 기준으로 삼으면 병합해 들어온 원격 변경까지 리뷰 대상이 되기 때문입니다.
+        # 앞이 아니면(origin/<기본> 을 병합하지 않았거나 로컬 기본 브랜치에만 있는 커밋 위에서 갈라짐) 로컬 분기점 그대로입니다.
+        if _origin_base="$(diff_direct_pr_origin_base "$_default_branch" "$_fr_tip")" \
+          && [[ "$_origin_base" != "$_base_oid" ]] && diff_is_ancestor "$_base_oid" "$_origin_base"; then
+          DIFF_LOCAL_BASE_OID="$_base_oid"
+          DIFF_ORIGIN_BASE_REF="origin/${_default_branch}"
+          _base_oid="$_origin_base"
+        fi
         if ! diff_is_ancestor "$_fr_tip" "$_head_oid"; then
           diff_fail "현재 HEAD 가 ${_fr_val} 계보에 없습니다"
         fi
@@ -536,6 +568,11 @@ esac
 session_path="$("${script_dir}/init_review_pipeline.sh" "${session_slug}" "${review_type}" "${review_target}" "${review_goal}")"
 prompts_path="${session_path}/PROMPTS.md"
 turn_limit="$(read_session_turn_limit "${session_path}/SESSION.md")"
+
+# 직접 PR 발행이라 origin/<기본> 기준으로 바꾼 base 를 알립니다 — 로컬 기본 브랜치와 다른 기준을 조용히 쓰지 않기 위함입니다.
+if [[ -n "$DIFF_ORIGIN_BASE_REF" ]]; then
+  echo "diff review: 직접 PR 발행 작업이라 비교 기준을 ${DIFF_ORIGIN_BASE_REF} 쪽 분기점(${REVIEW_BASE_OID:0:12})으로 잡았습니다 — 로컬 ${DIFF_ORIGIN_BASE_REF#origin/} 쪽 분기점(${DIFF_LOCAL_BASE_OID:0:12})보다 앞서 있어, 병합해 들어온 ${DIFF_ORIGIN_BASE_REF} 의 변경은 리뷰 대상에서 빠집니다." >&2
+fi
 
 # ref 하나 형태로 해석한 세션은 해석 결과를 알립니다 (change-spec 2.3). 거부하지 않고 알려서,
 # 기본 브랜치에서 리뷰할 브랜치를 기준으로 착각해 준 경우도 바로 알아차리게 합니다.

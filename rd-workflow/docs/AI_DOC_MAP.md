@@ -6,7 +6,8 @@
 
 | 파일 | 역할 |
 |------|------|
-| CLAUDE.md | 프로젝트 규칙 + rd-workflow 규칙 목차 |
+| AGENTS.md | 프로젝트 규칙 (모든 AI 공통) |
+| CLAUDE.md | @AGENTS.md import + rd-workflow 규칙 목차 |
 | .claude/rules/rd-workflow/ | rd-workflow AI 실행 규칙 |
 | PROJECT_CONTEXT.md | 프로젝트/도메인 메타데이터 |
 | REQUEST.md | 현재 작업 요청서 |

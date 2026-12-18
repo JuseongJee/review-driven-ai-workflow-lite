@@ -25,6 +25,7 @@ Claude가 [setup_with_claude.md](setup_with_claude.md)를 읽고 설치 → 프�
 
 ```
 복사 대상:
+├── AGENTS.md
 ├── CLAUDE.md
 ├── REQUEST.md
 ├── PROJECT_CONTEXT.md

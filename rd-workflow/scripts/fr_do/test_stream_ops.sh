@@ -20,7 +20,8 @@ d="${FAKE_DIR:?}"
 case "$1 $2" in
   "agent get")
     echo . >> "$d/calls"
-    [ -f "$d/status.$3" ] || exit 1
+    # 실제 herdr 처럼 없는 에이전트는 구조화된 agent_not_found 를 냅니다(session_probe 가 이것만 dead 로 봅니다).
+    [ -f "$d/status.$3" ] || { echo '{"error":{"code":"agent_not_found"}}' >&2; exit 1; }
     pn="p$3"; [ -f "$d/pane.$3" ] && pn="$(cat "$d/pane.$3")"
     sq=""; [ -f "$d/seq.$3" ] && sq=",\"state_change_seq\":$(cat "$d/seq.$3")"
     printf '{"result":{"agent":{"agent_status":"%s","pane_id":"%s","tab_id":"t-%s"%s}}}\n' "$(cat "$d/status.$3")" "$pn" "$3" "$sq"
@@ -38,7 +39,10 @@ case "$1 $2" in
     echo "$*" >> "$d/wait.log"
     [ -f "$d/wait.rc" ] && exit "$(cat "$d/wait.rc")"
     exit 0 ;;
-  "tab close") echo "$*" >> "$d/tab.log" ;;
+  # 탭 닫기 판정용 응답은 그 파일이 있을 때만 냅니다(없으면 전처럼 빈 응답). 닫은 탭에 적힌 에이전트는 없어집니다(재기동 시험).
+  "tab get") echo "$*" >> "$d/tabget.log"; [ -f "$d/tabget.$3" ] && cat "$d/tabget.$3" ;;
+  "agent list") [ -f "$d/list" ] && cat "$d/list" ;;
+  "tab close") echo "$*" >> "$d/tab.log"; [ -f "$d/closes.$3" ] && rm -f "$d/status.$(cat "$d/closes.$3")" ;;
 esac
 exit 0
 FAKE
@@ -166,6 +170,10 @@ watch_run() { # <출력 파일> — 백그라운드로 띄우고 WPID 에 PID
   WPID=$!; PIDS="$PIDS $WPID"
 }
 watch_stop() { kill "$WPID" 2>/dev/null; wait "$WPID" 2>/dev/null; }
+# fset <파일> <값> — 감시가 도는 동안 대역 상태 파일을 바꿀 때 씁니다. 임시 파일에 다 쓴 뒤 mv 로 한 번에 바꿉니다.
+#   `>` 로 덮어쓰면 비운 순간에 감시가 읽어 상태를 빈 값(gone)으로 보고 없던 줄을 냅니다(부하에서 거짓 FAIL).
+#   상태와 변화 표지처럼 두 파일을 바꿀 때는 변화 표지를 먼저 바꿉니다. 그 사이에 훑기가 끼어도 새 상태를 옛 표지로 보지 않습니다.
+fset() { printf '%s\n' "$2" > "$1.tmp" && mv -f "$1.tmp" "$1"; }
 
 # 대기 상한은 결함 판정 기준이 아니라 멈춤 방지 장치입니다. 기다리는 신호는 정상이면 반드시 오므로 상한은 결함일 때만 닿습니다.
 # 병렬 self_test 부하에서 watch 기동이 10초를 넘겨 대기가 먼저 끝나고 뒤 단언이 FAIL 했으므로 60초로 둡니다.
@@ -195,15 +203,25 @@ watch_blocked_once() {
   local n=watch_blocked_once; local o="$T/$n.out"; watch_start $n
   printf 's1\t\n' > "$WS/active.tsv"; echo idle > "$WD/status.s1"
   watch_run "$o"; wait_for "$o" "STREAM s1 idle"; settle 1
-  echo blocked > "$WD/status.s1"; wait_for "$o" "STREAM s1 blocked"; settle 2; watch_stop
+  fset "$WD/status.s1" blocked; wait_for "$o" "STREAM s1 blocked"; settle 2; watch_stop
   count_is "$n" "$o" "STREAM s1 idle" 1; count_is "$n" "$o" "STREAM s1 blocked" 1
 }
 # blocked 가 이어져도 state_change_seq 가 바뀌면(답한 뒤 권한 창이 새로 뜸) 다시 알리고, 그대로면 다시 알리지 않습니다.
+# 전환 요청 보고가 있는 줄기의 gone 은 재기동이 설계 탭을 닫는 동안이라 내지 않고, 보고가 없는 줄기의 gone 은 냅니다. 보고 자체는 REPORT 로 냅니다.
+# 숨기지 못하면 재기동 중에 호출 세션이 「세션이 마감 보고 없이 끝났습니다」 를 알리고, 넓게 숨기면 실제로 사라진 줄기를 놓칩니다.
+watch_relaunch_gone_hidden() {
+  local n=watch_relaunch_gone_hidden; local o="$T/$n.out"; watch_start $n
+  printf 's1\t\ns2\t\n' > "$WS/active.tsv"; echo idle > "$WD/status.s1"; echo idle > "$WD/status.s2"
+  watch_run "$o"; wait_for "$o" "STREAM s1 idle"; wait_for "$o" "STREAM s2 idle"
+  echo "전환 요청" > "$WS/reports/s1-relaunch.md"; wait_for "$o" "REPORT $WS/reports/s1-relaunch.md"
+  rm -f "$WD/status.s1" "$WD/status.s2"; wait_for "$o" "STREAM s2 gone"; settle 2; watch_stop
+  count_is "$n" "$o" "STREAM s1 gone" 0; count_is "$n" "$o" "STREAM s2 gone" 1
+}
 watch_blocked_seq_change() {
   local n=watch_blocked_seq_change; local o="$T/$n.out"; watch_start $n
   printf 's1\t\n' > "$WS/active.tsv"; echo blocked > "$WD/status.s1"; echo 5 > "$WD/seq.s1"
   watch_run "$o"; wait_for "$o" "STREAM s1 blocked"; settle 2
-  echo 7 > "$WD/seq.s1"; wait_for "$o" "STREAM s1 blocked" 2; settle 2; watch_stop
+  fset "$WD/seq.s1" 7; wait_for "$o" "STREAM s1 blocked" 2; settle 2; watch_stop
   count_is "$n" "$o" "STREAM s1 blocked" 2
 }
 watch_two_streams_both_seen() {
@@ -233,25 +251,34 @@ watch_report_across_restart() {
   count_is "$n" "$o" "REPORT $WS/reports/s1-question.md" 1
   count_is "$n" "$o2" "REPORT $WS/reports/s1-question.md" 0; count_is "$n" "$o2" "REPORT $WS/reports/s1-closing.md" 1
 }
-# 첫 줄이 답변 완료로 바뀐 질문은 REPORT 를 내지 않고 보고 기록만 남깁니다(대기 표시 질문은 냄).
+# 사용자 직접 답변 질문은 첫 줄이 대기 표시든 답변 완료든 REPORT 를 내지 않고 보고 기록만 남깁니다.
+# 비어 있는 보고 파일(쓰는 중)은 내지도 기록하지도 않습니다. 표시 없는 질문으로 바뀌면 냅니다.
 watch_report_answered_skipped() {
-  local n=watch_report_answered_skipped; local o="$T/$n.out"; watch_start $n
+  local n=watch_report_answered_skipped; local o="$T/$n.out"; local c; watch_start $n
   printf 's1\t\n' > "$WS/active.tsv"; echo working > "$WD/status.s1"
-  printf '사용자 직접 답변 — 호출 세션은 답하지 않음\nq\n' > "$WS/reports/s1-question.md"
-  watch_run "$o"; wait_for "$o" "REPORT $WS/reports/s1-question.md"; settle 1
+  : > "$WS/reports/s1-question.md"
+  watch_run "$o"; settle 3
+  c="$(grep -cF s1-question.md "$WS/watch-seen.tsv" 2>/dev/null)"
+  [ "${c:-0}" = 0 ] && P "$n 빈 파일은 기록하지 않음" || F "$n" "빈 파일 기록 ${c}건"
+  printf '사용자 직접 답변 — 호출 세션은 답하지 않음\nq\n' > "$WS/reports/s1-question.md"; settle 3
+  count_is "$n" "$WS/watch-seen.tsv" "s1-question.md" 1
   printf '사용자 직접 답변 — 답변 완료 \r\nq\n답\n' > "$WS/q.tmp"; touch -t 202601010000 "$WS/q.tmp"; mv "$WS/q.tmp" "$WS/reports/s1-question.md"
-  settle 3; watch_stop
-  count_is "$n" "$o" "REPORT $WS/reports/s1-question.md" 1; count_is "$n" "$WS/watch-seen.tsv" "s1-question.md" 2
+  settle 3; count_is "$n" "$WS/watch-seen.tsv" "s1-question.md" 2
+  printf '호출 세션에 묻는 질문\n' > "$WS/q.tmp"; touch -t 202501010000 "$WS/q.tmp"; mv "$WS/q.tmp" "$WS/reports/s1-question.md"
+  wait_for "$o" "REPORT $WS/reports/s1-question.md"; settle 2; watch_stop
+  count_is "$n" "$o" "REPORT $WS/reports/s1-question.md" 1
 }
 # 줄기가 대기 표시 질문으로 사용자 답을 기다리는 동안의 idle·done 은 내지 않고, 답한 뒤 다시 일하고 멈추면 냅니다.
 watch_idle_skipped_while_user_qa() {
   local n=watch_idle_skipped_while_user_qa; local o="$T/$n.out"; watch_start $n
   printf 's1\t\n' > "$WS/active.tsv"; echo working > "$WD/status.s1"
   printf '사용자 직접 답변 — 호출 세션은 답하지 않음\nq\n' > "$WS/reports/s1-question.md"
-  watch_run "$o"; settle 1; echo idle > "$WD/status.s1"; settle 2; echo done > "$WD/status.s1"; settle 2
+  watch_run "$o"; settle 1; fset "$WD/status.s1" idle; settle 2; fset "$WD/status.s1" done; settle 2
+  # 사용자에게 띄운 선택 창(blocked)도 내지 않습니다. 변화 표지가 바뀐 blocked 재알림도 같습니다.
+  fset "$WD/seq.s1" 5; fset "$WD/status.s1" blocked; settle 2; fset "$WD/seq.s1" 7; settle 2; rm -f "$WD/seq.s1"
   count_is "$n" "$o" "STREAM s1" 0
-  echo working > "$WD/status.s1"; printf '사용자 직접 답변 — 답변 완료\nq\n' > "$WS/reports/s1-question.md"; settle 2
-  echo idle > "$WD/status.s1"; wait_for "$o" "STREAM s1 idle"; watch_stop
+  fset "$WD/status.s1" working; printf '사용자 직접 답변 — 답변 완료\nq\n' > "$WS/reports/s1-question.md"; settle 2
+  fset "$WD/status.s1" idle; wait_for "$o" "STREAM s1 idle"; watch_stop
   count_is "$n" "$o" "STREAM s1 idle" 1
 }
 # idle → working → idle 이면 두 번째 멈춤도 알립니다. idle → done 전환은 알리지 않습니다.
@@ -259,9 +286,9 @@ watch_idle_again_after_working() {
   local n=watch_idle_again_after_working; local o="$T/$n.out"; watch_start $n
   printf 's1\t\n' > "$WS/active.tsv"; echo idle > "$WD/status.s1"
   watch_run "$o"; wait_for "$o" "STREAM s1 idle"; settle 1
-  echo working > "$WD/status.s1"; settle 2
-  echo idle > "$WD/status.s1"; wait_for "$o" "STREAM s1 idle" 2; settle 1
-  echo done > "$WD/status.s1"; settle 2; watch_stop
+  fset "$WD/status.s1" working; settle 2
+  fset "$WD/status.s1" idle; wait_for "$o" "STREAM s1 idle" 2; settle 1
+  fset "$WD/status.s1" done; settle 2; watch_stop
   count_is "$n" "$o" "STREAM s1 idle" 2; count_is "$n" "$o" "STREAM s1 done" 0
 }
 # ctx_screen <상태줄> — 입력줄(❯) 아래에 상태줄이 있는 화면을 씁니다(감시는 입력줄 아래에서만 비율을 읽음).
@@ -293,7 +320,7 @@ watch_ctx_working() {
   printf '본문 예시 103%% 412k/400k\n❯ \n  85%% 340k/400k\n' > "$WD/screen.ps1"; wait_for "$o" "CTX s1 85% working"; settle 2
   ctx_screen "100% 400k/400k"; wait_for "$o" "CTX s1 100% working 긴급"; settle 2
   ctx_screen "105% 420k/400k"; settle 2
-  echo idle > "$WD/status.s1"; wait_for "$o" "STREAM s1 idle"; settle 2; watch_stop
+  fset "$WD/status.s1" idle; wait_for "$o" "STREAM s1 idle"; settle 2; watch_stop
   watch_run "$o2"; wait_for "$o2" "STREAM s1 idle"; settle 2
   ctx_screen "40% 160k/400k"; settle 2
   ctx_screen "104% 416k/400k"; wait_for "$o2" "CTX s1 104% idle 긴급"; settle 2; watch_stop
@@ -665,6 +692,35 @@ handoff_design_qa() {
   grep -qF "## 설계 문답" "$st/waves/w-off/handoff-s1.md" && F "$n" "design_qa 없는 회차에 설계 문답 절이 붙음" || P "$n 미선택 회차에는 절 없음"
 }
 
+handoff_impl_relaunch() {
+  # impl_model 이 model 과 다른 줄기만 전환 절과 표시 줄을 받아야 합니다. 빠지면 fable 줄기가 구현까지 fable 로 돌고,
+  # 같은 모델·칸 없는 줄기에 붙으면 설계를 마친 줄기가 이유 없이 멈춥니다. 표시 줄의 꼴은 relaunch.sh 가 읽는 약속입니다.
+  local n=handoff_impl_relaunch; local r="$T/$n" o="$T/$n.out" st rc q ex
+  mkrepo "$r"; : > "$r/rd-workflow-workspace/backlog/items/2026-11-08-s1-fr.md"
+  for q in on same none; do
+    case "$q" in
+      on) ex=',"model":"fable","effort":"xhigh","impl_model":"opus"' ;;
+      same) ex=',"model":"opus","impl_model":"opus"' ;;
+      none) ex=',"model":"fable"' ;;
+    esac
+    printf '{"wave":"w-%s","why":"x","streams":[{"slug":"s1","title":"t","frs":["2026-11-08-s1-fr"],"owns":"a","notes":"- n"%s}]}\n' "$q" "$ex" > "$T/$n.$q.json"
+    python3 "$r/rd-workflow/scripts/fr_do/handoff.py" "$T/$n.$q.json" > "$o" 2>&1 || { F "$n" "handoff.py 실패($q): $(cat "$o")"; return; }
+  done
+  st="$(bash -c "source '$r/rd-workflow/scripts/fr_do/_state.sh'; fr_do_state_dir")"
+  has "$n" "$st/waves/w-on/handoff-s1.md" '## 설계 뒤 구현 세션 전환 (구현은 `opus` 새 세션)'
+  grep -qxF '<!-- rd-relaunch: model=opus effort=xhigh -->' "$st/waves/w-on/handoff-s1.md" \
+    && P "$n 표시 줄 한 줄" || F "$n" "표시 줄 없음: $(grep -F rd-relaunch "$st/waves/w-on/handoff-s1.md")"
+  has "$n" "$st/waves/w-on/handoff-s1.md" "$st/reports/s1-relaunch.md"
+  for q in same none; do
+    grep -qF "rd-relaunch" "$st/waves/w-$q/handoff-s1.md" && F "$n" "$q 회차에 전환 절이 붙음" || P "$n $q 회차에는 전환 절 없음"
+  done
+  printf '{"wave":"w-bad","why":"x","streams":[{"slug":"s1","title":"t","frs":["2026-11-08-s1-fr"],"owns":"a","notes":"- n","impl_model":"opuz"}]}\n' > "$T/$n.bad.json"
+  python3 "$r/rd-workflow/scripts/fr_do/handoff.py" "$T/$n.bad.json" --launch > "$o" 2>&1; rc=$?
+  [ "$rc" = 2 ] && P "$n 잘못된 impl_model rc=2" || F "$n" "rc=$rc (기대 2) — $(cat "$o")"
+  has "$n" "$o" "s1: impl_model 'opuz'"
+  [ -e "$st/waves/w-bad" ] && F "$n" "잘못된 값인데 wave 를 만듦" || P "$n 잘못된 값이면 wave 를 만들지 않음"
+}
+
 report_reask_rule() {
   # 옛 인계로 띄운 줄기에는 handoff.py 가 만든 규칙이 없어, 호출 세션이 do.md 「감시 이벤트 처리」 REPORT 행의 절차 문장을 보냅니다.
   # 그 문장에서 다시 띄우기 규칙이 빠지거나 대화 글 예외에 닫힘이 다시 들어가면 그 줄기의 질문이 done 으로 끝납니다.
@@ -835,6 +891,128 @@ print(repr(m.active_row({"slug":"s1","owns_paths":["a.txt","b/"],"frs":["2026-11
   [ "$r" = "'s1\\ta.txt;b/\\t2026-11-08-x;2026-11-08-y\\n'" ] && P "$n slug·경로·FR stem 3칸" || F "$n" "$r"
 }
 
+# --- relaunch (설계 뒤 구현 세션 재기동) -------------------------------------
+# 탭 닫기 판정이 읽는 화면 조각 — 경계는 색 코드 + `─`, 입력줄은 `❯` + U+00A0(test_session_launch.sh 의 탭 닫기 시험과 같은 꼴).
+RL_RULE="$(printf '─%.0s' $(seq 1 40))"
+RL_B=$'\e[0m\e[38;2;136;136;136m'"$RL_RULE"$'\e[0m'
+RL_P="❯"$'\xc2\xa0'
+relaunch_screen() { printf '%s\n' "응답 끝" "" "$RL_B" "$RL_P${3:-}" "$RL_B" "  상태 1" > "$1/screen.$2"; }  # <가짜 폴더> <pane> [입력창의 글]
+# relaunch_tab <가짜 폴더> <slug> <탭> — 이름이 slug 이고 pane 하나인 탭, 그 탭의 입력 대기 에이전트(pane p<slug>), 닫으면 사라지는 세션
+relaunch_tab() {
+  printf '{"result":{"tab":{"label":"%s","tab_id":"%s","pane_count":1}}}\n' "$2" "$3" > "$1/tabget.$3"
+  printf '{"result":{"agents":[{"pane_id":"p%s","tab_id":"%s","name":"%s","agent_status":"idle"}]}}\n' "$2" "$3" "$2" > "$1/list"
+  echo idle > "$1/status.$2"; echo "$2" > "$1/closes.$3"
+}
+# relaunch_fake_promote <저장소> <요약 줄> — 불린 사실(인자·모델·effort)을 promote.called 에 남기고 요약 줄을 내는 가짜 promote
+relaunch_fake_promote() {
+  cat > "$1/rd-workflow/scripts/lifecycle/promote.sh" <<FAKEP
+#!/bin/bash
+echo "\$* model=\${RD_SESSION_MODEL-} effort=\${RD_SESSION_EFFORT-}" >> "$1/promote.called"
+echo "promote: 다음 기동에 사용할 모델 — \${RD_SESSION_MODEL-} (출처: RD_SESSION_MODEL)"
+echo "$2"
+FAKEP
+}
+# relaunch_prep <저장소> <가짜 폴더> <작업 상태> — promote 없이 재기동 전제를 만듭니다(worktree·색인 행·감시 목록·보고·인계 표시 줄·탭)
+relaunch_prep() {
+  local r="$1" d="$2" wt="$1-wt-s1" st
+  mkrepo "$r"; mkdir -p "$d"; mkwt "$r" s1 "$3"
+  printf '<!-- rd-relaunch: model=opus effort=xhigh -->\n' > "$wt/rd-workflow-workspace/.lifecycle/handoff.md"
+  (cd "$r" && bash -c 'source rd-workflow/scripts/lifecycle/_tasks_index.sh; tasks_index_upsert s1 fr-branch=fr/s1 worktree-path="$1" launch=ok launch-backend=herdr launch-tab=t-s1' _ "$wt")
+  st="$r/rd-workflow-workspace/.lifecycle/fr-do"; mkdir -p "$st/reports"
+  printf 's1\ta.txt\t\n' > "$st/active.tsv"; echo "전환 요청" > "$st/reports/s1-relaunch.md"
+  relaunch_tab "$d" s1 t-s1; relaunch_screen "$d" ps1
+  relaunch_fake_promote "$r" "promote: 세션 기동 결과 — ok (가짜)"
+}
+relaunch_run() {  # <저장소> <가짜 폴더> <출력 파일>
+  (cd "$1" && env -u RD_CHILD_SESSION FAKE_DIR="$2" HERDR_ENV=1 RD_WATCHD_DISABLE=1 CLAUDE_CODE_SESSION_ID= bash rd-workflow/scripts/fr_do/relaunch.sh s1) > "$3" 2>&1
+}
+relaunch_archived() {  # <이름> <저장소> — 보고가 waves/closed/ 로 옮겨지고 reports/ 에 없음
+  local st="$2/rd-workflow-workspace/.lifecycle/fr-do"
+  if ls "$st"/waves/closed/s1-*-relaunch.md >/dev/null 2>&1 && [ ! -e "$st/reports/s1-relaunch.md" ]; then P "$1 보고 보관"; else F "$1" "보고 보관 안 됨: $(ls -R "$st" | tr '\n' ' ')"; fi
+}
+
+# 정상 재기동 — 실제 promote(기동 대역)로 띄운 설계 줄기를 구현 대기로 커밋한 뒤 재기동합니다. relaunch.sh 와 promote 의 handoff_retry 사이의 약속
+#   (세션이 사라진 뒤 같은 worktree 에 다시 기동, 작업 상태 불변, 색인 갱신, 구현 모델·effort 전달)은 가짜 promote 로 잡을 수 없어 실제 promote 를 씁니다.
+relaunch_ok() {
+  local n=relaunch_ok; local r="$T/$n" o="$T/$n.out" d="$T/$n.fake" wt st tab
+  mkrepo "$r"; mkdir -p "$d"
+  printf '.worktrees/\nrd-workflow-workspace/.lifecycle/fr-do/\n' > "$r/.gitignore"
+  mkdir -p "$r/rd-workflow-workspace/.lifecycle"
+  printf '# Current Task\n\n## Task\n-\n\n## Short Title\n-\n\n## Status\n대기 중\n\n## Request\nREQUEST.md\n\n## Source FR\n-\n\n## Spec\n-\n\n## Plan\n-\n\n## Branch / Worktree\n-\n\n## Next Step\n-\n\n## Notes\n-\n' > "$r/CURRENT_TASK.md"
+  printf 'schema=1\nshort-title=-\nstatus=대기 중\nfr-branch=null\nworktree-path=null\nsource-fr=-\nbase-commit=null\nreview-session=null\n' > "$r/rd-workflow-workspace/.lifecycle/task-state"
+  printf '# Change Request\n\n## Source FR\n-\n' > "$r/REQUEST.md"
+  git -C "$r" add -A; git -C "$r" commit -qm seed
+  cat > "$T/$n.stub" <<STUB
+#!/bin/bash
+k=\$(( \$(wc -l < "$d/stub.log" 2>/dev/null || echo 0) + 1 ))
+echo "model=\${RD_SESSION_MODEL-} effort=\${RD_SESSION_EFFORT-}" >> "$d/stub.log"
+printf 'launch-tab=t-new%s\n' "\$k" >> "\$RD_LAUNCH_META_FILE"
+echo ok
+STUB
+  chmod +x "$T/$n.stub"
+  printf '# 인계 — 줄기 `s1` (t)\n\n<!-- rd-relaunch: model=opus effort=xhigh -->\n' > "$T/$n.h.md"
+  (cd "$r" && env -u RD_CHILD_SESSION FAKE_DIR="$d" HERDR_ENV=1 RD_WATCHD_DISABLE=1 CLAUDE_CODE_SESSION_ID= RD_LAUNCH_STUB="$T/$n.stub" RD_SESSION_MODEL=fable \
+    bash rd-workflow/scripts/lifecycle/promote.sh --short-title s1 --size small --source-fr - --handoff "$T/$n.h.md") > "$T/$n.p1" 2>&1 \
+    || { F "$n" "첫 promote 실패: $(tail -5 "$T/$n.p1" | tr '\n' '|')"; return; }
+  wt="$(git -C "$r" worktree list --porcelain | awk '/^worktree /{p=substr($0,10)} $0=="branch refs/heads/fr/s1"{print p}')"
+  [ -n "$wt" ] || { F "$n" "worktree 없음"; return; }
+  sed -i.bak 's/^status=.*/status=구현 대기/' "$wt/rd-workflow-workspace/.lifecycle/task-state" && rm -f "$wt/rd-workflow-workspace/.lifecycle/task-state.bak"
+  git -C "$wt" add -A; git -C "$wt" commit -qm "구현 대기"
+  st="$r/rd-workflow-workspace/.lifecycle/fr-do"; mkdir -p "$st/reports"
+  printf 's1\ta.txt\t\n' > "$st/active.tsv"; echo "전환 요청" > "$st/reports/s1-relaunch.md"
+  relaunch_tab "$d" s1 t-new1; relaunch_screen "$d" ps1
+  (cd "$r" && env -u RD_CHILD_SESSION FAKE_DIR="$d" HERDR_ENV=1 RD_WATCHD_DISABLE=1 CLAUDE_CODE_SESSION_ID= RD_LAUNCH_STUB="$T/$n.stub" \
+    bash rd-workflow/scripts/fr_do/relaunch.sh s1) > "$o" 2>&1
+  [ "$(tail -n 1 "$o")" = "RELAUNCHED s1" ] && P "$n 마지막 줄 RELAUNCHED" || F "$n" "마지막 줄: $(tr '\n' '|' < "$o")"
+  has "$n" "$d/tab.log" "tab close t-new1"
+  [ "$(sed -n 2p "$d/stub.log")" = "model=opus effort=xhigh" ] && P "$n 구현 모델·effort 로 다시 띄움" || F "$n" "대역 기록: $(tr '\n' '|' < "$d/stub.log")"
+  grep -qx 'status=구현 대기' "$wt/rd-workflow-workspace/.lifecycle/task-state" && P "$n 작업 상태 그대로" || F "$n" "task-state: $(grep status= "$wt/rd-workflow-workspace/.lifecycle/task-state")"
+  tab="$(cd "$r" && bash -c 'source rd-workflow/scripts/lifecycle/_tasks_index.sh; tasks_index_get s1 launch-tab')"
+  [ "$tab" = t-new2 ] && P "$n 색인의 탭이 새 기동 값" || F "$n" "launch-tab=$tab"
+  relaunch_archived "$n" "$r"
+}
+# 전제가 어긋나면 탭·promote 를 건드리지 않고 NOT-RELAUNCHED 로 끝나며 보고를 보관합니다. 탭을 닫은 뒤에는 되돌릴 수 없으므로 전제를 먼저 가려야 합니다.
+relaunch_refused() {
+  local n=relaunch_refused v r d o st want
+  for v in status agent mark launch; do
+    r="$T/$n.$v"; d="$T/$n.$v.fake"; o="$T/$n.$v.out"
+    case "$v" in status) relaunch_prep "$r" "$d" "구현 중" ;; *) relaunch_prep "$r" "$d" "구현 대기" ;; esac
+    case "$v" in
+      status) want="구현 대기" ;;
+      agent) want="Claude"; (cd "$r" && bash -c 'source rd-workflow/scripts/lifecycle/_tasks_index.sh; tasks_index_upsert s1 agent=codex') ;;
+      mark) want="표시 줄"; : > "$r-wt-s1/rd-workflow-workspace/.lifecycle/handoff.md" ;;
+      launch) want="ok"; (cd "$r" && bash -c 'source rd-workflow/scripts/lifecycle/_tasks_index.sh; tasks_index_upsert s1 launch=unknown') ;;
+    esac
+    relaunch_run "$r" "$d" "$o"
+    case "$(tail -n 1 "$o")" in "NOT-RELAUNCHED s1 ("*"$want"*) P "$n $v → NOT-RELAUNCHED" ;; *) F "$n" "$v: $(tr '\n' '|' < "$o")" ;; esac
+    [ ! -e "$d/tab.log" ] && [ ! -e "$r/promote.called" ] && P "$n $v 탭·promote 건드리지 않음" || F "$n" "$v: tab.log=$(cat "$d/tab.log" 2>/dev/null) promote=$(cat "$r/promote.called" 2>/dev/null)"
+    relaunch_archived "$n $v" "$r"
+  done
+}
+# 입력창에 보내지 않은 글이 있으면 세 번 시도한 뒤 RELAUNCH-RETRY 로 끝나고 보고를 남깁니다(다음 사건·사용자의 「재기동」 으로 다시 시도).
+relaunch_retry() {
+  local n=relaunch_retry; local r="$T/$n" d="$T/$n.fake" o="$T/$n.out" c
+  relaunch_prep "$r" "$d" "구현 대기"; relaunch_screen "$d" ps1 "쓰던 글"
+  relaunch_run "$r" "$d" "$o"
+  case "$(tail -n 1 "$o")" in "RELAUNCH-RETRY s1 (입력창에 보내지 않은 글이 있음"*) P "$n 마지막 줄 RELAUNCH-RETRY" ;; *) F "$n" "$(tr '\n' '|' < "$o")" ;; esac
+  c="$(grep -c '^tab get t-s1' "$d/tabget.log" 2>/dev/null)"
+  [ "${c:-0}" -ge 3 ] && P "$n 탭 닫기를 세 번 시도" || F "$n" "tab get ${c:-0}회"
+  [ ! -e "$d/tab.log" ] && [ ! -e "$r/promote.called" ] && P "$n 탭·promote 건드리지 않음" || F "$n" "tab.log=$(cat "$d/tab.log" 2>/dev/null) promote=$(cat "$r/promote.called" 2>/dev/null)"
+  [ -f "$r/rd-workflow-workspace/.lifecycle/fr-do/reports/s1-relaunch.md" ] && P "$n 보고가 남음" || F "$n" "보고가 없어짐"
+}
+# 탭을 닫은 뒤 새 세션이 뜨지 않으면 RELAUNCH-FAILED 와 함께 다시 띄우기·직접 열기 명령과 붙여 넣을 인계 문구를 냅니다(설계 탭이 없어 사용자가 복구).
+relaunch_failed() {
+  local n=relaunch_failed; local r="$T/$n" d="$T/$n.fake" o="$T/$n.out"
+  relaunch_prep "$r" "$d" "구현 대기"; relaunch_fake_promote "$r" "promote: 세션 기동 결과 — failed (가짜)"
+  relaunch_run "$r" "$d" "$o"
+  [ "$(tail -n 1 "$o")" = "RELAUNCH-FAILED s1 (promote: 세션 기동 결과 — failed (가짜))" ] && P "$n 마지막 줄 RELAUNCH-FAILED" || F "$n" "$(tr '\n' '|' < "$o")"
+  has "$n" "$d/tab.log" "tab close t-s1"
+  grep '^다시 띄우기:' "$o" | grep -qF 'RD_SESSION_MODEL=opus' && P "$n 다시 띄우기 명령" || F "$n" "다시 띄우기 줄: $(grep '^다시' "$o")"
+  grep '^직접 열기:' "$o" | grep -qF -- '--model opus' && P "$n 직접 열기 명령" || F "$n" "직접 열기 줄: $(grep '^직접' "$o")"
+  sed -n '/^붙여 넣을 인계 문구:/,$p' "$o" | grep -q '^구현 세션:' && P "$n 붙여 넣을 인계 문구에 구현 세션 줄" || F "$n" "인계 문구: $(tr '\n' '|' < "$o")"
+  relaunch_archived "$n" "$r"
+}
+
 # --- self_compact ---------------------------------------------------------
 # 자기 압축은 탭 닫기와 같이 색이 든 화면의 입력 상자(같은 색 테두리 두 줄 사이의 ❯ 줄)로 입력줄을 읽습니다.
 SC_BD=$'\e[38;2;136;136;136m────────\e[0m'
@@ -953,11 +1131,11 @@ watch_hc_stream() {
   printf 's1\t\n' > "$WS/active.tsv"; echo idle > "$WD/hcstatus.s1"
   printf '응답 끝\n❯ \n  87%% 390k/450k  $0.01\n' > "$WD/hcscreen.t-s1"
   watch_run "$o"; wait_for "$o" "STREAM s1 idle"; wait_for "$o" "CTX s1 87% idle"; settle 1
-  echo blocked > "$WD/hcstatus.s1"; echo 5 > "$WD/hcms.s1"; wait_for "$o" "STREAM s1 blocked"; settle 2
-  echo 7 > "$WD/hcms.s1"; wait_for "$o" "STREAM s1 blocked" 2; settle 2
+  fset "$WD/hcms.s1" 5; fset "$WD/hcstatus.s1" blocked; wait_for "$o" "STREAM s1 blocked"; settle 2
+  fset "$WD/hcms.s1" 7; wait_for "$o" "STREAM s1 blocked" 2; settle 2
   : > "$WD/hcfail.s1"; settle 3; rm -f "$WD/hcfail.s1"; settle 2
   count_is "$n" "$o" "STREAM s1 gone" 0
-  echo error > "$WD/hcstatus.s1"; wait_for "$o" "STREAM s1 error"; settle 1
+  fset "$WD/hcstatus.s1" error; wait_for "$o" "STREAM s1 error"; settle 1
   rm -f "$WD/hcstatus.s1"; wait_for "$o" "STREAM s1 gone"; settle 1; watch_stop
   count_is "$n" "$o" "STREAM s1 idle" 1; count_is "$n" "$o" "STREAM s1 blocked" 2; count_is "$n" "$o" "STREAM s1 error" 1; count_is "$n" "$o" "STREAM s1 gone" 1
   count_is "$n" "$o" "CTX s1 87% idle" 1
@@ -1022,8 +1200,9 @@ stream_send_blocked() {
 }
 
 CASES="grant_not_archive_hold grant_dirty_main_hold grant_dirty_state_dir_hint grant_merging_main_hold grant_conflict_hold grant_mergetree_error_holds grant_no_branch_skips_merge grant_auto_only_ok
-watch_blocked_once watch_blocked_seq_change watch_two_streams_both_seen watch_report_once watch_report_across_restart watch_report_answered_skipped watch_idle_skipped_while_user_qa watch_idle_again_after_working watch_ctx_threshold watch_ctx_working watch_queue_change watch_queue_ignores_action_path watch_long_slug_agent_name watch_beats_queue watch_queue_fail_no_beat watch_queue_recover_reemits watch_stale_row_skipped watch_stale_then_relaunch_reports once_commit_then_fresh once_same_stage_no_dup once_blocked_then_working_keeps_line once_queue_reason_and_fail once_unwritable_stage_fails
-close_not_closed_keeps_row close_closed_removes_row close_numeric_slug_string_compare close_stale_branch_back_keeps_tab close_stale_branch_back_during_pull close_stale_never_closes_tab close_passes_task_list_tab_note close_passes_tab_only_through_rd close_waits_then_lists close_wait_timeout close_no_wait_when_idle close_wait_zero handoff_generate_paths handoff_design_qa report_reask_rule handoff_bad_slug_rejected handoff_launch_session_env handoff_bad_session_value_rejected handoff_wave_reserved handoff_launch_verdict handoff_launch_dup_lines handoff_claim_state handoff_active_row
+watch_blocked_once watch_blocked_seq_change watch_two_streams_both_seen watch_report_once watch_report_across_restart watch_report_answered_skipped watch_idle_skipped_while_user_qa watch_idle_again_after_working watch_ctx_threshold watch_ctx_working watch_queue_change watch_queue_ignores_action_path watch_long_slug_agent_name watch_beats_queue watch_queue_fail_no_beat watch_queue_recover_reemits watch_stale_row_skipped watch_stale_then_relaunch_reports watch_relaunch_gone_hidden once_commit_then_fresh once_same_stage_no_dup once_blocked_then_working_keeps_line once_queue_reason_and_fail once_unwritable_stage_fails
+close_not_closed_keeps_row close_closed_removes_row close_numeric_slug_string_compare close_stale_branch_back_keeps_tab close_stale_branch_back_during_pull close_stale_never_closes_tab close_passes_task_list_tab_note close_passes_tab_only_through_rd close_waits_then_lists close_wait_timeout close_no_wait_when_idle close_wait_zero handoff_generate_paths handoff_design_qa handoff_impl_relaunch report_reask_rule handoff_bad_slug_rejected handoff_launch_session_env handoff_bad_session_value_rejected handoff_wave_reserved handoff_launch_verdict handoff_launch_dup_lines handoff_claim_state handoff_active_row
+relaunch_ok relaunch_refused relaunch_retry relaunch_failed
 compact_sent compact_status_below_input compact_no_status_after_input compact_below_limit compact_typing_waits compact_ghost_suggestion compact_working compact_unreadable compact_typing_from_start compact_no_input_line_from_start compact_blocked_from_start compact_recheck_typing compact_missing_input_line compact_recheck_read_fail compact_recheck_status_gone compact_recheck_below_limit compact_recheck_line_gone
 watch_hc_stream close_hc_waits_then_lists compact_hc_sent stream_backend stream_send_blocked"
 # 환경변수(FAKE_DIR 등)가 섞이지 않게 케이스마다 서브셸로 병렬 실행합니다.

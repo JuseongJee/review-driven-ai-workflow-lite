@@ -20,7 +20,7 @@
 
 - `rd-workflow-workspace/handoffs/review_pipeline/<session-id>/`
 - `<session-id>` 는 `<YYYYMMDD_HHMMSS>_<세션 slug>` 입니다. fr 브랜치에서 만든 세션은 시각과 세션 slug 사이에 작업 slug 가 들어갑니다(`<YYYYMMDD_HHMMSS>_<작업 slug>_final-diff-review`). 병렬 줄기가 같은 초에 세션을 열어도 이름이 겹치지 않게 하기 위해서입니다. 자기 plan 의 spec/plan review 세션은 이름에 작업 slug 가 이미 있으므로(`<YYYYMMDD_HHMMSS>_<HHMM>-<작업 slug>-spec-plan-review`) 붙이지 않습니다.
-- 턴 파일(`turns/`)은 git 이 추적하지 않습니다(`.gitignore`). 리뷰를 돌린 체크아웃에만 남는 로컬 기록입니다. 커밋하는 기록은 `SESSION.md`·`CHECKPOINT.md`·`USER_ACTION.md`·`PROMPTS.md`·`reviewer_runs.tsv`·측정 파일(`turn_metrics.tsv`·`finding_metrics.tsv`), 판정 기록(`judge/`·`judge_runs.tsv`)과 리뷰 요약 보고(`rd-workflow-workspace/reports/reviews/`)입니다.
+- 턴 파일(`turns/`)은 git 이 추적하지 않습니다(`.gitignore`). 리뷰를 돌린 체크아웃에만 남는 로컬 기록입니다. 병렬 첫 리뷰 턴의 세션 사본과 독립 리뷰(`turns/parallel/`)도 같은 로컬 기록입니다. 커밋하는 기록은 `SESSION.md`·`CHECKPOINT.md`·`USER_ACTION.md`·`PROMPTS.md`·`reviewer_runs.tsv`·측정 파일(`turn_metrics.tsv`·`finding_metrics.tsv`), 판정 기록(`judge/`·`judge_runs.tsv`)과 리뷰 요약 보고(`rd-workflow-workspace/reports/reviews/`)입니다.
 - seal 은 작업 트리의 턴 파일 해시를 `reviewer_runs.tsv` 와 대조하고, archive 게이트는 커밋된 마커만 읽습니다. 그래서 턴 파일을 커밋하지 않아도 종결과 발행이 그대로 동작합니다.
 - archive 와 `rd task list` 는 작업 worktree 를 지우기 전에 그 worktree 의 턴 파일을 기본 체크아웃의 같은 경로로 복사합니다. 기본 체크아웃에 다른 내용이 있거나 복사가 실패하면 worktree 를 지우지 않고 사유와 `cmp` 확인 명령을 보입니다. 다른 컴퓨터의 clone 에는 턴 파일이 없으므로, 진행 중인 리뷰는 그 리뷰를 시작한 컴퓨터에서 이어 갑니다.
 
@@ -123,7 +123,7 @@ Reviewer 턴이 턴 한도에 닿아 `awaiting-user` 로 끝나거나 한도 때
 
 1. `rd task set-status "구현 중"` 후 수정을 커밋합니다. `구현 중`·`검증 중` 의 커밋은 게이트가 허용합니다.
 2. `rd task set-status "검증 중"` → `verify_record.sh` 로 검증 → `rd task set-status "diff review 대기"`.
-3. `bash rd-workflow/scripts/prepare_review_pipeline.sh diff --base <종결 세션의 review-head-oid>` 로 새 세션을 만듭니다. `--base` 를 주면 마지막으로 리뷰한 커밋 뒤의 변경만 리뷰합니다. 빼면 diff 전체를 처음부터 다시 리뷰합니다.
+3. `bash rd-workflow/scripts/prepare_review_pipeline.sh diff --base <종결 세션의 review-head-oid>` 로 새 세션을 만듭니다. `--base` 를 주면 마지막으로 리뷰한 커밋 뒤의 변경만 리뷰합니다. 빼면 diff 전체를 처음부터 다시 리뷰합니다. 종결 뒤 기본 브랜치를 병합했으면 `--base` 를 빼고 `bash rd-workflow/scripts/prepare_review_pipeline.sh diff` 로 만듭니다. 기준이 병합한 기본 브랜치 끝이 되어 이 작업의 변경과 충돌 해소만 리뷰합니다. `--base <종결 세션의 review-head-oid>` 로 열면 병합해 들어온 다른 작업의 변경까지 리뷰 대상이 됩니다. 직접 PR 발행처럼 `origin/<기본 브랜치>` 를 병합했어도 같습니다. 직접 PR 발행 작업은 `origin/<기본 브랜치>` 쪽 분기점이 더 앞이면 그것을 기준으로 쓰므로, 로컬 기본 브랜치가 뒤처져 있어도 병합해 들어온 원격 변경은 빠집니다.
 4. 새 세션을 만든 뒤 상태 파일(task-state·`CURRENT_TASK.md`)을 커밋합니다. 새 세션은 미종결이라 게이트가 통과시킵니다.
 5. 새 세션의 `turns/001_author.md` 를 쓰고 `run_review_turn.sh <새 세션>` 으로 잇습니다. 종결되면 `rd review seal <새 세션>` 을 실행합니다.
 
@@ -146,7 +146,7 @@ Reviewer 턴이 턴 한도에 닿아 `awaiting-user` 로 끝나거나 한도 때
 - 후보는 우선순위(`review-tools.json` 의 `default_priority`, 리뷰 종류별 `overrides` 포함)에서 계열이 작업 AI 와 같은 도구를 뺀 목록입니다. 어댑터(`adapter_<도구>.sh`)나 바이너리가 없는 후보는 건너뜁니다.
 - 순서는 `reviewer_runs.tsv` 에서 마지막으로 성공한 리뷰어의 다음 후보부터 원형으로 돕니다. 첫 턴은 첫 후보입니다.
 - 한 턴에서 후보가 실행에 실패하면 다음 독립 후보로 넘깁니다. 다음 독립 후보가 있고 세션이 깨끗할 때(실패한 턴 파일이 생기지 않음)만 넘기고, 그 밖에는 지금처럼 실패로 끝냅니다. 반쯤 쓴 턴 위에 다른 리뷰어를 돌리지 않기 위해서입니다.
-- 건너뛴 후보는 `SESSION.md` `## Tool History` 에 `skipped: <도구> — <사유>` 줄로 남고, 세션 폴더의 `reviewer_skips.tsv`(열: `turn`·`tool`·`target-sig`·`kind`·`reason`·`epoch`)에도 남습니다. `kind` 는 `unavailable`(어댑터·바이너리 없음)·`exec-fail`(실행 실패)·`same-family`(계열이 작업 AI 와 같음)·`family-unknown`(모델 계열 불명)입니다. 최종 모델 계열이 작업 AI 와 같아 빠진 agy 는 독립 후보가 하나도 없을 때 자기 리뷰 후보로 남아 `self_review_policy` 로 판정합니다.
+- 건너뛴 후보는 `SESSION.md` `## Tool History` 에 `skipped: <도구> — <사유>` 줄로 남고, 세션 폴더의 `reviewer_skips.tsv`(열: `turn`·`tool`·`target-sig`·`kind`·`reason`·`epoch`)에도 남습니다. `kind` 는 `unavailable`(어댑터·바이너리 없음)·`exec-fail`(실행 실패)·`same-family`(계열이 작업 AI 와 같음)·`family-unknown`(모델 계열 불명)입니다. 여기에 병렬 첫 리뷰 턴의 자리 뽑기가 남기는 `login`(로그인 풀림)·`rank`(같은 계열인데 상위 모델이 아니거나 순위를 판정할 수 없음)·`parallel-fail`(병렬 실행 실패)이 더 있습니다. 이 셋은 기록 전용이고 아래의 후보 계산·확인 턴·종결 판정은 읽지 않습니다(「병렬 첫 리뷰 턴」). 최종 모델 계열이 작업 AI 와 같아 빠진 agy 는 독립 후보가 하나도 없을 때 자기 리뷰 후보로 남아 `self_review_policy` 로 판정합니다.
 - 같은 대상(target-sig)에서 `exec-fail` 로 빠진 후보는 그 대상의 확인 대상과 다음 후보 계산에서 뺍니다. 대상이 바뀌면(Author 가 고침) 다시 후보에 넣습니다. 같은 대상에서 다시 시도하려면 `RD_REVIEW_RETRY_SKIPPED=1` 을 붙여 실행합니다.
 - 독립 후보가 하나도 없으면(작업 AI 계열만 남음) 그 도구로 자기 리뷰를 하고, 「self-review 차단 게이트」 가 그대로 적용됩니다. 게이트가 막지 않아 자기 리뷰 턴이 성공하면 `reviewer_runs.tsv` 에 `mode=self-review` 행이 남습니다.
 
@@ -172,6 +172,94 @@ Reviewer 턴이 턴 한도에 닿아 `awaiting-user` 로 끝나거나 한도 때
 4. 3 대신, 같은 target-sig 에서 독립 후보가 모두 빠졌고 자기 리뷰 턴(`mode=self-review`)이 성공해 `no-objection` 이면 종결입니다(자기 리뷰로 종결). 게이트가 막았거나 자기 리뷰 실행이 실패했으면 종결이 아닙니다.
 
 `reviewer_runs.tsv` 에 `target-sig` 열이 없는 옛 세션은 1·2 만 봅니다. `rd review seal` 은 종결이 아니면 거부하고, `core.md`·`task-tracking.md` 의 게이트 갱신 시점과 `request-to-reviewed-plan`·`implement-reviewed-plan`·`final-diff-review`·`autopilot` skill 의 종결 확인이 모두 이 판정을 읽습니다.
+
+## 병렬 첫 리뷰 턴
+
+`full` 등급의 `spec-plan-review`·`diff-review` 세션은 첫 Reviewer 턴을 여러 리뷰어가 동시에, 서로의 결과를 보지 않고 리뷰할 수 있습니다. `run_review_turn.sh` 가 스스로 돌리며 따로 실행하는 명령은 없습니다. 독립 리뷰들은 그 턴의 리뷰어가 Reviewer 턴 하나로 합칩니다. 합친 턴 뒤는 위 「리뷰어 선택과 순환」 과 아래 「판정 턴」 그대로입니다.
+
+설정은 `rd-workflow/config/models.json` 의 `parallel_review` 칸입니다(`rd-workflow/docs/guides/config_reference.md` 「병렬 첫 리뷰 칸」). 칸이 없으면 꺼져 있고 지금까지와 같이 리뷰어 하나가 리뷰합니다. 지금 값은 `bash rd-workflow/scripts/model_select.sh show parallel` 로 봅니다.
+
+### 도는 조건
+
+아래가 모두 맞을 때만 병렬 단계가 돕니다. 하나라도 아니면 단일 리뷰입니다.
+
+1. 환경 변수 `RD_PARALLEL_REVIEW` 가 `0` 이 아닙니다.
+2. 리뷰 종류가 `spec-plan-review` 또는 `diff-review` 입니다.
+3. 등급이 `full` 입니다(리뷰어 모델 규칙의 tier 와 같은 값입니다).
+4. 첫 Reviewer 턴입니다. 세션 `turns/` 에 Reviewer 턴 파일이 없고 `reviewer_runs.tsv` 에 실행 행이 없습니다. 확인 턴, `--reopen`, `--decision`, 둘째 이후 Reviewer 턴은 병렬로 돌지 않습니다.
+5. 그 턴의 리뷰어가 독립 후보입니다. 독립 후보가 없어 자기 리뷰가 되는 턴은 「self-review 차단 게이트」 가 먼저이므로 병렬 단계가 돌지 않습니다.
+6. `parallel_review` 칸이 켜져 있습니다.
+7. 뽑힌 자리가 2개 이상입니다.
+
+1~6 이 아니어서 돌지 않을 때는 아무 줄도 더 나오지 않습니다. 6 까지 맞았는데 자리가 2개 미만이면 `병렬 첫 리뷰: 쓸 수 있는 자리가 <n>개라 단일 리뷰로 진행합니다.` 와 뺀 후보 줄이 나옵니다. 판정 턴, gap-check, `standard` 등급 리뷰, project-context 리뷰에는 병렬 단계가 없습니다.
+
+### 자리 뽑기
+
+`parallel_review.reviewers` 의 후보(`tool`·`model`·`effort`)를 적힌 순서대로 보아 `max_reviewers`(기본 3)개까지 뽑습니다.
+
+- 앞 후보와 도구·모델이 같은 후보(Codex 계열 이름은 푼 뒤의 모델로 봅니다), 어댑터나 바이너리가 없는 후보, 모델 목록에서 풀지 못한 Codex 계열 후보, 모델이 없어 계열을 알 수 없는 agy 후보는 뺍니다.
+- 작업 AI 와 모델 계열이 같은 후보는 `parallel_review.model_rank` 의 순위 목록에서 작업 모델보다 상위일 때만 뽑습니다. 순위 목록이 없거나, 작업 모델을 알 수 없거나, 작업 모델이나 후보 모델이 목록에 없거나, 후보의 순위가 작업 모델과 같거나 낮으면 뺍니다. 목록에 적힌 것만 보며 이름으로 상하를 추측하지 않습니다.
+- 순위 목록의 조각은 모델 이름의 `-` 로 나눈 토막과 맞춥니다. 조각 `opus` 는 `opus`·`claude-opus-5-5`·`claude-opus-5-5-high` 와 맞고 `claude-octopus-1` 과는 맞지 않습니다.
+- 작업 모델은 환경 변수 `RD_AUTHOR_MODEL` 이 있으면 그 값입니다. 없으면 작업 AI 가 claude 일 때 작업 세션(`CLAUDE_CODE_SESSION_ID`)의 transcript 에서 마지막으로 응답한 모델을 읽고, codex 일 때 `models.json` 의 `session.codex.model`(없으면 `~/.codex/config.toml` 의 `model`)을 읽습니다.
+- 빠진 자리는 목록의 다음 후보로 채웁니다. 같은 도구를 모델만 달리해 두 자리에 둘 수 있습니다.
+- 병렬 자리에는 리뷰어 칸(`review.<도구>`)의 모델·effort 와 규칙을 적용하지 않습니다. 후보에 적은 값만 넘기고, 비어 있으면 CLI 기본값입니다.
+
+### 로그인 사전 확인
+
+리뷰어를 띄우기 전에 뽑힌 자리의 도구마다 로그인 상태를 확인합니다.
+
+| 도구 | 확인 명령 | 로그인 명령 |
+|---|---|---|
+| codex | `codex login status` | `codex login` |
+| claude | `claude auth status` | `claude auth login` |
+| agy | `agy login --status` | `agy login` |
+
+- exit 0 이면 로그인됨입니다. exit 1 이고 출력에 그 도구의 로그아웃 문구가 있을 때만 풀림으로 봅니다. 그 밖의 결과(다른 종료 코드, 다른 문구, 10초 안에 끝나지 않음, 표에 없는 도구)는 확인 불가이고 로그인된 것으로 보고 진행합니다.
+- 풀려 있으면 herdr pane 안에서는 로그인용 pane 을 띄워 로그인 명령을 실행하고 `login_wait_seconds`(기본 180)초까지 3초마다 다시 확인합니다. 시간 안에 로그인되면 그 자리를 씁니다. 시간이 지난 뒤에 확인된 로그인은 받지 않습니다. 대기가 끝나면 로그인용 pane 을 닫습니다.
+- 시간이 지났거나 herdr 밖·무인 실행·`RD_PARALLEL_PANE=0`·`login_wait_seconds: 0` 이면 그 도구를 빼고 `reviewer_skips.tsv` 에 `kind=login` 행을 남긴 뒤 나머지로 진행합니다. 예비 후보의 로그인은 기다리지 않습니다.
+- 쓸 수 있는 자리가 하나만 남으면 단일 리뷰로 돌아갑니다.
+
+### 독립 리뷰와 합침
+
+- 자리마다 세션 사본을 받습니다. 사본은 `<세션>/turns/parallel/<턴 번호>/<자리 번호>-<도구>/` 이고 `SESSION.md`·`CHECKPOINT.md`·`USER_ACTION.md`·Author 턴의 복사본이 들어갑니다. 리뷰어는 평소의 Reviewer 턴을 자기 사본에서 그대로 수행해 `<사본>/turns/<턴 번호>_reviewer.md` 를 씁니다. 지시문(`<사본>/PROMPT.md`)과 어댑터 출력(`<사본>/adapter.log`)도 사본에 남습니다. 이 두 파일은 소유자만 읽는 권한으로 만듭니다.
+- 모든 자리의 사본과 지시문을 만들고 pane 을 띄운 뒤에 어댑터를 연달아 실행합니다. 자리들은 같은 작업 트리를 읽으며, 재현 작업을 프로젝트 밖 임시 폴더에서 하라는 지시가 그대로 들어갑니다.
+- 독립 리뷰가 끝나면 그 턴의 리뷰어(평소 규칙으로 뽑히는 독립 후보)가 세션 폴더에 Reviewer 턴 하나를 씁니다. 지시문 맨 위에 합침 지시가 실리며, 대상을 처음부터 다시 리뷰하지 않고 독립 리뷰들을 합칩니다.
+  - 같은 결함(같은 자리의 같은 원인)을 가리키는 지적은 하나로 합칩니다.
+  - 지적마다 `출처: R1 codex, R2 agy` 줄과 `신뢰도: 높음`(둘 이상이 냄) 또는 `신뢰도: 보통`(하나가 냄) 줄이 붙습니다.
+  - 한 리뷰어만 냈다는 이유로 지적을 빼지 않습니다. 빼는 경우는 금지 범주, 범위 규칙에 따른 `범위 밖:`·`메모:` 줄, 인용을 확인했더니 사실이 틀린 지적입니다. 사실이 틀려 뺀 지적은 Disagreement 에 `기각:` 줄로 남습니다.
+  - 리뷰어끼리 결함 여부가 갈린 지적은 지적으로 남고 그 사실이 지적에 적힙니다. 합치는 리뷰어가 정하지 않고 사람에게 묻지 않습니다.
+- Author 는 합친 턴의 지적에 평소처럼 응답합니다. `신뢰도` 줄은 몇 명이 냈는지를 알리는 표시이고, 응답 규칙(지적마다 사실 확인 뒤 수용·반박·보류)은 같습니다. 리뷰어끼리 갈린 지적이 남으면 판정 턴이 정합니다.
+- 스크립트는 합친 턴에 `출처`·`신뢰도` 줄이 있는지 강제하지 않습니다. 독립 리뷰 파일이 사본에 남아 있으므로 대조할 수 있습니다.
+
+### 실패·중단·다시 실행
+
+- 자리 하나가 실패해도(어댑터 실패, 시간 초과, 턴 파일 없음) 다른 자리를 기다립니다. 실패한 자리는 `reviewer_skips.tsv` 에 `kind=parallel-fail` 행으로 남습니다.
+- 성공한 독립 리뷰가 1개 이상이면 합침 턴으로 갑니다. 이미 끝난 리뷰를 버리고 같은 대상을 다시 리뷰하지 않기 위해서입니다. 0개면 합침 지시 없이 단일 리뷰로 갑니다.
+- 병렬 단계 동안 HUP·INT·TERM 을 받으면 실행 중인 자리의 어댑터 모두에 TERM 을 보내고 `RD_REVIEW_TERM_GRACE` 초(기본 15)까지 기다린 뒤 남은 것을 KILL 합니다. pane 을 닫고 신호 종료 코드(129·130·143)로 끝납니다. 신호는 자리 뽑기·로그인 대기·사본 준비·pane 띄우기·어댑터 실행·대기의 어느 구간에서 와도 같은 방식으로 처리하고, 중단이 기록된 뒤에는 새 자리·pane·어댑터를 만들지 않으며 단일 리뷰나 합침 턴도 시작하지 않습니다. 세션은 `awaiting-reviewer`·`Reviewer` 그대로이므로 같은 명령으로 다시 실행합니다.
+- 모든 자리가 끝나면 `<병렬 폴더>/result.tsv` 에 대상 서명과 자리별 결과가 남습니다. 합침 턴만 실패했다가 같은 대상에서 다시 실행하면 독립 리뷰를 다시 돌리지 않고 그 결과로 합칩니다. `RD_REVIEW_RETRY_SKIPPED=1` 이면 병렬 단계를 새로 돌립니다.
+- 중단된 병렬 폴더(`result.tsv` 없음)나 대상이 바뀐 병렬 폴더는 지우지 않고 `<턴 번호>.old-<n>` 으로 이름을 바꾼 뒤 새로 시작합니다.
+- 끝나지 않는 자리가 있으면 병렬 단계는 그 자리 어댑터의 대기 상한(`WAIT_TIMEOUT`, 기본 7200초. codex·claude 는 유휴 임계도 있음)까지 기다립니다. 진행 줄에 그 자리가 계속 「실행 중」 으로 나옵니다. 기다리지 않으려면 실행을 중단(TERM·Ctrl-C)한 뒤 `RD_PARALLEL_REVIEW=0` 으로 그 턴을 단일 리뷰로 돌리거나, 그 후보를 `parallel_review.reviewers` 에서 뺍니다. agy 전역 hook 이 사람의 답을 기다리면 agy 자리도 그 답을 기다리며 멈춥니다(`config_reference.md` 「병렬 첫 리뷰 칸」).
+- 병렬 단계의 어떤 실패도 그 턴을 실패로 끝내지 않습니다. 병렬 폴더나 지시문을 만들지 못하면 경고 한 줄 뒤 단일 리뷰로 갑니다. 예외는 중단 신호뿐입니다.
+
+### 과정 표시와 기록
+
+- herdr pane 안에서 실행하면 자리마다 pane 이 focus 없이 뜨고 그 자리의 진행을 보입니다. 자리 1 은 작업 세션 pane 의 오른쪽, 자리 2 는 자리 1 의 아래, 자리 3 은 작업 세션 pane 의 아래입니다. 자리가 셋이면 작업 세션과 함께 2x2 가 됩니다. 병렬 단계가 끝나면(성공·실패·중단) pane 을 닫습니다. herdr 밖, `claude -p` 무인 실행, `RD_PARALLEL_PANE=0` 이면 뜨지 않습니다. pane 을 띄우거나 닫지 못해도 경고 한 줄만 내고 리뷰는 같은 결과로 끝납니다. agy 는 끝날 때 한 번에 출력하므로 그 pane 은 끝까지 비어 있을 수 있습니다.
+- stderr 에 뽑힌 자리(`병렬 첫 리뷰: 자리 3개 — R1 codex(…) · …`), 뺀 후보와 사유(`병렬 첫 리뷰: 뺀 후보 — …`), `RD_REVIEW_HEARTBEAT` 초(기본 60)마다의 진행 줄, 자리별 결과(`병렬 첫 리뷰 결과: R1 codex ok 412s 지적 5 · …`)가 나옵니다. 실패한 자리는 `adapter.log` 경로가 함께 나옵니다. 병렬 단계가 돈 턴은 stdout 에 `parallel reviewers: <성공 수>/<자리 수>` 가 더 나옵니다.
+- `SESSION.md` Tool History 에 뺀 후보마다 `skipped: <도구> — 병렬 자리: <사유>` 줄이, 병렬 단계가 끝나면 `parallel <턴 번호>: R1 codex ok, R2 agy fail` 한 줄이 남습니다.
+- `reviewer_runs.tsv` 는 합친 턴의 한 줄만 받습니다. 자리별 실행은 아래 「턴 계측」 의 `parallel` 행으로 남습니다. 병렬 자리의 독립 리뷰는 턴 수에 들지 않고 합친 턴이 한 턴입니다.
+
+### 끄기
+
+- 한 번만 끄기: `RD_PARALLEL_REVIEW=0 bash rd-workflow/scripts/run_review_turn.sh <세션>`
+- 계속 끄기: `models.json` 의 `parallel_review.enabled` 를 `false` 로 씁니다.
+- pane 만 끄기: `RD_PARALLEL_PANE=0`
+
+### 지금 게이트와의 관계
+
+- 같은 계열 제외와 self-review 차단 게이트는 턴의 리뷰어(합침을 맡는 도구)에만 적용합니다. 작업 AI 와 같은 계열의 상위 모델은 순위 규칙을 통과하면 병렬 자리 하나를 맡을 수 있지만, 세션의 Reviewer 턴을 쓰는 도구는 될 수 없습니다.
+- 확인 턴과 종결 판정(`rd review converged`)은 `reviewer_runs.tsv` 만 읽으므로 그대로입니다. 병렬 자리에서 지적을 내지 않은 도구도 확인 턴 대상이면 확인 턴을 받습니다.
+- 병렬 단계가 `reviewer_skips.tsv` 에 남기는 `kind` 는 `login`·`rank`·`parallel-fail` 뿐이고, 종결 판정과 확인 턴은 이 값들을 읽지 않습니다.
+- 판정 턴의 Reviewer 턴 수는 세션 `turns/` 바로 아래의 파일로 세므로 합친 턴이 1회입니다.
 
 ## 판정 턴
 
@@ -608,13 +696,13 @@ cp rd-workflow/config/review-tools.json.example rd-workflow/config/review-tools.
 |----|------|--------|
 | `default_priority` | 도구 우선순위 | 예시 파일은 `["codex", "agy", "claude"]`, 설정 파일이 없으면 내장 `codex → claude` |
 | `tools.<name>.bin` | 바이너리 경로 (`null`이면 PATH 탐색) | `null` |
-| `tools.claude.self_review_warning` | 셀프 리뷰 경고 표시 | `true` |
-| `tools.claude.self_review_policy` | self-review 정책 `block`(기본,차단) / `warn`(경고 후 통과) / `off`(무음 통과) | `block` |
+| `tools.<name>.self_review_warning` | 셀프 리뷰 경고 표시 — 자기 리뷰 턴이면 도구와 상관없이 `run_review_turn.sh` 가 터미널 경고와 턴 파일 첫 줄 `Self-Review Notice` 를 넣는다 | `true` |
+| `tools.<name>.self_review_policy` | self-review 정책 `block`(기본,차단) / `warn`(경고 후 통과) / `off`(무음 통과) | `block` |
 | `overrides.<type>.priority` | 리뷰 타입별 우선순위 오버라이드 | - |
 
 `REVIEW_TOOLS_CONFIG` 환경변수로 설정 파일 경로를 override할 수 있다.
 
-모델·effort 는 `rd-workflow/config/models.json` 에서 고치고 `bash rd-workflow/scripts/model_select.sh show review` 로 확인합니다.
+모델·effort 는 `rd-workflow/config/models.json` 에서 고치고 `bash rd-workflow/scripts/model_select.sh show review` 로 확인합니다. 병렬 첫 리뷰 턴의 자리는 같은 파일의 `parallel_review` 칸이고 `bash rd-workflow/scripts/model_select.sh show parallel` 로 확인합니다.
 `models.json` 은 `rd-workflow/config/models.json.example` 을 복사해 만들고, 경로는 `RD_MODELS_CONFIG` 환경변수로 바꿀 수 있습니다.
 칸과 우선순위는 `rd-workflow/docs/guides/config_reference.md` 「models.json」 절을 따릅니다.
 리뷰 턴은 도구마다 어댑터 실행 직전에 stderr 로 실행 줄을 냅니다.
@@ -656,6 +744,8 @@ Claude 실제 effort 가 `미확인` 이면 init 이벤트가 effort 를 담지 
 칸은 `turn / review_type / findings / main / appendix / cite_ok / violations` 이다.
 검사는 경고만 한다(fail-open) — 위반도 파싱 오류도 턴 결과와 세션 상태를 바꾸지 않고, 기록 실패는 stderr 에 `⚠️  finding metric 기록 실패` 로 표시된다.
 `turn_metrics.tsv` 와는 별개 파일이다.
+
+병렬 첫 리뷰 턴이 돌면 `turn_metrics.tsv` 에 자리마다 한 줄이 더 남습니다. 열은 리뷰어 턴과 같고 `review_type` 칸이 `parallel`, `turn` 칸이 그 Reviewer 턴 번호, `model_basis`·`effort_basis` 칸이 `parallel_review`, `verdict` 칸이 독립 리뷰의 지적 유무(`objection`·`no-objection`, 실패한 자리는 `fail`)입니다. 「리뷰 비용」 줄의 리뷰 도구 시간·토큰 합과 「이번 턴」 토큰에 병렬 자리의 실행이 들어갑니다. 끝난 병렬 결과를 다시 쓰는 실행은 행을 더하지 않습니다.
 
 판정 턴을 실행하면 `turn_metrics.tsv` 에 한 줄이 더 남습니다. 열은 리뷰어 턴과 같고 `review_type` 칸이 `judge`, `turn` 칸이 판정을 부른 Reviewer 턴 번호입니다. 그 실행의 「리뷰 비용」 줄은 판정 뒤에 나오며, 리뷰 도구 시간·토큰 합에 판정 실행이 들어갑니다. 이의별 판정은 `judge_runs.tsv` 에 남습니다(위 「판정 턴」 의 「판정 파일과 기록」).
 

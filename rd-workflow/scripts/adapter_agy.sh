@@ -7,8 +7,9 @@
 #
 # adapter_claude.sh 와 같은 대기 계약(review_wait.sh 공유)·종료 코드·정리 순서를 쓴다.
 # 다른 것은 호출 형태뿐이다: agy 는 stdin 을 읽지 않으므로(S0 실측: 빈 -p 는 empty prompt 오류)
-# 지시문을 -p 인자로 넘기고, 출력은 끝에 JSON 한 덩어리다. agy 는 독립 리뷰어라 self-review
-# 경고·헤더 삽입이 없고, 판정 턴용 「답만 받기」 모드도 없다.
+# 지시문을 -p 인자로 넘기고, 출력은 끝에 JSON 한 덩어리다. 판정 턴용 「답만 받기」 모드는 없다.
+# agy 도 모델 계열이 작업 AI 와 같으면 자기 리뷰 후보가 된다. 자기 리뷰 경고와 턴 파일의
+# Self-Review Notice 는 넣지 않는다 — run_review_turn.sh 가 도구와 상관없이 넣는다.
 set -euo pipefail
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -384,11 +385,14 @@ model_args=()
 [[ -n "${TOOL_EFFORT:-}" ]] && model_args+=(--effort "$TOOL_EFFORT")
 
 # agy 는 stdin 을 읽지 않는다 — 지시문(24KB 상한)을 -p 인자로 넘긴다.
-# --mode accept-edits 는 파일 편집을 자동 승인한다(턴 파일을 쓰려면 필요).
+# --mode auto 는 작업 폴더 안 편집(턴 파일)을 묻지 않고 승인하고, 셸 명령은 agy 터미널 샌드박스 안에서
+# 묻지 않고 실행한다. 샌드박스 밖 명령은 agy 의 안전 검토가 판정한다. 무인 실행(-p)은 승인이 필요한
+# 도구를 기다리지 않고 거부한다. accept-edits 는 셸 명령을 모두 거부해 리뷰어가 git diff 도 쓰지 못했다
+# (agy 1.5.32 실측). agy 전역 hook(PreToolUse)이 사람의 답을 기다리면 모드와 상관없이 그 답을 기다린다.
 prompt_text="$(cat "$PROMPT_FILE")" || { echo "지시문 파일을 읽을 수 없습니다: $PROMPT_FILE" >&2; exit 1; }
 set -m
 "$agy_bin" -p "$prompt_text" ${model_args[@]+"${model_args[@]}"} \
-  --mode accept-edits --output-format json \
+  --mode auto --output-format json \
   < /dev/null > "$RW_LOG_PATH" 2>&1 4<&- 5<&- 6<&- 7>&- 8>&- 9>&- &
 agy_pid=$!
 set +m

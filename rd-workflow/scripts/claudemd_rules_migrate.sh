@@ -23,7 +23,9 @@
 # 판정 순서 (첫 일치):
 #   ① 제목 다음 줄이 `<!-- rd-workflow:project-override -->` → keep
 #      (`(서두)` 는 제목 줄이 없으므로 맨 앞 `#` 제목 줄을 뺀 첫 비지 않은 줄이 표식이면 keep)
-#   ② 제목이 clone 현재 CLAUDE.md 에 있음 (`(서두)` 는 본문이 그 서두와 같을 때만) → keep
+#   ② 제목이 clone 현재 CLAUDE.md 또는 AGENTS.md 에 있음 (`(서두)` 는 본문이 clone CLAUDE.md 의 서두와 같을 때만) → keep
+#      지시 파일을 나눈 템플릿은 프로젝트가 채우는 절(`## 언어`·`## 프로젝트 규칙`)을 AGENTS.md 에 둡니다. 그 제목을 함께
+#      봐야 아직 나누지 않은 프로젝트 CLAUDE.md 의 같은 제목 절이 keep 으로 남습니다 (옮기는 것은 M025).
 #   ③ 같은 제목이 프로젝트 파일에 두 번 이상 → ambiguous
 #   ④ 같은 제목의 기준 절 중 하나와 정규화 본문이 cmp -s 로 같음 → template
 #   ⑤ 제목이 기준 집합에 있음 → modified
@@ -113,6 +115,12 @@ ids_for() { LC_ALL=C H="$2" awk -F'\t' '$2 == ENVIRON["H"] { print $1 }' "$1"; }
 parse_sections "$PROJECT_FILE" p > "$WORK/proj.list" || die "프로젝트 CLAUDE.md 파싱 실패"
 parse_sections "$CLONE/CLAUDE.md" c > "$WORK/cur.list" || die "clone CLAUDE.md 파싱 실패"
 cat "$WORK/cur.list" >> "$WORK/base.list"
+# clone AGENTS.md 의 제목을 「현재 템플릿 제목」 에 더합니다 (판정 ②). `(서두)` 는 더하지 않습니다 — 서두 keep 은 clone
+# CLAUDE.md 의 서두와 본문이 같을 때뿐입니다. clone 에 AGENTS.md 가 없으면(나누기 전 템플릿) 건너뜁니다.
+if [[ -f "$CLONE/AGENTS.md" && -r "$CLONE/AGENTS.md" ]]; then
+  parse_sections "$CLONE/AGENTS.md" a > "$WORK/agents.list" || die "clone AGENTS.md 파싱 실패"
+  LC_ALL=C awk -F'\t' '$2 != "(서두)"' "$WORK/agents.list" >> "$WORK/cur.list"
+fi
 
 # 현재 rules 파일
 ri=0

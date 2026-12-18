@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
-# adapter_claude.sh — Claude Code CLI 어댑터 (self-review, background 실행 + watchdog+wait)
+# adapter_claude.sh — Claude Code CLI 어댑터 (background 실행 + watchdog+wait)
 # 환경변수: SESSION_PATH, PROMPT_FILE, EXPECTED_TURN_FILE,
 #           TOOL_BIN, PROJECT_ROOT,
 #           TOOL_MODEL  (선택 — 빈 값이면 --model 을 붙이지 않음 = CLI 기본값)
 #           TOOL_EFFORT (선택 — 빈 값이면 --effort 를 붙이지 않음 = CLI 기본값)
-#           SELF_REVIEW_WARNING (default: true)
 #           TOOL_ANSWER_ONLY (선택 — 1 이면 「답만 받기」: claude 에 읽기 도구(Read·Glob·Grep)만 주고 MCP 서버는
 #                             싣지 않으며, claude 의 마지막 답을 이 어댑터가 EXPECTED_TURN_FILE 에 쓴다. 판정 턴이 쓴다)
 #
 # codex 와 같은 대기 계약(review_wait.sh 공유)을 쓴다. codex 와 다른 것은 호출 형태
 # (stream-json 활동 신호)·표시 포맷터(claude_format_line)·last-message 부재 뿐이다.
+# 자기 리뷰 경고와 턴 파일의 Self-Review Notice 는 넣지 않는다 — run_review_turn.sh 가 도구와 상관없이 넣는다.
 set -euo pipefail
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -34,12 +34,6 @@ claude_bin="${TOOL_BIN:-claude}"
 if ! command -v "$claude_bin" &>/dev/null; then
   echo "Claude CLI를 찾을 수 없습니다: $claude_bin" >&2
   exit 1
-fi
-
-# 셀프 리뷰 경고 (CLI 출력)
-if [[ "${SELF_REVIEW_WARNING:-true}" == "true" ]]; then
-  echo "⚠️  독립 리뷰어를 사용할 수 없어 Claude(self-review)로 fallback합니다." >&2
-  echo "    셀프 리뷰는 독립성이 보장되지 않습니다." >&2
 fi
 
 # --- 설정 ---
@@ -585,27 +579,6 @@ if [[ ! -f "$EXPECTED_TURN_FILE" ]]; then
   echo "Claude did not create the expected turn file: $EXPECTED_TURN_FILE" >&2
   echo "    claude 출력 로그: ${log_final}" >&2
   exit 1
-fi
-
-# 셀프 리뷰 경고를 턴 파일 헤더에 삽입 (답만 받기에서는 넣지 않는다 — 그 파일은 리뷰어 턴이 아니다)
-if [[ "$answer_only" -eq 0 && "${SELF_REVIEW_WARNING:-true}" == "true" ]]; then
-  local_tmp="$(mktemp)" || { echo "adapter_claude: 임시 파일 생성 실패 (mktemp rc≠0, TMPDIR='${TMPDIR:-}')" >&2; exit 1; }
-  [[ -n "$local_tmp" && -f "$local_tmp" ]] || { echo "adapter_claude: 임시 파일 경로 검증 실패 (TMPDIR='${TMPDIR:-}')" >&2; exit 1; }
-  chmod 600 "$local_tmp"
-  {
-    echo '> **⚠️ Self-Review Notice:** 이 턴은 독립 리뷰어 대신 Claude(self-review)가 작성했습니다. 독립성이 보장되지 않으므로 결과를 비판적으로 검토하세요.'
-    echo ''
-    cat "$EXPECTED_TURN_FILE"
-  } > "$local_tmp"
-  # 발행은 이미 끝났으므로 여기서의 실패는 상태 파일에 반영할 수 없다. 삼키지 않고
-  # 사실을 화면에 남긴다 — 상태 파일의 `outcome: ok` 는 **발행 시점의 사실**이며
-  # 헤더 삽입까지 성공했다는 뜻이 아님을 함께 밝힌다.
-  if ! mv "$local_tmp" "$EXPECTED_TURN_FILE"; then
-    rm -f "$local_tmp" 2>/dev/null || true
-    echo "self-review 헤더를 턴 파일에 삽입하지 못했습니다: ${EXPECTED_TURN_FILE}" >&2
-    echo "    턴 파일 자체는 남아 있습니다. 상태 파일의 outcome 은 발행 시점(헤더 삽입 이전) 기준입니다: ${RW_STATUS_FILE}" >&2
-    exit 1
-  fi
 fi
 
 exit 0

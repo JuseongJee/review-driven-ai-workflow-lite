@@ -27,7 +27,8 @@ git clone --depth 1 <배포 repo URL> /tmp/ai-workflow-lite-src
 템플릿 소스에서 현재 작업 디렉토리(프로젝트 루트)에 아래 파일을 복사합니다.
 
 복사 대상:
-- `CLAUDE.md`
+- `AGENTS.md` (프로젝트 규칙을 적는 곳 — 모든 AI 공통)
+- `CLAUDE.md` (첫 줄 `@AGENTS.md` 로 `AGENTS.md` 를 읽음. Claude Code 전용 내용)
 - `.claude/rules/rd-workflow/` (전체 디렉토리)
 - `REQUEST.md`
 - `PROJECT_CONTEXT.md`

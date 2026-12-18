@@ -14,7 +14,7 @@ spec.json 예:
      "owns": "`rd-workflow/scripts/_task_common.sh`, 그 테스트",
      "owns_paths": ["rd-workflow/scripts/_task_common.sh"],
      "notes": "- 알아 둘 것 불릿들(마크다운)\\n- 검증: 프로젝트 규칙의 검증 절차",
-     "model": "opus", "effort": "high"}
+     "model": "fable", "effort": "high", "impl_model": "opus"}
   ],
   "design_qa": true
 }
@@ -24,6 +24,9 @@ model·effort 는 (선택) 그 줄기 작업 세션의 모델·effort 입니다.
 값이 있는 칸만 --launch 가 promote 환경에 RD_SESSION_MODEL·RD_SESSION_EFFORT 로 넣습니다. 칸이 없거나 빈 문자열이면
 호출 세션의 환경을 그대로 넘겨 세션 기동의 기본 순서(환경 변수 → models.json 세션 칸 → 부모 세션 따라가기)를 따릅니다.
 허용 값은 세션 칸과 같고 model_select.sh 의 분류기로 판정합니다. 하나라도 어긋나면 인계 파일을 쓰거나 줄기를 띄우기 전에 rc 2 로 끝납니다.
+impl_model 은 (선택) 구현 세션 모델입니다. 값이 있고 model 과 다르면 인계 파일에 「설계 뒤 구현 세션 전환」 절과 표시 줄
+`<!-- rd-relaunch: model=<impl_model> effort=<effort> -->` 을 넣습니다. 그 줄기는 spec/plan 리뷰를 마치면 구현하지 않고 전환 요청 보고를 쓰고,
+호출 세션이 fr_do/relaunch.sh 로 설계 탭을 닫고 같은 worktree 에 이 모델로 다시 띄웁니다(do.md 「감시 이벤트 처리」). 허용 값은 model 과 같습니다.
 owns 는 인계 파일에 보이는 사람용 문자열이고, owns_paths 는 --launch 성공 시 active.tsv 에 쓰는 경로 배열입니다.
 active.tsv 한 줄은 `<slug>\t<owns_paths 를 ; 로 이음>\t<frs 를 ; 로 이음>` 입니다(pick.sh 가 3번째 칸의 FR 을 재선정에서 보류).
 인계 파일은 <상태 폴더>/waves/<wave>/handoff-<slug>.md 에 씁니다. waves/<wave>/ 가 이미 있으면 rc 2 로 멈춥니다(wave 이름은 회차 식별자).
@@ -78,6 +81,34 @@ def design_qa_section():
 - 코드·git 기록·문서를 읽어 답할 수 있는 것은 묻지 않고 직접 확인합니다.
 - 묻는 방법은 위 「사용자에게 직접 묻는 질문」 절을 따릅니다. 설계 질문도 선택 창으로 묻습니다.
 - 물을 것이 없으면 묻지 않고 진행합니다. 그 사실을 사용자에게 한 줄로 알립니다.
+
+"""
+
+
+# 전환 절 표시 줄. fr_do/relaunch.sh 가 worktree 인계 파일에서 이 꼴의 줄을 찾아 구현 모델·effort 를 읽습니다. 바꾸면 함께 바꿉니다.
+RELAUNCH_MARK = "<!-- rd-relaunch: model={model} effort={effort} -->"
+
+
+def relaunch_section(s, reports):
+    """impl_model 이 있고 model 과 다른 줄기의 인계 파일에 넣는 절: 설계를 마치면 구현은 같은 worktree 의 새 세션이 잇습니다."""
+    im = str(s.get("impl_model") or "")
+    m = str(s.get("model") or "")
+    if not im or im == m:
+        return ""
+    mark = RELAUNCH_MARK.format(model=im, effort=str(s.get("effort") or ""))
+    shown = f"`{m}`" if m else "지금 모델"
+    return f"""## 설계 뒤 구현 세션 전환 (구현은 `{im}` 새 세션)
+
+{mark}
+
+호출 세션이 이 줄기의 설계(REQUEST·spec·plan 작성과 spec/plan 리뷰)는 이 세션({shown})에, 구현부터는 같은 worktree 에 `{im}` 로 새로 띄우는 세션에 맡겼습니다. 위 표시 줄은 호출 세션의 재기동 명령이 읽으므로 고치지 않습니다. 이 절은 호출 세션의 지시이며, 아래에서 멈추는 것은 `rd-workflow/docs/flows/AUTONOMY.md` 「절대 멈추지 않는다」 보다 우선합니다.
+
+- spec/plan 리뷰를 거치는 작업(`full`)에만 적용합니다. 리뷰 없이 구현하는 등급으로 진행하면 이 절을 건너뛰고 이 세션에서 끝까지 합니다.
+- spec/plan 리뷰가 `converged` 로 종결되면 평소대로 상태를 `구현 대기` 로 바꾸고 `CURRENT_TASK.md`(종결 기록, Next Step 의 구현 시작점)를 갱신합니다. 설계 문답·리뷰에서 정했는데 REQUEST·spec·plan 에 없는 것은 그 문서에 옮겨 적습니다. 새 세션은 이 대화를 보지 못합니다.
+- 그 기록을 모두 커밋해 worktree 에 커밋하지 않은 변경을 남기지 않습니다. 구현을 시작하지 않고 `{reports}/{s['slug']}-relaunch.md` 에 전환 요청(spec·plan 경로, 마지막 커밋)을 쓰고 `bash rd-workflow/scripts/rd watch poke` 를 실행합니다(실패해도 무시). 사용자에게 묻지 않습니다.
+- 이 탭에 「설계를 마쳤습니다 — 호출 세션이 이 탭을 닫고 `{im}` 새 세션으로 구현을 넘깁니다」 를 알리고 턴을 끝냅니다. 호출 세션이 이 탭을 닫습니다.
+- 호출 세션이 「재기동하지 않습니다 — 이 세션에서 구현을 이어 가십시오」 를 보내면 이 세션에서 구현을 잇습니다. 전환 요청은 다시 쓰지 않습니다.
+- 첫 입력에 「구현 세션:」 줄이 있거나 이 인계를 받았을 때 상태가 이미 `구현 대기` 면 당신은 재기동된 구현 세션입니다. 전환 요청을 쓰지 않고 구현부터 잇습니다. 그 뒤의 절차(검증·final diff review·발행·마감 보고)는 이 인계를 그대로 따릅니다.
 
 """
 
@@ -158,14 +189,15 @@ def classify(pairs):
 
 
 def check_session_values(spec):
-    """줄기 항목의 model·effort 를 띄우기 전에 모두 검사합니다. 어긋나면 rc 2."""
+    """줄기 항목의 model·effort·impl_model 을 띄우기 전에 모두 검사합니다. 어긋나면 rc 2."""
     items = []
     for s in spec["streams"]:
-        for kind in ("model", "effort"):
+        for kind in ("model", "effort", "impl_model"):
             v = str(s.get(kind) or "")
             if v:
                 items.append((s["slug"], kind, v))
-    kinds = classify([(k, v) for _, k, v in items])
+    # impl_model 은 모델 칸과 같은 값을 받습니다.
+    kinds = classify([("model" if k == "impl_model" else k, v) for _, k, v in items])
     bad = [f"{slug}: {k} {v!r}" for (slug, k, v), c in zip(items, kinds) if c == "invalid"]
     if bad:
         print("세션 모델·effort 값이 올바르지 않습니다. 어느 줄기도 띄우지 않았습니다"
@@ -221,6 +253,7 @@ def build(spec, root, state):
         ctx = f"\n{spec['context']}\n" if spec.get("context") else ""
         uq = user_question_section(s["slug"], reports)
         qa = design_qa_section() if spec.get("design_qa") else ""
+        rl = relaunch_section(s, reports)
         # 첫 줄 모양은 session_launch.sh 의 _session_handoff_title 이 읽어 인계 문구의 `작업: <제목>` 줄로 씁니다.
         body = f"""# 인계 — 줄기 `{s['slug']}` ({s['title']})
 
@@ -236,7 +269,7 @@ def build(spec, root, state):
 
 {goal_note(root)}{s['notes'].strip()}
 
-{uq}{qa}## 파일 소유
+{uq}{qa}{rl}## 파일 소유
 
 | 줄기 | 소유 파일 |
 | --- | --- |

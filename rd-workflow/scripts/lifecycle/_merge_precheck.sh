@@ -327,17 +327,25 @@ EOF2
 }
 
 # rd_merge_conflict_guide <prefix> <fr-branch> <default-branch> <fr-worktree>
-#   stdout: 해소 절차 안내 6줄(첫 줄은 prefix 바로 뒤, 단계 줄은 prefix 뒤 2칸 들여쓰기). 출력 위치는 호출부가 정한다.
+#   stdout: 해소 절차 안내 8줄(첫 줄은 prefix 바로 뒤, 단계 줄은 prefix 뒤 2칸 들여쓰기). 출력 위치는 호출부가 정한다.
 #   <fr-branch> 는 호출부 문맥용이며 문구에는 쓰지 않는다(안내는 작업 worktree 안에서 실행하는 절차다).
+#   4단계는 병합 뒤 새 리뷰를 여는 명령을 따로 한 줄로 낸다. 기준이 병합한 기본 브랜치 끝이어야 이 작업의 변경과 충돌
+#   해소만 리뷰한다(--base <이전 리뷰 head> 는 병합해 들어온 다른 작업의 변경까지 넣는다). 그래서 --base 없이 연다 —
+#   prepare_review_pipeline.sh 가 기본 브랜치와의 merge-base 를 기준으로 쓰고, 직접 PR 발행(origin/<기본> 병합)이면
+#   origin/<기본> 과의 merge-base 를 쓴다.
 rd_merge_conflict_guide() {
-  local pre="${1:-}" def="${3:-}" wt="${4:-}"
+  local pre="${1:-}" def="${3:-}" wt="${4:-}" open why
   [[ -n "$def" ]] || def="<기본 브랜치>"
   [[ -n "$wt" ]] || wt="<작업 worktree>"
+  open="bash rd-workflow/scripts/prepare_review_pipeline.sh diff"
+  why="--base 없이 열면 기준이 병합한 ${def} 끝이 되어 이 작업의 변경과 충돌 해소만 봅니다. --base <이전 리뷰 head> 로 열면 병합해 들어온 다른 작업의 변경까지 리뷰합니다"
   printf '%s리뷰한 코드와 %s 의 변경을 합친 결과는 리뷰를 거쳐야 발행할 수 있습니다. 작업 worktree(%s)에서:\n' "$pre" "$def" "$wt"
   printf '%s  1. bash rd-workflow/scripts/rd task set-status "구현 중"\n' "$pre"
   printf '%s  2. git merge %s   — 충돌을 풀고 커밋합니다\n' "$pre" "$def"
   printf '%s  3. bash rd-workflow/scripts/rd task set-status "검증 중" 후 검증, bash rd-workflow/scripts/verify_record.sh -- <검증 명령>\n' "$pre"
-  printf '%s  4. bash rd-workflow/scripts/rd task set-status "diff review 대기" 후 새 final diff review 세션을 종결합니다\n' "$pre"
+  printf '%s  4. bash rd-workflow/scripts/rd task set-status "diff review 대기" 후 새 final diff review 세션을 아래 명령으로 열어 종결합니다\n' "$pre"
+  printf '%s     %s\n' "$pre" "$open"
+  printf '%s     (%s)\n' "$pre" "$why"
   printf '%s  5. bash rd-workflow/scripts/rd review seal <새 세션> → set-status "아카이브 보류" → 기록 커밋 → 다시 발행\n' "$pre"
 }
 

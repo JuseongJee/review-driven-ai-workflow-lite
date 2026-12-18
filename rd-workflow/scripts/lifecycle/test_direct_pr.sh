@@ -636,15 +636,21 @@ t_conflict_stops() {
   ok "t_conflict_stops: set-status 구현 중 안내" 'rd task set-status "구현 중"' "$out"
   ok "t_conflict_stops: merge 안내" "git merge origin/main" "$out"
   no "t_conflict_stops: rd pr reopen 없음" "rd pr reopen" "$out"
+  # 안내가 낸 새 리뷰 명령을 그대로 씁니다(아래에서 그 세션의 기준을 확인합니다).
+  x="$(printf '%s\n' "$out" | grep -F 'prepare_review_pipeline.sh diff' | head -1 | sed 's/^archive:[[:space:]]*//')"
+  [[ -n "$x" ]] || { fail "t_conflict_stops: 새 리뷰 명령 안내 없음: $out"; return; }
   # 안내대로 복구: 구현 중 → merge·해소·커밋 → 새 리뷰 종결·seal·아카이브 보류 → archive
   ( cd "$WT" && bash rd-workflow/scripts/rd task set-status "구현 중" ) >"$TMP/cs1.log" 2>&1 || { fail "t_conflict_stops: set-status 구현 중 실패: $(cat "$TMP/cs1.log")"; return; }
   git -C "$WT" fetch -q origin main
   git -C "$WT" merge -q origin/main >/dev/null 2>&1 || true
   printf '합친 결과\n' >"$WT/app.txt"
   git -C "$WT" add -A && git -C "$WT" commit -q -m "main 병합" || { fail "t_conflict_stops: 병합 커밋 실패"; return; }
-  ( cd "$WT" && bash rd-workflow/scripts/prepare_review_pipeline.sh diff ) >"$TMP/prep2.log" 2>&1 || true
+  ( cd "$WT" && eval "$x" ) >"$TMP/prep2.log" 2>&1 || true
   ses2="$(ls -d "$WT"/rd-workflow-workspace/handoffs/review_pipeline/*final-diff-review 2>/dev/null | tail -1)"
-  [[ -n "$ses2" && "$ses2" != "$SES" ]] || { fail "t_conflict_stops: 새 리뷰 세션 생성 실패: $(cat "$TMP/prep2.log")"; return; }
+  [[ -n "$ses2" && "$ses2" != "$SES" ]] || { fail "t_conflict_stops: 새 리뷰 세션 생성 실패($x): $(cat "$TMP/prep2.log")"; return; }
+  # 없으면 새는 실수: 안내한 명령(--base 없음)이 origin/main 보다 뒤처진 로컬 main 을 기준으로 삼아, 병합해 들어온 원격 변경까지 리뷰합니다.
+  eq "t_conflict_stops: 새 세션 기준 = 병합한 origin/main 끝" "$(sed -n 's/^- review-base-oid: //p' "$ses2/SESSION.md")" "$(git -C "$WT" rev-parse origin/main)"
+  ok "t_conflict_stops: origin/main 기준 알림" "비교 기준을 origin/main 쪽 분기점" "$(cat "$TMP/prep2.log")"
   mkdir -p "$ses2/turns"
   printf '# 001 Author\n\n## Summary\n요약\n\n## PR 본문\n\n### Summary\n- 무엇을: 데모 변경\n\n### User-visible Changes\n- 없음\n\n## Questions For Reviewer\n- 없음\n' >"$ses2/turns/001_author.md"
   seal_and_hold "$WT" "$ses2" || { fail "t_conflict_stops: 새 seal 실패"; return; }

@@ -637,6 +637,8 @@ run_opt_reject "$S" --reopen "seal 직전 검증 실패"; reject H5b "$S"
 hasnt x "--reopen 없이 다시 실행" "H5b 옵션 제거 안내 없음"
 has x "prepare_review_pipeline.sh diff --base 0123456789abcdef0123456789abcdef01234567" "H5b 새 세션 명령(--base 마지막 리뷰 head)"
 has x 'rd task set-status "구현 중"' "H5b 수정 커밋 순서 안내"
+# 없으면 새는 실수: 종결 뒤 기본 브랜치를 병합한 사람이 --base <head> 를 따라 병합해 들어온 다른 작업의 변경까지 리뷰합니다.
+has x "기본 브랜치를 병합했으면 --base 를 빼고 bash rd-workflow/scripts/prepare_review_pipeline.sh diff 로" "H5b 병합 뒤 --base 없이 안내"
 
 echo "=== H6 awaiting-author·Reviewer ==="
 S="$TMP/h6"; mk_session "$S" awaiting-author Reviewer; author_turn "$S"

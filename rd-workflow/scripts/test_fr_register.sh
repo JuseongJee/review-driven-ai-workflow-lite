@@ -441,6 +441,17 @@ out="$(reg "$R" hd1)"; rc=$?
 [[ "$(cd "$R" && git rev-parse main)" == "$old_h" ]] && pass "머리행 불일치: main ref 불변 (회귀 확인)" || fail "main ref 가 움직임"
 tmp_clean "머리행 불일치"
 
+echo "== 인덱스 아래 다른 표: 행은 활성 인덱스 표 끝에 =="
+# 인덱스 아래에 완료 항목 표가 있는 파일에서 기본 브랜치 체크아웃으로 등록한다. 워킹트리 행은 /fr add 처럼 fr_cmd.sh index-row 가 인덱스 표 끝에 넣는다.
+# 합성이 파일의 마지막 표 행 뒤에 넣으면 커밋본과 워킹트리의 행 위치가 달라 커밋 뒤에도 인덱스가 dirty 로 남는다.
+R="$T/r-done"; mk_repo "$R"
+( cd "$R" && printf '\n## 완료 항목\n\n| 날짜 | 제목 | 요약 |\n|---|---|---|\n| 2025-12-01 | done-a | 끝남 |\n' >> "$IDX" && git add -A && git commit -q -m "완료 표" )
+( cd "$R" && FR_DATE="$D" FR_TITLE=dn1 FR_SUMMARY="요약 dn1" FR_KIND=tooling FR_STATUS=idea FR_PRIORITY=- bash "$SCRIPT_DIR/fr_cmd.sh" index-row --root "$R" && detail_of dn1 > "$ITEMS/$D-dn1.md" )
+[[ "$(cd "$R" && awk '/^\| 2025-12-01 \| done-a/ { d = NR } /\| dn1 \|/ { n = NR } END { print (n && d && n < d) }' "$IDX")" == 1 ]] && pass "사전조건: 워킹트리 행이 완료 표 위(인덱스 표 끝)에 있음" || fail "사전조건 — 워킹트리 행 위치"
+out="$(reg "$R" dn1)"; rc=$?
+[[ "$rc" == 0 && "$(line1 "$out")" == "result=committed branch=main commit="*" reason=-" ]] && pass "완료 표 있음: committed (rc=0, reason=-)" || fail "완료 표 있음 — rc=$rc $out"
+[[ -z "$(cd "$R" && git status --porcelain -- "$IDX")" ]] && pass "완료 표 있음: 커밋 뒤 인덱스가 깨끗함(커밋본 = 워킹트리)" || fail "완료 표 있음: 커밋 뒤 인덱스 dirty — $(cd "$R" && git diff -- "$IDX")"
+
 # macOS awk 는 en_US.UTF-8 에서 한글끼리 == 를 strcoll 로 비교해 "날짜"=="제목" 을 참으로 본다 — 제목 칸 판정이 로캘과 무관해야 한다
 if LC_ALL=en_US.UTF-8 awk 'BEGIN{exit !("상세"=="제목")}' 2>/dev/null; then
   printf '| 날짜 | 제목 | 요약 | 종류 | 상태 | 우선순위 | 상세 |\n' > "$T/hdr-en.md"

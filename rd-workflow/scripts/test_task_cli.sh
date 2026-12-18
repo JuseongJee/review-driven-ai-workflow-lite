@@ -1972,6 +1972,8 @@ g_precheck
 printf 'changed\n' >> "$G/code.txt"; git -C "$G" commit -q -am "code 변경" >/dev/null 2>&1
 g_status
 g_has "재리뷰 필요" "$G_ERR" "안내(해시 불일치): 재리뷰 필요"
+# 바뀐 보호 경로를 보입니다. 없으면 새는 실수: 해시 불일치 안내에 경로가 빠져 사용자가 문서만 바뀌었는지 코드가 바뀌었는지 모릅니다.
+g_has "      code.txt" "$G_ERR" "안내(해시 불일치): seal 뒤 바뀐 보호 경로를 보임"
 
 # 전이 ② — reseal: 커밋된 stale seal + 유효한 워킹트리 seal 상태에서도 다음 행동은 '커밋' 입니다.
 #           ①만으로는 이 상태 자체가 만들어지지 않아 초안의 우선순위 오류가 재발합니다.

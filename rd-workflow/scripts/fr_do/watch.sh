@@ -12,10 +12,14 @@
 #     긴급 줄은 같은 구간의 문턱 줄을 낸 뒤에만 냅니다(문턱을 거치지 않고 긴급 문턱을 넘으면 문턱 줄·긴급 줄 순서로 함께 냄).
 #   QUEUE <발행 큐 줄;...>                    발행 큐에 처리할 요청이 생김
 #   QUEUE 조회 실패 (rc=N): <오류 첫 줄>       발행 큐를 읽지 못함(그동안 생존 표시를 남기지 않음). 회복하면 처리할 큐 줄을 QUEUE 로 다시 냄
-#   REPORT <절대 경로>                        줄기가 질문(-question.md)·마감 보고(-closing.md)를 새로 씀
+#   REPORT <절대 경로>                        줄기가 질문(-question.md)·마감 보고(-closing.md)·구현 세션 전환 요청(-relaunch.md)을 새로 씀
 #     같은 체크아웃에서 감시가 여럿 돌면 담당 감시 하나만 CTX 를 냅니다. 담당은 살아 있는 동안 바뀌지 않습니다.
 #   호출 세션이 할 일 없는 사건은 내지 않습니다(do.md 「감시 이벤트 처리」). 질문 파일 첫 줄로 판정합니다:
-#     「답변 완료」 질문의 REPORT(보고 기록은 남김), 「호출 세션은 답하지 않음」 질문이 있는 줄기의 STREAM idle·done(상태 기억은 바꿈).
+#     첫 줄이 「호출 세션은 답하지 않음」·「답변 완료」 인 질문의 REPORT(보고 기록은 남김),
+#     「호출 세션은 답하지 않음」 질문이 있는 줄기의 STREAM blocked·idle·done(상태 기억은 바꿈. 그 blocked 는 사용자에게 띄운 창입니다).
+#   전환 요청 보고(reports/<slug>-relaunch.md)가 있는 줄기의 STREAM gone 도 내지 않습니다(상태 기억은 바꿈). 재기동(fr_do/relaunch.sh)이
+#     설계 탭을 닫고 새 세션을 띄우는 동안이며, 재기동은 끝나면 그 보고를 waves/closed/ 로 옮깁니다.
+#     비어 있는 보고 파일은 쓰는 중으로 보고 판정을 미룹니다(보고 기록도 남기지 않아 다음 훑기가 다시 판정).
 # 줄기 목록: <상태 폴더>/active.tsv 첫 열(로컬 브랜치 fr/<slug> 가 없는 낡은 줄은 건너뜀). 보고 폴더: <상태 폴더>/reports/. 컨텍스트 알림 기록: <상태 폴더>/watch-ctx/<slug>.1·.2
 # CTX 담당 감시 기록: <상태 폴더>/watch-owner/owner.<세대>(내용: 그 세대 담당 감시의 PID). 가장 큰 세대가 지금 담당입니다.
 # 발행 큐를 읽은 반복마다 큐에 감시 생존 표시를 남깁니다(작업 세션의 rd publish request·wait 가 감시 없음을 경고하는 근거).
@@ -156,14 +160,17 @@ ctx_owner() {
   done
   return 0
 }
-# reports/*.md 의 "<이름><TAB><mtime>" 줄. 어느 OS 에서나 같게 python 으로 읽습니다(date -r 은 BSD 전용).
+# reports/*.md 의 "<이름><TAB><mtime><TAB><크기>" 줄. 어느 OS 에서나 같게 python 으로 읽습니다(date -r 은 BSD 전용).
+# mtime 과 크기는 한 번의 stat 에서 읽습니다. 따로 읽으면 그 사이에 빈 파일이 채워질 때 빈 때의 mtime 을 기록하고 채운 내용으로
+#   REPORT 를 내므로, 다음 훑기가 바뀐 mtime 을 보고 같은 보고를 다시 냅니다.
 report_mtimes() {
   python3 -I -c 'import os,sys
 d=sys.argv[1]
 for n in sorted(os.listdir(d)):
     p=os.path.join(d,n)
     if n.endswith(".md") and os.path.isfile(p):
-        print(n+"\t"+repr(os.stat(p).st_mtime))' "$REPORTS" 2>/dev/null
+        s=os.stat(p)
+        print(n+"\t"+repr(s.st_mtime)+"\t"+str(s.st_size))' "$REPORTS" 2>/dev/null
 }
 # 알린 보고는 상태 폴더의 watch-seen.tsv("<이름><TAB><mtime>")에 남깁니다. 감시를 다시 걸면 이 기록과 비교하므로
 # 이미 알린 보고는 다시 알리지 않고, 감시가 꺼져 있던 동안(첫 기동 전·Monitor 재등록 사이) 쓰인 보고는 알립니다.
@@ -270,7 +277,10 @@ EOT
       fi
       if [[ "$(get "prev.$s")" != "$st" ]]; then
         case "$st" in
-          blocked|gone|error) out "STREAM $s $st"; put "rep.$s" "$st" ;;
+          # 줄기가 사용자 답을 기다리는 중(질문 파일 대기 표시)이면 blocked 는 사용자에게 띄운 창이라 내지 않습니다.
+          blocked) [[ "$(qa_first "$s")" != "$QA_WAIT" ]] && out "STREAM $s $st"; put "rep.$s" "$st" ;;
+          # 전환 요청 보고가 있는 동안의 gone 은 재기동이 설계 탭을 닫은 것이라 내지 않습니다(do.md 「감시 이벤트 처리」).
+          gone|error) [[ "$st" == gone && -f "$REPORTS/$s-relaunch.md" ]] || out "STREAM $s $st"; put "rep.$s" "$st" ;;
           # 줄기가 사용자 답을 기다리는 중(질문 파일 대기 표시)이면 호출 세션이 할 일이 없으므로 내지 않습니다.
           idle|done) [[ "$(get "rep.$s")" != rest && "$(qa_first "$s")" != "$QA_WAIT" ]] && out "STREAM $s $st"; put "rep.$s" rest ;;
           # 다시 일하기 시작하면 휴지 표시를 지워, 일을 마치고 다시 멈출 때 알립니다(idle·done 사이 전환만 억제).
@@ -278,18 +288,23 @@ EOT
         esac
         put "prev.$s" "$st"
       elif [[ "$st" == blocked && -n "$sq" && -n "$(get "seq.$s")" && "$sq" != "$(get "seq.$s")" ]]; then
-        # blocked 가 이어지지만 그 사이 상태가 바뀌었다 돌아왔습니다. 떠 있는 창이 앞 창과 다를 수 있으므로 다시 알립니다.
-        out "STREAM $s blocked"
+        # blocked 가 이어지지만 그 사이 상태가 바뀌었다 돌아왔습니다. 떠 있는 창이 앞 창과 다를 수 있으므로 다시 알립니다(사용자 답 대기 중이면 내지 않음).
+        [[ "$(qa_first "$s")" != "$QA_WAIT" ]] && out "STREAM $s blocked"
       fi
       put "seq.$s" "$sq"
     done 3< "$LIST"
   fi
   mt="$(report_mtimes)"
-  while IFS=$'\t' read -r n m; do
+  while IFS=$'\t' read -r n m sz; do
     [[ -n "$n" ]] || continue
     if [[ "$(get "seen.$n")" != "$m" ]]; then
-      # 사용자가 탭에서 답을 마친 질문은 호출 세션이 할 일이 없으므로 내지 않고, 다시 세지 않도록 기록만 남깁니다.
-      [[ "$n" == *-question.md && "$(qa_first "${n%-question.md}")" == "$QA_DONE" ]] || out "REPORT $REPORTS/$n"
+      # 비어 있으면 쓰는 중(파일을 비운 뒤 쓰는 도구)입니다. 표시 줄을 읽기 전이므로 내지도 기록하지도 않고 다음 훑기에 다시 봅니다.
+      #   비었는지는 mtime 과 같은 stat 의 크기로 봅니다(report_mtimes).
+      [[ "$sz" != 0 ]] || continue
+      # 사용자가 줄기 탭에서 직접 답하는 질문은 대기 중이든 답을 마쳤든 호출 세션이 할 일이 없으므로 내지 않고, 다시 세지 않도록 기록만 남깁니다.
+      #   두 표시 줄 모두 거르므로 줄기가 답을 덧붙이는 것과 첫 줄을 바꾸는 것의 순서와 상관없이 내지 않습니다.
+      q1=""; [[ "$n" == *-question.md ]] && q1="$(qa_first "${n%-question.md}")"
+      [[ "$q1" == "$QA_WAIT" || "$q1" == "$QA_DONE" ]] || out "REPORT $REPORTS/$n"
       put "seen.$n" "$m"; printf '%s\t%s\n' "$n" "$m" >> "$SEEN_W" || wfail
     fi
   done <<EOT

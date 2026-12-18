@@ -329,7 +329,7 @@ cp_handoff_write() {  # <ai> <slug> <브랜치> <worktree> <기본 브랜치>
 같은 작업을 여러 AI 가 따로 풉니다. 이 줄기는 그 가운데 $label 안을 만듭니다. 작업 내용은 \`$CP_STATE/task.md\` 에 있습니다.
 
 1. \`$CP_STATE/task.md\` 를 읽고 이 worktree(\`$wt\`, 브랜치 \`$br\`)에서 구현합니다.
-2. 프로젝트 규칙(\`CLAUDE.md\`·\`AGENTS.md\` 의 검증 규칙)이 정한 방법으로 고친 영역을 확인합니다.
+2. 프로젝트 규칙(\`AGENTS.md\`, 옛 배치면 \`CLAUDE.md\` 의 검증 규칙)이 정한 방법으로 고친 영역을 확인합니다.
 3. 프로젝트 커밋 규칙대로 커밋한 뒤 자기 브랜치를 올리고 PR 을 엽니다.
    - \`git push -u origin $br\`
    - \`GH_HOST=$CP_HOST gh pr create --repo $CP_REPO --base $def --head $br --title "[$ai] <한 줄 요약>" --body-file <본문 파일>\`

@@ -177,6 +177,11 @@ RD_SEAL_SESSION_ID=""
 # 검증이 통과한 **보호 트리 해시**입니다. 발행 직전 재결속(archive.sh Step 4.6) 이 이 값을
 # 소비하므로, 성공했을 때만 채우고 실패·미실행 시에는 빈 값으로 남깁니다.
 RD_SEAL_TREE_HASH=""
+# hash-mismatch 일 때 seal 때 커밋(마커 head)과 판정 대상 커밋 사이에서 바뀐 보호 경로입니다(한 줄에 하나).
+# 거부 안내에 보이는 표시용이며 판정에 쓰지 않습니다. 구하지 못했거나 다른 사유면 빈 값입니다.
+RD_SEAL_CHANGED_PATHS=""
+# 위 목록의 비교 기준인 seal 때 커밋(마커 head)입니다. hash-mismatch 일 때만 채웁니다(목록을 못 구해도 채움).
+RD_SEAL_CHANGED_FROM=""
 
 _rd_seal_fail() {
   RD_SEAL_FAIL_KIND="$1"
@@ -201,9 +206,37 @@ _rd_seal_pointer_check() {
 # 기본 쪽을 생략하면 `refs/heads/<기본 브랜치>` 입니다(원격 추적 ref 불사용).
 # **fail-closed**: 기본 브랜치 결정·merge-base(정확히 1개)·diff-tree·임시 파일·hash-object 중 하나라도
 # 실패하면 nonzero 입니다. 빈 목록(바꾼 경로 없음)은 실패가 아니며 머리만 해시합니다.
+# 해시 입력은 머리 `rd-fr-changes 1\0` 뒤에 `_rd_fr_changes_records` 의 레코드를 이은 바이트입니다.
+# 이 바이트가 바뀌면 이미 만든 종결 마커가 모두 무효가 되므로 머리와 레코드 형식을 바꾸지 않습니다.
 rd_fr_changes_hash() {
+  local root out hash rc
+  root="$(rd_repo_root)" || { echo "rd_fr_changes_hash: repo root 를 찾을 수 없습니다 — 판정 불가." >&2; return 1; }
+  out="$(mktemp "${TMPDIR:-/tmp}/rd-frc-out.XXXXXX")" \
+    || { echo "rd_fr_changes_hash: mktemp 실패 — 판정 불가." >&2; return 1; }
+  { printf 'rd-fr-changes 1\0'; _rd_fr_changes_records "$@"; } > "$out"
+  rc=$?
+  if [[ "$rc" != "0" ]]; then
+    rm -f "$out"
+    return 1
+  fi
+  hash="$(git -C "$root" hash-object --stdin < "$out" 2>/dev/null)"
+  rc=$?
+  rm -f "$out"
+  if [[ "$rc" != "0" || -z "$hash" ]]; then
+    echo "rd_fr_changes_hash: git hash-object 실패 — 판정 불가로 차단합니다." >&2
+    return 1
+  fi
+  printf '%s\n' "$hash"
+}
+
+# _rd_fr_changes_records <commit> [<기본 쪽 commit>] — 한정 해시의 레코드를 NUL 구분으로 stdout 에 냅니다(머리 제외).
+#
+# 레코드는 `<신모드> <신객체>\t<경로>`·`000000 deleted\t<경로>`·`160000 content <내용 id>\t<경로>` 이고,
+# 기록 경로(rd_path_is_record)와 내용이 같은 gitlink 는 뺍니다. 실패하면 nonzero 이며 그때까지 낸 출력은
+# 쓰지 않아야 합니다. 쓰는 곳: rd_fr_changes_hash(해시), _rd_seal_changed_paths(seal 뒤 바뀐 경로 표시).
+_rd_fr_changes_records() {
   local ref="${1-}" base_in="${2-}" root cdir oid base_oid bname mbs mb_n mb
-  local raw out meta path hash rc bad=0 om nm oo no st
+  local raw meta path rc bad=0 om nm oo no st
   if [[ -z "$ref" ]]; then
     echo "rd_fr_changes_hash: 대상 commit 이 지정되지 않았습니다 — 판정 불가." >&2
     return 1
@@ -245,19 +278,16 @@ EOT
   fi
   raw="$(mktemp "${TMPDIR:-/tmp}/rd-frc-raw.XXXXXX")" \
     || { echo "rd_fr_changes_hash: mktemp 실패 — 판정 불가." >&2; return 1; }
-  out="$(mktemp "${TMPDIR:-/tmp}/rd-frc-out.XXXXXX")" \
-    || { rm -f "$raw"; echo "rd_fr_changes_hash: mktemp 실패 — 판정 불가." >&2; return 1; }
   # --ignore-submodules=none: `.gitmodules`·config 의 submodule.<이름>.ignore=all 이 gitlink 변경을
   # 목록에서 빼지 못하게 합니다 (_submodule_common.sh 와 같은 이유).
   git -C "$root" diff-tree -r -z --no-renames --ignore-submodules=none "$mb" "$oid" > "$raw" 2>/dev/null
   rc=$?
   if [[ "$rc" != "0" ]]; then
-    rm -f "$raw" "$out"
+    rm -f "$raw"
     echo "rd_fr_changes_hash: git diff-tree 실패 (exit ${rc}) — 판정 불가로 차단합니다." >&2
     return 1
   fi
   (
-    printf 'rd-fr-changes 1\0'
     # 레코드: ":<구모드> <신모드> <구객체> <신객체> <상태>" NUL "<경로>" NUL
     while IFS= read -r -d '' meta; do
       if ! IFS= read -r -d '' path || [[ "$meta" != :* ]]; then bad=1; break; fi
@@ -283,22 +313,50 @@ EOT
       fi
     done < "$raw"
     [[ "$bad" == "0" ]] || exit 9
-  ) > "$out"
+  )
   rc=$?
   rm -f "$raw"
   if [[ "$rc" != "0" ]]; then
-    rm -f "$out"
     echo "rd_fr_changes_hash: diff-tree 출력 처리 실패 — 판정 불가로 차단합니다." >&2
     return 1
   fi
-  hash="$(git -C "$root" hash-object --stdin < "$out" 2>/dev/null)"
-  rc=$?
-  rm -f "$out"
-  if [[ "$rc" != "0" || -z "$hash" ]]; then
-    echo "rd_fr_changes_hash: git hash-object 실패 — 판정 불가로 차단합니다." >&2
+  return 0
+}
+
+# _rd_seal_changed_paths <frc|tree> <seal 때 commit> <판정 대상 commit> [<기본 쪽 commit>]
+#   — seal 뒤 바뀐 보호 경로를 한 줄에 하나씩(경로 순) 냅니다. 발행 거부 안내에 보이는 표시용이며 판정에 쓰지 않습니다.
+#   frc : 한정 해시 마커. 두 commit 의 fr 변경 레코드 중 한쪽에만 있는 레코드의 경로입니다 — 기본 브랜치 병합으로
+#         들어온 경로는 레코드에 없으므로 나오지 않습니다.
+#   tree: 전체 해시 마커. 두 commit 사이 diff 에서 기록 경로를 뺀 경로입니다.
+#   실패하면 nonzero 입니다(seal 때 commit 이 저장소에 없는 경우 등).
+_rd_seal_changed_paths() {
+  local kind="${1-}" from="${2-}" to="${3-}" base="${4-}" root a b rc p
+  root="$(rd_repo_root)" || return 1
+  if [[ "$kind" == "tree" ]]; then
+    a="$(mktemp "${TMPDIR:-/tmp}/rd-seal-chg.XXXXXX")" || return 1
+    git -C "$root" diff-tree -r -z --no-renames --name-only --ignore-submodules=none "$from" "$to" > "$a" 2>/dev/null
+    rc=$?
+    if [[ "$rc" != "0" ]]; then rm -f "$a"; return 1; fi
+    while IFS= read -r -d '' p; do
+      rd_path_is_record "$p" || printf '%s\n' "$p"
+    done < "$a"
+    rm -f "$a"
+    return 0
+  fi
+  a="$(mktemp "${TMPDIR:-/tmp}/rd-seal-chg.XXXXXX")" || return 1
+  b="$(mktemp "${TMPDIR:-/tmp}/rd-seal-chg.XXXXXX")" || { rm -f "$a"; return 1; }
+  if ! _rd_fr_changes_records "$from" ${base:+"$base"} > "$a" 2>/dev/null \
+     || ! _rd_fr_changes_records "$to" ${base:+"$base"} > "$b" 2>/dev/null; then
+    rm -f "$a" "$b"
     return 1
   fi
-  printf '%s\n' "$hash"
+  # 한 목록 안에서 경로는 한 번씩만 나오므로, 두 목록을 합쳐 한 번만 나온 레코드가 곧 한쪽에만 있는 레코드입니다.
+  # 레코드의 경로는 첫 탭 뒤입니다(모드·객체 칸에는 탭이 없음).
+  { tr '\0' '\n' < "$a"; tr '\0' '\n' < "$b"; } | LC_ALL=C sort | LC_ALL=C uniq -u \
+    | awk '{ i = index($0, "\t"); print substr($0, i + 1) }' | LC_ALL=C sort -u
+  rc=$?
+  rm -f "$a" "$b"
+  return "$rc"
 }
 
 # _rd_seal_hash_before_late <해시 함수> <인자…> — 기록 경로로 늦게 들어온 항목(RD_RECORD_PATHS_LATE)을
@@ -333,7 +391,7 @@ _rd_seal_before_late_warning() {
 rd_seal_verify() {
   local src="${1-}" target="${2-}" fr_in="${3-}" base_in="${4-}"
   RD_SEAL_FAIL_KIND=""; RD_SEAL_FAIL_MSG=""; RD_SEAL_VERIFIED=""; RD_SEAL_SESSION_ID=""
-  RD_SEAL_TREE_HASH=""
+  RD_SEAL_TREE_HASH=""; RD_SEAL_CHANGED_PATHS=""; RD_SEAL_CHANGED_FROM=""
   local root sid tmp rc content_ok=0
   root="$(rd_repo_root)" || { _rd_seal_fail "hash-error" "repo root 를 찾을 수 없습니다 — 판정 불가"; return 1; }
 
@@ -375,7 +433,7 @@ rd_seal_verify() {
   fi
 
   # --- 3) schema / 필수 필드 / session-id / review-type / branch / verified ---
-  local schema missing="" f v m_sid m_type m_mode m_fr m_hash m_verified m_version m_frc
+  local schema missing="" f v m_sid m_type m_mode m_fr m_hash m_verified m_version m_frc m_head
   schema="$(_rd_kv_get "$tmp" "schema")"
   if [[ "$schema" != "$RD_SEAL_SCHEMA" ]]; then
     rm -f "$tmp"
@@ -397,6 +455,7 @@ rd_seal_verify() {
   m_verified="$(_rd_kv_get "$tmp" "verified")"
   m_version="$(_rd_kv_get "$tmp" "rd-version")"
   m_frc="$(_rd_kv_get "$tmp" "fr-changes-hash")"
+  m_head="$(_rd_kv_get "$tmp" "head")"
   # 값이 빈 `fr-changes-hash=` 줄은 「필드 없음」 과 구별해 형식 오류로 봅니다 — 빈 값을 옛 마커로
   # 읽으면 전체 해시 검증으로 조용히 넘어갑니다.
   local m_frc_line=0
@@ -461,8 +520,11 @@ rd_seal_verify() {
       if [[ "$m_frc" == "$(_rd_seal_hash_before_late rd_fr_changes_hash "$ref" ${base_in:+"$base_in"} 2>/dev/null)" ]]; then
         _rd_seal_before_late_warning
       else
+        RD_SEAL_CHANGED_FROM="$m_head"
+        RD_SEAL_CHANGED_PATHS="$(_rd_seal_changed_paths frc "$m_head" "$ref" ${base_in:+"$base_in"} 2>/dev/null)" \
+          || RD_SEAL_CHANGED_PATHS=""
         { _rd_seal_fail "hash-mismatch" \
-          "리뷰 대상 불일치 — 종결 후 코드가 변경되었습니다. 재리뷰 후 seal 을 다시 실행하세요"; return 1; }
+          "리뷰 대상 불일치 — 종결 후 보호 경로가 변경되었습니다. 재리뷰 후 seal 을 다시 실행하세요"; return 1; }
       fi
     fi
   else
@@ -472,8 +534,10 @@ rd_seal_verify() {
       if [[ "$m_hash" == "$(_rd_seal_hash_before_late rd_protected_tree_hash "$ref" 2>/dev/null)" ]]; then
         _rd_seal_before_late_warning
       else
+        RD_SEAL_CHANGED_FROM="$m_head"
+        RD_SEAL_CHANGED_PATHS="$(_rd_seal_changed_paths tree "$m_head" "$ref" 2>/dev/null)" || RD_SEAL_CHANGED_PATHS=""
         { _rd_seal_fail "hash-mismatch" \
-          "리뷰 대상 불일치 — 종결 후 코드가 변경되었습니다. 재리뷰 후 seal 을 다시 실행하세요"; return 1; }
+          "리뷰 대상 불일치 — 종결 후 보호 경로가 변경되었습니다. 재리뷰 후 seal 을 다시 실행하세요"; return 1; }
       fi
     fi
   fi
@@ -544,6 +608,40 @@ rd_seal_evidence_check() {
   return 0
 }
 
+# _rd_paths_report <줄 머리> <경로 목록> — 한 줄에 하나인 경로 목록을 20줄까지 stderr 로 보이고 나머지는 개수만 적습니다.
+# 목록이 비면 아무것도 내지 않습니다. 쓰는 곳: _rd_seal_changed_paths_report, 아카이브 보류 커밋 게이트의 걸린 파일 표시.
+_rd_paths_report() {
+  local pre="${1-}" list="${2-}" n p shown=0 max=20
+  [[ -n "$list" ]] || return 0
+  n="$(printf '%s\n' "$list" | wc -l | tr -d ' ')"
+  while IFS= read -r p; do
+    shown=$((shown+1))
+    if [[ "$shown" -gt "$max" ]]; then break; fi
+    printf '%s%s\n' "$pre" "$p" >&2
+  done <<EOF
+$list
+EOF
+  if [[ "$n" -gt "$max" ]]; then
+    printf '%s… 외 %s개\n' "$pre" "$((n - max))" >&2
+  fi
+  return 0
+}
+
+# _rd_seal_changed_paths_report [<줄 머리>] [<무엇>] [<기준 커밋 이름>] — 리뷰·seal 뒤 바뀐 보호 경로(RD_SEAL_CHANGED_PATHS,
+# 비교 기준 RD_SEAL_CHANGED_FROM)를 보입니다. 문서만 바꿨는지 코드를 바꿨는지 사용자가 보고 재리뷰를 정하게 하려는 것입니다.
+# 인자를 빼면 archive 출력(`archive: `·`seal`·`seal 때 커밋`)입니다. rd task status·rd review seal 이 자기 줄 머리로 부릅니다.
+_rd_seal_changed_paths_report() {
+  local pre="${1-archive: }" what="${2-seal}" base="${3-seal 때 커밋}" n from="${RD_SEAL_CHANGED_FROM:0:12}"
+  if [[ -z "$RD_SEAL_CHANGED_PATHS" ]]; then
+    printf '%s  %s 뒤 바뀐 보호 경로를 구하지 못했습니다 — %s(%s)과 판정 대상 커밋을 git diff 로 견주어 보십시오.\n' \
+      "$pre" "$what" "$base" "${from:-마커의 head}" >&2
+    return 0
+  fi
+  n="$(printf '%s\n' "$RD_SEAL_CHANGED_PATHS" | wc -l | tr -d ' ')"
+  printf '%s  %s 뒤 바뀐 보호 경로 (%s개, %s %s 기준):\n' "$pre" "$what" "$n" "$base" "$from" >&2
+  _rd_paths_report "${pre}    " "$RD_SEAL_CHANGED_PATHS"
+}
+
 # _rd_seal_legacy_warning — legacy 마커 지속 고지.
 # 통과할 때마다 냅니다 — 생성 시점 1회 고지로는 나중에 실행하는 사람이 알 수 없습니다.
 _rd_seal_legacy_warning() {
@@ -585,7 +683,7 @@ RD_ARCHIVE_REVIEWED_TREE_HASH=""
 RD_ARCHIVE_REVIEWED_OID=""
 archive_review_precheck() {
   local force_skip="$1" reason="$2" slug="$3" audit_log="$4" fr_ref="${5:-}"
-  local mode="" target="" audit_ref="" ok=1 fail_msg=""
+  local mode="" target="" audit_ref="" ok=1 fail_msg="" show_changed=0
   RD_ARCHIVE_REVIEWED_TREE_HASH=""
   RD_ARCHIVE_REVIEWED_OID=""
 
@@ -649,6 +747,7 @@ archive_review_precheck() {
       ok=0
     else
       fail_msg="$RD_SEAL_FAIL_MSG"
+      if [[ "$RD_SEAL_FAIL_KIND" == "hash-mismatch" ]]; then show_changed=1; fi
     fi
   fi
   # audit 은 temp 경로가 아니라 repo-상대 마커 경로로 남깁니다.
@@ -663,11 +762,13 @@ archive_review_precheck() {
 
   if [[ "$force_skip" != "1" ]]; then
     printf 'archive: 종결 마커 검증 실패 — %s\n' "$fail_msg" >&2
+    [[ "$show_changed" == "1" ]] && _rd_seal_changed_paths_report
     printf 'archive: review 미종결 (마커 없음 또는 무효). --force-skip-review-check "<사유>"로만 우회 가능.\n' >&2
     return 1
   fi
   if [[ -z "$reason" ]]; then
     printf 'archive: 종결 마커 검증 실패 — %s\n' "$fail_msg" >&2
+    [[ "$show_changed" == "1" ]] && _rd_seal_changed_paths_report
     printf 'archive: --force-skip-review-check 사유 필수\n' >&2
     return 1
   fi
@@ -688,6 +789,7 @@ archive_review_precheck() {
     return 1
   fi
   printf 'archive: WARNING — review 검증 우회 (사유: %s; 종결 마커 상태: %s). audit log 기록.\n' "$reason" "$fail_msg" >&2
+  [[ "$show_changed" == "1" ]] && _rd_seal_changed_paths_report
   return 0
 }
 

@@ -2575,7 +2575,7 @@ run_case34() {
 }
 
 # ===========================================================================
-# 케이스 35 (V3): 정상 턴 전체 — 활동이 유휴 타이머를 갱신 / 헤더 삽입 / heartbeat 요약
+# 케이스 35 (V3): 정상 턴 전체 — 활동이 유휴 타이머를 갱신 / heartbeat 요약
 #   표시 / 안정 로그 존재 + log_preserved:yes + 실제 log_path_final / 실행 중에는
 #   안정 이름이 없었음(rendezvous 로 실행 중 시점을 확정 — 케이스 30 과 같은 기법)
 # ===========================================================================
@@ -2630,11 +2630,6 @@ exit 0
     && pass "케이스 35b: 활동이 유휴 타이머를 갱신 — 정상 턴 exit 0 (124 아님)" \
     || fail "케이스 35b: 기대 rc=0 — 실제 rc=$rc"
 
-  grep -q '⚠️ Self-Review Notice' "$expected_turn" 2>/dev/null \
-    && grep -q 'turn body' "$expected_turn" 2>/dev/null \
-    && pass "케이스 35c: self-review 헤더 삽입 + 원본 내용 보존" \
-    || fail "케이스 35c: 헤더 삽입 실패 또는 원본 내용 유실"
-
   grep -q 'assistant: tool_use Grep' "$sandbox/wrap.log" 2>/dev/null \
     && pass "케이스 35d: heartbeat 에 'assistant: tool_use Grep' 요약 표시" \
     || fail "케이스 35d: heartbeat 요약 표시 누락"
@@ -2660,7 +2655,7 @@ exit 0
 # ===========================================================================
 # 케이스 36 (V4): 자손 잔존 없음
 #   (a) TERM 무시 리더 — 어댑터 자체가 exit 124 로 회수 (외부 안전망 도달은 FAIL)
-#   (b) 리더만 0 종료 + 자손 생존 — 살아남은 자손이 **그룹 종료 전 발행·헤더 삽입 여부를
+#   (b) 리더만 0 종료 + 자손 생존 — 살아남은 자손이 **그룹 종료 전 발행 여부를
 #       직접 관측**한다 (TERM 을 무시해 grace 동안 생존하므로 관측 창이 확보된다)
 #   (c) pgid 미확보 + TERM 무시 리더 — 엔진 직접 하니스로 PID 회수만 확인
 #     (어댑터에 장애를 주입하지 않는다 — review_wait.sh 의 rw_watchdog_loop 을 직접 호출)
@@ -2704,10 +2699,6 @@ run_case36a() {
       && pass "케이스 36a(보조1): 그룹 소멸 확인" \
       || fail "케이스 36a(보조1): 잔존 프로세스 ${survivors}개"
 
-    grep -q '⚠️ Self-Review Notice' "$expected_turn" 2>/dev/null \
-      && fail "케이스 36a(보조2): 타임아웃 경로에 헤더가 삽입됨" \
-      || pass "케이스 36a(보조2): 헤더 미삽입"
-
     reap_group "$GROUP_PGID"
   fi
 
@@ -2724,7 +2715,7 @@ run_case36b() {
   sentinel="$sandbox/saw-early-publish"
 
   # 리더는 턴 파일을 만들고 즉시 0 으로 종료하지만, 같은 pgid 의 자손이 살아남아
-  # **그룹이 종료되기 전에 안정 산출물 발행이나 헤더 삽입이 일어났는지 직접 관측**한다.
+  # **그룹이 종료되기 전에 안정 산출물 발행이 일어났는지 직접 관측**한다.
   #
   # 이 관측이 이 케이스의 핵심이다. 이전 판본은 "턴 파일이 끝내 생기지 않았다" 로 순서를
   # 증명하려 했지만, 그것은 아무도 턴 파일을 만들지 않았으므로 **순서와 무관하게 참**이라
@@ -2736,8 +2727,7 @@ run_case36b() {
 (
   trap '' TERM
   while :; do
-    if [ -e '$stable_status' ] || [ -e '$stable_log' ] \
-       || grep -q 'Self-Review Notice' '$expected_turn' 2>/dev/null; then
+    if [ -e '$stable_status' ] || [ -e '$stable_log' ]; then
       : > '$sentinel'
     fi
     sleep 0.05
@@ -2756,14 +2746,10 @@ exit 0")"
     && pass "케이스 36b: 리더 조기 종료·자손 생존 — 그룹 정리 후 정상 후처리 (exit 0)" \
     || fail "케이스 36b: 기대 rc=0 — 실제 rc=$rc"
 
-  # **핵심 단언** — 자손이 살아 있는 동안 안정 산출물도 헤더도 나타나지 않아야 한다.
+  # **핵심 단언** — 자손이 살아 있는 동안 안정 산출물이 나타나지 않아야 한다.
   [ ! -e "$sentinel" ] \
-    && pass "케이스 36b(보조1): 그룹 종료 전 발행·헤더 삽입 없음 (자손이 직접 관측)" \
-    || fail "케이스 36b(보조1): 그룹이 살아 있는 동안 안정 산출물 또는 헤더가 관측됨 — 후처리 순서 위반"
-
-  grep -q 'Self-Review Notice' "$expected_turn" 2>/dev/null \
-    && pass "케이스 36b(보조2): 그룹 정리 뒤에는 헤더가 삽입됨" \
-    || fail "케이스 36b(보조2): 정상 경로인데 헤더가 삽입되지 않음"
+    && pass "케이스 36b(보조1): 그룹 종료 전 발행 없음 (자손이 직접 관측)" \
+    || fail "케이스 36b(보조1): 그룹이 살아 있는 동안 안정 산출물이 관측됨 — 후처리 순서 위반"
 
   survivors="$(group_size "$GROUP_PGID")"
   [ "$survivors" -eq 0 ] \
@@ -2951,7 +2937,7 @@ run_case37() {
 }
 
 # ===========================================================================
-# 케이스 38 (V6): 실패 경로 — 턴 파일을 만든 뒤 exit 3 → 어댑터 exit 1, 헤더 미삽입
+# 케이스 38 (V6): 실패 경로 — 턴 파일을 만든 뒤 exit 3 → 어댑터 exit 1
 # ===========================================================================
 run_case38() {
   local sandbox expected_turn mock_bin rc=0
@@ -2968,15 +2954,11 @@ run_case38() {
     && pass "케이스 38: 실패 종료(exit 3) → 어댑터 exit 1" \
     || fail "케이스 38: 기대 rc=1 — 실제 rc=$rc"
 
-  grep -q '⚠️ Self-Review Notice' "$expected_turn" 2>/dev/null \
-    && fail "케이스 38(보조): 부분 턴 파일에 헤더가 삽입됨" \
-    || pass "케이스 38(보조): 헤더 미삽입 (부분 턴 파일을 성공으로 취급하지 않음)"
-
   rm -rf "$sandbox"
 }
 
 # ===========================================================================
-# 케이스 39 (V7): TERM 중단 → exit 143, 자손 없음, 헤더 미삽입, 보존 결과 남음
+# 케이스 39 (V7): TERM 중단 → exit 143, 자손 없음, 보존 결과 남음
 #   INT 는 background job 이 무시 disposition 을 상속하므로(POSIX) 검증하지 않는다.
 # ===========================================================================
 run_case39() {
@@ -3009,10 +2991,6 @@ run_case39() {
   [ "$survivors" -eq 0 ] \
     && pass "케이스 39(보조1): TERM 후 자손 프로세스 없음" \
     || fail "케이스 39(보조1): 잔존 프로세스 ${survivors}개"
-
-  grep -q '⚠️ Self-Review Notice' "$expected_turn" 2>/dev/null \
-    && fail "케이스 39(보조2): 신호 중단인데 헤더가 삽입됨" \
-    || pass "케이스 39(보조2): 헤더 미삽입"
 
   if [ -f "$sandbox/.review_wait_status" ] && { grep -q '^log_preserved: ' "$sandbox/.review_wait_status" 2>/dev/null; }; then
     pass "케이스 39(보조3): 신호 종료 후에도 상태 파일에 보존 결과 존재"

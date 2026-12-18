@@ -52,5 +52,17 @@
     "candidates": [
       { "tool": "claude", "model": "fable", "effort": null }
     ]
+  },
+  "parallel_review": {
+    "enabled": true,
+    "max_reviewers": 3,
+    "login_wait_seconds": 180,
+    "reviewers": [
+      { "tool": "codex", "model": "gpt-6.1-sol", "effort": null },
+      { "tool": "claude", "model": "fable", "effort": null }
+    ],
+    "model_rank": {
+      "claude": ["fable", "opus", "sonnet", "haiku"]
+    }
   }
 }

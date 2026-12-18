@@ -3,7 +3,7 @@
 #
 # source 용 함수(접두 ms_)와 CLI 를 함께 둔다. CLI 는 이 파일을 직접 실행할 때만 돈다.
 #   (리뷰어 도구는 claude·codex·agy. review.<tool>.rules 로 리뷰 종류·tier·diff 크기·내용별 모델·effort 를 고른다.)
-#   bash model_select.sh show [review [<리뷰 종류>] | headless [--model <값>] [--effort <값>] | session | subagent | judge]
+#   bash model_select.sh show [review [<리뷰 종류>] | headless [--model <값>] [--effort <값>] | session | subagent | judge | parallel]
 #
 # 칸마다 models.json 의 그 칸을 쓰고, 없으면 그 단계의 기본값이다. 예외: 작업 세션의 RD_SESSION_*,
 # 무인 세션의 플래그(ralph_drain.sh), 작업 세션 상속(session_launch.sh).
@@ -128,6 +128,8 @@ ms_convert_effort() {
 #   리뷰 규칙: ?rule\t<tool>\t<N>\t<review_type>\t<tier>\t<최소 줄>\t<최소 파일>\t<content>\t<model>\t<effort>(빈 칸은 -) / !rule\t<tool>\t<N>\t<사유>
 #   문서 패턴: ?docpat\t<패턴> / !docpat\t<값>
 #   판정 칸(judge): judge.enabled\tok\ttrue|false / ?jc\t<tool>\t<model>\t<effort>(후보 하나, 빈 칸은 -) / ?jc-empty(빈 배열)
+#   병렬 첫 리뷰 칸(parallel_review): parallel.enabled·parallel.max·parallel.login_wait\tok|invalid\t<값> /
+#     ?pc\t<tool>\t<model>\t<effort>(후보 하나, 빈 칸은 -) / ?pc-empty / ?prank\t<계열>\t<조각>(순서대로) / !prank\t<계열>
 # ------------------------------------------------------------
 ms_load() {
   local path="$1" out rc=0
@@ -200,6 +202,34 @@ ms_load() {
               else $j.candidates[]
                 | if type != "object" then ["?jc", "!", "!", "!"]
                   else ["?jc", (.tool | jcell), (.model | jcell), (.effort | jcell)] end
+              end )
+          end ),
+      ( .parallel_review as $p
+        | if $p == null then empty
+          elif ($p | type) != "object" then ["!bad", "parallel_review"]
+          else
+            ( if $p.enabled == null then empty
+              elif ($p.enabled | type) == "boolean" then ["parallel.enabled", "ok", ($p.enabled | tostring)]
+              else ["parallel.enabled", "invalid", ($p.enabled | tojson)] end ),
+            ( if $p.max_reviewers == null then empty
+              elif ($p.max_reviewers == 2 or $p.max_reviewers == 3) then ["parallel.max", "ok", ($p.max_reviewers | tostring)]
+              else ["parallel.max", "invalid", ($p.max_reviewers | tojson)] end ),
+            ( $p.login_wait_seconds as $w
+              | if $w == null then empty
+                elif ($w | type) == "number" and $w >= 0 and $w <= 600 and $w == ($w | floor) then ["parallel.login_wait", "ok", ($w | tostring)]
+                else ["parallel.login_wait", "invalid", ($w | tojson)] end ),
+            ( if $p.reviewers == null then empty
+              elif ($p.reviewers | type) != "array" then ["!bad", "parallel_review.reviewers"]
+              elif ($p.reviewers | length) == 0 then ["?pc-empty"]
+              else $p.reviewers[]
+                | if type != "object" then ["?pc", "!", "!", "!"]
+                  else ["?pc", (.tool | jcell), (.model | jcell), (.effort | jcell)] end
+              end ),
+            ( if $p.model_rank == null then empty
+              elif ($p.model_rank | type) != "object" then ["!bad", "parallel_review.model_rank"]
+              else $p.model_rank | to_entries[] | .key as $f | .value as $v
+                | if ($v | type) == "array" and ($v | all(type == "string" and . != "")) then ($v[] | ["?prank", $f, .])
+                  else ["!prank", $f] end
               end )
           end ) )
     end | @tsv' "$path" 2>/dev/null)" || rc=$?
@@ -669,8 +699,124 @@ ms_resolve_judge() {
 }
 
 # ------------------------------------------------------------
+# 병렬 첫 리뷰 — ms_parallel_config. models.json 의 parallel_review 칸을 읽는다.
+#   → MS_PAR_ENABLED(1|0)·MS_PAR_SOURCE(none|file:<경로>#parallel_review)
+#     MS_PAR_CANDS(줄마다 <tool>:<model>:<effort>, 빈 칸과 default 는 -)·MS_PAR_MAX(2|3)·MS_PAR_LOGIN_WAIT(초)
+#     MS_PAR_RANK(줄마다 <계열>\t<모델 이름 조각>, 앞이 상위)
+#   칸이 없거나 파일을 읽지 못하면 끔이다(판정 칸과 달리 내장 후보가 없다). 항상 rc 0.
+# ------------------------------------------------------------
+ms_parallel_config() {
+  local a b c d cands="" rank="" seen=0 n=0 ok off=0 bad=0
+  MS_PAR_ENABLED=0; MS_PAR_SOURCE="none"; MS_PAR_CANDS=""; MS_PAR_MAX=3; MS_PAR_LOGIN_WAIT=180; MS_PAR_RANK=""
+  ms_load "$(ms_models_path)"
+  case "$MS_ROWS" in "!nojq"|"!corrupt"|"") return 0 ;; esac
+  while IFS=$'\t' read -r a b c d; do
+    case "$a" in
+      "!bad")
+        case "$b" in
+          parallel_review|parallel_review.reviewers)
+            seen=1; bad=1
+            echo "⚠️  ${MS_ROWS_PATH} 의 ${b} 형식이 올바르지 않습니다(parallel_review 는 객체, reviewers 는 배열) — 병렬 첫 리뷰를 끕니다." >&2 ;;
+          parallel_review.model_rank)
+            seen=1
+            echo "⚠️  ${MS_ROWS_PATH} 의 parallel_review.model_rank 형식이 올바르지 않습니다(계열 이름마다 모델 이름 조각의 배열) — 순위 목록이 없는 것으로 봅니다." >&2 ;;
+        esac ;;
+      "parallel.enabled")
+        seen=1
+        if [[ "$b" == "ok" && "$c" == "false" ]]; then off=1
+        elif [[ "$b" != "ok" ]]; then
+          bad=1
+          echo "⚠️  ${MS_ROWS_PATH} 의 parallel_review.enabled 값이 올바르지 않습니다: ${c} — true·false 만 받습니다. 병렬 첫 리뷰를 끕니다." >&2
+        fi ;;
+      "parallel.max")
+        seen=1
+        if [[ "$b" == "ok" ]]; then MS_PAR_MAX="$c"
+        else echo "⚠️  ${MS_ROWS_PATH} 의 parallel_review.max_reviewers 값이 올바르지 않습니다: ${c} — 2·3 만 받습니다. 3 으로 봅니다." >&2; fi ;;
+      "parallel.login_wait")
+        seen=1
+        if [[ "$b" == "ok" ]]; then MS_PAR_LOGIN_WAIT="$c"
+        else echo "⚠️  ${MS_ROWS_PATH} 의 parallel_review.login_wait_seconds 값이 올바르지 않습니다: ${c} — 0 이상 600 이하의 정수만 받습니다. 180 으로 봅니다." >&2; fi ;;
+      "?pc-empty") seen=1 ;;
+      "?pc")
+        seen=1; n=$((n + 1)); ok=1
+        case "$b" in claude|codex|agy) ;; *) ok=0 ;; esac
+        if [[ "$ok" == 1 && "$c" != "-" && "$(ms_classify "$b" model "$c")" == "invalid" ]]; then ok=0; fi
+        if [[ "$ok" == 1 && "$d" != "-" && "$(ms_classify "$b" effort "$d")" == "invalid" ]]; then ok=0; fi
+        if [[ "$ok" == 1 ]]; then
+          [[ "$c" == "default" ]] && c="-"
+          [[ "$d" == "default" ]] && d="-"
+          cands+="${b}:${c}:${d}"$'\n'
+        else
+          echo "⚠️  ${MS_ROWS_PATH} 의 parallel_review.reviewers ${n}번째 후보가 올바르지 않습니다: tool=${b} model=${c} effort=${d} — tool 은 claude·codex·agy, model·effort 는 그 도구의 리뷰어 칸과 같은 값만 받습니다. 이 후보를 뺍니다." >&2
+        fi ;;
+      "?prank") seen=1; rank+="${b}"$'\t'"${c}"$'\n' ;;
+      "!prank")
+        seen=1
+        echo "⚠️  ${MS_ROWS_PATH} 의 parallel_review.model_rank.${b} 형식이 올바르지 않습니다(비지 않은 문자열의 배열) — 이 계열의 순위 목록이 없는 것으로 봅니다." >&2 ;;
+    esac
+  done <<<"$MS_ROWS"
+  [[ "$seen" == 1 ]] || return 0
+  MS_PAR_SOURCE="file:${MS_ROWS_PATH}#parallel_review"
+  MS_PAR_CANDS="${cands%$'\n'}"; MS_PAR_RANK="${rank%$'\n'}"
+  if [[ "$bad" == 0 && "$off" == 0 ]]; then
+    if [[ -n "$MS_PAR_CANDS" ]]; then MS_PAR_ENABLED=1
+    elif [[ "$n" -gt 0 ]]; then
+      echo "⚠️  ${MS_ROWS_PATH} 의 parallel_review.reviewers 에 쓸 수 있는 후보가 없어 병렬 첫 리뷰를 끕니다." >&2
+    fi
+  fi
+  return 0
+}
+
+# ms_resolve_parallel <claude|codex|agy> <model|-> <effort|-> → MS_MODEL_VALUE·MS_EFFORT_VALUE (어댑터에 넘길 값)
+#   판정 후보와 같은 규칙이다: Codex 계열 이름은 모델 목록으로 풀고, 풀지 못하면 rc 1(다른 모델로 대신 실행하지 않는다).
+#   agy 는 ms_classify 가 고정 이름으로 받고 effort 변환표가 없어 값이 그대로 나온다.
+ms_resolve_parallel() { ms_resolve_judge "$@"; }
+
+# ------------------------------------------------------------
 # CLI — show
 # ------------------------------------------------------------
+_ms_show_parallel() {
+  local tool model effort n=0 src mshown eshown note fam piece fams="" f line
+  ms_load "$(ms_models_path)"
+  case "$MS_ROWS" in "!nojq"|"!corrupt") _ms_section_warn parallel_review "병렬 첫 리뷰를 끕니다." || true ;; esac
+  ms_parallel_config
+  src="$MS_PAR_SOURCE"; [[ "$src" == "none" ]] && src="칸 없음"
+  if [[ "$MS_PAR_ENABLED" != 1 ]]; then printf '병렬 첫 리뷰: 끔 (%s)\n' "$src"; return 0; fi
+  printf '병렬 첫 리뷰: 켬 (%s) · 자리 최대 %s · 로그인 대기 %s초\n' "$src" "$MS_PAR_MAX" "$MS_PAR_LOGIN_WAIT"
+  while IFS=: read -r tool model effort; do
+    [[ -n "$tool" ]] || continue
+    n=$((n + 1)); note=""
+    if ms_resolve_parallel "$tool" "$model" "$effort"; then
+      if [[ -z "$MS_MODEL_VALUE" ]]; then mshown="CLI 기본값"
+      elif [[ "$MS_MODEL_VALUE" == "$model" ]]; then mshown="$model"
+      else mshown="${model} → ${MS_MODEL_VALUE}"; fi
+      if [[ -z "$MS_EFFORT_VALUE" ]]; then eshown="미전달"
+      elif [[ "$MS_EFFORT_VALUE" == "$effort" ]]; then eshown="$effort"
+      else eshown="${effort} → ${MS_EFFORT_VALUE}"; fi
+    else
+      mshown="$model"; eshown="$effort"; [[ "$effort" == "-" ]] && eshown="미전달"
+      note=" (사용할 수 없음: Codex 모델 목록에 이 계열이 없음)"
+    fi
+    printf '  후보 %d: %s / 모델 %s / effort %s%s\n' "$n" "$tool" "$mshown" "$eshown" "$note"
+  done <<<"$MS_PAR_CANDS"
+  if [[ -z "$MS_PAR_RANK" ]]; then
+    printf '  모델 순위: 없음 — 작업 AI 와 같은 계열의 후보는 뽑히지 않습니다\n'
+    return 0
+  fi
+  while IFS=$'\t' read -r fam piece; do
+    [[ -n "$fam" ]] || continue
+    case " $fams " in *" $fam "*) ;; *) fams="${fams} ${fam}" ;; esac
+  done <<<"$MS_PAR_RANK"
+  for f in $fams; do
+    line=""
+    while IFS=$'\t' read -r fam piece; do
+      [[ "$fam" == "$f" ]] || continue
+      line="${line:+${line} > }${piece}"
+    done <<<"$MS_PAR_RANK"
+    printf '  모델 순위(%s): %s\n' "$f" "$line"
+  done
+}
+
 _ms_show_judge() {
   local tool model effort n=0 src mshown eshown note
   ms_load "$(ms_models_path)"
@@ -781,7 +927,7 @@ _ms_show_session() {
 _ms_usage() {
   cat >&2 <<'EOF'
 사용법:
-  bash rd-workflow/scripts/model_select.sh show [review [<리뷰 종류>] | headless [--model <값>] [--effort <값>] | session | subagent | judge]
+  bash rd-workflow/scripts/model_select.sh show [review [<리뷰 종류>] | headless [--model <값>] [--effort <값>] | session | subagent | judge | parallel]
 설정은 rd-workflow/config/models.json 을 직접 고칩니다.
 EOF
   return 1
@@ -794,6 +940,7 @@ _ms_cli_show() {
     review)  [[ $# -le 1 ]] || { _ms_usage; return 1; }; _ms_show_review "${1:-}" ;;
     session) [[ $# -eq 0 ]] || { _ms_usage; return 1; }; _ms_show_session ;;
     judge)   [[ $# -eq 0 ]] || { _ms_usage; return 1; }; _ms_show_judge ;;
+    parallel) [[ $# -eq 0 ]] || { _ms_usage; return 1; }; _ms_show_parallel ;;
     subagent)
       [[ $# -eq 0 ]] || { _ms_usage; return 1; }
       ms_resolve_subagent
@@ -814,7 +961,8 @@ _ms_cli_show() {
       echo "[무인 세션]"; ms_resolve_headless; printf '%s\n' "$MS_HL_LINE"
       echo "[작업 세션]"; _ms_show_session
       echo "[subagent]"; ms_resolve_subagent; printf '%s\n' "$MS_SA_LINE"
-      echo "[판정 턴]"; _ms_show_judge ;;
+      echo "[판정 턴]"; _ms_show_judge
+      echo "[병렬 첫 리뷰]"; _ms_show_parallel ;;
     *) _ms_usage ;;
   esac
 }

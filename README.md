@@ -74,7 +74,8 @@ AI가 필요한 파일을 가져온 뒤, 프로젝트에 대해 질문하면서 
 
 | 파일 | 역할 |
 |------|------|
-| `CLAUDE.md` | 프로젝트 규칙 (프로젝트 소유 — sync 가 덮어쓰지 않음) |
+| `AGENTS.md` | 프로젝트 규칙, 모든 AI 공통 (프로젝트 소유 — sync 가 덮어쓰지 않음) |
+| `CLAUDE.md` | 첫 줄 `@AGENTS.md` + Claude Code 전용 내용 (프로젝트 소유) |
 | `.claude/rules/rd-workflow/` | AI 실행 규칙 (템플릿 소유 — sync 가 덮어씀) |
 | `PROJECT_CONTEXT.md` | 프로젝트/도메인 메타데이터 |
 | `REQUEST.md` | 현재 작업 요청서 |

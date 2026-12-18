@@ -45,6 +45,15 @@ chained_command_notice() {
   echo "[guard] 앞 단계를 먼저 따로 실행한 뒤 커밋을 다시 실행하세요." >&2
 }
 
+# pending_out_of_records_report — `PR 검토 중`·`아카이브 보류` 판정에서 걸린 파일을 보입니다(표시용 — 판정은 rd_commit_scope_all_records 가 합니다). 대상도 판정과 같은
+# index ∪ 워킹트리(추적 파일)이고, rename 은 --no-renames 로 옛·새 경로를 따로 받아 양쪽을 봅니다.
+pending_out_of_records_report() {
+  local root list
+  root="$(rd_repo_root 2>/dev/null)" || return 0
+  list="$( { git -C "$root" diff --cached -z --no-renames --name-only; git -C "$root" diff -z --no-renames --name-only; } 2>/dev/null \
+    | while IFS= read -r -d '' p; do rd_path_is_record "$p" || printf '%s\n' "$p"; done | LC_ALL=C sort -u )" || list=""
+  _rd_paths_report "[guard]   " "$list"
+}
 
 _judge_root() {
 # --- 이 게이트의 실제 적용 범위 (spec §2.5.3, 리뷰 F2 — 정직한 기술) ---
@@ -146,6 +155,7 @@ if [[ "$(state_read_field "status")" == "PR 검토 중" ]]; then
   fi
   if [[ "$pr_rc" == 1 ]]; then
     echo "[guard] PR 검토 중이지만 커밋 대상 변경에 기록 경로 밖의 파일이 있습니다." >&2
+    pending_out_of_records_report
   else
     echo "[guard] 커밋 대상 변경이 기록 경로 안인지 판정할 수 없어 차단합니다." >&2
   fi
@@ -184,6 +194,7 @@ if [[ "$(state_read_field "status")" == "아카이브 보류" ]]; then
       ;;
     1)
       echo "[guard] 아카이브 보류 상태이지만 커밋 대상 변경에 기록 경로 밖의 파일이 있습니다." >&2
+      pending_out_of_records_report
       pending_block=1
       ;;
     *)
@@ -292,6 +303,8 @@ elif [[ "$(state_read_field "status")" == "diff review 대기" ]]; then
   if [[ "$review_status" == "closed" ]]; then
     echo "[guard]   그다음 새 세션을 만들고 상태 파일을 커밋합니다 (종결 세션은 다시 열지 않습니다):" >&2
     echo "[guard]   bash rd-workflow/scripts/prepare_review_pipeline.sh diff --base ${review_head}" >&2
+    # 종결 뒤 기본 브랜치를 병합했으면 위 --base 는 병합해 들어온 다른 작업의 변경까지 리뷰 대상에 넣습니다.
+    echo "[guard]   종결 뒤 기본 브랜치를 병합했으면 --base 를 빼고 bash rd-workflow/scripts/prepare_review_pipeline.sh diff 로 엽니다 (--base ${review_head} 로 열면 병합해 들어온 다른 작업의 변경까지 리뷰합니다)." >&2
     echo "[guard]   그다음 새 세션의 turns/001_author.md 를 쓰고 run_review_turn.sh <새 세션> 을 실행합니다." >&2
   else
     echo "[guard]   이 상태 파일은 지금 커밋하지 않고 seal 뒤 기록 커밋에 함께 넣습니다. 바뀐 내용을 Author 턴으로 쓰고 재확인 턴을 받습니다:" >&2

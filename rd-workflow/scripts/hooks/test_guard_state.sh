@@ -378,9 +378,15 @@ echo "--- fixture 7: 마커 strict 검증 10종 ---"
   # (9) tree-hash 불일치 — 종결 후 보호 경로가 바뀐 상황을 실제로 만듭니다.
   write_seal "$f" "$SEAL_SID"; seal_commit "$f"
   echo "changed" >> "$f/src/code.txt"; seal_commit "$f"
-  assert_eq "fixture 7-9: tree-hash 불일치(종결 후 코드 변경)" \
-    "리뷰 대상 불일치 — 종결 후 코드가 변경되었습니다. 재리뷰 후 seal 을 다시 실행하세요" \
+  assert_eq "fixture 7-9: tree-hash 불일치(종결 후 보호 경로 변경)" \
+    "리뷰 대상 불일치 — 종결 후 보호 경로가 변경되었습니다. 재리뷰 후 seal 을 다시 실행하세요" \
     "$(seal_verify_msg "$f" "commit" "HEAD" "null")"
+  # 전체 해시 마커의 바뀐 경로 안내 — 없으면 새는 실수: 마커·task-state 같은 기록 경로까지 「seal 뒤 바뀜」 으로 보입니다.
+  assert_eq "fixture 7-9b: 바뀐 보호 경로는 기록 경로를 빼고 src/code.txt 만" "src/code.txt" \
+    "$( ( project_root="$f"; export project_root
+          export TASK_STATE_PATH="$f/rd-workflow-workspace/.lifecycle/task-state"
+          source "$f/rd-workflow/scripts/hooks/_guard_common.sh"
+          rd_seal_verify commit HEAD null || printf '%s' "$RD_SEAL_CHANGED_PATHS" ) 2>/dev/null )"
   cleanup_fixture
 }
 {

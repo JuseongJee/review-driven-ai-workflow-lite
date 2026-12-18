@@ -71,10 +71,20 @@ _frr_header_names() { # <file>
       for (i = 2; i < n; i++) { c = a[i]; gsub(/^[ \t]+|[ \t]+$/, "", c); out = out (i > 2 ? "|" : "") c }
       print out }' "$1"
 }
-# base 인덱스(파일) 의 마지막 표 행 뒤에 행 1개 삽입 → stdout (출력은 줄 끝 개행으로 정규화된다)
+# base 인덱스(파일) 의 인덱스 표 끝에 행 1개 삽입 → stdout (출력은 줄 끝 개행으로 정규화된다)
+#   인덱스 표 = `## 인덱스` 절 아래 첫 표, 그 절이 없으면 파일의 첫 표(_frr_header_names 의 머리행과 같은 표). 그 표의 연속된 `|` 줄 끝에 넣는다.
+#   워킹트리에 행을 쓰는 fr_cmd.sh index-row 와 같은 자리다 — 파일의 마지막 표 행 뒤에 넣으면 인덱스 아래 다른 표(완료 항목 등)가 있을 때
+#   커밋본의 행 위치가 워킹트리와 달라져 커밋 뒤에도 인덱스가 dirty 로 남는다.
 _frr_insert_row() { # <base-file> <row>
   # awk -v 는 값의 백슬래시 이스케이프(`\|` 등)를 해석해 지우므로 ENVIRON 으로 넘긴다 — 요약의 `\|` 가 합성 행에서 구분자로 바뀌는 것을 막는다.
-  FRR_ROW="$2" awk '{ l[NR] = $0; if ($0 ~ /^\|/) last = NR } END { for (i = 1; i <= NR; i++) { print l[i]; if (i == last) print ENVIRON["FRR_ROW"] } }' "$1"
+  FRR_ROW="$2" awk '
+    { l[NR] = $0 }
+    /^## 인덱스/ && !sec { sec = NR }
+    END {
+      for (i = sec + 1; i <= NR; i++) if (l[i] ~ /^\|/) { start = i; break }
+      if (start) for (i = start; i <= NR && l[i] ~ /^\|/; i++) last = i
+      for (i = 1; i <= NR; i++) { print l[i]; if (i == last) print ENVIRON["FRR_ROW"] }
+    }' "$1"
 }
 
 # 무손실 교체 — 대상을 같은 디렉터리의 임시 이름으로 옮긴 뒤(원자적 rename) 새 내용을 hard link 로 놓고, 옮긴 원본이 기대한 옛 내용과 같을 때만 성공한다.

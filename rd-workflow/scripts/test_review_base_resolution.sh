@@ -889,6 +889,7 @@ H3="$(git -C "$RS" rev-parse HEAD)"
 seal "$RS" "${SS#${RS}/}"; rc=$?
 eq "$rc" "1" "① 종결 후 보호 경로 변경 → seal 실패"
 has "재리뷰가 필요합니다" "$(cat "${OUT}/seal.err")" "① 사유 안내"
+has "review seal:     code.txt" "$(cat "${OUT}/seal.err")" "① 리뷰한 커밋 뒤 바뀐 보호 경로를 보임"
 cmp -s "$MARK" "${OUT}/marker-before.seal"; rc=$?
 eq "$rc" "0" "⑤ 4검사 실패 시 기존 마커 보존 (실패가 마커를 지우지 않음)"
 precheck "$RS"; rc=$?

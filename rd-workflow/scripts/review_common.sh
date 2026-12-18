@@ -967,14 +967,15 @@ _JP_CLAUDE_JQ='. as $raw | try (fromjson |
   elif .type == "result" then "끝 — " + (.subtype // "?") + (if .duration_ms then " (" + ((.duration_ms / 1000) | floor | tostring) + "초)" else "" end)
   else empty end) catch $raw'
 
-# judge_pane_view <세션 경로> <도구> <제외 목록 파일> <감시 pid> <머리 줄> — pane 안에서 도는 뷰어.
+# judge_pane_view <세션 경로> <도구> <제외 목록 파일> <감시 pid> <머리 줄> [<안내문>] — pane 안에서 도는 뷰어.
+# 안내문(여섯째 인자)은 병렬 첫 리뷰 턴이 자리의 pane 에 쓴다. 없으면 판정 문구다.
 # 이번 실행의 어댑터 로그(.<도구>_output.XXXXXX, 제외 목록에 없는 것)가 생기기를 기다렸다가 따라 읽습니다.
 # 감시 pid(판정을 돌린 run_review_turn.sh)가 끝나면 돌아옵니다.
 judge_pane_view() {
   set +e +u
   local sd="$1" tool="$2" skip="$3" owner="$4" title="$5" log="" f line="" part="" out fmt=raw
   printf '\033[H\033[2J'
-  printf '%s\n' "$title" "이 pane 은 판정이 끝나면 저절로 닫힙니다." ""
+  printf '%s\n' "$title" "${6:-이 pane 은 판정이 끝나면 저절로 닫힙니다.}" ""
   while [[ -z "$log" ]]; do
     kill -0 "$owner" 2>/dev/null || return 0
     for f in "$sd/.${tool}_output."*; do
@@ -1005,6 +1006,207 @@ judge_pane_view() {
     fi
   done
   exec 3<&-
+  return 0
+}
+
+# === 병렬 첫 리뷰 턴 — 공용 함수 (spec 2026-12-18-0010-parallel-first-review-turn D3·D4·D5·D9) ===
+# 자리 뽑기·실행은 run_review_turn.sh 에 있고, 여기에는 순위 비교·작업 모델 판별·로그인 확인·pane 을 둔다.
+# 이 함수들은 errexit 가 켜진 호출자에서도 스스로 끝나지 않도록 실패를 값으로 돌려준다.
+
+# review_author_model <작업 AI> — 작업 세션이 쓰는 모델 이름(stdout). 알 수 없으면 빈 값. 항상 rc 0.
+#   RD_AUTHOR_MODEL 이 있으면 그 값. claude 는 CLAUDE_CODE_SESSION_ID 의 transcript 끝 2,000줄에서 마지막 실제 응답 모델을,
+#   codex 는 models.json 의 session.codex.model(없으면 ~/.codex/config.toml 의 model)을 읽는다.
+review_author_model() {
+  local tool="${1:-claude}" sid base f hit="" n=0 v=""
+  if [[ -n "${RD_AUTHOR_MODEL:-}" ]]; then printf '%s' "$RD_AUTHOR_MODEL"; return 0; fi
+  case "$tool" in
+    claude)
+      sid="${CLAUDE_CODE_SESSION_ID:-}"
+      [[ -n "$sid" ]] || return 0
+      # 세션 ID 는 UUID 다. 경로 구분자·상위 참조가 섞였으면 글롭 밖을 가리키므로 찾지 않는다.
+      case "$sid" in */*|*..*) return 0 ;; esac
+      command -v jq >/dev/null 2>&1 || return 0
+      base="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects"
+      [[ -d "$base" ]] || return 0
+      for f in "$base"/*/"$sid".jsonl; do
+        if [[ -f "$f" ]]; then n=$((n + 1)); hit="$f"; fi
+      done
+      [[ "$n" -eq 1 ]] || return 0
+      # 줄마다 따로 읽는다(fromjson?) — 쓰이는 중인 마지막 줄이 잘려 있어도 앞줄을 읽는다. <synthetic> 같은 표식 값은 버린다.
+      v="$( { tail -n 2000 "$hit" 2>/dev/null \
+            | jq -Rr 'fromjson? | select(type == "object" and (.isSidechain != true)) | .message? | objects | .model? | strings' 2>/dev/null \
+            | grep -v '^<' | tail -n 1; } || true )"
+      printf '%s' "$v" ;;
+    codex)
+      if declare -f ms_load >/dev/null 2>&1; then
+        ms_load "$(ms_models_path)"; _ms_get session.codex.model
+        if [[ "$_MS_ST" == "ok" ]]; then
+          case "$(ms_classify codex model "$_MS_V")" in
+            family) v="$(ms_codex_resolve_family "$_MS_V" 2>/dev/null)" || v="" ;;
+            pinned) v="$_MS_V" ;;
+          esac
+        fi
+        if [[ -z "$v" ]]; then v="$(ms_codex_config_model)" || v=""; fi
+      fi
+      printf '%s' "$v" ;;
+  esac
+  return 0
+}
+
+# review_rank_index <계열> <모델> — 순위 목록(MS_PAR_RANK, model_select.sh ms_parallel_config)에서 그 계열의 조각을
+# 순서대로 보아 처음 맞는 순번(1부터)을 낸다. 맞는 조각이 없으면 출력이 없다. 항상 rc 0.
+#   맞는 조건: 모델 이름을 '-' 로 나눈 토막의 연속 구간이 조각의 토막과 같다(이름 전체가 같은 경우 포함).
+#   조각 opus 는 opus·claude-opus-5-5·claude-opus-5-5-high 와 맞고 claude-octopus-1 과는 맞지 않는다.
+review_rank_index() {
+  local fam="$1" model="$2" f p i=0
+  [[ -n "$model" ]] || return 0
+  while IFS=$'\t' read -r f p; do
+    if [[ "$f" != "$fam" || -z "$p" ]]; then continue; fi
+    i=$((i + 1))
+    if [[ "-${model}-" == *"-${p}-"* ]]; then printf '%s' "$i"; return 0; fi
+  done <<<"${MS_PAR_RANK:-}"
+  return 0
+}
+
+# review_rank_reason <계열> <후보 모델|-> <작업 모델> — 후보가 순위 목록에서 작업 모델보다 상위면 rc 0(출력 없음).
+# 아니면 뽑지 않는 사유를 내고 rc 1. 목록에 적힌 것만 본다 — 이름으로 상하를 추측하지 않는다.
+review_rank_reason() {
+  local fam="$1" cand="$2" work="$3" ci wi has=0 f p
+  while IFS=$'\t' read -r f p; do
+    if [[ "$f" == "$fam" ]]; then has=1; fi
+  done <<<"${MS_PAR_RANK:-}"
+  if [[ "$has" -eq 0 ]]; then printf '%s 계열의 모델 순위 목록(parallel_review.model_rank)이 없음' "$fam"; return 1; fi
+  if [[ -z "$work" ]]; then printf '작업 모델을 알 수 없음(RD_AUTHOR_MODEL 로 알려 줄 수 있습니다)'; return 1; fi
+  wi="$(review_rank_index "$fam" "$work")"
+  if [[ -z "$wi" ]]; then printf '작업 모델(%s)이 순위 목록에 없음' "$work"; return 1; fi
+  if [[ -z "$cand" || "$cand" == "-" ]]; then printf '후보에 모델이 없어 순위를 볼 수 없음'; return 1; fi
+  ci="$(review_rank_index "$fam" "$cand")"
+  if [[ -z "$ci" ]]; then printf '후보 모델(%s)이 순위 목록에 없음' "$cand"; return 1; fi
+  if [[ "$ci" -ge "$wi" ]]; then printf '작업 모델(%s)보다 상위가 아님' "$work"; return 1; fi
+  return 0
+}
+
+# _rc_run_capped <초> <출력 파일> <명령…> — 명령을 상한 안에서 실행한다(표준 입력 /dev/null, stdout·stderr 는 출력 파일).
+# rc 는 명령의 종료 코드이고, 상한을 넘기면 KILL 한 뒤 124 다. timeout 명령이 없는 머신이 있어 백그라운드 + 폴링으로 끊는다.
+_rc_run_capped() {
+  local secs="$1" out="$2" pid i=0 rc=0
+  shift 2
+  [[ "$secs" =~ ^[0-9]+$ && "$secs" -ge 1 ]] || secs=10
+  "$@" </dev/null >"$out" 2>&1 &
+  pid=$!
+  while kill -0 "$pid" 2>/dev/null; do
+    if (( i >= secs * 10 )); then
+      kill -9 "$pid" 2>/dev/null || true
+      wait "$pid" 2>/dev/null || true
+      return 124
+    fi
+    sleep 0.1
+    i=$((i + 1))
+  done
+  wait "$pid" 2>/dev/null || rc=$?
+  return "$rc"
+}
+
+# review_tool_login_state <도구> <바이너리> — in | out | unknown (stdout). 항상 rc 0.
+#   codex: <bin> login status / claude: <bin> auth status / agy: <bin> login --status.
+#   exit 0 이면 in. exit 1 이고 출력에 그 도구의 로그아웃 문구가 있을 때만 out. 그 밖(다른 종료 코드, 다른 문구, 시간 초과,
+#   표에 없는 도구)은 unknown 이고 호출자가 로그인된 것으로 본다 — 확인 명령이 없는 옛 CLI 를 로그아웃으로 읽지 않기 위해서다.
+review_tool_login_state() {
+  local tool="$1" bin="${2:-$1}" out pat="" rc=0 state="unknown"
+  local -a argv
+  case "$tool" in
+    codex)  argv=(login status);   pat='Not logged in' ;;
+    claude) argv=(auth status);    pat='"loggedIn": false' ;;
+    agy)    argv=(login --status); pat='not signed in' ;;
+    *) printf 'unknown'; return 0 ;;
+  esac
+  out="$(mktemp "${TMPDIR:-/tmp}/rd-login-state.XXXXXX")" || { printf 'unknown'; return 0; }
+  _rc_run_capped "${RD_REVIEW_LOGIN_CHECK_TIMEOUT:-10}" "$out" "$bin" "${argv[@]}" || rc=$?
+  if [[ "$rc" -eq 0 ]]; then state="in"
+  elif [[ "$rc" -eq 1 ]] && grep -qF -- "$pat" "$out" 2>/dev/null; then state="out"; fi
+  rm -f "$out"
+  printf '%s' "$state"
+  return 0
+}
+
+# review_tool_login_argv <도구> — 로그인 명령의 인자(공백 구분). 표에 없는 도구는 빈 값.
+review_tool_login_argv() {
+  case "$1" in
+    codex)  printf 'login' ;;
+    claude) printf 'auth login' ;;
+    agy)    printf 'login' ;;
+  esac
+  return 0
+}
+
+# --- 병렬 첫 리뷰 턴의 herdr pane (표시 전용 — 실패해도 리뷰는 그대로 돈다. 판정 pane 과 같은 원리) ---
+PAR_PANE_IDS=()
+PAR_PANE_LAST=""
+
+parallel_pane_wanted() {
+  [[ "${RD_PARALLEL_PANE:-}" != "0" ]] || return 1
+  [[ -n "${HERDR_ENV:-}" && -n "${HERDR_PANE_ID:-}" ]] || return 1
+  case "${CLAUDE_CODE_ENTRYPOINT:-}" in sdk-*) return 1 ;; esac
+  command -v herdr >/dev/null 2>&1
+}
+
+# parallel_pane_open <기준 pane> <right|down> <pane 안에서 돌 함수 이름> <인자…> — 기준 pane 을 나눠 새 pane 을 띄우고
+# 그 안에서 이 파일의 함수를 실행한다. 띄우면 PAR_PANE_LAST 에 pane id 를 넣고 PAR_PANE_IDS 에 더한다.
+# 띄우지 못하면 PAR_PANE_LAST 가 비고 경고 한 줄을 낸다. 항상 rc 0.
+parallel_pane_open() {
+  PAR_PANE_LAST=""
+  local anchor="$1" dir="$2" fn="$3" out pane self cmd
+  shift 3
+  self="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")" || return 0
+  out="$(mktemp "${TMPDIR:-/tmp}/rd-parallel-pane.XXXXXX")" || return 0
+  if ! _jp_herdr "$out" pane split "$anchor" --direction "$dir" --no-focus --cwd "${PROJECT_ROOT:-$PWD}"; then
+    echo "병렬 첫 리뷰: herdr pane 을 띄우지 못해 그 자리는 과정 표시 없이 진행합니다." >&2
+    rm -f "$out"
+    return 0
+  fi
+  pane="$( { grep -o '"pane_id":"[^"]*"' "$out" 2>/dev/null | head -1 | sed -E 's/.*"pane_id":"([^"]*)".*/\1/'; } || true )"
+  rm -f "$out"
+  if [[ -z "$pane" ]]; then
+    echo "병렬 첫 리뷰: herdr 응답에서 pane id 를 읽지 못해 그 자리는 과정 표시 없이 진행합니다." >&2
+    return 0
+  fi
+  # 인용은 C 로캘에서 한다(judge_pane_open 과 같은 이유 — 한글을 순수 ASCII 의 $'\NNN' 으로 쓴다).
+  # shellcheck disable=SC2016
+  cmd="$(export LC_ALL=C; printf 'exec bash -c %q parallel-pane ' 'source "$1" && "$2" "${@:3}"'; printf '%q ' "$self" "$fn" "$@")"
+  if ! _jp_herdr /dev/null pane run "$pane" "$cmd"; then
+    echo "병렬 첫 리뷰: herdr pane 에서 표시를 시작하지 못했습니다. 띄운 pane 을 닫고 표시 없이 진행합니다." >&2
+    _jp_herdr /dev/null pane close "$pane" || true
+    return 0
+  fi
+  PAR_PANE_IDS+=("$pane")
+  PAR_PANE_LAST="$pane"
+  return 0
+}
+
+# parallel_pane_close_all — parallel_pane_open 이 띄운 pane 을 모두 닫는다. 여러 번 불러도 된다. 항상 rc 0.
+parallel_pane_close_all() {
+  local id
+  for id in ${PAR_PANE_IDS[@]+"${PAR_PANE_IDS[@]}"}; do
+    if ! _jp_herdr /dev/null pane close "$id"; then
+      echo "병렬 첫 리뷰: pane 을 닫지 못했습니다 — 이 실행이 끝나면 저절로 닫힙니다." >&2
+    fi
+  done
+  PAR_PANE_IDS=()
+  PAR_PANE_LAST=""
+  return 0
+}
+
+# parallel_login_view <도구> <바이너리> <감시 pid> <머리 줄> — 로그인용 pane 안에서 돈다.
+# 로그인 명령을 실행하고, 감시 pid(run_review_turn.sh)가 끝나거나 pane 이 닫힐 때까지 그 결과를 보인 채 기다린다.
+parallel_login_view() {
+  set +e +u
+  local tool="$1" bin="$2" owner="$3" title="$4" args
+  printf '\033[H\033[2J'
+  printf '%s\n' "$title" "아래에서 로그인하십시오. 이 pane 은 확인이 끝나면 닫힙니다." ""
+  args="$(review_tool_login_argv "$tool")"
+  # shellcheck disable=SC2086
+  if [[ -n "$args" ]]; then "$bin" $args; fi
+  while kill -0 "$owner" 2>/dev/null; do sleep 0.5; done
   return 0
 }
 
@@ -1211,6 +1413,10 @@ ${_rp_fb_note}     Follow the review criteria referenced in \"Review goal\" abov
     if [[ -n "$_attempt_history" ]]; then
       printf '%s\n\n' "$_attempt_history"
     fi
+    # 병렬 첫 리뷰 턴: 독립 리뷰 안내(자리의 지시문)나 합침 지시(그 턴의 리뷰어 지시문). heredoc 밖에서 그대로 낸다.
+    if [[ -n "${REVIEW_PARALLEL_BLOCK:-}" ]]; then
+      printf '%s\n\n' "$REVIEW_PARALLEL_BLOCK"
+    fi
     if [[ -n "$_rp_decided" ]]; then
       # final diff review 한정: 앞선 Reviewer 턴의 범위 밖 줄이 PR 본문 「맞닿은 곳」 목록의 곳을 덮으면 다시 따져 보게 한다
       local _rp_decided_contact=""
@@ -1284,7 +1490,7 @@ Session execution contract:
 - REVIEW_TYPE: ${review_type}
 - TURN_LIMIT: ${turn_limit} total turns
 - THIS_TURN_NUMBER: ${next_turn_number}
-- Project rules: CLAUDE.md and .claude/rules/rd-workflow/*.md (not inlined — read them from disk when a finding depends on a project rule).
+- Project rules: AGENTS.md (CLAUDE.md in a project not yet split) and .claude/rules/rd-workflow/*.md (not inlined — read them from disk when a finding depends on a project rule).
 
 Review target:
 ${review_target}
@@ -1907,6 +2113,17 @@ append_reviewer_skip() {
 append_tool_skip_note() {
   local sf="$1" line
   line="skipped: $2 — $3"
+  [[ -f "$sf" ]] || return 0
+  if ! grep -q "^## Tool History" "$sf"; then
+    printf '\n## Tool History\n| Turn | Tool | Mode |\n|------|------|------|\n' >> "$sf" 2>/dev/null || return 0
+  fi
+  grep -qxF -- "$line" "$sf" 2>/dev/null || printf '%s\n' "$line" >> "$sf" 2>/dev/null || true
+  return 0
+}
+
+# append_tool_note <session_file> <줄> — SESSION 의 Tool History 끝에 한 줄을 더한다(같은 줄은 한 번만). 항상 rc 0.
+append_tool_note() {
+  local sf="$1" line="$2"
   [[ -f "$sf" ]] || return 0
   if ! grep -q "^## Tool History" "$sf"; then
     printf '\n## Tool History\n| Turn | Tool | Mode |\n|------|------|------|\n' >> "$sf" 2>/dev/null || return 0

@@ -408,8 +408,9 @@ session_agent_name() {  # <slug> → stdout: herdr 에이전트 이름
 #   첫머리에는 탭을 처음 보는 사람이 무슨 작업인지 알도록 작업 개요를 둡니다(`_session_handoff_overview`).
 #   개요는 worktree 의 파일에서 읽으므로 호출부는 인자를 더 넘기지 않고, 기동과 재전달이 같은 개요를 얻습니다.
 #   `작업(FR): <slug>` 는 한 줄로 남깁니다 — 화면 기록의 제출 흔적·입력창 잔존 판정이 이 줄을 찾습니다.
+#   worktree 의 작업 상태가 `구현 대기` 면 `Worktree:` 줄 다음에 구현 세션 줄(spec·plan 경로)을 둡니다(`_session_handoff_impl`).
 session_handoff_text() {  # <slug> <req> <worktree-path> [<handoff-file>] [<autopilot>]
-  local _decision="" _autopilot="" _overview=""
+  local _decision="" _autopilot="" _overview="" _impl=""
   _overview="$(_session_handoff_overview "$3" "${4:-}")"
   [[ -z "$_overview" ]] || _overview+=$'\n'
   if [[ -n "${4:-}" ]]; then
@@ -423,7 +424,9 @@ session_handoff_text() {  # <slug> <req> <worktree-path> [<handoff-file>] [<auto
     printf '%s작업(FR): %s\nWorktree: %s\n%s이 작업은 light 줄기입니다. 여기서 할지 새 줄기에서 할지 다시 묻지 마십시오. rd-workflow/docs/flows/LIGHT.md 의 「light 줄기 체크리스트」 를 따라 이 worktree 에서 진행하고 bash rd-workflow/scripts/rd light finish 로 마감해 주십시오.' "$_overview" "$1" "$3" "$_decision"
     return 0
   fi
-  printf '%s작업(FR): %s\nREQUEST: %s\nWorktree: %s\n%s%s이 작업을 이어서 진행해 주십시오.' "$_overview" "$1" "$2" "$3" "$_decision" "$_autopilot"
+  _impl="$(_session_handoff_impl "$3")"
+  [[ -z "$_impl" ]] || _impl+=$'\n'
+  printf '%s작업(FR): %s\nREQUEST: %s\nWorktree: %s\n%s%s%s이 작업을 이어서 진행해 주십시오.' "$_overview" "$1" "$2" "$3" "$_impl" "$_decision" "$_autopilot"
 }
 
 # 개요가 읽을 수 있는 파일인지 — 일반 파일이고, 링크가 아니며, 실제 경로(`pwd -P`)가 worktree 안이어야 합니다.
@@ -502,6 +505,44 @@ _session_handoff_overview() {  # <worktree-path> [<handoff-file>]
       END { print out }' "$wt/REQUEST.md" 2>/dev/null || true)"
     [[ -n "$goal" ]] && printf '개요: %s\n' "$goal"
   fi
+  return 0
+}
+
+# 구현 세션 줄 — worktree 의 작업 상태가 `구현 대기`(spec/plan 리뷰 종결 뒤 구현 전)일 때만 냅니다.
+#   /fr do 재기동(fr_do/relaunch.sh)으로 뜬 구현 세션의 첫 입력과 그 resolve-launch 재전달이 같은 줄을 얻습니다.
+#   spec·plan 경로는 worktree CURRENT_TASK.md 의 `## Spec`·`## Plan` 절에서 HTML 주석을 걷은 첫 값이고, worktree 안 일반 파일일 때만 싣습니다.
+#   읽는 파일은 모두 `_session_handoff_in_wt` 를 통과해야 합니다. 읽지 못해도 실패하지 않습니다(개요 줄과 같은 원칙).
+_session_handoff_impl() {  # <worktree-path>
+  local wt="${1:-}" ts st ct kind v f
+  [[ -n "$wt" && -d "$wt" ]] || return 0
+  ts="$wt/rd-workflow-workspace/.lifecycle/task-state"
+  _session_handoff_in_wt "$wt" "$ts" || return 0
+  st="$(awk -F'=' '$1=="status"{sub(/^[^=]+=/,""); print; exit}' "$ts" 2>/dev/null || true)"
+  [[ "$st" == "구현 대기" ]] || return 0
+  printf '구현 세션: spec/plan 리뷰를 마친 작업입니다(상태 구현 대기). spec·plan 을 다시 쓰거나 리뷰하지 말고 CURRENT_TASK.md 와 아래 spec·plan 을 읽고 구현부터 이어 가십시오.\n'
+  ct="$wt/CURRENT_TASK.md"
+  _session_handoff_in_wt "$wt" "$ct" || return 0
+  for kind in Spec Plan; do
+    # 주석을 먼저 걷은 뒤 절 제목을 판정합니다(_session_handoff_overview 의 REQUEST 목표와 같은 방법). 감싼 백틱과 목록 표시는 뗍니다.
+    v="$(awk -v h="## $kind" '
+      {
+        s = $0; keep = ""
+        while (1) {
+          if (in_c) { p = index(s, "-->"); if (p == 0) break; s = substr(s, p + 3); in_c = 0 }
+          p = index(s, "<!--"); if (p == 0) { keep = keep s; break }
+          keep = keep substr(s, 1, p - 1); s = substr(s, p + 4); in_c = 1
+        }
+        if (keep ~ /^## /) { if (in_s) exit; sub(/[[:space:]]+$/, "", keep); in_s = (keep == h); next }
+        if (!in_s) next
+        sub(/^[[:space:]]+/, "", keep); sub(/^-[[:space:]]+/, "", keep); sub(/[[:space:]]+$/, "", keep)
+        gsub(/`/, "", keep)
+        if (keep != "") { print keep; exit }
+      }' "$ct" 2>/dev/null || true)"
+    [[ -n "$v" && "$v" != "-" ]] || continue
+    case "$v" in /*) f="$v" ;; *) f="$wt/$v" ;; esac
+    _session_handoff_in_wt "$wt" "$f" || continue
+    printf '%s: %s\n' "$kind" "$v"
+  done
   return 0
 }
 
@@ -1047,6 +1088,7 @@ PYEOF7
 #   입력 상자를 다시 본다.
 #   전제: 「발행을 마친」 은 호출부가 확인한다 — tasks_list.sh 지연 정리가 색인 state=cleanup-pending 과
 #   발행 증거(_tl_evidence_ok)를 확인한 뒤에만 부른다. 입력 대기 세션도 닫으므로 발행 전 작업에는 부르지 않는다.
+#   예외는 /fr do 재기동(fr_do/relaunch.sh)이다 — 줄기의 전환 요청 보고와 작업 상태 `구현 대기` 를 확인한 뒤 설계 탭을 닫으려고 부른다.
 #   return 0 닫음 / 1 닫지 않음(사유 stdout 한 줄) / 2 이미 없음
 #   색인의 `launch-backend`·`launch-tab` 을 읽는다. 호출부는 `tasks_index_get` 을 source 해 둔다.
 session_tab_close_if_ended() {  # <slug>

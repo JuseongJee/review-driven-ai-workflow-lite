@@ -2006,6 +2006,7 @@ run_step review consumer "리뷰 턴 계측 계약 (test_review_metrics.sh)" bas
 run_step review consumer "리뷰 턴 신호·보존 안내 (test_review_turn_signal.sh)" bash "${SCRIPT_DIR}/test_review_turn_signal.sh"
 run_step review consumer "Author 턴 뒤 상태 자동 전환 (test_review_turn_handoff.sh)" bash "${SCRIPT_DIR}/test_review_turn_handoff.sh"
 run_step review consumer "리뷰 판정 턴 (test_review_judge_turn.sh)" bash "${SCRIPT_DIR}/test_review_judge_turn.sh"
+run_step review consumer "병렬 첫 리뷰 턴 (test_review_parallel_turn.sh)" bash "${SCRIPT_DIR}/test_review_parallel_turn.sh"
 run_step review consumer "판정 기록 집계 (test_judge_runs_report.sh)" bash "${SCRIPT_DIR}/test_judge_runs_report.sh"
 run_step review consumer "어댑터 프롬프트 parity (test_review_adapter_parity.sh)" bash "${SCRIPT_DIR}/test_review_adapter_parity.sh"
 run_step review consumer "diff review base 판정·seal 계약 (test_review_base_resolution.sh)" bash "${SCRIPT_DIR}/test_review_base_resolution.sh"

@@ -548,6 +548,9 @@ _ok=1
 [[ "$_hook_last_exit" == "2" ]] || _ok=0
 case "$_hook_last_err" in *"기록 경로 밖의 파일"*) ;; *) _ok=0 ;; esac
 assert_eq "gate 1b: 보류 상태 + 보호 경로 변경 staged → 차단" "1" "$_ok"
+# 걸린 파일을 보입니다. 없으면 새는 실수: 사용자가 어느 파일이 기록 경로 밖인지 git status 로 따로 찾아야 합니다.
+_ok=1; case "$_hook_last_err" in *"[guard]   src/app.sh"*) ;; *) _ok=0 ;; esac
+assert_eq "gate 1b-2: 차단 안내가 기록 경로 밖 파일(staged)을 보임" "1" "$_ok"
 # 주의: gate 1b 의 fixture 는 FR status 가 "idea"(미완료)라서 실제로 유발되는 분기는
 # incomplete-source-fr 이다(아래 gate 1d 가 FR→done 으로 만들어 pending-out-of-scope 를
 # 유발한다) — reason 값 대응 검증은 실제로 그 분기를 유발하는 gate 1d 뒤에서 한다.
@@ -605,6 +608,11 @@ pending_case "gate 1e: 빈 index + 보호 경로 워킹트리 수정 + git commi
   2 "git commit -a -m x" \
   'printf "code v2\n" > src/app.sh' \
   "기록 경로 밖의 파일"
+# 없으면 새는 실수: 표시가 index 만 보면 git commit -a 의 워킹트리 수정은 판정에 걸리고도 목록이 빕니다.
+pending_case "gate 1e-2: git commit -a 차단 안내가 워킹트리 수정 파일을 보임" \
+  2 "git commit -a -m x" \
+  'printf "code v2\n" > src/app.sh' \
+  "[guard]   src/app.sh"
 pending_case "gate 1f: 빈 index + git commit <보호파일> → 차단" \
   2 "git commit src/app.sh -m x" \
   'printf "code v2\n" > src/app.sh' \
@@ -657,8 +665,8 @@ git -C "$FX" add src/app.sh >/dev/null 2>&1
 run_hook "$FX"
 case "$_hook_last_exit|$_hook_last_err" in
   *"--reopen"*) echo "[FAIL] gate 2c-3: closed 세션 차단 안내에 --reopen 이 섞임" >&2; FAIL=$((FAIL + 1)) ;;
-  "2|"*'rd task set-status "검증 중"'*'rd task set-status "diff review 대기"'*"prepare_review_pipeline.sh diff --base 0123456789abcdef0123456789abcdef01234567"*)
-    echo "[PASS] gate 2c-3: closed 세션 + diff review 대기 → 차단 + 검증 중 → diff review 대기 → 새 세션 명령(--base 마지막 리뷰 head) 순서 안내"; PASS=$((PASS + 1)) ;;
+  "2|"*'rd task set-status "검증 중"'*'rd task set-status "diff review 대기"'*"prepare_review_pipeline.sh diff --base 0123456789abcdef0123456789abcdef01234567"*"기본 브랜치를 병합했으면 --base 를 빼고"*)
+    echo "[PASS] gate 2c-3: closed 세션 + diff review 대기 → 차단 + 검증 중 → diff review 대기 → 새 세션 명령(--base 마지막 리뷰 head, 병합 뒤에는 --base 없이) 순서 안내"; PASS=$((PASS + 1)) ;;
   *) echo "[FAIL] gate 2c-3: closed 세션 + diff review 대기 — expected exit=2 + 새 세션 안내, actual=$_hook_last_exit err=[${_hook_last_err}]" >&2; FAIL=$((FAIL + 1)) ;;
 esac
 status_case "gate 2d: 완료 + 보호 파일 staged → 차단" "완료" 2
@@ -683,6 +691,19 @@ git -C "$FX" add -A >/dev/null 2>&1
 run_hook "$FX"
 assert_eq "gate 3a: t_pr_review_records_only_allowed — PR 검토 중 + 기록 경로만 staged → 통과" "0" "$_hook_last_exit"
 status_case "gate 3b: t_pr_review_code_blocked — PR 검토 중 + 보호 파일 staged → 차단 + 구현 중 안내" "PR 검토 중" 2 'rd task set-status "구현 중"'
+# 걸린 파일을 보입니다. 없으면 새는 실수: 사용자가 어느 파일이 기록 경로 밖인지 git status 로 따로 찾아야 합니다.
+_ok=1; case "$_hook_last_err" in *"[guard]   src/app.sh"*) ;; *) _ok=0 ;; esac
+assert_eq "gate 3b-2: PR 검토 중 차단 안내가 기록 경로 밖 파일(staged)을 보임" "1" "$_ok"
+# 없으면 새는 실수: git commit -a 의 워킹트리 수정은 판정에 걸리고도 목록에서 빠집니다.
+git -C "$FX" reset --hard -q HEAD >/dev/null 2>&1
+set_fr_status idea
+set_state_status "$FX" "PR 검토 중"
+printf 'code v2\n' > "$FX/src/app.sh"
+run_hook "$FX" "git commit -a -m x"
+_ok=1
+[[ "$_hook_last_exit" == "2" ]] || _ok=0
+case "$_hook_last_err" in *"[guard]   src/app.sh"*) ;; *) _ok=0 ;; esac
+assert_eq "gate 3c: PR 검토 중 + git commit -a 워킹트리 수정 → 차단 + 그 파일을 보임" "1" "$_ok"
 git -C "$FX" reset --hard -q HEAD >/dev/null 2>&1
 
 # 트리 해시: archive content commit 은 해시를 바꾸지 않습니다.

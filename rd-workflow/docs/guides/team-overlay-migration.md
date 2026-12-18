@@ -5,7 +5,7 @@ git submodule 기반 overlay 구조로 이관하는 절차.
 
 ## 언제 사용하는가
 
-- 팀 프로젝트에 이미 `rd-workflow/`, `CLAUDE.md` 등이 커밋되어 있다
+- 팀 프로젝트에 이미 `rd-workflow/`, `CLAUDE.md`, 템플릿이 만든 `AGENTS.md` 등이 커밋되어 있다
 - 또는 구 버전 가이드로 symlink overlay(`ai` 심링크, 로컬 exclude 설정, `skip-worktree`)를 이미 설치했다
 - 이 상태를 [신규 설치 가이드의 구조](team-overlay-fresh-install.md#structure)와 같은 submodule 구조로 옮기고 싶다
 - 또는 rd-workflow 가 없는 기존 팀 저장소 클론을, 새로 clone 하지 않고 그대로 overlay 아래로 옮겨 쓰고 싶다 (브랜치·stash·미커밋 작업을 유지하려는 경우) → 아래 [rd-workflow 가 없는 기존 클론](#plain-clone) 절
@@ -26,7 +26,7 @@ git submodule 기반 overlay 구조로 이관하는 절차.
 진행하지 않습니다.** 그 세션의 작업 폴더가 사라집니다.
 
 - 상위 폴더(예: `~/work`)에서 띄운 세션이나 셸에서 진행합니다.
-- 끝나면 overlay 루트(`~/work/rd-myproject`)에서 새 세션을 띄웁니다. 그래야 overlay 의 `CLAUDE.md`·`.claude/` 가 로드됩니다.
+- 끝나면 overlay 루트(`~/work/rd-myproject`)에서 새 세션을 띄웁니다. 그래야 overlay 의 `CLAUDE.md`·`AGENTS.md`·`.claude/` 가 로드됩니다.
 
 <a id="plain-clone"></a>
 
@@ -45,7 +45,7 @@ git submodule 기반 overlay 구조로 이관하는 절차.
    echo "rd-workflow 흔적 없음"
    ```
 
-   팀이 커밋한 `CLAUDE.md`·`.claude/` 는 팀 파일이므로 그대로 둡니다. submodule 안에 남고, overlay 루트에는 배포본의 것이 따로 들어갑니다.
+   팀이 커밋한 `CLAUDE.md`·`AGENTS.md`·`.claude/` 는 팀 파일이므로 그대로 둡니다. submodule 안에 남고, overlay 루트에는 배포본의 것이 따로 들어갑니다.
 3. **5단계 (편입)** 를 그대로 실행합니다. 기존 클론이 `$DEST` 로 옮겨지고 submodule 로 등록됩니다.
 4. [신규 설치 가이드](team-overlay-fresh-install.md)의 **2단계(배포본 배치)·4단계(.gitignore)·5단계(첫 커밋과 push)** 를 overlay 루트에서 실행합니다. 정리할 개인 내용이 없으므로 배포본을 통째로 복사해도 됩니다.
 5. 아래 [검증 체크리스트](#검증-체크리스트) 중 submodule 항목(`git submodule status`, `branch`·`stash list`·`status` 가 이관 전과 같음)을 확인합니다.
@@ -88,7 +88,7 @@ echo "사전 검사 통과"
 
 ```bash
 cd "$SRC"
-EXTRA_CANDIDATES="WORKING_WITH_AI.md"   # 직접 설치 경로가 넣는 문서. 프로젝트에 따라 더 적는다.
+EXTRA_CANDIDATES="WORKING_WITH_AI.md AGENTS.md"   # 직접 설치 경로가 넣는 문서. 프로젝트에 따라 더 적는다.
 
 echo "=== PATHS 밖의 AI 문서 후보 ==="
 for f in $EXTRA_CANDIDATES; do
@@ -105,6 +105,13 @@ done
 **`tracked` 가 곧 「팀 파일」은 아니다.** A-정리의 대상이 정확히 「추적되고 있는 개인 파일」이기 때문이다.
 **팀원과 공유하기로 한 문서만 목록에서 뺀다** — 넣으면 4-2 가 소스에서 그 파일을 지운다. 판단이 서지
 않으면 넣지 말고 팀과 합의한 뒤 다시 한다. `worktree=absent` 인 후보도 넣지 않는다.
+
+**`AGENTS.md` 는 따로 판단합니다.** 이 파일은 rd 템플릿도 만들고 팀도 직접 씁니다(Codex 등 여러 AI 가 읽는 공통 지시 파일).
+
+- `EXTRA_PATHS` 에 넣는 경우는 하나뿐입니다. 첫 문단이 rd 템플릿의 문장(「이 파일은 프로젝트 소유입니다. 템플릿 sync 가 덮어쓰지 않으므로 프로젝트에 맞게 고쳐도 됩니다.」)이어서 rd 템플릿이 만든 파일이고, 팀원과 공유하기로 한 파일이 아닐 때입니다.
+- 팀이 쓴 파일, 팀원과 공유하기로 한 파일, 판단이 서지 않는 파일은 넣지 않습니다.
+- `CLAUDE.md` 가 `@AGENTS.md` 로 그 파일을 읽는지는 근거가 아닙니다. 팀이 쓴 `AGENTS.md` 본문에 `CLAUDE.md` 한 줄을 둔 배치도 같은 import 를 씁니다.
+- 넣지 않으면 `AGENTS.md` 는 팀 저장소(submodule)에 남고, overlay 루트에는 6단계가 배포본 `AGENTS.md` 를 새로 둡니다.
 
 고른 경로를 `PATHS` 에 더한다. 그러면 B 의 분류부터 2단계 확보·3단계·4단계 정리·6단계 비교까지 **기존
 경로를 그대로 탄다** — 별도 처리를 만들지 않는다.
@@ -580,7 +587,7 @@ git submodule add git@github.com:team/myproject.git myproject
 ## 6단계: overlay 구성 [개인 내용이 이긴다]
 
 > 신규 설치는 배포본을 **통째로 복사**합니다. 이관은 **개인 내용이 이깁니다** — 배포본이 개인
-> `PROJECT_CONTEXT.md`·`CLAUDE.md` 를 덮지 않습니다.
+> `PROJECT_CONTEXT.md`·`CLAUDE.md`(`EXTRA_PATHS` 에 넣었다면 `AGENTS.md` 도)를 덮지 않습니다.
 
 **1) 배포본을 별도 staging 에 — 비교가 끝날 때까지 지우지 않는다**
 
@@ -762,7 +769,11 @@ fi
 - 확인: [신규 설치 가이드의 「설치 확인」](team-overlay-fresh-install.md#install-check)
 - 경로 규약 추가: [「PROJECT_CONTEXT 규약 추가」](team-overlay-fresh-install.md#project-context)
 
-**8) overlay 커밋.**
+**8) 개인 `CLAUDE.md` 가 옛 배치이면 나눕니다.**
+
+개인 `CLAUDE.md` 에 `@AGENTS.md` 줄이 없고 프로젝트 규칙(`## 언어`·`## 프로젝트 규칙` 등)이 들어 있으면, 프로젝트 규칙이 `CLAUDE.md` 에 있는 옛 배치입니다. overlay 루트에서 `/tpl update` 를 한 번 실행하면 마이그레이션 M025 가 그 절들을 overlay 루트의 `AGENTS.md` 로 옮기고 `CLAUDE.md` 첫 줄에 `@AGENTS.md` 를 넣습니다(`rd-workflow/MIGRATIONS.md` M025). submodule(팀 저장소) 안의 `AGENTS.md`·`CLAUDE.md` 는 읽지도 쓰지도 않습니다. 이 단계는 아래 9)의 커밋 뒤에 해도 됩니다.
+
+**9) overlay 커밋.**
 
 **「새로 시작」 선택**도 같은 절차다 — 배포본 기준에 구 overlay 의 작업 산출물과 개인 설정을 얹는다.
 그 「작업 산출물과 개인 설정」이 `PATHS` 로 덮이지 않는다면 **0단계 A-2 에서 목록에 넣어야** 이 약속이
@@ -781,9 +792,9 @@ fi
 - [ ] `git submodule status` → `myproject` 가 리비전과 함께 표시된다
 - [ ] `git -C myproject branch` / `stash list` → 이관 전 목록과 같다
 - [ ] `git -C myproject status --porcelain` / `--ignored --porcelain` → 이관 전 목록과 같다
-- [ ] overlay 의 개인 문서(`PROJECT_CONTEXT.md`·`CLAUDE.md`·`rd-workflow-workspace/`) **내용**이 이관 전과 같다
+- [ ] overlay 의 개인 문서(`PROJECT_CONTEXT.md`·`CLAUDE.md`·`rd-workflow-workspace/`, `EXTRA_PATHS` 에 넣었다면 `AGENTS.md`) **내용**이 이관 전과 같다 (6단계 8 의 `/tpl update` 로 지시 파일을 나눴다면 `CLAUDE.md` 의 프로젝트 절은 `AGENTS.md` 에 있다)
 - [ ] overlay 에 심링크가 하나도 복사되지 않았다 (`find . -maxdepth 2 -type l`)
-- [ ] `.claude/settings.json`·`.claude/rules/rd-workflow/`·`WORKING_WITH_AI.md` 가 있다
+- [ ] `.claude/settings.json`·`.claude/rules/rd-workflow/`·`WORKING_WITH_AI.md`·`AGENTS.md` 가 있다
 - [ ] 0단계 A-2 에서 고른 `EXTRA_PATHS`·`OLD_ONLY_MAP` 항목이 overlay 에 **내용 그대로** 있고, 소스에는 (팀 파일이 아닌 한) 남아 있지 않다
 - [ ] 6단계 5 의 ignore 검증이 통과했다
 
