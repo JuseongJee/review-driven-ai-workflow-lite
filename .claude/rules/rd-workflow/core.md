@@ -37,14 +37,14 @@
 ## 절대 규칙 (모든 skill에 공통 적용)
 
 - **`standard`·`full` 은 구현 완료 후 반드시 `/final-diff-review`를 거친다.** 건너뛰고 merge하거나 작업을 종료하지 않는다. `light` 는 커밋 전 재분류가 이를 대신하며, 재분류에서 신호가 벗어나면 상향한다.
-- **테스트는 꼭 필요한 것만, 시간 비용을 재서 만든다.** 통과만 하고 시간을 먹는 테스트는 부채이므로 만들지 않고, 발견하면 지운다. spec/plan 과 리뷰에서 점검한다: ① 이 테스트가 없으면 어떤 실수가 실제로 새는가 — 답이 없으면 만들지 않는다 ② 테스트 도구·fixture·판정 로직을 검사하는 메타 테스트, 같은 사실을 다른 경로로 다시 확인하는 중복, "옛 패턴이 다시 나타나지 않는가" 류의 잔존 grep, 현실에서 일어나지 않는 실패 주입(가짜 git·바이트 훼손·경쟁 창 재현)은 기본적으로 만들지 않는다 ③ 수 초를 넘는 케이스는 그 비용을 정당화하는 사유를 plan 에 적는다 ④ 검증은 고친 영역에 맞는 범위만 돌리고, 전수 재실행을 절차(아카이브·커밋 게이트)에 넣지 않는다 ⑤ 새 단언이 실수를 잡는지 의심되면 변이를 주입해 FAIL 을 확인할 수 있다(선택, `rd-workflow/docs/guides/mutation-check.md`. 일회성 검사라 ②의 대상이 아니다).
+- **테스트는 꼭 필요한 것만, 시간 비용을 재서 만든다.** 통과만 하고 시간을 먹는 테스트는 부채이므로 만들지 않고, 발견하면 지운다. 테스트를 만들 때와 spec/plan·리뷰에서 테스트를 점검할 때는 `rd-workflow/docs/guides/test-cost.md` 의 점검 항목을 따른다.
 - **검증**: 구현 후 `bash rd-workflow/scripts/{test,lint,typecheck,build}.sh`를 실행한다(프로젝트에 맞게 교체, build 실패는 검증 실패). 교체 전(`TEMPLATE_STUB` 마커 존재)에는 설계상 exit 1 이므로 plan의 검증 Expected를 exit 0으로 쓰지 않는다.
 - **워크플로 인프라 검증**: rd-workflow 인프라(lifecycle·review 스크립트)를 수정했다면 고친 스크립트의 테스트 파일만 `bash rd-workflow/scripts/self_test.sh <테스트 파일...>` 로 돌린다(리뷰 전 증거 포함). 그룹(`hooks` `review` `lifecycle` `publish` `skills` `build`)·전수(인자 없음)는 템플릿 배포 전에 한 번 돌리거나 사람이 요청할 때 돌린다.
 
 ## Review 규칙
 
 - `full` 은 `spec/plan review`(REQUEST 포함)와 `final diff review`를, `standard` 는 `final diff review` 를 건너뛰지 않는다.
-- `bash rd-workflow/scripts/rd review converged <세션>` 이 `converged` 로 판정하면 종결한다. 종결을 막는 이의는 제품·워크플로 스크립트의 동작 결함(요청·AC·spec 과 다른 동작 포함)뿐이고, 남아 있으면 사람 없이 턴을 잇는다. `awaiting-user` 는 요구사항·범위가 바뀌는 선택과 턴 한도 도달 둘뿐이다. 이의 문턱·범위 밖·판정 턴·턴 한도·리뷰 보고서는 `rd-workflow/docs/flows/FILE_BASED_REVIEW_PIPELINE.md` 「턴 규칙」·「판정 턴」·「턴 한도 도달」·「리뷰 요약 report」 가 정본이다.
+- 리뷰는 `bash rd-workflow/scripts/rd review converged <세션>` 이 `converged` 로 판정할 때까지 리뷰 턴을 사람 없이 잇는다. 리뷰 중 사람에게 넘기는(`awaiting-user`) 것은 요구사항·범위가 바뀌는 선택과 턴 한도 도달뿐이다. 이 문장은 리뷰 턴에만 해당하고, 리뷰 밖의 일은 위 「Workflow 우선순위」 를 따른다. 종결을 막는 이의의 문턱·범위 밖·판정 턴·턴 한도·리뷰 보고서는 `rd-workflow/docs/flows/FILE_BASED_REVIEW_PIPELINE.md` 「턴 규칙」·「판정 턴」·「턴 한도 도달」·「리뷰 요약 report」 가 정본이다.
 - **autopilot·반자율 모드에서는** `rd-workflow/docs/flows/AUTONOMY.md`의 자율 실행 규칙이 이 섹션보다 우선한다.
 - plan의 `mechanical` task는 task별 리뷰를 생략하고, spec/plan review는 같은 phase task의 파일 비중첩을 필수 확인한다 (`rd-workflow/docs/guides/plan-parallel-phases.md`).
 

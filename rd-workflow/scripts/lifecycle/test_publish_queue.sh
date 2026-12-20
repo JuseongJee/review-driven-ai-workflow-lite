@@ -2238,26 +2238,33 @@ test_tidy_watch() {
   out="$(pqf "$M" "source '$TMP/tidy_stub.sh'; _pq_tidy_pass; echo rc=\$?")"
   [[ "$out" == *"탭 정리 tc (세션이 1800초 안에 입력 대기가 되지 않아"* && "$out" != *gone* && "$out" == *"rc=0" && "$(cat "$TIDY_DIR/calls")" == tc && ! -s "$d/tidy" ]] \
     && pass "기다림 상한이 지나면 지금 상태로 한 번 부르고, 색인에 없는 작업은 조용히 지움" || fail "상한·색인 없음: out=$out calls=$(cat "$TIDY_DIR/calls") tidy=$(cat "$d/tidy")"
+  # 질문 창 때문에 정리 보류로 끝나면 질문 창에 답한 뒤 다시 정리하는 명령을 붙인다.
+  out="$(pqf "$M" "_pq_tidy_tasks_list() { printf '정리 보류: %s — 점유 — 세션이 /w 안에 있음 (탭: 세션이 승인·질문 창을 띄움). 재시도: x\n' \"\$1\"; }; _pq_tidy_report tq 1800")"
+  [[ "$out" == *"정리 보류: tq — "*$'\n'"  질문 창에 답한 뒤 기본 체크아웃에서 rd task list 를 다시 실행하면 탭을 닫습니다"* ]] \
+    && pass "정리 보류 사유가 승인·질문 창이면 답한 뒤 rd task list 를 다시 실행하라고 안내함" || fail "질문 창 보류 안내: out=$out"
 }
 _tidy_has_line() { awk -F'\t' -v s="$2" '$1 == s {f=1} END {exit !f}' "$1/tidy" 2>/dev/null; }
 # 세션 상태 판정은 실제 함수로 본다. herdr 대역이 탭 tT 의 에이전트 상태를 바꿔 내고, 다른 탭(tO)의 작업 중 세션은 섞어 둔다.
 test_tidy_busy_states() {
   local M b f r="" s row
   M="$(mk_repo td2)"; b="$TMP/td2.bin"; mkdir -p "$b"; f="$TMP/td2.agents"
-  printf '#!/usr/bin/env bash\n[[ -f "%s.fail" ]] && exit 1\n[[ "$1 $2" == "agent list" ]] && cat "%s"\nexit 0\n' "$f" "$f" >"$b/herdr"; chmod +x "$b/herdr"
+  printf '#!/usr/bin/env bash\n[[ -f "%s.fail" ]] && exit 1\n[[ "$1 $2" == "agent list" ]] && cat "%s"\n[[ "$1 $2" == "pane read" && -f "%s.screen" ]] && cat "%s.screen"\nexit 0\n' "$f" "$f" "$f" "$f" >"$b/herdr"; chmod +x "$b/herdr"
   pqf "$M" "tasks_index_upsert ta launch=ok launch-backend=herdr launch-tab=tT" >/dev/null
-  for s in working blocked unknown idle,done none fail; do
+  # dialog: herdr 가 idle 로 보는 세션의 화면에 선택 창이 떠 있다(좁은 탭에서 하단 안내가 낱말 사이에서 줄바꿈된 모양).
+  for s in working blocked unknown dialog idle,done none fail; do
     row='{"tab_id":"tO","pane_id":"q1","agent_status":"working"}'
     case "$s" in
       working|blocked|unknown) row="$row,{\"tab_id\":\"tT\",\"pane_id\":\"p1\",\"agent_status\":\"idle\"},{\"tab_id\":\"tT\",\"pane_id\":\"p2\",\"agent_status\":\"$s\"}" ;;
-      idle,done) row="$row,{\"tab_id\":\"tT\",\"pane_id\":\"p1\",\"agent_status\":\"idle\"},{\"tab_id\":\"tT\",\"pane_id\":\"p2\",\"agent_status\":\"done\"}" ;;
+      dialog|idle,done) row="$row,{\"tab_id\":\"tT\",\"pane_id\":\"p1\",\"agent_status\":\"idle\"},{\"tab_id\":\"tT\",\"pane_id\":\"p2\",\"agent_status\":\"done\"}" ;;
     esac
     printf '{"result":{"agents":[%s]}}' "$row" >"$f"
-    rm -f "$f.fail"; [[ "$s" == fail ]] && : >"$f.fail"
+    rm -f "$f.fail" "$f.screen"; [[ "$s" == fail ]] && : >"$f.fail"
+    [[ "$s" == dialog ]] && printf '%s\n' '대화 글' ' ☐ 정리 후보' '정리 후보를 FR 로 등록할까요?' '❯ 1. 등록 (권장)' '  2. 등록하지 않음' '' \
+      'Enter to select · ↑/↓ to navigate · Esc to' 'cancel' >"$f.screen"
     r="$r $s=$(PATH="$b:$PATH" pqf "$M" '_pq_tidy_busy ta && echo wait || echo go')"
   done
-  [[ "$r" == " working=wait blocked=wait unknown=wait idle,done=go none=go fail=wait" ]] \
-    && pass "작업 중·승인 창·판정 불가·조회 실패면 기다리고, 입력 대기·에이전트 없음이면 정리로 넘김" || fail "세션 상태 판정:$r"
+  [[ "$r" == " working=wait blocked=wait unknown=wait dialog=wait idle,done=go none=go fail=wait" ]] \
+    && pass "작업 중·승인 창·판정 불가·조회 실패, 입력 대기로 보여도 화면에 선택 창이 있으면 기다리고, 입력 대기·에이전트 없음이면 정리로 넘김" || fail "세션 상태 판정:$r"
   # herdr app 작업은 탭 기록이 없어도 대상이고, 에이전트 이름으로 hc get 의 상태를 본다.
   printf '#!/usr/bin/env bash\n[[ "$*" == "get th --json" ]] || exit 1\ncat "%s"\n[[ ! -s "%s" ]] || ! grep -q error "%s"\n' "$f" "$f" "$f" >"$b/hc"; chmod +x "$b/hc"
   pqf "$M" "tasks_index_upsert th launch=ok launch-backend=hc" >/dev/null

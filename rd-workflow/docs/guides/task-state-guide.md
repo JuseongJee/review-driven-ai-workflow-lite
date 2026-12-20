@@ -70,6 +70,10 @@ PR 검토 중
 완료
 ```
 
+`rd task` CLI 가 이 목록과 아래 전이표로 판정하고, 목록에 없는 값은 거부합니다. self_test 의 LC-19 검사가 이 코드 블록을 `_task_common.sh`·`_state_common.sh` 의 목록과 대조하므로, 값을 바꾸면 세 곳을 함께 고칩니다.
+
+`구현 대기` 는 spec/plan review 종결 뒤 구현 착수 전입니다. 상태별 정본은 `아카이브 보류` 의 발행 순서와 외부 검증 대기가 `rd-workflow/docs/flows/PUBLISH.md` 「`아카이브 보류` — 리뷰 종결과 발행 사이」, `PR 검토 중` 이 `rd-workflow/docs/flows/TEAM_PR.md`, `구현 대기` 가 `rd-workflow/docs/flows/WORKFLOW.md` 「`구현 대기`」 절입니다.
+
 옛 값 `REQUEST review 대기` 는 목록에서 지웠습니다(REQUEST 는 spec/plan review 가 함께 봅니다). 그 값으로 남은 작업은 `rd task` 가 경고와 함께 `spec/plan 작성 중` 으로 읽습니다. `bash rd-workflow/scripts/rd task set-status "spec/plan 작성 중"` 을 실행하면 기록이 새 값으로 바뀝니다.
 
 `아카이브 보류` 의 의미는 「**리뷰 종결·발행 대기**」이며 **완료가 아닙니다.** final diff review 가 종결되고 종결 마커(`rd review seal`)를 만든 뒤, `archive.sh` 로 발행하기 전까지의 구간입니다. 이 상태에서만 `pre_commit_archive_gate.sh` 가 archive 기록 커밋(REQUEST 아카이브·FR done·completion report·결함 보고 등 워크플로 기록 경로만 바꾸는 커밋)을 통과시킵니다.

@@ -30,6 +30,7 @@
 | guides/setup_with_claude.md | Claude 실행 설치 가이드 (권장) |
 | [guides/team-overlay-fresh-install.md](guides/team-overlay-fresh-install.md) | 팀 프로젝트 개인 설치 (submodule 구조) |
 | [guides/team-overlay-migration.md](guides/team-overlay-migration.md) | 기존 설치를 submodule 구조로 이관 |
+| [guides/test-cost.md](guides/test-cost.md) | 테스트 비용 점검 (테스트를 만들 때·spec/plan·리뷰에서 점검할 다섯 항목) |
 | [guides/mutation-check.md](guides/mutation-check.md) | 변이 확인 규약 (새 부정 명제·회귀 단언의 FAIL 확인) |
 | [guides/session-backends.md](guides/session-backends.md) | 세션 백엔드(터미널 herdr·herdr app·Orca) 동작 표와 백엔드를 더하는 순서 |
 

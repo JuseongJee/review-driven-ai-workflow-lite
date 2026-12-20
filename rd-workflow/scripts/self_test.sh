@@ -844,16 +844,16 @@ mktemp_scan_sample_check() {
   return $rc
 }
 
-# task-tracking.md 의 허용 상태값 목록 줄(`Status 허용값` 으로 시작)을 출력한다. 없으면 빈 출력.
-# 상태값 대조는 이 줄 안의 백틱 값으로만 한다 — 파일 전체를 찾으면 설명 문단의 언급만으로 통과한다.
-_status_list_line() { # <task-tracking.md>
-  grep -m1 '^Status 허용값' "$1"
+# task-state-guide.md 「canonical 10종 Status」 절의 첫 코드 블록 줄(상태값 한 줄에 하나)을 출력한다. 없으면 빈 출력.
+# 상태값 대조는 이 블록의 줄 단위로만 한다 — 파일 전체를 찾으면 설명 문단의 언급만으로 통과한다.
+_status_list_block() { # <task-state-guide.md>
+  awk '/^### canonical 10종 Status/{s=1; next} s==1 && /^```/{s=2; next} s==2 && /^```/{exit} s==2{print}' "$1"
 }
 
 # LC-19 3자 일치 검증:
 #   TASK_CANONICAL_STATUSES (_task_common.sh 배열)
 #   STATE_CANONICAL_STATUSES (_state_common.sh 파이프 문자열)
-#   task-tracking.md 허용 상태값 목록 줄 (각 항목이 그 줄에 백틱 값으로 존재해야 함)
+#   task-state-guide.md 「canonical 10종 Status」 코드 블록 (양방향으로 같은 집합이어야 함)
 canonical_status_triple_drift_check() {
   local rc=0
   local root_dir
@@ -901,32 +901,42 @@ EOF
 $state_statuses
 EOF
 
-  # task-tracking.md 허용 상태값 목록 확인 (모든 대상 task-tracking.md에서).
-  # 루트 task-tracking.md 는 필수, _ROOT_FILES 정본은 설치본에 없는 것이 정상이라 선택이다.
-  # 둘 다 선택으로 두면 루트 task-tracking.md 가 통째로 사라져도 0건 검사로 통과한다.
-  local targets=() root_cm="${root_dir}/.claude/rules/rd-workflow/task-tracking.md"
+  # task-state-guide.md 허용 상태값 목록 확인 (모든 대상 문서에서).
+  # 루트 문서는 필수, _ROOT_FILES 정본은 설치본에 없는 것이 정상이라 선택이다.
+  # 둘 다 선택으로 두면 루트 문서가 통째로 사라져도 0건 검사로 통과한다.
+  local targets=() root_cm="${root_dir}/rd-workflow/docs/guides/task-state-guide.md"
   [[ -f "$root_cm" ]] || { echo "  $root_cm: 필수 파일 부재" >&2; rc=1; }
   targets+=("$root_cm")
-  [[ -f "${root_dir}/_ROOT_FILES/.claude/rules/rd-workflow/task-tracking.md" ]] && targets+=("${root_dir}/_ROOT_FILES/.claude/rules/rd-workflow/task-tracking.md")
+  [[ -f "${root_dir}/_ROOT_FILES/rd-workflow/docs/guides/task-state-guide.md" ]] && targets+=("${root_dir}/_ROOT_FILES/rd-workflow/docs/guides/task-state-guide.md")
 
   local cm
   for cm in "${targets[@]}"; do
     [[ -f "$cm" ]] || continue
-    local list_line
-    list_line="$(_status_list_line "$cm")"
-    if [[ -z "$list_line" ]]; then
-      echo "  LC-19 drift: ${cm} 에 'Status 허용값' 목록 줄이 없음" >&2
+    local list_block list_nl
+    list_block="$(_status_list_block "$cm")"
+    if [[ -z "$list_block" ]]; then
+      echo "  LC-19 drift: ${cm} 에 「canonical 10종 Status」 목록 코드 블록이 없음" >&2
       rc=1
       continue
     fi
+    list_nl=$'\n'"$list_block"$'\n'
     while IFS= read -r s; do
       [[ -z "$s" ]] && continue
-      if [[ "$list_line" != *"\`${s}\`"* ]]; then
+      if [[ "$list_nl" != *$'\n'"$s"$'\n'* ]]; then
         echo "  LC-19 drift: '${s}' 가 ${cm} 의 허용값 목록에 없음" >&2
         rc=1
       fi
     done <<EOF
 $task_statuses
+EOF
+    while IFS= read -r s; do
+      [[ -z "$s" ]] && continue
+      if [[ "$task_nl" != *$'\n'"$s"$'\n'* ]]; then
+        echo "  LC-19 drift: ${cm} 의 허용값 '${s}' 가 TASK_CANONICAL_STATUSES 에 없음" >&2
+        rc=1
+      fi
+    done <<EOF
+$list_block
 EOF
   done
 
@@ -2023,7 +2033,7 @@ run_step hooks consumer "hook 무성 실패 감시 (test_hook_sentinel.sh)" bash
 run_step hooks consumer "자기 worktree 삭제 차단 (test_self_worktree_delete_gate.sh)" bash "${SCRIPT_DIR}/hooks/test_self_worktree_delete_gate.sh"
 run_step hooks consumer "hook 입력 바이너리 배선 (test_hook_input.sh)" bash "${SCRIPT_DIR}/hooks/test_hook_input.sh"
 run_step hooks consumer "커밋 판정 바이너리 배선 (test_commit_scan.sh)" bash "${SCRIPT_DIR}/hooks/test_commit_scan.sh"
-run_step lifecycle consumer "LC-19 3자 일치 검증 (TASK/STATE/task-tracking.md)" canonical_status_triple_drift_check
+run_step lifecycle consumer "LC-19 3자 일치 검증 (TASK/STATE/task-state-guide.md)" canonical_status_triple_drift_check
 run_step lifecycle consumer "task CLI 단위 테스트" bash "${SCRIPT_DIR}/test_task_cli.sh"
 run_step lifecycle consumer "시험용 저장소의 템플릿 .gitignore 선택 (template_gitignore_layout_check)" template_gitignore_layout_check
 run_step lifecycle consumer "stage_metrics 계측 테스트 (test_stage_metrics.sh)" bash "${SCRIPT_DIR}/test_stage_metrics.sh"

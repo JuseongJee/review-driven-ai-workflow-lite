@@ -1858,6 +1858,11 @@ tq_input_case 1 "$TQ_UNK" "같은 경계가 셋이면 판정하지 않는다" \
   "대화 글" "$TQ_B" "대화 글" "$TQ_B" "$TQ_P" "$TQ_B" "${TQ_S[@]}"
 tq_input_case 1 "$TQ_UNK" "경계가 하나뿐이면 판정하지 않는다" "대화 글" "$TQ_B" "${TQ_S[@]}"
 tq_input_case 1 "$TQ_UNK" "경계·입력 기호가 없으면 판정하지 않는다" "대화 글" "${TQ_S[@]}"
+# 선택 창(AskUserQuestion)이 입력 상자 자리에 떠 있으면 판독 불가가 아니라 승인·질문 창으로 알린다 — herdr 가 idle 로 보아도 같다.
+#   모양은 herdr 의 claude 판정 규칙(live_blocked_form)이 보는 하단 안내 줄(Enter to select · … · Esc to cancel)을 따른다.
+tq_input_case 1 "세션이 승인·질문 창을 띄움" "입력 상자 대신 선택 창이 떠 있으면 사유를 승인·질문 창으로 낸다" \
+  "대화 글" "$TQ_B" " ☐ 정리 후보" "" "정리 후보를 FR 로 등록할까요?" "" "❯ 1. 등록 (권장)" "     설명" "  2. 등록하지 않음" \
+  "$TQ_B" "  3. Chat about this" "" "Enter to select · ↑/↓ to navigate · Esc to cancel"
 make_tq_stub; tq_index; tq_label publish-x; tq_agents "$(tq_agent wX:p1 wX:t9 idle)"; echo 1 > "$TQ/screen.rc"
 tq_close
 [[ "$TQ_RC" == 1 && "$TQ_OUT" == *"$TQ_UNK"* ]] && ! tq_closed \

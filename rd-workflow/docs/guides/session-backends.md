@@ -59,7 +59,7 @@
 | `send` | `<대상> <글>` | 입력창에 글을 넣고 보냄. 종료 코드 0 보냄 / 1 실패 / 9 대상이 승인·질문 창이라 보내지 않음 | `herdr agent prompt` (0 또는 1) | `hc send` (`--force`·`--if` 없음, 상한 90초) | 없음 |
 | `wait` | `<대상> <초>` | 작업 중이 끝날 때까지 기다림. 끝나면 종료 코드 0, 상한 도달·실패는 0 이 아닌 값 | `herdr agent wait --until idle --until done --until blocked` | `hc wait --timeout` 응답의 `ended` 로 판정 | 없음 |
 | `tidy_target` | `<slug>` | 발행을 마친 작업이 탭 정리 대상이면 종료 코드 0. 색인만 보고 세션은 조회하지 않음(발행 큐가 큐 락을 쥐기 직전에 부름) | 색인에 `launch-tab` 이 있음 | hc 로 띄운 작업 모두 | 없음 |
-| `tidy_state` | `<slug>` | stdout 한 줄 `none`(대상 아님)·`busy`(아직 입력 대기가 아님, 다음 주기에 다시)·`ready`(정리를 불러도 됨) | 탭의 에이전트가 모두 입력 대기면 `ready` | 상태가 `idle`·`done`·`gone` 이면 `ready`, 그 밖과 판정 불가는 `busy` | 없음 |
+| `tidy_state` | `<slug>` | stdout 한 줄 `none`(대상 아님)·`busy`(아직 입력 대기가 아님, 다음 주기에 다시)·`ready`(정리를 불러도 됨) | 탭의 에이전트가 모두 입력 대기면 `ready`. 입력 대기로 보여도 그 pane 화면에 선택·승인 창(하단 `Esc to cancel` 안내)이 떠 있으면 `busy` | 상태가 `idle`·`done`·`gone` 이면 `ready`, 그 밖과 판정 불가는 `busy` | 없음 |
 
 - hc 의 `send`·`wait` 는 `HC_TERMINAL_ID` 를 지우고 `hc` 를 부릅니다. herdr app 터미널 안에서 보내면 `hc` 가 글을 `<hc from="…">` 태그로 감싸 `/compact` 같은 명령이 먹지 않고, 기다림은 그 세션에 온 글로 끝나기 때문입니다.
 - `send` 는 대상의 상태를 미리 보지 않습니다. 승인·질문 창에 글을 넣지 않는 규칙은 부르는 쪽이 지킵니다. 호출 세션(AI)이 부르는 `fr_do/stream.sh send` 는 보내기 전에 `status` 를 보고 `blocked` 면 보내지 않습니다. herdr app 은 `hc` 가 스스로도 거절합니다(종료 코드 9).

@@ -1081,6 +1081,26 @@ out("empty")
 PYEOF7
 }
 
+# 내부 헬퍼: 같은 화면(`herdr pane read … --format ansi`)에 Claude Code 의 선택·승인 창이 떠 있는지 본다. rc 0 떠 있음 / 1 아님.
+#   입력 상자 판독(_session_launch_input_state)이 unknown 일 때만 부른다 — 입력 상자가 보이면 창은 닫혀 있고, 대화 글에 같은
+#   문구가 있어도 창으로 읽지 않기 위해서다. 표지: 하단 안내의 `Esc to cancel`(대소문자 무시, 좁은 탭에서는 낱말 사이 줄바꿈).
+#   근거: herdr 의 claude 판정 규칙(~/.local/state/herdr/agent-detection/remote/claude.toml)이 질문 창(AskUserQuestion,
+#   live_blocked_form)·승인 창(generic_permission_prompt)을 모두 이 안내로 가른다. herdr 가 그 창을 놓쳐 세션을 idle·done 으로
+#   보고해도 탭 정리가 입력 대기로 오인하지 않게 한다(publish-tidy-retry-on-question-dialog).
+_session_launch_dialog_shown() {  # <ansi-file>
+  command -v python3 >/dev/null 2>&1 || return 1
+  python3 -I - "$1" <<'PYEOF8'
+import re, sys
+CSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+try:
+    with open(sys.argv[1], encoding="utf-8", errors="replace") as f:
+        text = CSI.sub("", f.read())
+except Exception:
+    sys.exit(1)
+sys.exit(0 if re.search(r"(?i)\besc\s+to\s+cancel\b", text) else 1)
+PYEOF8
+}
+
 # 작업 탭을 닫아도 되는지 판정하고, 되면 닫는다 (change spec D7, task-list-close-idle-published-tab).
 #   정리 규칙: 발행을 마친 작업의 탭은 pane 이 하나이고, 탭 안의 세션이 모두 입력 대기(herdr idle·done)이며,
 #   입력창에 보내지 않은 글이 없을 때 닫는다. 그 밖(pane 여럿, 작업 중 working, 승인·질문 창 blocked,

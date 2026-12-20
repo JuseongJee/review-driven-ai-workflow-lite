@@ -733,19 +733,26 @@ _session_launch_tab_states_query() {  # <tab-id> <outfile>
   [[ "$(head -1 "$2")" == ok ]]
 }
 
-# 내부 헬퍼: pane 의 입력 상자에 보내지 않은 글이 없는지 본다. return 0 빈 입력 / 1 닫지 않음(사유 stdout 한 줄).
-_session_tab_input_check() {  # <pane-id>
-  local pane="$1" f st
-  if [[ -z "$pane" ]]; then printf '입력줄을 확인하지 못함 — 탭을 닫지 않음\n'; return 1; fi
-  f="$(mktemp)" || { printf '입력줄을 확인하지 못함 — 탭을 닫지 않음\n'; return 1; }
-  if ! sb_herdr_paint "$pane" 20 > "$f"; then
-    rm -f "$f"; printf '입력줄을 확인하지 못함 — 탭을 닫지 않음\n'; return 1
-  fi
+# 내부 헬퍼: pane 화면(보이는 20줄)의 입력 상자 상태 한 줄 — empty | typing | dialog(입력 상자 대신 선택·승인 창이 떠 있음) | unknown.
+#   pane 이 비었거나 화면을 읽지 못하면 unknown 이다. dialog 는 입력 상자를 판독하지 못한 화면에서만 본다(_session_launch_dialog_shown).
+_session_tab_pane_input_state() {  # <pane-id>
+  local f st
+  [[ -n "$1" ]] || { printf 'unknown\n'; return 0; }
+  f="$(mktemp)" || { printf 'unknown\n'; return 0; }
+  if ! sb_herdr_paint "$1" 20 > "$f"; then rm -f "$f"; printf 'unknown\n'; return 0; fi
   st="$(_session_launch_input_state "$f")"
+  [[ "$st" == unknown ]] && _session_launch_dialog_shown "$f" && st=dialog
   rm -f "$f"
-  case "$st" in
+  printf '%s\n' "$st"
+}
+
+# 내부 헬퍼: pane 의 입력 상자에 보내지 않은 글이 없는지 본다. return 0 빈 입력 / 1 닫지 않음(사유 stdout 한 줄).
+#   herdr 가 idle·done 으로 보고해도 화면에 선택·승인 창이 떠 있으면 그 창을 사유로 낸다(상태가 blocked 일 때와 같은 문구).
+_session_tab_input_check() {  # <pane-id>
+  case "$(_session_tab_pane_input_state "$1")" in
     empty)  return 0 ;;
     typing) printf '입력창에 보내지 않은 글이 있음 — 탭을 닫지 않음\n'; return 1 ;;
+    dialog) printf '세션이 승인·질문 창을 띄움 — 탭을 닫지 않음\n'; return 1 ;;
     *)      printf '입력줄을 확인하지 못함 — 탭을 닫지 않음\n'; return 1 ;;
   esac
 }
@@ -922,7 +929,9 @@ sb_herdr_tidy_target() {  # <slug>
 
 # 탭 정리 판정 한 줄: none(대상 아님) | busy(아직 입력 대기가 아님 — 다음 주기에 다시) | ready(정리를 불러도 됨).
 #   busy: 작업 탭에 입력 대기(idle·done)가 아닌 에이전트(작업 중 working, 승인·질문 창 blocked, 판정할 수 없는 unknown·빈 상태)가
-#   하나라도 있거나 에이전트 목록을 읽지 못함. ready: 모두 입력 대기이거나 그 탭에 에이전트가 없음 — 닫을지는 tab_close 가 정합니다.
+#   하나라도 있거나 에이전트 목록을 읽지 못함. idle·done 이어도 화면에 선택·승인 창이 떠 있으면 busy 입니다 — herdr 가 그 창을
+#   놓쳐 입력 대기로 보고하는 때가 있고, 창에 답하면 다시 작업하므로 다음 주기에 다시 봅니다(publish-tidy-retry-on-question-dialog).
+#   ready: 모두 입력 대기이거나 그 탭에 에이전트가 없음 — 닫을지는 tab_close 가 정합니다.
 #   herdr 명령이 없으면 기다려도 달라지지 않으므로 ready 입니다.
 sb_herdr_tidy_state() {  # <slug>
   local tab f line busy=""
@@ -932,7 +941,11 @@ sb_herdr_tidy_state() {  # <slug>
   f="$(mktemp)" || { printf 'busy\n'; return 0; }
   if ! _session_launch_tab_states_query "$tab" "$f"; then rm -f "$f"; printf 'busy\n'; return 0; fi
   while IFS= read -r line || [[ -n "$line" ]]; do
-    case "${line%%$'\t'*}" in idle|done) ;; *) busy=1 ;; esac
+    case "${line%%$'\t'*}" in
+      idle|done) [[ "$(_session_tab_pane_input_state "${line#*$'\t'}")" == dialog ]] && busy=1 ;;
+      *) busy=1 ;;
+    esac
+    [[ -n "$busy" ]] && break
   done < <(tail -n +2 "$f")
   rm -f "$f"
   if [[ -n "$busy" ]]; then printf 'busy\n'; else printf 'ready\n'; fi

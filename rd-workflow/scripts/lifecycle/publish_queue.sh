@@ -2187,6 +2187,10 @@ _pq_tidy_report() {  # <slug> [<기다린 초>]
       }
     }')"
   [[ -n "$lines" ]] && printf '%s\n' "$lines" | sed 's/^/  /'
+  # 승인·질문 창 때문에 탭을 닫지 못했으면 이 정리는 다시 판정하지 않으므로, 답한 뒤 다시 정리하는 명령을 붙인다.
+  if [[ "$lines" == *"승인·질문 창을 띄움"* ]]; then
+    printf '  질문 창에 답한 뒤 기본 체크아웃에서 rd task list 를 다시 실행하면 탭을 닫습니다 (입력 대기를 기다렸다 정리하려면 rd publish tidy %s)\n' "$1"
+  fi
   if [[ "$rc" -ne 0 ]]; then
     printf '  rd task list 실패 (종료 코드 %s): %s — 기본 체크아웃에서 rd task list 를 다시 실행하십시오\n' "$rc" "$(printf '%s\n' "$out" | awk 'NF{l=$0} END{print l}')"
   elif [[ -z "$lines" ]]; then
@@ -2259,7 +2263,7 @@ pq_cmd_tidy() {
     _pq_tidy_pass "$slug" && any=1
     _pq_tidy_has "$slug" || break
     if [[ -n "$timeout" ]] && (( SECONDS - start >= timeout )); then
-      printf '탭 정리 대기 시간 초과 (%s초) — 세션이 아직 작업 중입니다. rd publish tidy %s 를 다시 실행하십시오\n' "$timeout" "$slug"
+      printf '탭 정리 대기 시간 초과 (%s초) — 세션이 아직 입력 대기가 아닙니다(작업 중이거나 승인·질문 창이 떠 있음). rd publish tidy %s 를 다시 실행하십시오\n' "$timeout" "$slug"
       return 4
     fi
     sleep "$tsleep"
