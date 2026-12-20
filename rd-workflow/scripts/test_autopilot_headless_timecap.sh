@@ -123,7 +123,14 @@ measure_collect_ms() {
 # run_wrapper <mode> <mark> <cwd> <env...> — outcome/stderr/stdout/elapsed 를 ${TMP}/run-* 에 남긴다.
 run_wrapper() {
   local mode="$1" mark="$2" cwd="$3"; shift 3
-  STUB_SLEEP=$((RANDOM % 4000 + 2000)); export STUB_SLEEP; SLEEPS="$SLEEPS $STUB_SLEEP"
+  # 길이는 생존 확인·정리의 식별자다. 같은 길이의 sleep 이 이미 돌고 있으면(self_test 병렬 실행의 다른 스텝 — 예:
+  # test_team_publish_common.sh 의 `sleep 4271`) 그 프로세스를 세거나 죽이므로, 살아 있는 길이를 피해 고른다.
+  local _try
+  for _try in 1 2 3 4 5 6 7 8 9 10; do
+    STUB_SLEEP=$((RANDOM % 4000 + 2000))
+    pgrep -f "^sleep (${STUB_SLEEP}|$((STUB_SLEEP + 1)))\$" >/dev/null 2>&1 || break
+  done
+  export STUB_SLEEP; SLEEPS="$SLEEPS $STUB_SLEEP"
   : > "${TMP}/run-outcome"; rm -f "${TMP}/stub-pid"
   measure_collect_ms
   local t0=$SECONDS

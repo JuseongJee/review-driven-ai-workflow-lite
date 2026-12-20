@@ -144,6 +144,24 @@ run_archive() {  # <repo> <slug> [--force-dirty] — 기본 worktree 에서 --ta
     --force-skip-review-check 테스트 --allow-status-mismatch 테스트 2>&1 )" || ARCH_RC=$?
 }
 
+# 구간 나눠 실행 — self_test.sh 가 이 파일을 구간마다 따로 스텝으로 등록해 동시에 돌린다(`--part <번호>`).
+# 인자가 없으면 모든 구간을 차례로 돈다. 구간끼리는 상태를 나누지 않으며, 여러 구간이 쓰는 도우미 함수·라이브러리는 게이트 밖에 둔다.
+# 모르는 구간 번호는 단언 0건으로 PASS 하지 않게 실패로 끝낸다.
+RD_TEST_PARTS="1 2 3 4"
+RD_TEST_PART=""
+if [[ "${1:-}" == --part ]]; then
+  RD_TEST_PART="${2:-}"
+  case " $RD_TEST_PARTS " in
+    *" $RD_TEST_PART "*) [[ -n "$RD_TEST_PART" ]] || { echo "test_archive_submodule.sh: --part 에 구간 번호가 없습니다 (구간: $RD_TEST_PARTS)" >&2; exit 2; } ;;
+    *) echo "test_archive_submodule.sh: 알 수 없는 구간입니다: '$RD_TEST_PART' (구간: $RD_TEST_PARTS)" >&2; exit 2 ;;
+  esac
+elif [[ $# -gt 0 ]]; then
+  echo "test_archive_submodule.sh: 알 수 없는 인자입니다: $* (사용법: test_archive_submodule.sh [--part <번호>])" >&2; exit 2
+fi
+_in_part() { [[ -z "$RD_TEST_PART" || "$RD_TEST_PART" == "$1" ]]; }
+
+# ── 구간 1: 발행·정리와 팀 저장소 반영 게이트 ──
+if _in_part 1; then
 echo "== W1: 푸시·gitlink 반영 완료 — submodule worktree 제거 =="
 prep_case w1
 sub_commit "$CASE_WT"; sub_push "$CASE_WT"; record_gitlink "$CASE_WT"
@@ -387,10 +405,123 @@ else
   fail "t_gate_new_sub: rc=$ARCH_RC — $ARCH_OUT"
 fi
 
-# ---- 결정표 단위 시험: rd_submodule_checkout_sync 를 직접 부른다(promote·archive 없음) ----
-# 이 상태들은 `--force-dirty` 없이는 archive Step 0 이 먼저 막는 상태라 통합 경로가 아니다.
+fi
+# ── 2구간부터 쓰는 라이브러리와 도우미 (구간 밖 — 전체 실행 때는 원래 순서대로 1구간 뒤에 실행된다) ──
 source "$SCRIPT_DIR/../_state_common.sh"
 source "$SCRIPT_DIR/../_submodule_common.sh"
+# ---- 판정 함수를 직접 부르는 케이스의 준비 ----
+# copy_case <name> — 템플릿을 복사만 한다(promote 없음). 전역: CASE_NAME CASE_REPO CASE_WT
+copy_case() {
+  CASE_NAME="$1"; mkdir -p "$TMP/$1"
+  cp -R "$TEMPLATE_DIR/repo" "$TMP/$1/repo"; cp -R "$TEMPLATE_DIR/overlay.git" "$TMP/$1/overlay.git"
+  CASE_REPO="$TMP/$1/repo"; CASE_WT="$CASE_REPO/.worktrees/$1"
+  git -C "$CASE_REPO" remote set-url origin "$TMP/$1/overlay.git"
+}
+# light_case <name> — 템플릿을 복사하고 promote 없이 fr/<name> worktree 를 만들어 submodule 을 재귀로 초기화한다.
+#   promote 가 쓰는 상태(task-state·CURRENT_TASK)는 만들지 않는다. archive·promote 를 돌리지 않고 판정 함수를
+#   직접 부르는 케이스만 쓴다(promote 호출 한 번, 부하 9 에서 약 9초를 아낀다). 전역: CASE_NAME CASE_REPO CASE_WT
+light_case() {
+  copy_case "$1"
+  git -C "$CASE_REPO" worktree add -q -b "fr/$1" "$CASE_WT"
+  git -C "$CASE_WT" submodule update -q --init --recursive
+  git -C "$CASE_WT/libs/prod" config user.email t@t
+  git -C "$CASE_WT/libs/prod" config user.name t
+}
+source "$SCRIPT_DIR/_merge_precheck.sh"
+ARCH_SH="$SCRIPT_DIR/archive.sh"
+# arch_fns <이름...> — archive.sh 에서 그 이름의 함수 정의만 꺼낸다(archive.sh 는 라이브러리가 아니라 직접 source 할 수 없다).
+arch_fns() {
+  awk -v names=" $* " '
+    /^[A-Za-z_][A-Za-z0-9_]*\(\) *\{/ { n = $0; sub(/\(.*/, "", n); on = (index(names, " " n " ") > 0) }
+    on { print; if ($0 ~ /^\}/ || ($0 ~ /^[A-Za-z_][A-Za-z0-9_]*\(\) *\{.*\}[[:space:]]*$/)) on = 0 }' "$ARCH_SH"
+}
+
+# ---- submodule gitlink 누락 검사 (change spec 2026-11-06-2215 D1~D4) ----
+# prep_gitlink_conflict <name> [extra] — 기본 브랜치가 libs/prod 를 A 로 전진, 작업 브랜치가 갈라진 B 로 전진한 뒤
+# 작업 worktree 에서 `git merge main` 으로 gitlink 충돌을 만든다. A·B 는 submodule 원격에 push 한다.
+#   준비는 GL_PREP(기본 prep_case)로 한다 — 병합 전 검사를 직접 부르는 케이스는 light_case 를 준다.
+#   전역: CASE_NAME CASE_REPO CASE_WT GL_A GL_B
+prep_gitlink_conflict() {
+  local n="$1" s
+  "${GL_PREP:-prep_case}" "$n"
+  git -C "$CASE_REPO/libs/prod" config user.email t@t; git -C "$CASE_REPO/libs/prod" config user.name t
+  echo "a-$n" > "$CASE_REPO/libs/prod/a.txt"; git -C "$CASE_REPO/libs/prod" add a.txt; git -C "$CASE_REPO/libs/prod" commit -q -m "main side A"
+  GL_A="$(git -C "$CASE_REPO/libs/prod" rev-parse HEAD)"
+  git -C "$CASE_REPO/libs/prod" push -q origin "HEAD:refs/heads/$n-a"
+  git -C "$CASE_REPO" add libs/prod; git -C "$CASE_REPO" commit -q -m "main: gitlink A"
+  sub_commit "$CASE_WT"; sub_push "$CASE_WT"; GL_B="$(git -C "$CASE_WT/libs/prod" rev-parse HEAD)"
+  record_gitlink "$CASE_WT"
+  if [[ "${2:-}" == extra ]]; then   # 작업 브랜치가 새 submodule libs/extra 를 추가한다
+    git init -q --bare -b main "$TMP/$n/extra.git"
+    s="$TMP/$n/extra-src"; git init -q -b main "$s"
+    ( cd "$s" && echo e > e.txt && git add -A && git commit -q -m extra && git push -q "$TMP/$n/extra.git" main )
+    git -C "$CASE_WT" submodule add -q "$TMP/$n/extra.git" libs/extra
+    git -C "$CASE_WT" commit -q -m "구현: libs/extra 추가"
+  fi
+  git -C "$CASE_WT" merge main >/dev/null 2>&1 || true
+  [[ "$(git -C "$CASE_WT" diff --name-only --diff-filter=U)" == "libs/prod" ]] || { echo "준비 실패: $n 의 충돌 경로가 libs/prod 하나가 아님" >&2; exit 1; }
+}
+# gl_resolve <oid> — 충돌한 libs/prod 를 oid 로 풀어 병합 커밋을 만든다.
+gl_resolve() {
+  git -C "$CASE_WT" update-index --add --cacheinfo "160000,$1,libs/prod"
+  git -C "$CASE_WT" commit -q --no-edit
+}
+# gl_commit_gitlink <oid> — 일반 커밋으로 libs/prod gitlink 를 oid 로 올린다.
+gl_commit_gitlink() {
+  git -C "$CASE_WT" update-index --add --cacheinfo "160000,$1,libs/prod"
+  git -C "$CASE_WT" commit -q -m "gitlink 갱신: ${1:0:7}"
+}
+# gl_make_c — 작업 worktree 의 submodule 에서 A·B 를 모두 담은 커밋 C 를 만들어 push 한다. GL_C.
+gl_make_c() {
+  git -C "$CASE_WT/libs/prod" fetch -q origin "$CASE_NAME-a"
+  git -C "$CASE_WT/libs/prod" merge -q --no-edit FETCH_HEAD >/dev/null
+  GL_C="$(git -C "$CASE_WT/libs/prod" rev-parse HEAD)"
+  git -C "$CASE_WT/libs/prod" push -q origin "HEAD:refs/heads/$CASE_NAME-c"
+}
+# gl_make_c_clone — 별도 clone(케이스 디렉터리 안)에서 C 를 만든다. submodule 원격에는 올리지 않는다(G3 가 직접 push). GL_C.
+gl_make_c_clone() {
+  local c="$TMP/$CASE_NAME/clone"
+  git clone -q "$TEMPLATE_DIR/prod.git" "$c"
+  git -C "$c" config user.email t@t; git -C "$c" config user.name t
+  git -C "$c" checkout -q -b cc "origin/$CASE_NAME"
+  git -C "$c" merge -q --no-edit "origin/$CASE_NAME-a" >/dev/null
+  GL_C="$(git -C "$c" rev-parse HEAD)"
+}
+run_gl_wt() {    # 작업 worktree 안에서 archive (기본 체크아웃으로 재실행된다)
+  ARCH_RC=0
+  ARCH_OUT="$( cd "$CASE_WT" && bash rd-workflow/scripts/lifecycle/archive.sh \
+    --force-skip-review-check 테스트 --allow-status-mismatch 테스트 2>&1 )" || ARCH_RC=$?
+}
+run_gl_repo() {  # 기본 체크아웃에서 --task 로 archive
+  ARCH_RC=0
+  ARCH_OUT="$( cd "$CASE_REPO" && bash rd-workflow/scripts/lifecycle/archive.sh --task "$CASE_NAME" \
+    --force-skip-review-check 테스트 --allow-status-mismatch 테스트 2>&1 )" || ARCH_RC=$?
+}
+# gl_gate_direct — archive 의 병합 전 gitlink 검사(`archive_gitlink_merge_check fr/<이름> HEAD pre`)를 기본 체크아웃에서
+#   직접 부른다. 누락·판정 불가 케이스는 archive 가 이 검사에서 멈추므로 판정이 같다. archive 가 검사를 부르고 멈출 때
+#   기본 브랜치·원격·tag 가 그대로인지와 우회 안내는 G1(누락)이, 판정 불가에서 멈추는지는 G3 의 push 전 실행이 본다.
+#   출력은 ARCH_OUT, rc 는 ARCH_RC.
+gl_gate_direct() {
+  ARCH_RC=0
+  ARCH_OUT="$( cd "$CASE_REPO" && eval "$(arch_fns archive_gitlink_merge_check _archive_gl_oid _archive_gitlink_is_ancestor)" \
+    && archive_gitlink_merge_check "fr/$CASE_NAME" HEAD pre 2>&1 )" || ARCH_RC=$?
+}
+gl_snap() { printf '%s|%s|%s' "$(git -C "$CASE_REPO" rev-parse HEAD)" "$(git -C "$TMP/$CASE_NAME/overlay.git" rev-parse refs/heads/main 2>/dev/null)" "$(git -C "$CASE_REPO" tag --list | tr '\n' ,)"; }
+gl_head() { git -C "$CASE_REPO" rev-parse HEAD; }
+gl_remote() { git -C "$TMP/$CASE_NAME/overlay.git" rev-parse refs/heads/main 2>/dev/null; }
+gl_tags() { git -C "$CASE_REPO" tag --list | tr '\n' ,; }
+# ok_if <라벨> <명령...> — 명령이 참이면 PASS, 아니면 FAIL(스위트는 멈추지 않는다).
+ok_if() { local l="$1"; shift; if "$@"; then pass "$l"; else fail "$l — rc=$ARCH_RC $ARCH_OUT"; fi; }
+out_has() { [[ "$ARCH_OUT" == *"$1"* ]]; }
+out_lacks() { [[ "$ARCH_OUT" != *"$1"* ]]; }
+eq() { [[ "$1" == "$2" ]]; }
+neq() { [[ "$1" != "$2" ]]; }
+remote_gitlink() { git -C "$TMP/$CASE_NAME/overlay.git" ls-tree refs/heads/main libs/prod 2>/dev/null | awk '{print $3}'; }
+
+# ── 구간 2: 결정표 단위 시험·seal 뒤 gitlink·gitlink 누락 검사 ──
+if _in_part 2; then
+# ---- 결정표 단위 시험: rd_submodule_checkout_sync 를 직접 부른다(promote·archive 없음) ----
+# 이 상태들은 `--force-dirty` 없이는 archive Step 0 이 먼저 막는 상태라 통합 경로가 아니다.
 
 # mk_direct_case <name> [vendor] — 템플릿 repo 를 복사하고 prod(와 선택적으로 중첩 vendor)에 새 커밋을 만들어 prod.git 에 올린 뒤
 # 상위에 gitlink 로 기록한다(= 발행 커밋 DPUB). 그 다음 libs/prod 체크아웃을 옛 커밋으로 되돌려 「불일치」 상태를 만든다.
@@ -520,115 +651,6 @@ else
   fail "W4a: rc=$ARCH_RC — $ARCH_OUT"
 fi
 
-# ---- 판정 함수를 직접 부르는 케이스의 준비 ----
-# copy_case <name> — 템플릿을 복사만 한다(promote 없음). 전역: CASE_NAME CASE_REPO CASE_WT
-copy_case() {
-  CASE_NAME="$1"; mkdir -p "$TMP/$1"
-  cp -R "$TEMPLATE_DIR/repo" "$TMP/$1/repo"; cp -R "$TEMPLATE_DIR/overlay.git" "$TMP/$1/overlay.git"
-  CASE_REPO="$TMP/$1/repo"; CASE_WT="$CASE_REPO/.worktrees/$1"
-  git -C "$CASE_REPO" remote set-url origin "$TMP/$1/overlay.git"
-}
-# light_case <name> — 템플릿을 복사하고 promote 없이 fr/<name> worktree 를 만들어 submodule 을 재귀로 초기화한다.
-#   promote 가 쓰는 상태(task-state·CURRENT_TASK)는 만들지 않는다. archive·promote 를 돌리지 않고 판정 함수를
-#   직접 부르는 케이스만 쓴다(promote 호출 한 번, 부하 9 에서 약 9초를 아낀다). 전역: CASE_NAME CASE_REPO CASE_WT
-light_case() {
-  copy_case "$1"
-  git -C "$CASE_REPO" worktree add -q -b "fr/$1" "$CASE_WT"
-  git -C "$CASE_WT" submodule update -q --init --recursive
-  git -C "$CASE_WT/libs/prod" config user.email t@t
-  git -C "$CASE_WT/libs/prod" config user.name t
-}
-source "$SCRIPT_DIR/_merge_precheck.sh"
-ARCH_SH="$SCRIPT_DIR/archive.sh"
-# arch_fns <이름...> — archive.sh 에서 그 이름의 함수 정의만 꺼낸다(archive.sh 는 라이브러리가 아니라 직접 source 할 수 없다).
-arch_fns() {
-  awk -v names=" $* " '
-    /^[A-Za-z_][A-Za-z0-9_]*\(\) *\{/ { n = $0; sub(/\(.*/, "", n); on = (index(names, " " n " ") > 0) }
-    on { print; if ($0 ~ /^\}/ || ($0 ~ /^[A-Za-z_][A-Za-z0-9_]*\(\) *\{.*\}[[:space:]]*$/)) on = 0 }' "$ARCH_SH"
-}
-
-# ---- submodule gitlink 누락 검사 (change spec 2026-11-06-2215 D1~D4) ----
-# prep_gitlink_conflict <name> [extra] — 기본 브랜치가 libs/prod 를 A 로 전진, 작업 브랜치가 갈라진 B 로 전진한 뒤
-# 작업 worktree 에서 `git merge main` 으로 gitlink 충돌을 만든다. A·B 는 submodule 원격에 push 한다.
-#   준비는 GL_PREP(기본 prep_case)로 한다 — 병합 전 검사를 직접 부르는 케이스는 light_case 를 준다.
-#   전역: CASE_NAME CASE_REPO CASE_WT GL_A GL_B
-prep_gitlink_conflict() {
-  local n="$1" s
-  "${GL_PREP:-prep_case}" "$n"
-  git -C "$CASE_REPO/libs/prod" config user.email t@t; git -C "$CASE_REPO/libs/prod" config user.name t
-  echo "a-$n" > "$CASE_REPO/libs/prod/a.txt"; git -C "$CASE_REPO/libs/prod" add a.txt; git -C "$CASE_REPO/libs/prod" commit -q -m "main side A"
-  GL_A="$(git -C "$CASE_REPO/libs/prod" rev-parse HEAD)"
-  git -C "$CASE_REPO/libs/prod" push -q origin "HEAD:refs/heads/$n-a"
-  git -C "$CASE_REPO" add libs/prod; git -C "$CASE_REPO" commit -q -m "main: gitlink A"
-  sub_commit "$CASE_WT"; sub_push "$CASE_WT"; GL_B="$(git -C "$CASE_WT/libs/prod" rev-parse HEAD)"
-  record_gitlink "$CASE_WT"
-  if [[ "${2:-}" == extra ]]; then   # 작업 브랜치가 새 submodule libs/extra 를 추가한다
-    git init -q --bare -b main "$TMP/$n/extra.git"
-    s="$TMP/$n/extra-src"; git init -q -b main "$s"
-    ( cd "$s" && echo e > e.txt && git add -A && git commit -q -m extra && git push -q "$TMP/$n/extra.git" main )
-    git -C "$CASE_WT" submodule add -q "$TMP/$n/extra.git" libs/extra
-    git -C "$CASE_WT" commit -q -m "구현: libs/extra 추가"
-  fi
-  git -C "$CASE_WT" merge main >/dev/null 2>&1 || true
-  [[ "$(git -C "$CASE_WT" diff --name-only --diff-filter=U)" == "libs/prod" ]] || { echo "준비 실패: $n 의 충돌 경로가 libs/prod 하나가 아님" >&2; exit 1; }
-}
-# gl_resolve <oid> — 충돌한 libs/prod 를 oid 로 풀어 병합 커밋을 만든다.
-gl_resolve() {
-  git -C "$CASE_WT" update-index --add --cacheinfo "160000,$1,libs/prod"
-  git -C "$CASE_WT" commit -q --no-edit
-}
-# gl_commit_gitlink <oid> — 일반 커밋으로 libs/prod gitlink 를 oid 로 올린다.
-gl_commit_gitlink() {
-  git -C "$CASE_WT" update-index --add --cacheinfo "160000,$1,libs/prod"
-  git -C "$CASE_WT" commit -q -m "gitlink 갱신: ${1:0:7}"
-}
-# gl_make_c — 작업 worktree 의 submodule 에서 A·B 를 모두 담은 커밋 C 를 만들어 push 한다. GL_C.
-gl_make_c() {
-  git -C "$CASE_WT/libs/prod" fetch -q origin "$CASE_NAME-a"
-  git -C "$CASE_WT/libs/prod" merge -q --no-edit FETCH_HEAD >/dev/null
-  GL_C="$(git -C "$CASE_WT/libs/prod" rev-parse HEAD)"
-  git -C "$CASE_WT/libs/prod" push -q origin "HEAD:refs/heads/$CASE_NAME-c"
-}
-# gl_make_c_clone — 별도 clone(케이스 디렉터리 안)에서 C 를 만든다. submodule 원격에는 올리지 않는다(G3 가 직접 push). GL_C.
-gl_make_c_clone() {
-  local c="$TMP/$CASE_NAME/clone"
-  git clone -q "$TEMPLATE_DIR/prod.git" "$c"
-  git -C "$c" config user.email t@t; git -C "$c" config user.name t
-  git -C "$c" checkout -q -b cc "origin/$CASE_NAME"
-  git -C "$c" merge -q --no-edit "origin/$CASE_NAME-a" >/dev/null
-  GL_C="$(git -C "$c" rev-parse HEAD)"
-}
-run_gl_wt() {    # 작업 worktree 안에서 archive (기본 체크아웃으로 재실행된다)
-  ARCH_RC=0
-  ARCH_OUT="$( cd "$CASE_WT" && bash rd-workflow/scripts/lifecycle/archive.sh \
-    --force-skip-review-check 테스트 --allow-status-mismatch 테스트 2>&1 )" || ARCH_RC=$?
-}
-run_gl_repo() {  # 기본 체크아웃에서 --task 로 archive
-  ARCH_RC=0
-  ARCH_OUT="$( cd "$CASE_REPO" && bash rd-workflow/scripts/lifecycle/archive.sh --task "$CASE_NAME" \
-    --force-skip-review-check 테스트 --allow-status-mismatch 테스트 2>&1 )" || ARCH_RC=$?
-}
-# gl_gate_direct — archive 의 병합 전 gitlink 검사(`archive_gitlink_merge_check fr/<이름> HEAD pre`)를 기본 체크아웃에서
-#   직접 부른다. 누락·판정 불가 케이스는 archive 가 이 검사에서 멈추므로 판정이 같다. archive 가 검사를 부르고 멈출 때
-#   기본 브랜치·원격·tag 가 그대로인지와 우회 안내는 G1(누락)이, 판정 불가에서 멈추는지는 G3 의 push 전 실행이 본다.
-#   출력은 ARCH_OUT, rc 는 ARCH_RC.
-gl_gate_direct() {
-  ARCH_RC=0
-  ARCH_OUT="$( cd "$CASE_REPO" && eval "$(arch_fns archive_gitlink_merge_check _archive_gl_oid _archive_gitlink_is_ancestor)" \
-    && archive_gitlink_merge_check "fr/$CASE_NAME" HEAD pre 2>&1 )" || ARCH_RC=$?
-}
-gl_snap() { printf '%s|%s|%s' "$(git -C "$CASE_REPO" rev-parse HEAD)" "$(git -C "$TMP/$CASE_NAME/overlay.git" rev-parse refs/heads/main 2>/dev/null)" "$(git -C "$CASE_REPO" tag --list | tr '\n' ,)"; }
-gl_head() { git -C "$CASE_REPO" rev-parse HEAD; }
-gl_remote() { git -C "$TMP/$CASE_NAME/overlay.git" rev-parse refs/heads/main 2>/dev/null; }
-gl_tags() { git -C "$CASE_REPO" tag --list | tr '\n' ,; }
-# ok_if <라벨> <명령...> — 명령이 참이면 PASS, 아니면 FAIL(스위트는 멈추지 않는다).
-ok_if() { local l="$1"; shift; if "$@"; then pass "$l"; else fail "$l — rc=$ARCH_RC $ARCH_OUT"; fi; }
-out_has() { [[ "$ARCH_OUT" == *"$1"* ]]; }
-out_lacks() { [[ "$ARCH_OUT" != *"$1"* ]]; }
-eq() { [[ "$1" == "$2" ]]; }
-neq() { [[ "$1" != "$2" ]]; }
-remote_gitlink() { git -C "$TMP/$CASE_NAME/overlay.git" ls-tree refs/heads/main libs/prod 2>/dev/null | awk '{print $3}'; }
-
 echo "== G1: 누락 병합(A 로 풀음) — 작업 worktree 에서 archive 가 병합 전에 막는다 =="
 prep_gitlink_conflict g1; gl_resolve "$GL_A"
 g1_head="$(gl_head)"; g1_rem="$(gl_remote)"; g1_tags="$(gl_tags)"
@@ -753,6 +775,9 @@ ok_if "G4b: fetch 시작 안내" out_has "원격에서 받습니다"
 ok_if "G4b: fetch 완료 안내" out_has "fetch 완료"
 ok_if "G4b: 판정 불가 안내" out_has "판정 불가"
 
+fi
+# ── 구간 3: promote 의 submodule 초기화와 그 뒤 시나리오 ──
+if _in_part 3; then
 # ---- promote 의 submodule 초기화 (FR promote-submodule-worktree-init) ----
 # copy_case 는 G 구간 앞에 있다.
 run_promote() {  # <slug> — stdout 은 PR_OUT, stderr 는 PR_ERR, rc 는 PR_RC
@@ -1186,8 +1211,11 @@ else
 fi
 
 
+fi
+# ── 구간 4: AC 시나리오(자손 병합·no-fr·정리 커밋 재실행) ──
+if _in_part 4; then
 # ---- gitlink 조상·자손 자동 해소와 반영 대상 기준점 (change spec 2026-11-18-0900 D1-4·D1-5·D3-2·D3-3) ----
-# _merge_precheck.sh source 와 arch_fns 는 G 구간 앞에 있다(G2h·G4·G4b 가 병합 전 검사를 직접 부른다).
+# _merge_precheck.sh source 와 arch_fns 는 2구간 앞 구간 밖 도우미에 있다(G2h·G4·G4b 가 병합 전 검사를 직접 부른다).
 ARCH_FN_LIST="archive_merge_commit_check archive_gitlink_auto_resolve _archive_gl_print_notes _archive_gl_note _archive_gl_acquire _archive_gl_fetch"
 # arch_mcc <repo> <M> — archive_merge_commit_check 를 직접 부른다. 출력 MCC_OUT, rc MCC_RC.
 arch_mcc() {
@@ -1720,6 +1748,8 @@ git -C "$CASE_REPO" commit -q -m "구현: 정리 뒤 코드 변경" -- work2.txt
 nr_rerun
 ok_if "AC7(무관): 거부 rc 1" test "$ARCH_RC" -eq 1
 ok_if "AC7(무관): 이름 안내 없음" out_lacks "첫 실행의 작업 이름"
+
+fi
 
 DONE=1
 echo "test_archive_submodule: PASS=$PASS FAIL=$FAIL"

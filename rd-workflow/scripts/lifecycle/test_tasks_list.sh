@@ -22,7 +22,10 @@ fi
 TMP="$(mktemp -d)" || { echo "test_tasks_list.sh: 임시 디렉터리 생성 실패 (mktemp rc≠0, TMPDIR='${TMPDIR:-}')" >&2; exit 1; }
 [[ -n "$TMP" && -d "$TMP" ]] || { echo "test_tasks_list.sh: 임시 디렉터리 경로 검증 실패 (TMPDIR='${TMPDIR:-}')" >&2; exit 1; }
 PS_STUB_DIR=""
-trap 'rm -rf "$TMP" ${PS_STUB_DIR:+"$PS_STUB_DIR"}' EXIT
+# 점유 대역(worktree 를 CWD 로 잡는 sleep)은 테스트가 끝낼 때까지 산다. 예전의 고정 수명(sleep 30)은 부하에서 재확인보다
+# 먼저 끝나 점유가 저절로 풀렸다(2026-12-20 병렬 전수 — 「최대 재확인 보류」 사례가 정리됨으로 끝남). 중단 때도 남지 않게 여기서 끝낸다.
+_HOLD_PIDS=""
+trap 'for _p in $_HOLD_PIDS; do kill "$_p" 2>/dev/null || true; done; rm -rf "$TMP" ${PS_STUB_DIR:+"$PS_STUB_DIR"}' EXIT
 # macOS: /var → /private/var 심링크. git worktree 경로 표현을 일치시키기 위해 정규화한다.
 TMP="$(cd "$TMP" && pwd -P)"
 
@@ -633,7 +636,7 @@ fi
 
 # S2 점유 — worktree 안에서 sleep 이 CWD 를 잡고 있으면 보존한다
 _sw_mk s2
-( cd "$TMP/.worktrees/s2" && exec sleep 30 ) & _sw_pid=$!
+( cd "$TMP/.worktrees/s2" && exec sleep 86400 ) & _sw_pid=$!; _HOLD_PIDS="$_HOLD_PIDS $_sw_pid"
 _cwd_wait "$_sw_pid" "$TMP/.worktrees/s2" || fail "S2 준비: 대역 프로세스의 CWD 가 20초 안에 worktree 로 잡히지 않음"
 out="$(_sw_run)"
 kill "$_sw_pid" 2>/dev/null || true; wait "$_sw_pid" 2>/dev/null || true
@@ -1232,7 +1235,7 @@ TBEOF
 }
 tb_rechecks() { awk '/^CLOSE$/ { f = 1; next } f && /^call$/ { n++ } END { print n + 0 }' "$TB/lsof.log"; }
 tb_holder() {  # <slug> — worktree 를 cwd 로 잡는 대역 프로세스(탭 셸 흉내)
-  ( cd "$TMP/.worktrees/$1" && exec sleep 30 ) & TB_PID=$!; disown "$TB_PID" 2>/dev/null || true
+  ( cd "$TMP/.worktrees/$1" && exec sleep 86400 ) & TB_PID=$!; disown "$TB_PID" 2>/dev/null || true; _HOLD_PIDS="$_HOLD_PIDS $TB_PID"
   echo "$TB_PID" > "$TB/holder.pid"
   _cwd_wait "$TB_PID" "$TMP/.worktrees/$1" || fail "tb_holder 준비($1): 대역 프로세스의 CWD 가 20초 안에 worktree 로 잡히지 않음"
 }
@@ -1319,7 +1322,7 @@ tasks_index_upsert tc1 launch-backend=herdr launch-tab=wX:t9
 tasks_index_upsert tc2 launch-backend=herdr launch-tab=wX:t8
 tasks_index_upsert tc3 launch-backend=herdr launch-tab=wX:t7
 tb_stub "$tb_idle_agent" tc1; tb_holder tc1
-( cd "$TMP/.worktrees/tc2" && exec sleep 30 ) & tc2_pid=$!; disown "$tc2_pid" 2>/dev/null || true
+( cd "$TMP/.worktrees/tc2" && exec sleep 86400 ) & tc2_pid=$!; disown "$tc2_pid" 2>/dev/null || true; _HOLD_PIDS="$_HOLD_PIDS $tc2_pid"
 _cwd_wait "$tc2_pid" "$TMP/.worktrees/tc2" || fail "tc2 준비: 대역 프로세스의 CWD 가 20초 안에 worktree 로 잡히지 않음"
 out="$(PATH="$TB/bin:$PATH" bash "$SCRIPT_DIR/tasks_list.sh" --close-tab-only tc1 2>&1 || true)"
 tb_holder_stop; kill "$tc2_pid" 2>/dev/null || true

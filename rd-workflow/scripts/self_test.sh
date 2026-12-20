@@ -4,7 +4,7 @@
 # 제품 코드 테스트(test.sh/lint.sh/typecheck.sh)와는 책임이 다르다.
 #
 # 사용법: bash rd-workflow/scripts/self_test.sh [그룹...|<테스트 파일>...|all|consumer]
-#   인자 없음 / all — 모든 스텝 (약 30분. 발행·lifecycle 시험이 가장 길다)
+#   인자 없음 / all — 모든 스텝 (동시 8 로 약 11분, 2026-12-20 이 맥 실측. 발행·lifecycle 시험이 가장 길다)
 #   <그룹>...       — 그 그룹의 스텝만. 그룹: hooks review lifecycle publish skills build
 #                     (publish 는 archive.sh·팀 PR·직접 PR 발행 경로 시험이다. lifecycle 에서 나눴다)
 #                     (예: 리뷰 어댑터를 고쳤으면 `self_test.sh review`, 두 영역이면 나열)
@@ -15,6 +15,8 @@
 #   consumer        — 소비 프로젝트에서 뜻이 있는 스텝만 (dev-only 정본 위생 검사 제외)
 #   RD_SELFTEST_DRYRUN=1 — 실행하지 않고 실행 예정 스텝만 출력
 #   RD_SELFTEST_VERBOSE=1 — 스텝 출력 전문을 화면에 낸다 (기본은 압축 출력)
+#   RD_SELFTEST_JOBS=<수> — 동시에 돌릴 스텝 수 (1 = 직렬). 결과는 끝난 순서가 아니라 정의 순서로 낸다.
+#                     실행 끝에 dry-run 예정 목록과 실제 실행 목록을 대조해 빠지거나 두 번 돈 스텝이 있으면 FAIL 이다.
 #
 # 출력 압축(기본): 화면에는 스텝 머리줄과 PASS·FAIL 줄만 낸다. 스텝의 stdout·stderr 전문은
 #   실행마다 `<git-dir>/rd-selftest/run-<시각>-<pid>.log` 에 쓰고(하루 지나면 다음 실행이 지운다),
@@ -65,11 +67,23 @@ export RD_WATCHD_DISABLE=1
 _SELFTEST_WDIR=""
 # 압축 출력의 실행 로그 경로. 비어 있으면 전문 출력이다. 값은 배너 직전에 정한다.
 _SELFTEST_LOG=""
+# FAIL 발췌·신호 경고가 가리키는 실행 로그. 병렬 실행의 스텝 하위 셸은 _SELFTEST_LOG 를 스텝별 파일로 바꾸므로
+# 사람이 열 전체 로그 경로를 따로 둔다. 비어 있으면 _SELFTEST_LOG 다.
+_SELFTEST_LOG_SHOWN=""
+# 실행 상태 디렉터리(<git-dir>/rd-selftest). 병렬 실행의 시작 순서에 쓰는 스텝별 소요 시간 기록이 있다.
+_SELFTEST_STATE_DIR=""
+# 실행 시작 시각 — 끝에 전체 벽시계 시간을 낸다.
+_SELFTEST_T0=$SECONDS
 # 신호 전용 검사(경고를 stderr 로 내고 exit 0). 압축 출력에서도 경고 건수와 첫 3줄을 화면에 낸다.
 _SELFTEST_SIGNAL_STEPS="skill_reference_existence_check fr_related_files_existence_check fr_index_detail_consistency_check root_settings_hook_registration_check"
 # 진행 중 스텝의 stderr 수집 프로세스(tee) PID. 스텝 도중 self_test 가 끝나면 종료 때 회수합니다.
 _SELFTEST_RPID=""
+# 병렬 실행 중인 스텝 하위 셸(<큐 위치>:<PID>, 공백 구분).
+_SELFTEST_PAR_LIVE=""
 _selftest_on_exit() {
+  local _p
+  # 병렬 실행이 도중에 끝나면 아직 도는 스텝 하위 셸을 끝낸다(정상 종료 때는 모두 회수돼 비어 있다).
+  for _p in ${_SELFTEST_PAR_LIVE:-}; do kill "${_p#*:}" 2>/dev/null || true; done
   [[ "${_SELFTEST_OWN_GBL:-}" == 1 ]] && rm -f "$RD_GUARD_BLOCK_LOG"
   [[ -n "${_SELFTEST_OWN_CXD:-}" ]] && rm -rf "$_SELFTEST_OWN_CXD"
   if [[ -n "${_SELFTEST_RPID:-}" ]]; then
@@ -116,7 +130,7 @@ selftest_usage_exit() {
   echo "    그룹: ${SELFTEST_GROUPS_ALL}" >&2
   echo "    테스트 파일 — 그 스텝만 (예: test_tasks_list.sh, fr_relations_validate_check)" >&2
   echo "    consumer — 소비 프로젝트에서 뜻이 있는 스텝만 (dev-only 제외)" >&2
-  echo "  dry-run: RD_SELFTEST_DRYRUN=1" >&2
+  echo "  dry-run: RD_SELFTEST_DRYRUN=1   동시 실행 수: RD_SELFTEST_JOBS=<수> (1 = 직렬)" >&2
   exit 1
 }
 for _arg in "$@"; do
@@ -133,6 +147,20 @@ for _arg in "$@"; do
       SELFTEST_SELECTORS="${SELFTEST_SELECTORS} ${_sel}" ;;
   esac
 done
+
+# 동시 실행 수 — RD_SELFTEST_JOBS(1 이면 직렬, 지금까지의 실행 방식). 기본값은 이 맥에서 잰 값과 코어 수 중
+# 작은 쪽이다(docs/dev/self-test-selectors.md 「병렬 실행」).
+_SELFTEST_JOBS_DEFAULT=8
+_selftest_ncpu="$(getconf _NPROCESSORS_ONLN 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 1)"
+case "$_selftest_ncpu" in ''|*[!0-9]*) _selftest_ncpu=1 ;; esac
+(( _selftest_ncpu < _SELFTEST_JOBS_DEFAULT )) && _SELFTEST_JOBS_DEFAULT="$_selftest_ncpu"
+_SELFTEST_JOBS="${RD_SELFTEST_JOBS:-$_SELFTEST_JOBS_DEFAULT}"
+case "$_SELFTEST_JOBS" in
+  ''|*[!0-9]*|0) echo "[self_test] RD_SELFTEST_JOBS 는 1 이상의 정수여야 합니다: '${RD_SELFTEST_JOBS:-}'" >&2; selftest_usage_exit ;;
+esac
+# 실행 끝의 대조가 같은 인자로 dry-run 예정 목록을 다시 구한다.
+_SELFTEST_SELF="${BASH_SOURCE[0]}"
+_SELFTEST_ARGS=("$@")
 
 # 스텝이 선택자에 맞는지 본다. 맞으면 0 을 돌려주고, 맞은 선택자를 SELFTEST_SEL_MATCHED 와 _SEL_HIT 에 더한다.
 # 판정은 정확한 이름 일치뿐이다 — 명령 인자 중 `.sh` 파일의 이름, 첫 명령 단어가 `bash` 가 아니면 그
@@ -244,6 +272,20 @@ run_step() {
     STEP_DURATIONS+=(0)
     return 0
   fi
+  # 병렬 실행(RD_SELFTEST_JOBS > 1)은 여기서 실행하지 않고 큐에 넣는다. 모든 스텝을 등록한 뒤
+  # _selftest_par_run_all 이 실행하고, 결과는 정의 순서로 화면에 낸다.
+  if [[ "$_SELFTEST_JOBS" -gt 1 ]]; then
+    _selftest_par_enqueue "$desc" "$_picked" "$@"
+    return 0
+  fi
+  _selftest_run_now "$desc" "$_picked" "$@"
+}
+
+# 스텝 하나를 현재 셸에서 실행하고 PASS·FAIL 줄을 낸다. 직렬 실행은 run_step 이, 병렬 실행은 스텝별
+# 하위 셸(_selftest_par_child)이 부른다. 사용법: _selftest_run_now "<설명>" <선택자로 골랐으면 0> <명령...>
+_selftest_run_now() {
+  local desc="$1" _picked="$2"
+  shift 2
   local _t0=$SECONDS elapsed rc _errf _w _hit _fifo _openf _rpid _trc _nskip _line _skipnote _off=0 _sigwarn
   echo ""
   echo "== ${desc} =="
@@ -262,6 +304,8 @@ run_step() {
   if [[ -z "$_SELFTEST_WDIR" ]]; then
     _SELFTEST_WDIR="$(mktemp -d)" || { _SELFTEST_WDIR=""; echo "  -> FAIL: 스텝 stderr 감시용 임시 디렉터리를 만들 수 없습니다: ${desc}" >&2; FAIL=1; return; }
   fi
+  # 실제 실행 기록 — 실행 끝의 대조(_selftest_manifest_check)가 dry-run 예정 목록과 맞춘다.
+  printf '%s\t%s\n' "$STEP_INDEX" "$desc" >> "${_SELFTEST_WDIR}/ran.list"
   _errf="${_SELFTEST_WDIR}/${STEP_INDEX}.stderr"
   _fifo="${_SELFTEST_WDIR}/${STEP_INDEX}.fifo"
   _openf="${_SELFTEST_WDIR}/${STEP_INDEX}.open"
@@ -361,7 +405,7 @@ run_step() {
   if [[ "$rc" -eq 0 && -z "$_hit" ]]; then
     echo "  -> PASS: ${desc} (${elapsed}s${_skipnote})"
     if [[ -n "$_sigwarn" ]]; then
-      echo "     경고 $(printf '%s\n' "$_sigwarn" | grep -c .)줄 — 첫 3줄 (전체: ${_SELFTEST_LOG}):"
+      echo "     경고 $(printf '%s\n' "$_sigwarn" | grep -c .)줄 — 첫 3줄 (전체: ${_SELFTEST_LOG_SHOWN:-$_SELFTEST_LOG}):"
       printf '%s\n' "$_sigwarn" | head -n 3 | sed 's/^/     | /' || true
     fi
   else
@@ -382,8 +426,135 @@ _selftest_fail_excerpt() {
     printf '%s\n' "$seg" | grep -E 'FAIL|not ok|오류|Error' | head -n 40 | sed 's/^/     | /' || true
     echo "     마지막 20줄:"
     printf '%s\n' "$seg" | tail -n 20 | sed 's/^/     | /' || true
-    echo "     전체 출력: ${_SELFTEST_LOG}"
+    echo "     전체 출력: ${_SELFTEST_LOG_SHOWN:-$_SELFTEST_LOG}"
   } >&2
+  return 0
+}
+
+# ── 병렬 실행 (RD_SELFTEST_JOBS > 1) ──
+# run_step 은 거르기(그룹·선택자·청중·dry-run)만 하고 실행할 스텝을 큐에 넣는다. 등록이 끝나면
+# _selftest_par_run_all 이 스텝마다 하위 셸을 띄워 동시에 돌린다. 각 하위 셸은 직렬과 같은
+# _selftest_run_now 를 쓰되 화면 출력·stderr 사본·실행 로그를 스텝별 파일로 받는다. 결과는 끝난 순서가 아니라
+# 정의 순서로 화면과 실행 로그에 옮긴다 — 압축 출력 계약(머리줄·PASS·FAIL 줄·FAIL 발췌·신호 경고·env-skip 집계)은 같다.
+# 큐: 정의 순서대로 STEP_INDEX·설명·선택 여부·명령(printf %q 로 이은 문자열).
+_PQ_IDX=()
+_PQ_DESC=()
+_PQ_PICK=()
+_PQ_CMD=()
+_selftest_par_enqueue() {
+  local desc="$1" pick="$2" cmd="" a
+  shift 2
+  for a in "$@"; do cmd="${cmd} $(printf '%q' "$a")"; done
+  _PQ_IDX+=("$STEP_INDEX")
+  _PQ_DESC+=("$desc")
+  _PQ_PICK+=("$pick")
+  _PQ_CMD+=("$cmd")
+}
+
+# 하위 셸 본체. 결과(실패 여부·소요 초·env-skip 항목)를 <번호>.res 에 쓰고, 다 쓴 뒤 이름을 바꿔 완료를 알린다.
+_selftest_par_child() {
+  local pos="$1" d="$2" res
+  STEP_INDEX="${_PQ_IDX[pos]}"
+  FAIL=0
+  STEP_NAMES=()
+  STEP_DURATIONS=()
+  ENV_SKIPPED=()
+  if [[ -n "$_SELFTEST_LOG" ]]; then
+    _SELFTEST_LOG="${d}/${STEP_INDEX}.log"
+    : > "$_SELFTEST_LOG"
+  fi
+  eval "set -- ${_PQ_CMD[pos]}"
+  _selftest_run_now "${_PQ_DESC[pos]}" "${_PQ_PICK[pos]}" "$@" || FAIL=1
+  res="${d}/${STEP_INDEX}.res"
+  {
+    printf '%s\n%s\n' "$FAIL" "${STEP_DURATIONS[0]:-0}"
+    (( ${#ENV_SKIPPED[@]} == 0 )) || printf '%s\n' "${ENV_SKIPPED[@]}"
+  } > "${res}.tmp" && mv "${res}.tmp" "$res"
+}
+
+# 끝난 스텝 하나의 화면 출력·로그·결과를 부모에 옮긴다. 결과 파일이 없으면(하위 셸이 비정상 종료) FAIL 이다.
+_selftest_par_emit() {
+  local pos="$1" i d="$_SELFTEST_WDIR" desc res line k=0 f="" e=0
+  i="${_PQ_IDX[pos]}"
+  desc="${_PQ_DESC[pos]}"
+  cat "${d}/${i}.scr" 2>/dev/null || true
+  cat "${d}/${i}.screrr" >&2 2>/dev/null || true
+  [[ -z "$_SELFTEST_LOG" ]] || cat "${d}/${i}.log" >> "$_SELFTEST_LOG" 2>/dev/null || true
+  res="${d}/${i}.res"
+  if [[ -f "$res" ]]; then
+    while IFS= read -r line; do
+      k=$((k + 1))
+      case "$k" in
+        1) f="$line" ;;
+        2) e="$line" ;;
+        *) ENV_SKIPPED+=("$line") ;;
+      esac
+    done < "$res"
+    [[ "$f" == 0 ]] || FAIL=1
+  else
+    echo "  -> FAIL: ${desc} — 스텝을 실행한 하위 셸이 결과를 남기지 않고 끝났습니다" >&2
+    FAIL=1
+  fi
+  case "$e" in ''|*[!0-9]*) e=0 ;; esac
+  STEP_NAMES+=("$desc")
+  STEP_DURATIONS+=("$e")
+  rm -f "${d}/${i}.scr" "${d}/${i}.screrr" "${d}/${i}.log" "$res"
+}
+
+# 큐의 스텝을 동시 실행 수만큼 돌린다. 시작 순서는 지난 실행에서 오래 걸린 스텝부터다(기록이 없는 스텝은
+# 맨 앞) — 긴 스텝이 늦게 시작해 전체가 늘어지지 않게 한다. 결과 판정·출력 순서와는 무관하다.
+_selftest_par_run_all() {
+  local n="${#_PQ_IDX[@]}" pos launched=0 printed=0 running=0 changed rp still _x
+  local -a order=() pid_of=() done_of=()
+  (( n > 0 )) || return 0
+  if [[ -z "$_SELFTEST_WDIR" ]]; then
+    _SELFTEST_WDIR="$(mktemp -d)" || { _SELFTEST_WDIR=""; echo "  -> FAIL: 병렬 실행용 임시 디렉터리를 만들 수 없습니다" >&2; FAIL=1; return; }
+  fi
+  _SELFTEST_LOG_SHOWN="$_SELFTEST_LOG"
+  while IFS=$'\t' read -r _x pos; do order+=("$pos"); done < <(
+    for ((pos = 0; pos < n; pos++)); do printf '%s\t%s\n' "$pos" "${_PQ_DESC[pos]}"; done \
+      | awk -F'\t' -v cache="${_SELFTEST_STATE_DIR:+${_SELFTEST_STATE_DIR}/durations.tsv}" '
+          BEGIN { if (cache != "") while ((getline l < cache) > 0) { split(l, f, "\t"); if (f[1] ~ /^[0-9]+$/) d[f[2]] = f[1] } }
+          { print (($2 in d) ? d[$2] : 999999) "\t" $1 }' \
+      | sort -t$'\t' -k1,1nr -k2,2n)
+  if (( ${#order[@]} != n )); then
+    echo "  -> FAIL: 병렬 실행 순서를 정하지 못했습니다(${#order[@]}/${n})" >&2
+    FAIL=1
+    return 0
+  fi
+  echo "  (동시 실행 ${_SELFTEST_JOBS} — 결과는 스텝 정의 순서로 냅니다)"
+  while (( printed < n )); do
+    changed=0
+    while (( launched < n && running < _SELFTEST_JOBS )); do
+      pos="${order[launched]}"
+      ( _selftest_par_child "$pos" "$_SELFTEST_WDIR" ) < /dev/null \
+        > "${_SELFTEST_WDIR}/${_PQ_IDX[pos]}.scr" 2> "${_SELFTEST_WDIR}/${_PQ_IDX[pos]}.screrr" &
+      pid_of[pos]=$!
+      _SELFTEST_PAR_LIVE="${_SELFTEST_PAR_LIVE} ${pos}:$!"
+      launched=$((launched + 1))
+      running=$((running + 1))
+      changed=1
+    done
+    still=""
+    for rp in $_SELFTEST_PAR_LIVE; do
+      pos="${rp%%:*}"
+      if [[ -e "${_SELFTEST_WDIR}/${_PQ_IDX[pos]}.res" ]] || ! kill -0 "${pid_of[pos]}" 2>/dev/null; then
+        wait "${pid_of[pos]}" 2>/dev/null || true
+        done_of[pos]=1
+        running=$((running - 1))
+        changed=1
+      else
+        still="${still} ${rp}"
+      fi
+    done
+    _SELFTEST_PAR_LIVE="$still"
+    while (( printed < n )) && [[ "${done_of[printed]:-0}" == 1 ]]; do
+      _selftest_par_emit "$printed"
+      printed=$((printed + 1))
+      changed=1
+    done
+    (( changed )) || sleep 0.2
+  done
   return 0
 }
 
@@ -1318,7 +1489,7 @@ _selftest_run_in_consumer_layout() {
   local root tmp tg rc=0
   root="$(_hook_repo_root)" || { echo "  저장소 루트를 찾지 못했습니다" >&2; return 1; }
   if ! _selftest_is_dev_repo "$root"; then
-    bash "${SCRIPT_DIR}/$1"; return $?
+    bash "${SCRIPT_DIR}/$1" "${@:2}"; return $?
   fi
   # 템플릿 .gitignore 는 헬퍼로 고른다. 빌드한 루트에서는 빌드 사본이고, 정본 트리(_ROOT_FILES/rd-workflow/scripts)에서
   # 직접 부르면 사본이 없으므로 정본 .gitignore 다.
@@ -1335,7 +1506,7 @@ _selftest_run_in_consumer_layout() {
   { cat "$tg" && printf 'rd-workflow-workspace/handoffs/\n'; } > "${tmp}/proj/.gitignore" \
     || { echo "  임시 호스트 .gitignore 를 만들지 못했습니다(템플릿: ${tg})" >&2; rm -rf "$tmp"; return 1; }
   git init -q "${tmp}/proj" 2>/dev/null || { rm -rf "$tmp"; return 1; }
-  bash "${tmp}/proj/rd-workflow/scripts/$1" || rc=$?
+  bash "${tmp}/proj/rd-workflow/scripts/$1" "${@:2}" || rc=$?
   rm -rf "$tmp"
   return "$rc"
 }
@@ -1973,6 +2144,7 @@ if [[ -z "${RD_SELFTEST_VERBOSE:-}" && -z "${RD_SELFTEST_DRYRUN:-}" ]]; then
     find "${_gd}/rd-selftest" -name 'run-*.log' -mmin +1440 -exec rm -f {} + 2>/dev/null || true
     _lf="${_gd}/rd-selftest/run-$(date +%Y%m%d-%H%M%S)-$$.log"
     if : > "$_lf" 2>/dev/null; then _SELFTEST_LOG="$_lf"; fi
+    _SELFTEST_STATE_DIR="${_gd}/rd-selftest"
   fi
 fi
 
@@ -2057,7 +2229,10 @@ run_step lifecycle consumer "작업 목록 단위 테스트 (test_tasks_list.sh)
 run_step lifecycle consumer "발행 큐 단위 테스트 (test_publish_queue.sh)" bash "${SCRIPT_DIR}/lifecycle/test_publish_queue.sh"
 run_step lifecycle consumer "감시 데몬 테스트 (watchd/test_watchd.sh)" bash "${SCRIPT_DIR}/watchd/test_watchd.sh"
 run_step lifecycle consumer "발행 큐 다음 행동 배선 (test_publish_action.sh)" bash "${SCRIPT_DIR}/lifecycle/test_publish_action.sh"
-run_step publish consumer "worktree archive 테스트 (test_archive_worktree.sh)" _selftest_run_in_consumer_layout lifecycle/test_archive_worktree.sh
+run_step publish consumer "worktree archive 테스트 (test_archive_worktree.sh 1/4)" _selftest_run_in_consumer_layout lifecycle/test_archive_worktree.sh --part 1
+run_step publish consumer "worktree archive 테스트 (test_archive_worktree.sh 2/4)" _selftest_run_in_consumer_layout lifecycle/test_archive_worktree.sh --part 2
+run_step publish consumer "worktree archive 테스트 (test_archive_worktree.sh 3/4)" _selftest_run_in_consumer_layout lifecycle/test_archive_worktree.sh --part 3
+run_step publish consumer "worktree archive 테스트 (test_archive_worktree.sh 4/4)" _selftest_run_in_consumer_layout lifecycle/test_archive_worktree.sh --part 4
 run_step publish consumer "팀 저장소 PR 반영 공용 함수 테스트 (test_team_publish_common.sh)" bash "${SCRIPT_DIR}/lifecycle/test_team_publish_common.sh"
 run_step publish consumer "팀 저장소 PR 반영 open·check·발행 테스트 (test_team_publish.sh)" bash "${SCRIPT_DIR}/lifecycle/test_team_publish.sh"
 run_step publish consumer "직접 설치 PR 발행 테스트 (test_direct_pr.sh)" bash "${SCRIPT_DIR}/lifecycle/test_direct_pr.sh"
@@ -2065,13 +2240,18 @@ run_step publish consumer "seal 해시의 PR merge 치환 테스트 (test_seal_t
 run_step publish consumer "seal 뒤 main 병합 위치 archive 테스트 (test_archive_merge_position.sh)" bash "${SCRIPT_DIR}/lifecycle/test_archive_merge_position.sh"
 run_step publish consumer "목표 루프와 대상 브랜치 전달 테스트 (test_goal_loop.sh)" _selftest_run_in_consumer_layout test_goal_loop.sh
 run_step lifecycle consumer "fr 한정 해시 단위 테스트 (test_fr_changes_hash.sh)" bash "${SCRIPT_DIR}/test_fr_changes_hash.sh"
-run_step publish consumer "submodule 발행·정리 (test_archive_submodule.sh)" _selftest_run_in_consumer_layout lifecycle/test_archive_submodule.sh
+run_step publish consumer "submodule 발행·정리 (test_archive_submodule.sh 1/4)" _selftest_run_in_consumer_layout lifecycle/test_archive_submodule.sh --part 1
+run_step publish consumer "submodule 발행·정리 (test_archive_submodule.sh 2/4)" _selftest_run_in_consumer_layout lifecycle/test_archive_submodule.sh --part 2
+run_step publish consumer "submodule 발행·정리 (test_archive_submodule.sh 3/4)" _selftest_run_in_consumer_layout lifecycle/test_archive_submodule.sh --part 3
+run_step publish consumer "submodule 발행·정리 (test_archive_submodule.sh 4/4)" _selftest_run_in_consumer_layout lifecycle/test_archive_submodule.sh --part 4
 run_step lifecycle consumer "FR 등록 helper 격리 테스트 (test_fr_register.sh)" bash "${SCRIPT_DIR}/test_fr_register.sh"
 run_step lifecycle consumer "미병합 브랜치 backlog 대조 (test_fr_backlog_scan.sh)" bash "${SCRIPT_DIR}/test_fr_backlog_scan.sh"
 run_step lifecycle consumer "인덱스 행 집합 병합 (test_merge_fr_index.sh)" bash "${SCRIPT_DIR}/lifecycle/test_merge_fr_index.sh"
 run_step lifecycle consumer "시작 계약 preflight (test_start_preflight.sh)" bash "${SCRIPT_DIR}/lifecycle/test_start_preflight.sh"
 run_step lifecycle consumer "light 줄기 시작·마감·상향·정리 (test_light_stream.sh)" bash "${SCRIPT_DIR}/lifecycle/test_light_stream.sh"
-run_step lifecycle consumer "lifecycle 통합 테스트 (test_integration.sh)" bash "${SCRIPT_DIR}/lifecycle/test_integration.sh"
+run_step lifecycle consumer "lifecycle 통합 테스트 (test_integration.sh 1/3)" bash "${SCRIPT_DIR}/lifecycle/test_integration.sh" --part 1
+run_step lifecycle consumer "lifecycle 통합 테스트 (test_integration.sh 2/3)" bash "${SCRIPT_DIR}/lifecycle/test_integration.sh" --part 2
+run_step lifecycle consumer "lifecycle 통합 테스트 (test_integration.sh 3/3)" bash "${SCRIPT_DIR}/lifecycle/test_integration.sh" --part 3
 run_step review consumer "review 대기 계약 테스트 (test_review_wait.sh)" bash "${SCRIPT_DIR}/test_review_wait.sh"
 run_step review consumer "watchdog 계약·이식성 probe (test_watchdog_portability.sh)" bash "${SCRIPT_DIR}/test_watchdog_portability.sh"
 run_step skills consumer "ralph_drain supervisor 테스트 (test_ralph_drain.sh)" bash "${SCRIPT_DIR}/test_ralph_drain.sh"
@@ -2245,6 +2425,50 @@ check_unmatched_selectors() {
   return 0
 }
 
+# 병렬 실행이면 큐에 모은 스텝을 여기서 돌린다(직렬·dry-run 이면 큐가 비어 있다).
+_selftest_par_run_all
+
+# 실제로 실행한 스텝이 같은 인자의 dry-run 예정 목록과 정확히 같은지 대조한다. 빠진 스텝·두 번 돈 스텝·예정 밖
+# 스텝이 있으면 FAIL 이다. 예정 목록은 별도 프로세스(RD_SELFTEST_DRYRUN=1)로 다시 구한다 — 실행 경로와 같은
+# 변수를 다시 읽는 것이 아니라 사람이 보는 dry-run 출력과 맞춘다.
+_selftest_manifest_check() {
+  local planned ran missing extra np nr
+  planned="$(RD_SELFTEST_DRYRUN=1 RD_SELFTEST_JOBS=1 bash "$_SELFTEST_SELF" ${_SELFTEST_ARGS[@]+"${_SELFTEST_ARGS[@]}"} 2>/dev/null \
+    | sed -n '/^== 실행 예정 스텝 /,$ s/^  - //p')" || true
+  ran=""
+  [[ -z "$_SELFTEST_WDIR" || ! -f "${_SELFTEST_WDIR}/ran.list" ]] || ran="$(cut -f2- "${_SELFTEST_WDIR}/ran.list")"
+  np="$(printf '%s' "$planned" | grep -c . || true)"
+  nr="$(printf '%s' "$ran" | grep -c . || true)"
+  missing="$(LC_ALL=C comm -23 <(printf '%s\n' "$planned" | grep . | LC_ALL=C sort) <(printf '%s\n' "$ran" | grep . | LC_ALL=C sort))" || true
+  extra="$(LC_ALL=C comm -13 <(printf '%s\n' "$planned" | grep . | LC_ALL=C sort) <(printf '%s\n' "$ran" | grep . | LC_ALL=C sort))" || true
+  echo ""
+  if [[ "$np" -gt 0 && -z "$missing" && -z "$extra" ]]; then
+    echo "== 실행 대조: 예정 ${np}개 = 실행 ${nr}개 (RD_SELFTEST_DRYRUN 예정 목록과 같음) =="
+    return 0
+  fi
+  {
+    echo "== FAIL: 실행 대조 — 예정 ${np}개, 실행 ${nr}개 (RD_SELFTEST_DRYRUN 예정 목록과 다름) =="
+    [[ "$np" -gt 0 ]] || echo "   dry-run 예정 목록을 얻지 못했습니다"
+    [[ -z "$missing" ]] || printf '%s\n' "$missing" | sed 's/^/   빠짐: /'
+    [[ -z "$extra" ]] || printf '%s\n' "$extra" | sed 's/^/   두 번 돌았거나 예정에 없음: /'
+  } >&2
+  FAIL=1
+  return 0
+}
+
+# 스텝별 소요 시간을 상태 디렉터리에 남긴다(다음 병렬 실행의 시작 순서). 판정과 무관하며 실패해도 넘어간다.
+_selftest_dur_save() {
+  local f tmp i
+  [[ -n "$_SELFTEST_STATE_DIR" && -d "$_SELFTEST_STATE_DIR" ]] || return 0
+  f="${_SELFTEST_STATE_DIR}/durations.tsv"
+  tmp="${f}.$$"
+  {
+    for ((i = 0; i < ${#STEP_NAMES[@]}; i++)); do printf '%s\t%s\n' "${STEP_DURATIONS[i]}" "${STEP_NAMES[i]}"; done
+    [[ ! -f "$f" ]] || cat "$f"
+  } | awk -F'\t' '!seen[$2]++' > "$tmp" 2>/dev/null && mv "$tmp" "$f" 2>/dev/null || rm -f "$tmp"
+  return 0
+}
+
 # dry-run: 스텝을 실행하지 않고 실행 예정만 보고한다.
 check_unmatched_selectors
 if [[ -n "${RD_SELFTEST_DRYRUN:-}" ]]; then
@@ -2275,8 +2499,11 @@ else
   echo "  (요약 출력 실패 — 최종 판정과 무관하게 계속 진행합니다)" >&2
 fi
 print_env_skip_summary
+_selftest_manifest_check
+_selftest_dur_save
 
 echo ""
+echo "전체 소요: $((SECONDS - _SELFTEST_T0))초 (동시 실행 ${_SELFTEST_JOBS}, 코어 ${_selftest_ncpu})"
 [[ -z "$_SELFTEST_LOG" ]] || echo "스텝 출력 전문: ${_SELFTEST_LOG}"
 if [[ "$FAIL" -eq 0 ]]; then
   echo "== self_test 결과: PASS =="

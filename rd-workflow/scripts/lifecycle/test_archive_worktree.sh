@@ -112,6 +112,89 @@ occ_env_judgeable() {
     done
 }
 
+# 구간 나눠 실행 — self_test.sh 가 이 파일을 구간마다 따로 스텝으로 등록해 동시에 돌린다(`--part <번호>`).
+# 인자가 없으면 모든 구간을 차례로 돈다. 구간끼리는 상태를 나누지 않으며, 여러 구간이 쓰는 도우미 함수·라이브러리는 게이트 밖에 둔다.
+# 모르는 구간 번호는 단언 0건으로 PASS 하지 않게 실패로 끝낸다.
+RD_TEST_PARTS="1 2 3 4"
+RD_TEST_PART=""
+if [[ "${1:-}" == --part ]]; then
+  RD_TEST_PART="${2:-}"
+  case " $RD_TEST_PARTS " in
+    *" $RD_TEST_PART "*) [[ -n "$RD_TEST_PART" ]] || { echo "test_archive_worktree.sh: --part 에 구간 번호가 없습니다 (구간: $RD_TEST_PARTS)" >&2; exit 2; } ;;
+    *) echo "test_archive_worktree.sh: 알 수 없는 구간입니다: '$RD_TEST_PART' (구간: $RD_TEST_PARTS)" >&2; exit 2 ;;
+  esac
+elif [[ $# -gt 0 ]]; then
+  echo "test_archive_worktree.sh: 알 수 없는 인자입니다: $* (사용법: test_archive_worktree.sh [--part <번호>])" >&2; exit 2
+fi
+_in_part() { [[ -z "$RD_TEST_PART" || "$RD_TEST_PART" == "$1" ]]; }
+
+# ── 여러 구간이 쓰는 도우미 ──
+# aw_entries <출력> — archive 의 정리 잔여 블록을 항목마다 「종류<TAB>사유<TAB>복구」 한 줄로 낸다.
+aw_entries() {
+  printf '%s\n' "$1" | awk '
+    /^archive:   \[[a-z-]+\] / { k = $2; gsub(/[][]/, "", k); r = ""; next }
+    k != "" && /^archive:     사유: / { r = $0; sub(/^archive:     사유: /, "", r); next }
+    k != "" && /^archive:     복구: / { c = $0; sub(/^archive:     복구: /, "", c); print k "\t" r "\t" c; k = ""; next }'
+}
+# aw_deferred_only <출력> <라벨> — 남은 worktree 가 지연 정리 대상뿐이면 정리 잔여는 worktree·local-branch 순서로 2건이고,
+# 항목마다 사유가 정리 주체를 밝히고 수동 정리를 요구하지 않으며 복구가 기본 체크아웃의 rd task list 다. 없으면 새는 실수: 브랜치 등록 잔존 항목이
+# 「locked·경로 이상」 으로 원인을 잘못 짚거나 local-branch 항목이 수동 정리를 요구하거나 한 항목에 정리 주체가 빠져,
+# 작업 세션이 그 안내를 사용자에게 옮긴다.
+#   <기본 체크아웃> 은 그 fixture 의 기본 체크아웃 — 복구 명령 전체를 그 경로의 cd 로 비교한다(작업 worktree 로 cd 하면
+#   rd task list 가 기본 체크아웃에서 실행하라며 정리하지 않는다).
+aw_deferred_only() {  # aw_deferred_only <출력> <라벨> <기본 체크아웃>
+  local l="$2" want_c e k r c n=0 kinds="" ok=1
+  want_c="cd $(printf '%q' "$3") && bash rd-workflow/scripts/rd task list"
+  e="$(aw_entries "$1")"
+  while IFS=$'\t' read -r k r c; do
+    [[ -z "$k" ]] && continue
+    n=$((n + 1)); kinds="${kinds}${k},"
+    [[ "$r" == *"호출 세션(호출 세션이 없으면 사용자)이 기본 체크아웃에서 실행하는 rd task list 가 worktree 와 로컬 브랜치를 함께 정리합니다"* \
+      && "$r" != *"수동으로 정리하십시오"* \
+      && "$c" == "$want_c" ]] || ok=0
+  done <<<"$e"
+  [[ "$n" -eq 2 && "$kinds" == "worktree,local-branch," && "$ok" -eq 1 ]] \
+    && pass "$l: 정리 잔여는 지연 정리 worktree·브랜치 2건이고 항목마다 정리 주체와 rd task list 를 밝히며 수동 정리를 요구하지 않는다" \
+    || fail "$l: 지연 정리 잔여 — $e"
+}
+# ap_repo <dir> <기준 short-title> — T8 과 같은 모양의 기준 저장소를 만든다(커밋 1개, 원격 없음).
+ap_repo() {
+  local d="$1" st="$2"
+  mkdir -p "$d/rd-workflow"
+  cp -R "$SCRIPT_DIR/.." "$d/rd-workflow/scripts"
+  git -C "$d" init -q -b main
+  git -C "$d" config user.email t@t && git -C "$d" config user.name t
+  mkdir -p "$d/rd-workflow-workspace/.lifecycle" "$d/rd-workflow-workspace/backlog/items"
+  cp "$TEMPLATE_GITIGNORE" "$d/.gitignore"
+  bash -c "source '$SCRIPT_DIR/_lifecycle_common.sh'; emit_current_task_baseline" > "$d/CURRENT_TASK.md"
+  printf 'schema=1\nshort-title=%s\nstatus=대기 중\nfr-branch=null\nworktree-path=null\nsource-fr=-\nbase-commit=null\nreview-session=null\n' "$st" \
+    > "$d/rd-workflow-workspace/.lifecycle/task-state"
+  printf '# Change Request\n\n## Source FR\n-\n' > "$d/REQUEST.md"
+  git -C "$d" add -A && git -C "$d" commit -q -m seed
+}
+ap_item() {  # ap_item <저장소> <이름> <github-issue 값> — FR 상세 파일을 만든다(커밋은 호출부)
+  printf '# %s\n\n- status: idea\n- github-issue: %s\n' "$2" "$3" > "$1/rd-workflow-workspace/backlog/items/$2.md"
+}
+ap_promote() {  # ap_promote <저장소> <slug> — worktree 작업을 만들고 작업 커밋을 하나 얹는다
+  ( cd "$1" && bash rd-workflow/scripts/lifecycle/promote.sh --short-title "$2" --size large --source-fr - ) >/dev/null 2>&1
+  printf 'work-%s\n' "$2" > "$1/.worktrees/$2/src-$2.txt"
+  git -C "$1/.worktrees/$2" add -A
+  git -C "$1/.worktrees/$2" commit -q -m "구현: $2"
+}
+ap_set_field() {  # ap_set_field <worktree> <key> <value> — 작업 worktree 의 task-state 한 칸을 바꿔 커밋한다
+  local f="$1/rd-workflow-workspace/.lifecycle/task-state"
+  awk -F'=' -v k="$2" -v v="$3" 'BEGIN{OFS="="} $1==k{print k "=" v; next} {print}' "$f" > "$f.tmp" && mv "$f.tmp" "$f"
+  git -C "$1" add -A
+  git -C "$1" commit -q -m "progress: $2"
+}
+ap_archive() {  # ap_archive <cwd> [추가 인자...] — 출력은 ap_out, 종료코드는 ap_rc
+  local d="$1"; shift
+  ap_rc=0
+  ap_out="$( cd "$d" && bash rd-workflow/scripts/lifecycle/archive.sh "$@" --force-skip-review-check "테스트" --allow-status-mismatch "테스트" 2>&1 )" || ap_rc=$?
+}
+
+# ── 구간 1: 기본 저장소 하나(alpha·beta·delta)를 이어 쓰는 archive 시나리오 ──
+if _in_part 1; then
 REPO="$(mktemp -d)" || { echo "test_archive_worktree.sh: 임시 디렉터리 생성 실패 (mktemp rc≠0, TMPDIR='${TMPDIR:-}')" >&2; exit 1; }
 [[ -n "$REPO" && -d "$REPO" ]] || { echo "test_archive_worktree.sh: 임시 디렉터리 경로 검증 실패 (TMPDIR='${TMPDIR:-}')" >&2; exit 1; }
 # macOS /var → /private/var 심링크 때문에 mktemp 경로와 git 절대경로의 표현이 다르다.
@@ -184,34 +267,6 @@ git -C "$REPO" merge-base --is-ancestor fr/alpha main \
 # 자기 worktree 는 제거하지 않고 정리 명령을 낸다 (skipped-self).
 [[ -d "$REPO/.worktrees/alpha" ]] && pass "실행 중 worktree(alpha)를 지우지 않는다" || fail "self 제거됨"
 
-# aw_entries <출력> — archive 의 정리 잔여 블록을 항목마다 「종류<TAB>사유<TAB>복구」 한 줄로 낸다.
-aw_entries() {
-  printf '%s\n' "$1" | awk '
-    /^archive:   \[[a-z-]+\] / { k = $2; gsub(/[][]/, "", k); r = ""; next }
-    k != "" && /^archive:     사유: / { r = $0; sub(/^archive:     사유: /, "", r); next }
-    k != "" && /^archive:     복구: / { c = $0; sub(/^archive:     복구: /, "", c); print k "\t" r "\t" c; k = ""; next }'
-}
-# aw_deferred_only <출력> <라벨> — 남은 worktree 가 지연 정리 대상뿐이면 정리 잔여는 worktree·local-branch 순서로 2건이고,
-# 항목마다 사유가 정리 주체를 밝히고 수동 정리를 요구하지 않으며 복구가 기본 체크아웃의 rd task list 다. 없으면 새는 실수: 브랜치 등록 잔존 항목이
-# 「locked·경로 이상」 으로 원인을 잘못 짚거나 local-branch 항목이 수동 정리를 요구하거나 한 항목에 정리 주체가 빠져,
-# 작업 세션이 그 안내를 사용자에게 옮긴다.
-#   <기본 체크아웃> 은 그 fixture 의 기본 체크아웃 — 복구 명령 전체를 그 경로의 cd 로 비교한다(작업 worktree 로 cd 하면
-#   rd task list 가 기본 체크아웃에서 실행하라며 정리하지 않는다).
-aw_deferred_only() {  # aw_deferred_only <출력> <라벨> <기본 체크아웃>
-  local l="$2" want_c e k r c n=0 kinds="" ok=1
-  want_c="cd $(printf '%q' "$3") && bash rd-workflow/scripts/rd task list"
-  e="$(aw_entries "$1")"
-  while IFS=$'\t' read -r k r c; do
-    [[ -z "$k" ]] && continue
-    n=$((n + 1)); kinds="${kinds}${k},"
-    [[ "$r" == *"호출 세션(호출 세션이 없으면 사용자)이 기본 체크아웃에서 실행하는 rd task list 가 worktree 와 로컬 브랜치를 함께 정리합니다"* \
-      && "$r" != *"수동으로 정리하십시오"* \
-      && "$c" == "$want_c" ]] || ok=0
-  done <<<"$e"
-  [[ "$n" -eq 2 && "$kinds" == "worktree,local-branch," && "$ok" -eq 1 ]] \
-    && pass "$l: 정리 잔여는 지연 정리 worktree·브랜치 2건이고 항목마다 정리 주체와 rd task list 를 밝히며 수동 정리를 요구하지 않는다" \
-    || fail "$l: 지연 정리 잔여 — $e"
-}
 aw_deferred_only "$out" "skipped-self" "$REPO"
 
 # 다른 작업(beta)은 상태·branch 모두 보존된다.
@@ -1177,45 +1232,12 @@ nf_archive --force-skip-review-check "테스트" --allow-status-mismatch "테스
 [[ "$(git -C "$NFO" rev-parse main)" == "$(git -C "$NFR" rev-parse main)" ]] \
   && pass "T8: 원격 main 이 로컬 main 을 따라왔다" || fail "T8: push 되지 않았다"
 
+fi
+# ── 구간 2: 병렬 발행 충돌·Issue 닫기 (사례마다 ap_repo 로 새 저장소) ──
+if _in_part 2; then
 # ---------------------------------------------------------------------------
 # 병렬 발행의 task-state 충돌 해소와 발행 뒤 Issue 닫기 (change spec 2026-11-17-1710 D1·D3·D4)
 # ---------------------------------------------------------------------------
-# ap_repo <dir> <기준 short-title> — T8 과 같은 모양의 기준 저장소를 만든다(커밋 1개, 원격 없음).
-ap_repo() {
-  local d="$1" st="$2"
-  mkdir -p "$d/rd-workflow"
-  cp -R "$SCRIPT_DIR/.." "$d/rd-workflow/scripts"
-  git -C "$d" init -q -b main
-  git -C "$d" config user.email t@t && git -C "$d" config user.name t
-  mkdir -p "$d/rd-workflow-workspace/.lifecycle" "$d/rd-workflow-workspace/backlog/items"
-  cp "$TEMPLATE_GITIGNORE" "$d/.gitignore"
-  bash -c "source '$SCRIPT_DIR/_lifecycle_common.sh'; emit_current_task_baseline" > "$d/CURRENT_TASK.md"
-  printf 'schema=1\nshort-title=%s\nstatus=대기 중\nfr-branch=null\nworktree-path=null\nsource-fr=-\nbase-commit=null\nreview-session=null\n' "$st" \
-    > "$d/rd-workflow-workspace/.lifecycle/task-state"
-  printf '# Change Request\n\n## Source FR\n-\n' > "$d/REQUEST.md"
-  git -C "$d" add -A && git -C "$d" commit -q -m seed
-}
-ap_item() {  # ap_item <저장소> <이름> <github-issue 값> — FR 상세 파일을 만든다(커밋은 호출부)
-  printf '# %s\n\n- status: idea\n- github-issue: %s\n' "$2" "$3" > "$1/rd-workflow-workspace/backlog/items/$2.md"
-}
-ap_promote() {  # ap_promote <저장소> <slug> — worktree 작업을 만들고 작업 커밋을 하나 얹는다
-  ( cd "$1" && bash rd-workflow/scripts/lifecycle/promote.sh --short-title "$2" --size large --source-fr - ) >/dev/null 2>&1
-  printf 'work-%s\n' "$2" > "$1/.worktrees/$2/src-$2.txt"
-  git -C "$1/.worktrees/$2" add -A
-  git -C "$1/.worktrees/$2" commit -q -m "구현: $2"
-}
-ap_set_field() {  # ap_set_field <worktree> <key> <value> — 작업 worktree 의 task-state 한 칸을 바꿔 커밋한다
-  local f="$1/rd-workflow-workspace/.lifecycle/task-state"
-  awk -F'=' -v k="$2" -v v="$3" 'BEGIN{OFS="="} $1==k{print k "=" v; next} {print}' "$f" > "$f.tmp" && mv "$f.tmp" "$f"
-  git -C "$1" add -A
-  git -C "$1" commit -q -m "progress: $2"
-}
-ap_archive() {  # ap_archive <cwd> [추가 인자...] — 출력은 ap_out, 종료코드는 ap_rc
-  local d="$1"; shift
-  ap_rc=0
-  ap_out="$( cd "$d" && bash rd-workflow/scripts/lifecycle/archive.sh "$@" --force-skip-review-check "테스트" --allow-status-mismatch "테스트" 2>&1 )" || ap_rc=$?
-}
-
 echo "== archive.sh — 병렬 발행의 task-state 충돌 해소 (A1) =="
 AT="$(mktemp -d)" || { echo "mktemp 실패" >&2; exit 1; }
 AT="$(cd "$AT" && pwd -P)"
@@ -1696,6 +1718,9 @@ git -C "$A7R" reset -q --hard "$a7h_base"
 git -C "$A7R" branch -D fr/x >/dev/null 2>&1 || true
 a7_other_down
 
+fi
+# ── 구간 3: 재실행 판 경고·중복 발행·followTags (사례마다 새 저장소) ──
+if _in_part 3; then
 # ---------------------------------------------------------------------------
 # 재실행 판 비교 경고 (change spec 2026-11-19-1430 D1)
 # ---------------------------------------------------------------------------
@@ -1883,6 +1908,9 @@ ft_recv="$(cat "$FTO/recv.log" 2>/dev/null || echo 없음)"
   && pass "FT1: 원격이 받은 push 는 기본 브랜치 → 발행 태그 → fr 삭제 순서의 세 번이고 각각 ref 하나" \
   || fail "FT1: 수신 기록 $FTO/recv.log — [$ft_recv] (기대 [$ft_want])"
 
+fi
+# ── 구간 4: 턴 파일 보존·무시 파일·자동 발행·발행 엔진 (사례마다 새 저장소) ──
+if _in_part 4; then
 # ---------------------------------------------------------------------------
 # 리뷰 턴 파일 보존 (change spec 2026-12-02-0415 review-turns-out-of-git D2·D3·D3a)
 # 턴 파일(`<세션>/turns/`)은 .gitignore 로 추적하지 않습니다. worktree 를 지울 때 기본 체크아웃으로 복사하지
@@ -2319,6 +2347,8 @@ if [[ "$pg_rc" -eq 0 && "$pg_out" == *"원격 기본 브랜치에 이미 있는 
   pass "up 원격 기본 브랜치를 합친 뒤 재발행 → 발행 완료, 발행 증거 정리 대기"
 else
   fail "up 원격 병합 뒤 재발행 실패: rc=$pg_rc ev=$(pg_evidence up) out=$pg_out"
+fi
+
 fi
 
 echo "== 결과: PASS=$PASS FAIL=$FAIL =="

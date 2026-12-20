@@ -200,6 +200,24 @@ marker_has() {  # marker_has <repo> <needle> — marker 파일에 needle 이 있
 # 특정 경로에 대한 `git add` 만 실패시키는 wrapper. PATH 앞에 두고 쓴다.
 # 실제 git 경로를 생성 시점에 박아 넣어 재귀 호출을 막는다.
 # === Scenario 1: promote → archive lifecycle ===
+# 구간 나눠 실행 — self_test.sh 가 이 파일을 구간마다 따로 스텝으로 등록해 동시에 돌린다(`--part <번호>`).
+# 인자가 없으면 모든 구간을 차례로 돈다. 구간끼리는 상태를 나누지 않으며, 여러 구간이 쓰는 도우미 함수·라이브러리는 게이트 밖에 둔다.
+# 모르는 구간 번호는 단언 0건으로 PASS 하지 않게 실패로 끝낸다.
+RD_TEST_PARTS="1 2 3"
+RD_TEST_PART=""
+if [[ "${1:-}" == --part ]]; then
+  RD_TEST_PART="${2:-}"
+  case " $RD_TEST_PARTS " in
+    *" $RD_TEST_PART "*) [[ -n "$RD_TEST_PART" ]] || { echo "test_integration.sh: --part 에 구간 번호가 없습니다 (구간: $RD_TEST_PARTS)" >&2; exit 2; } ;;
+    *) echo "test_integration.sh: 알 수 없는 구간입니다: '$RD_TEST_PART' (구간: $RD_TEST_PARTS)" >&2; exit 2 ;;
+  esac
+elif [[ $# -gt 0 ]]; then
+  echo "test_integration.sh: 알 수 없는 인자입니다: $* (사용법: test_integration.sh [--part <번호>])" >&2; exit 2
+fi
+_in_part() { [[ -z "$RD_TEST_PART" || "$RD_TEST_PART" == "$1" ]]; }
+
+# ── 구간 1: 시나리오 1~15 ──
+if _in_part 1; then
 echo "== scenario 1: promote → archive lifecycle =="
 REPO="$(setup_repo)"
 MAIN_TIP_BEFORE="$( cd "$REPO" && git rev-parse main )"
@@ -1048,6 +1066,9 @@ out15="$( ( cd "$REPO" && bash rd-workflow/scripts/lifecycle/archive.sh --task t
   && pass "remote-drift: remote-branch 항목 기록" || fail "remote-drift: 항목 누락"
 rm -rf "$REPO" "$BARE15"
 
+fi
+# ── 구간 2: 호출 위치 거부·promote 시작 상태·기준 위치 ──
+if _in_part 2; then
 # === Scenario: 기본 브랜치 worktree 밖 호출 거부 — resolved 브랜치명 안내 문구 검증 ===
 echo "== scenario: 비-기본-브랜치 worktree 호출 거부 (trunk fixture) =="
 REPO="$(setup_repo trunk)"
@@ -1878,6 +1899,9 @@ assert_eq "$(pr8_wt_mirror)" "$PR8_SFR_NEW" "promote D12(s)(8): 대상 worktree 
 rm -rf "$PR8"
 
 
+fi
+# ── 구간 3: 시나리오 20~24 ──
+if _in_part 3; then
 echo "== scenario 20: 얹힌 커밋 검사 =="
 
 # arc_setup — promote 를 마치고 fr 브랜치에 archive content 를 올린 repo 를 만든다.
@@ -2506,6 +2530,8 @@ _rq_case() {  # _rq_case <slug> <REQUEST.md 내용> <기대 문구> <설명>
 }
 _rq_case test-rq-empty "" "REQUEST.md 가 비어 있습니다" "REQUEST.md 0바이트"
 _rq_case test-rq-junk "[still running] The command did not finish within its 3s timeout."$'\n' "REQUEST.md 가 빈 템플릿이 아닙니다" "REQUEST.md 에 도구 안내문"
+
+fi
 
 echo "== 결과: PASS=$PASS FAIL=$FAIL =="
 [[ $FAIL -eq 0 ]]

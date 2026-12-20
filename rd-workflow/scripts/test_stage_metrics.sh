@@ -118,8 +118,8 @@ PROMOTE_SH="$REPO/rd-workflow/scripts/lifecycle/promote.sh"
 ARCHIVE_SH="$REPO/rd-workflow/scripts/lifecycle/archive.sh"
 
 # --- A1/A2/A3: rounda — promote → archive → 다음 worktree 에서 조회 ---
-if ! bash "$PROMOTE_SH" --short-title rounda --size small --source-fr - >/tmp/rd_sm_a1.out 2>&1; then
-  fail "A1: promote.sh 실행 실패 — $(cat /tmp/rd_sm_a1.out)"
+if ! bash "$PROMOTE_SH" --short-title rounda --size small --source-fr - >"$TMPROOT/rd_sm_a1.out" 2>&1; then
+  fail "A1: promote.sh 실행 실패 — $(cat "$TMPROOT/rd_sm_a1.out")"
 else
   a1_line="$(git -C "$REPO/.worktrees/rounda" show HEAD:rd-workflow-workspace/.lifecycle/stage_metrics.tsv 2>/dev/null | grep -F "rounda" || true)"
   if [[ "$a1_line" == *"rounda"*"대기 중"*"구현 중"* ]]; then
@@ -158,7 +158,7 @@ else
 fi
 
 # --- A5: F1 잔여 — stage_metrics.tsv 가 worktree 에 아예 없는 상태에서 archive 가 exit 0 ---
-if bash "$PROMOTE_SH" --short-title roundf --size small --source-fr - >/tmp/rd_sm_a5.out 2>&1; then
+if bash "$PROMOTE_SH" --short-title roundf --size small --source-fr - >"$TMPROOT/rd_sm_a5.out" 2>&1; then
   rm -f "$REPO/.worktrees/roundf/rd-workflow-workspace/.lifecycle/stage_metrics.tsv"
   ( cd "$REPO/.worktrees/roundf" \
       && git rm -q --cached --ignore-unmatch rd-workflow-workspace/.lifecycle/stage_metrics.tsv >/dev/null 2>&1 \
@@ -169,7 +169,7 @@ if bash "$PROMOTE_SH" --short-title roundf --size small --source-fr - >/tmp/rd_s
     fail "A5: stage_metrics.tsv 부재 상태에서 archive.sh 가 실패함 — $out"
   fi
 else
-  fail "A5: roundf promote.sh 준비 실패 — $(cat /tmp/rd_sm_a5.out)"
+  fail "A5: roundf promote.sh 준비 실패 — $(cat "$TMPROOT/rd_sm_a5.out")"
 fi
 
 # --- A4: append-only 위반 직접 호출 검증 ---
@@ -178,7 +178,7 @@ git -C "$D4" init -q -b main
 git -C "$D4" config user.email t@t && git -C "$D4" config user.name t
 BASE4="$(mk_sm_commit "$D4" $'# short_title\tfrom_status\tto_status\tepoch\nrounda\t대기 중\t구현 중\t100\n' normal)"
 PUB4="$(mk_sm_commit "$D4" $'# short_title\tfrom_status\tto_status\tepoch\nrounda\t대기 중\tCORRUPT\t100\n' normal)"
-if archive_publish_content_check "$D4" "$BASE4" "$PUB4" >/tmp/rd_sm_a4.out 2>&1; then
+if archive_publish_content_check "$D4" "$BASE4" "$PUB4" >"$TMPROOT/rd_sm_a4.out" 2>&1; then
   fail "A4: 기존 행을 훼손한 발행 후보가 차단되지 않음"
 else
   pass "A4: append-only 위반(기존 행 훼손)이 실제로 차단된다"
@@ -191,28 +191,28 @@ git -C "$D6" config user.email t@t && git -C "$D6" config user.name t
 SM_SAMPLE=$'# short_title\tfrom_status\tto_status\tepoch\nx\ty\tz\t1\n'
 BASE6="$(mk_sm_commit "$D6" "" missing)"
 PUB6_OK="$(mk_sm_commit "$D6" "$SM_SAMPLE" normal)"
-if archive_publish_content_check "$D6" "$BASE6" "$PUB6_OK" >/tmp/rd_sm_a6a.out 2>&1; then
+if archive_publish_content_check "$D6" "$BASE6" "$PUB6_OK" >"$TMPROOT/rd_sm_a6a.out" 2>&1; then
   pass "A6a: baseline 부재 + 발행 후보가 정상 파일이면 통과한다"
 else
-  fail "A6a: baseline 부재인데 정상 파일 발행이 차단됨 — $(cat /tmp/rd_sm_a6a.out)"
+  fail "A6a: baseline 부재인데 정상 파일 발행이 차단됨 — $(cat "$TMPROOT/rd_sm_a6a.out")"
 fi
 PUB6_EXEC="$(mk_sm_commit "$D6" "$SM_SAMPLE" exec)"
-if archive_publish_content_check "$D6" "$BASE6" "$PUB6_EXEC" >/tmp/rd_sm_a6b.out 2>&1; then
+if archive_publish_content_check "$D6" "$BASE6" "$PUB6_EXEC" >"$TMPROOT/rd_sm_a6b.out" 2>&1; then
   fail "A6b: baseline 부재라도 실행 비트 발행 후보는 차단돼야 한다"
 else
   pass "A6b: baseline 부재 + 발행 후보가 실행 파일이면 차단된다(F7)"
 fi
 PUB6_SYM="$(mk_sm_commit "$D6" "$SM_SAMPLE" symlink)"
-if archive_publish_content_check "$D6" "$BASE6" "$PUB6_SYM" >/tmp/rd_sm_a6c.out 2>&1; then
+if archive_publish_content_check "$D6" "$BASE6" "$PUB6_SYM" >"$TMPROOT/rd_sm_a6c.out" 2>&1; then
   fail "A6c: baseline 부재라도 symlink 발행 후보는 차단돼야 한다"
 else
   pass "A6c: baseline 부재 + 발행 후보가 symlink 면 차단된다(F7)"
 fi
 PUB6_MISS="$(mk_sm_commit "$D6" "" missing)"
-if archive_publish_content_check "$D6" "$BASE6" "$PUB6_MISS" >/tmp/rd_sm_a6d.out 2>&1; then
+if archive_publish_content_check "$D6" "$BASE6" "$PUB6_MISS" >"$TMPROOT/rd_sm_a6d.out" 2>&1; then
   pass "A6d: baseline·발행 후보 양쪽 다 없으면 통과한다"
 else
-  fail "A6d: 양쪽 다 없는데 차단됨 — $(cat /tmp/rd_sm_a6d.out)"
+  fail "A6d: 양쪽 다 없는데 차단됨 — $(cat "$TMPROOT/rd_sm_a6d.out")"
 fi
 
 # ---------------------------------------------------------------------------
@@ -442,7 +442,7 @@ sm_lines() { # sm_lines <dir> — stage_metrics.tsv 의 데이터 행 수(헤더
 TMPC12="$(new_tmp)"
 export project_root="$TMPC12"
 mk_task_file "$TMPC12" "구현 중" "c12"
-if bash "$RD" task set-status "검증 중" >/dev/null 2>/tmp/rd_sm_c12.err; then
+if bash "$RD" task set-status "검증 중" >/dev/null 2>"$TMPROOT/rd_sm_c12.err"; then
   c12_row="$(grep -F "c12" "$TMPC12/rd-workflow-workspace/.lifecycle/stage_metrics.tsv" 2>/dev/null || true)"
   if [[ "$c12_row" == *"c12"*"구현 중"*"검증 중"* ]]; then
     pass "C12: 허용된 전이는 로그에 실제로 행이 추가된다(AC1)"
@@ -450,7 +450,7 @@ if bash "$RD" task set-status "검증 중" >/dev/null 2>/tmp/rd_sm_c12.err; then
     fail "C12: 허용 전이 후 로그 행을 찾지 못함 — $(cat "$TMPC12/rd-workflow-workspace/.lifecycle/stage_metrics.tsv" 2>/dev/null)"
   fi
 else
-  fail "C12: 허용 전이인데 set-status 가 실패함 — $(cat /tmp/rd_sm_c12.err)"
+  fail "C12: 허용 전이인데 set-status 가 실패함 — $(cat "$TMPROOT/rd_sm_c12.err")"
 fi
 unset project_root
 
@@ -458,7 +458,7 @@ TMPC13="$(new_tmp)"
 export project_root="$TMPC13"
 mk_task_file "$TMPC13" "구현 중" "c13"
 before13="$(sm_lines "$TMPC13")"
-bash "$RD" task set-status "완료" >/dev/null 2>/tmp/rd_sm_c13.err
+bash "$RD" task set-status "완료" >/dev/null 2>"$TMPROOT/rd_sm_c13.err"
 c13_rc=$?
 after13="$(sm_lines "$TMPC13")"
 if [[ "$c13_rc" -eq 4 && "$after13" == "$before13" ]]; then
@@ -472,7 +472,7 @@ TMPC14="$(new_tmp)"
 export project_root="$TMPC14"
 mk_task_file "$TMPC14" "구현 중" "c14"
 before14="$(sm_lines "$TMPC14")"
-bash "$RD" task set-status "완료" --force >/dev/null 2>/tmp/rd_sm_c14.err
+bash "$RD" task set-status "완료" --force >/dev/null 2>"$TMPROOT/rd_sm_c14.err"
 c14_rc=$?
 after14="$(sm_lines "$TMPC14")"
 if [[ "$c14_rc" -eq 0 && "$after14" -gt "$before14" ]]; then
@@ -486,7 +486,7 @@ TMPC15="$(new_tmp)"
 export project_root="$TMPC15"
 mk_task_file "$TMPC15" "구현 중" "c15"
 before15="$(sm_lines "$TMPC15")"
-bash "$RD" task set-status "구현 중" >/dev/null 2>/tmp/rd_sm_c15.err
+bash "$RD" task set-status "구현 중" >/dev/null 2>"$TMPROOT/rd_sm_c15.err"
 c15_rc=$?
 after15="$(sm_lines "$TMPC15")"
 if [[ "$c15_rc" -eq 0 && "$after15" == "$before15" ]]; then

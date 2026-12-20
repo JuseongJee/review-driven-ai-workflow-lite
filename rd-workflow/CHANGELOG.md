@@ -10,10 +10,11 @@
 
 <!-- 관리 규칙(템플릿 개발 저장소): 발행 전에 마지막 VERSION 이후 완료 보고의 「사용자에게 달라진 것」 절에서 골라 `## 다음 발행` 절에 적습니다. 발행 스크립트가 이 제목을 새 VERSION 으로 바꿉니다. -->
 
-## 다음 발행
+## 2026-12-21-075227
 
 - **늘 실리는 규칙(`core.md`·`task-tracking.md`)을 줄임**: 특정 단계에서만 쓰는 세부를 정본 문서로 옮기고 rules 에는 한 줄 안내만 남겼습니다. 테스트 비용 점검 다섯 항목은 새 문서 `rd-workflow/docs/guides/test-cost.md` 로, Status 값 목록과 상태별 정본 안내는 `rd-workflow/docs/guides/task-state-guide.md` 「canonical 10종 Status」 로 옮겼습니다. 리뷰의 이의 문턱은 이미 정본인 `FILE_BASED_REVIEW_PIPELINE.md` 에 맡겼고, 「사람 없이 턴을 잇는다」 는 리뷰 턴에만 해당한다고 분명히 적었습니다. 규칙의 뜻은 바뀌지 않았습니다.
 - **발행 뒤 탭 정리가 선택 창에 답할 때까지 기다림**: 터미널 herdr 로 띄운 작업 세션에 선택·승인 창이 떠 있으면 `rd publish tidy <slug>`·`rd publish watch` 의 탭 정리가 바로 정리 보류로 끝나지 않고 10초마다 다시 봅니다. 창에 답해 입력 대기가 되면 탭을 닫습니다. `RD_PQ_TIDY_WAIT`(기본 30분) 안에 답하지 않으면 사유가 「세션이 승인·질문 창을 띄움」 으로 나오고, 질문 창에 답한 뒤 `rd task list` 를 다시 실행하라는 안내가 붙습니다.
+- **self-test 스텝을 동시에 돌림**: `bash rd-workflow/scripts/self_test.sh` 와 소비 프로젝트의 `self_test.sh consumer` 가 스텝을 기본 8개(코어 수가 더 적으면 코어 수)씩 동시에 돌립니다. 화면에는 전처럼 스텝 정의 순서로 결과가 나오고, 끝에 「실행 대조: 예정 N개 = 실행 N개」 와 「전체 소요: N초 (동시 실행 N, 코어 N)」 줄이 더 나옵니다. `RD_SELFTEST_JOBS=1` 이면 예전처럼 하나씩 돕니다.
 
 ## 2026-12-18-153248
 

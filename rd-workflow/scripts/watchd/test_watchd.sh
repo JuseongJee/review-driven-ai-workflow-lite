@@ -533,8 +533,8 @@ check "commit 5 면 beat 없음" test "$(cnt "$F/calls" '^beat')" -eq 0
 
 echo "== 9. 수신 설정 조건 (D8)"
 new_case c9
-# 이 사례는 등록에 성공한 짧은 틈(등록 0 → unregister)이 여러 번 있고, 끝에서 beat 가 한 번도 없었음을 확인한다.
-# 주기가 짧으면 그 틈에 훑기가 끼어들어 beat 를 남기므로 여기서는 주기를 1초로 둔다.
+# 이 사례는 거부(7)만 이어지는 동안 beat 가 한 번도 없었음을 확인한 뒤, 등록에 성공하는 짧은 틈(등록 0 → unregister)을 확인한다.
+# 주기는 1초로 둔다(뒤의 「다음 주기에 줄이 도착」 대기).
 export RD_WATCHD_INTERVAL=1
 echo '{}' >"$CASE/cfg/settings.json"; reg; check "사용자 설정에 accept 없음 → 7" rc_is 7
 check "7 의 안내 줄에 crossSessionInbound" has "$OUT" crossSessionInbound
@@ -554,9 +554,6 @@ for s in "$MD/managed-settings.json" "$MD/managed-settings.d/20-x.json" "$CASE/c
   done
   echo '{"policyHelper":"/bin/true"}' >"$s"; age_managed; reg
   check "관리 설정 $(basename "$s") 의 policyHelper → 7" rc_is 7
-  echo '{"model":"x"}' >"$s"; age_managed; reg
-  check "관리 설정 $(basename "$s") 에 다른 키만 → 등록 0" ok0
-  (cd "$REPO" && python3 -I "$WD" unregister) >/dev/null 2>&1
   rm -f "$s"
 done
 echo 'not json' >"$MD/managed-settings.json"; age_managed; reg; check "관리 설정이 JSON 이 아니면 7" rc_is 7
@@ -565,6 +562,14 @@ touch "$CASE/prefs/com.anthropic.claudecode.plist"; age_managed; reg
 check "관리 프로파일 plist 가 있으면 7" rc_is 7
 check "7 인 동안 소켓에 아무것도 안 쓰이고 beat 도 없음" test "$(recv_lines)" -eq 0 -a "$(cnt "$F/calls" '^beat')" -eq 0
 rm -f "$CASE/prefs/com.anthropic.claudecode.plist"
+# 등록에 성공하는 틈(다른 키만 → 등록 0 → unregister)은 위 「7 인 동안」 판정 뒤에 둔다. 틈 사이에 주기 훑기가 끼면 정상 beat 가
+# 남는데, 판정 앞에 두면 그 beat 가 거부 구간의 beat 로 세어진다(2026-12-20 부하에서 해제가 주기보다 늦어 FAIL).
+for s in "$MD/managed-settings.json" "$MD/managed-settings.d/20-x.json" "$CASE/cfg/remote-settings.json"; do
+  echo '{"model":"x"}' >"$s"; age_managed; reg
+  check "관리 설정 $(basename "$s") 에 다른 키만 → 등록 0" ok0
+  (cd "$REPO" && python3 -I "$WD" unregister) >/dev/null 2>&1
+  rm -f "$s"
+done
 echo '{"forceLoginMethod":"claudeai","forceLoginOrgUUID":"u"}' >"$MD/managed-settings.json"
 echo '{"channelsEnabled":true,"companyAnnouncements":["a"],"env":{"A":"1"},"model":"m"}' >"$CASE/cfg/remote-settings.json"
 age_managed; reg; check "작성 맥과 같은 조합에서 등록 0" ok0
