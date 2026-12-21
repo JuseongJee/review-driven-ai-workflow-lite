@@ -76,6 +76,18 @@ capture() { # capture <short-title> — fr stage raw capture 한 개
   printf -- '---\ndate: 2026-01-01\nstage: fr\nshort-title: %s\nsource: direct\n---\n\n## 원본 입력\nx\n' "$1" > "${CAPS}/2026-01-01-fr-$1.md"
 }
 run() { bash "$CMD" "$@"; }
+# run_open_empty <인자...> — 쓰는 쪽이 열어 둔 채 아무것도 보내지 않는 FIFO 를 stdin 으로 준다(닫히지 않는 빈 파이프).
+#   stderr 는 그대로 내고 rc 를 돌려준다. 걸린 초는 OPEN_EMPTY_SECS 에 둔다 — 입력 끝(30초 뒤)을 기다렸으면 5 이상이다.
+run_open_empty() {
+  local fifo="$T/open-empty.fifo" wpid rc s
+  rm -f "$fifo"; mkfifo "$fifo" || return 99
+  sleep 30 > "$fifo" & wpid=$!
+  s=$SECONDS
+  FRC_STDIN_WAIT=1 run "$@" < "$fifo"; rc=$?
+  OPEN_EMPTY_SECS=$((SECONDS - s))
+  kill "$wpid" 2>/dev/null; wait "$wpid" 2>/dev/null
+  return "$rc"
+}
 validate_rc() { bash "$S/fr_relations.sh" validate --root "$R" >/dev/null 2>&1; echo $?; }
 
 # ---------------------------------------------------------------- list
@@ -251,6 +263,10 @@ priority: P1
 EOF
 )"; check "모르는 키 — rc" "2" "$?"
 check_contains "모르는 키 안내" "필드 줄이 아닙니다: priority: P1" "$err"
+run_open_empty add --title open-empty --date 2026-03-02 >/dev/null 2>"$T/oe.err"
+check "비어 있는 열린 stdin — rc" "2" "$?"
+check_contains "비어 있는 열린 stdin 안내" "fr_cmd.sh add: 필드를 stdin 으로 주십시오" "$(cat "$T/oe.err")"
+check "비어 있는 열린 stdin — 입력 끝을 기다리지 않음(5초 미만)" "yes" "$([ "$OPEN_EMPTY_SECS" -lt 5 ] && echo yes || echo "no(${OPEN_EMPTY_SECS}초)")"
 check "인덱스 불변" "$sum0" "$(cksum < "$INDEX")"
 check "상세 파일 수 불변" "$n0" "$(ls "$ITEMS" | wc -l | tr -d ' ')"
 
@@ -394,6 +410,11 @@ EOF
 )"; check "활성 아닌 제목이 섞이면 — rc" "1" "$?"
 check_contains "거부 사유" "활성 항목(idea·validated·ready-for-request)이 아닙니다: p4" "$err"
 cmp -s "$T/before" "$INDEX"; check "어떤 행도 바꾸지 않음(바이트)" "0" "$?"
+run_open_empty pri apply >/dev/null 2>"$T/oe.err"
+check "비어 있는 열린 stdin — rc" "2" "$?"
+check_contains "비어 있는 열린 stdin 안내" "fr_cmd.sh pri apply: 평가 줄을 stdin 으로 주십시오" "$(cat "$T/oe.err")"
+check "비어 있는 열린 stdin — 입력 끝을 기다리지 않음(5초 미만)" "yes" "$([ "$OPEN_EMPTY_SECS" -lt 5 ] && echo yes || echo "no(${OPEN_EMPTY_SECS}초)")"
+cmp -s "$T/before" "$INDEX"; check "비어 있는 열린 stdin — 어떤 행도 바꾸지 않음(바이트)" "0" "$?"
 out="$(run pri apply <<'EOF'
 p1 P2 근거 | 하나
 p2 P3 근거 둘

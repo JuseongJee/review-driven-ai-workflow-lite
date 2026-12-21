@@ -600,6 +600,20 @@ cmd_list() {
 FRC_SEP="$(printf '\034')"
 FRC_ADD_KEYS="summary|kind|depends-on|series|relates|why|related context|related files|not now because|revisit when|request seed|work-submodule"
 
+# frc_read_stdin <파일> — stdin 을 파일로 옮긴다. 첫 줄을 FRC_STDIN_WAIT 초(기본 5) 안에 받지 못했거나 입력이 비어 있으면 rc 1.
+#   stdin 이 열린 채 비어 있으면(닫히지 않는 파이프, 넘길 것 없이 이어받은 stdin) cat 이 EOF 를 끝없이 기다리므로 첫 줄에만 시간 제한을 둔다.
+#   첫 줄을 받으면 나머지는 입력 끝까지 읽는다. bash 3.2 의 read -t 는 시간 초과도 rc 1 이라 빈 입력(EOF)과 가르지 않는다.
+frc_read_stdin() {
+  local first=""
+  if IFS= read -r -t "${FRC_STDIN_WAIT:-5}" first; then
+    { printf '%s\n' "$first"; cat; } > "$1"
+  elif [ -n "$first" ]; then
+    printf '%s' "$first" > "$1"
+  else
+    return 1
+  fi
+}
+
 # 기본 브랜치 이름(rd task fr-register 와 같은 판정). git 저장소가 아니거나 판정하지 못하면 빈 값.
 frc_default_branch() {
   ( cd "$ROOT" 2>/dev/null && project_root="$ROOT" && . "${SCRIPT_DIR}/lifecycle/_lifecycle_common.sh" >/dev/null 2>&1 && get_default_branch 2>/dev/null ) || true
@@ -658,7 +672,9 @@ cmd_add() {
   [ -f "$FRC_INDEX" ] || { echo "fr_cmd.sh add: 인덱스 파일이 없습니다: ${FRC_INDEX}" >&2; return 2; }
 
   frc_tmpdir
-  cat > "${FRC_TMP}/in"
+  frc_read_stdin "${FRC_TMP}/in" || {
+    echo "fr_cmd.sh add: 필드를 stdin 으로 주십시오 — 입력이 비어 있거나 ${FRC_STDIN_WAIT:-5}초 안에 들어오지 않았습니다. 필드는 명령 안의 heredoc 이나 '< 파일' 로 넘깁니다(heredoc 예시는 add.md 3단계). 아무것도 쓰지 않았습니다." >&2
+    return 2; }
   FRC_D="$FRC_TMP" FRC_KEYS="$FRC_ADD_KEYS" awk '
     BEGIN { d = ENVIRON["FRC_D"]; n = split(ENVIRON["FRC_KEYS"], ks, "|"); for (i = 1; i <= n; i++) known[ks[i]] = 1 }
     sec == 1 { print > (d "/raw"); next }
@@ -1092,7 +1108,9 @@ cmd_pri_apply() {
   if [ -t 0 ]; then echo "fr_cmd.sh pri apply: 평가 줄을 stdin 으로 주십시오(<short-title> <P1|P2|P3|-> <근거>)." >&2; return 2; fi
   [ -f "$FRC_INDEX" ] || { echo "fr_cmd.sh pri: 인덱스 파일이 없습니다: ${FRC_INDEX}" >&2; return 2; }
   frc_tmpdir
-  cat > "${FRC_TMP}/pri.in"
+  frc_read_stdin "${FRC_TMP}/pri.in" || {
+    echo "fr_cmd.sh pri apply: 평가 줄을 stdin 으로 주십시오 — 입력이 비어 있거나 ${FRC_STDIN_WAIT:-5}초 안에 들어오지 않았습니다. 평가 줄은 명령 안의 heredoc 이나 '< 파일' 로 넘깁니다(heredoc 예시는 pri.md 4단계). 어떤 행도 바꾸지 않았습니다." >&2
+    return 2; }
   : > "${FRC_TMP}/pri.out"
   FRC_IN="${FRC_TMP}/pri.in" FRC_OUT="${FRC_TMP}/pri.out" FRC_ITEMS_DIR="$FRC_ITEMS" \
     frc_rewrite "$FRC_INDEX" "우선순위 반영" "$FRC_PRI_APPLY_PROG" \
