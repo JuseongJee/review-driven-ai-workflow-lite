@@ -576,8 +576,10 @@ fi
 # codex 를 자체 process group 리더로 띄운다 (set -m). cleanup 이 그룹 단위로 종료해
 # codex 가 남긴 자식까지 정리할 수 있게 하기 위함이며, pgid == codex_pid 를 ps 로 확인한
 # 뒤에만 그룹 종료하므로 무관한 그룹을 건드리지 않는다.
+# 승인 정책은 `exec` 뒤의 -c 로 넘긴다. `exec` 앞의 --ask-for-approval 은 오류 없이 무시되고 on-request 로 돈다
+# (codex-cli 0.177.4 실측). 그러면 sandbox 밖 명령이 자동 거부되지 않고 사용자의 승인 hook 으로 나간다.
 set -m
-"$codex_bin" --ask-for-approval never exec \
+"$codex_bin" exec -c 'approval_policy="never"' \
   --cd "$PROJECT_ROOT" \
   "${sandbox_args[@]}" \
   --skip-git-repo-check \

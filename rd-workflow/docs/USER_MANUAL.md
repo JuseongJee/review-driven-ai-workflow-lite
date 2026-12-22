@@ -257,7 +257,7 @@ bash rd-workflow/scripts/typecheck.sh
 - `subagent.claude.model`: 구현 subagent 를 띄울 때 Agent 도구 `model` 인자로 넘기는 Claude 모델. 별칭(`opus`·`sonnet`·`haiku`·`fable`)이나 `default` 를 씁니다. 예시 파일의 값은 `null` 입니다.
 - `subagent.claude.effort`: 구현 subagent 의 Claude effort(`low`·`medium`·`high`·`xhigh`·`max`·`default`). 예시 파일의 값은 `null` 입니다.
 
-모델 칸이 비어 있으면 작업을 띄우는 AI 세션이 작업마다 모델을 정합니다. 설계가 열려 있고 틀리면 다시 만드는 비용이 큰 작업만 `fable`, 나머지는 `opus` 입니다(기준: `rd-workflow/docs/flows/PROMOTE.md` 「작업 세션 모델 기준」). effort 칸이 비어 있거나 promote 를 직접 실행해 값을 넘기지 않으면 부모 세션을 따라갑니다. 예전 설치에서 남은 `rd-workflow/config/model-strategy.json` 의 `session_model` 은 읽지 않습니다(promote 가 `models.json` 으로 옮기라고 경고합니다). 바꾸려면 위 칸을 고칩니다. 한 번만 바꾸려면 환경 변수 `RD_SESSION_MODEL`·`RD_SESSION_EFFORT` 를 씁니다. 값을 넘기지 않으려면 `default` 를 적습니다.
+모델 칸이 비어 있으면 작업을 띄우는 AI 세션이 작업마다 모델을 정합니다. 기본은 `opus` 이고, `opus` 를 `xhigh` 이상으로 돌려도 모자랐던 작업만 `fable` 입니다(기준: `rd-workflow/docs/flows/PROMOTE.md` 「작업 세션 모델 기준」). effort 칸이 비어 있거나 promote 를 직접 실행해 값을 넘기지 않으면 부모 세션을 따라갑니다. 예전 설치에서 남은 `rd-workflow/config/model-strategy.json` 의 `session_model` 은 읽지 않습니다(promote 가 `models.json` 으로 옮기라고 경고합니다). 바꾸려면 위 칸을 고칩니다. 한 번만 바꾸려면 환경 변수 `RD_SESSION_MODEL`·`RD_SESSION_EFFORT` 를 씁니다. 값을 넘기지 않으려면 `default` 를 적습니다.
 
 구현 subagent 칸이 비어 있으면 모델은 `sonnet` 이고 effort 는 넘기지 않습니다. 옛 키 `model-strategy.json` 의 `subagent` 는 읽지 않습니다(남아 있으면 옮기라고 경고합니다). 지금 값과 출처는 `bash rd-workflow/scripts/model_select.sh show subagent` 로 확인합니다.
 

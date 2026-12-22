@@ -375,6 +375,7 @@ MOCK_ARGS_OUT="$A/args.txt" TOOL_ANSWER_ONLY=1 TOOL_BIN="$A/bin/codex" SESSION_P
 eq "$rc" "0" "A1 rc 0"
 eq "$(awk '/^--sandbox$/ { getline; print }' "$A/args.txt" 2>/dev/null)" "read-only" "A1 --sandbox read-only"
 not_in "$A/args.txt" "workspace-write" "A1 workspace-write 없음"
+eq "$(awk '/^exec$/ { e = 1 } e && p == "-c" && /^approval_policy=/ { print } { p = $0 }' "$A/args.txt" 2>/dev/null)" 'approval_policy="never"' "A1 승인 정책 never 를 exec 뒤 -c 로 넘김"
 not_in "$A/args.txt" "--add-dir" "A1 --add-dir 없음"
 eq "$(cat "$A/judge/008_judge.md" 2>/dev/null)" "$(printf '# Judge 008\n\n## Verdicts\n- F1 — 지금 고침 | 범주: 기본 경로 | 근거: codex')" "A1 판정 파일 = 마지막 답"
 

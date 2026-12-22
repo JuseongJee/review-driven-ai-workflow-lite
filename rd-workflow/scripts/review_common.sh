@@ -1520,6 +1520,7 @@ ${_rp_ctx_block}   - Previous turn files are available at ${session_dir_rel}/tur
 Constraints:
 - Inside the project, write only inside SESSION_DIR. Read other project files only to review the target.
 - Exception: do reproduction work (a scratch git repository, running scripts) in a temporary directory outside the project, created with \`${_rp_tmp_cmd}\`. Remove it when you are done.
+- Work inside the limits of this run (sandbox, allowed tools). Never ask for approval. If a command is rejected, do it another way inside those limits when you can; do not try to get around them. Write each check you still could not do at the end of Summary as one line: "메모: 확인하지 못함 — <check> — <reason>". Never report such a check as passed.
 - Never create a \`.git\` directory or file inside SESSION_DIR. In SESSION_DIR, keep only the commands you ran and their output, as text.
 - Do not create a second turn file.
 - Use EXPECTED_TURN_FILE exactly as given. Do not rename, renumber, or "fix" the turn file path.

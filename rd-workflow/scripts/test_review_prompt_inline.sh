@@ -62,6 +62,7 @@ grep -q 'Do not leave Current Owner as Reviewer' "$P1";  chk $? "AC29 Current Ow
 grep -q 'Do NOT modify' "$P1";                           chk $? "AC29 harness 관리 섹션 계약 존재"
 grep -Fqx -- '- Inside the project, write only inside SESSION_DIR. Read other project files only to review the target.' "$P1"; chk $? "프롬프트: 프로젝트 안 쓰기 범위"
 grep -Fqx -- '- Exception: do reproduction work (a scratch git repository, running scripts) in a temporary directory outside the project, created with `mktemp -d`. Remove it when you are done.' "$P1"; chk $? "프롬프트: 임시 디렉터리 예외"  # mktemp-scan: literal
+grep -Fq -- '"메모: 확인하지 못함 — <check> — <reason>"' "$P1"; chk $? "프롬프트: 못 한 확인을 적으라는 안내"
 grep -Fqx -- '- Never create a `.git` directory or file inside SESSION_DIR. In SESSION_DIR, keep only the commands you ran and their output, as text.' "$P1"; chk $? "프롬프트: 세션 안 .git 금지"
 ! grep -q 'Do not modify files outside the review session' "$P1"; chk $? "프롬프트: 충돌하는 옛 금지 줄 제거"
 grep -q 'Use EXPECTED_TURN_FILE exactly as given' "$P1"; chk $? "AC29 EXPECTED_TURN_FILE 계약 존재"
