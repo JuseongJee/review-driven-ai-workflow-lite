@@ -10,6 +10,11 @@
 
 <!-- 관리 규칙(템플릿 개발 저장소): 발행 전에 마지막 VERSION 이후 완료 보고의 「사용자에게 달라진 것」 절에서 골라 `## 다음 발행` 절에 적습니다. 발행 스크립트가 이 제목을 새 VERSION 으로 바꿉니다. -->
 
+## 2026-12-22-212844
+
+- **agy·claude 리뷰어도 승인을 요청하지 않음**: agy 리뷰어는 `RD_CHILD_SESSION` 없이 뜹니다. 작업 탭의 승인을 사람에게 넘기는 agy 전역 hook 이 이 변수로 작업 탭을 알아보면, 전에는 리뷰어가 명령마다 그 답을 기다렸습니다. claude 리뷰어는 `--permission-mode dontAsk` 로 떠서 허용 목록 밖의 도구를 `PermissionRequest` hook 없이 바로 거부합니다. 사용자·관리 설정의 `defaultMode` 가 `auto` 이거나 WSL·Windows 이면 명령별 안전 검사를 지키려고 모드를 바꾸지 않습니다. 이때는 사용자가 `ask` 규칙을 둔 도구에서 hook 이 불릴 수 있습니다.
+- **병렬 리뷰·판정 예시·fr-groom 의 모델을 Opus 5.6 에 맞춤**: `models.json.example` 의 병렬 첫 리뷰 claude 자리와 판정 후보가 `fable` 에서 `opus` 로, 모델 순위가 `opus > fable > sonnet > haiku` 로 바뀌었습니다. 이 값을 쓰면 `opus` 작업의 첫 리뷰는 claude 자리가 빠져 Codex 단일 리뷰로 돌고, `fable` 작업은 Codex 와 claude(opus) 가 함께 리뷰합니다. 이미 있는 `models.json` 은 갱신이 덮어쓰지 않으므로 따르려면 직접 고칩니다. `/fr-groom` 을 직접 입력하면 `opus`·`high` 로 돕니다.
+
 ## 2026-12-22-135403
 
 - **Codex 리뷰어가 승인을 요청하지 않음**: 리뷰·판정 턴의 `codex exec` 에 승인 정책 `never` 가 실제로 적용됩니다. 전에는 codex 가 `exec` 앞의 `--ask-for-approval never` 를 오류 없이 무시해 `on-request` 로 돌았고, 승인 hook 을 쓰는 환경에서는 리뷰어의 승인 요청이 사람에게 갔습니다. 이제 sandbox 안 명령은 묻지 않고 실행하고 밖은 바로 거부합니다. sandbox 범위는 그대로입니다. 리뷰어 지시문(모든 리뷰 도구 공통)에 못 한 확인을 「메모: 확인하지 못함 — …」 줄로 적으라는 안내가 생겼습니다.

@@ -463,8 +463,23 @@ if [ "${TOOL_ANSWER_ONLY:-}" = "1" ]; then
   answer_only=1
   tool_args=(--tools "Read,Glob,Grep" --allowedTools "Read,Glob,Grep" --strict-mcp-config)
 fi
+# 허용 밖 도구는 사람에게 묻지 않고 거부한다(dontAsk). 다른 모드의 -p 는 거부하기 전에 사용자의 PermissionRequest hook 을
+# 불러 그 답을 기다린다 — `--permission-prompts none` 을 줘도 같다(claude 2.1.355 실측).
+# 사용자 기본 모드가 auto 면 그대로 둔다. auto 는 위 Bash 허용을 무시하고 명령마다 안전 검사를 하는데, dontAsk 로 바꾸면
+# 그 검사가 빠져 허용 범위가 넓어진다. auto 에서 hook 이 불리는 것은 사용자가 ask 규칙을 둔 도구다.
+# auto 는 사용자·관리 설정에서만 효력이 있다(프로젝트 .claude/ 의 auto 는 claude 가 무시하고 default 로 돈다 — 실측·공식 문서).
+perm_args=(--permission-mode dontAsk)
+mode_settings="$({
+  cat "${CLAUDE_CONFIG_DIR:-${HOME:-}/.claude}"/{settings,remote-settings}.json \
+    "/Library/Application Support/ClaudeCode/managed-settings.json" "/Library/Application Support/ClaudeCode/managed-settings.d"/*.json \
+    /etc/claude-code/managed-settings.json /etc/claude-code/managed-settings.d/*.json
+  for _plist in "/Library/Managed Preferences"/{,"${USER:-}/"}com.anthropic.claudecode.plist; do plutil -convert json -o - "$_plist"; done
+} 2>/dev/null | LC_ALL=C tr -d '[:space:]')" || true
+case "$mode_settings" in *'"defaultMode":"auto"'*) perm_args=() ;; esac
+# WSL·Windows 는 레지스트리로도 정책을 받는데 여기서 읽지 않으므로 모드를 바꾸지 않는다.
+case "$(uname -s)${WSL_DISTRO_NAME:+ WSL}" in Darwin | Linux) ;; *) perm_args=() ;; esac
 set -m
-"$claude_bin" -p ${model_args[@]+"${model_args[@]}"} \
+"$claude_bin" -p ${model_args[@]+"${model_args[@]}"} ${perm_args[@]+"${perm_args[@]}"} \
   --output-format stream-json --verbose \
   "${tool_args[@]}" \
   < "$PROMPT_FILE" > "$RW_LOG_PATH" 2>&1 4<&- 5<&- 6<&- 7>&- 8>&- 9>&- &

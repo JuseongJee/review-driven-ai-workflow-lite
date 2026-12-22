@@ -391,8 +391,10 @@ printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"#
 exit 0
 MOCK_EOF
 chmod +x "$A/bin/claude"
+# 프로젝트 설정의 auto 는 claude 가 무시하므로 dontAsk 를 막지 않아야 한다.
+mkdir -p "$A/cfg" "$A/.claude"; printf '{"permissions":{"defaultMode":"auto"}}\n' > "$A/.claude/settings.local.json"
 rc=0
-MOCK_ARGS_OUT="$A/args.txt" TOOL_ANSWER_ONLY=1 TOOL_BIN="$A/bin/claude" SESSION_PATH="$A" PROMPT_FILE="/dev/null" \
+WSL_DISTRO_NAME="" CLAUDE_CONFIG_DIR="$A/cfg" MOCK_ARGS_OUT="$A/args.txt" TOOL_ANSWER_ONLY=1 TOOL_BIN="$A/bin/claude" SESSION_PATH="$A" PROMPT_FILE="/dev/null" \
   EXPECTED_TURN_FILE="$A/judge/008_judge.md" PROJECT_ROOT="$A" bash "${SRC_DIR}/adapter_claude.sh" >"$OUT" 2>"$ERR" || rc=$?
 eq "$rc" "0" "A2 rc 0"
 eq "$(awk '/^--tools$/ { getline; print }' "$A/args.txt" 2>/dev/null)" "Read,Glob,Grep" "A2 --tools Read,Glob,Grep"
@@ -400,6 +402,13 @@ eq "$(awk '/^--allowedTools$/ { getline; print }' "$A/args.txt" 2>/dev/null)" "R
 not_in "$A/args.txt" "Edit" "A2 쓰는 도구 없음"
 in_file "$A/args.txt" "--strict-mcp-config" "A2 MCP 서버를 싣지 않음(--strict-mcp-config)"
 eq "$(cat "$A/judge/008_judge.md" 2>/dev/null)" "$(printf '# Judge 008\n\n## Verdicts\n- F1 — 지금 고침 | 범주: 기본 경로 | 근거: claude')" "A2 판정 파일 = result 이벤트의 답"
+eq "$(awk '/^--permission-mode$/ { getline; print }' "$A/args.txt" 2>/dev/null)" "dontAsk" "A2 허용 밖 도구는 묻지 않고 거부(--permission-mode dontAsk)"
+printf '{"permissions":{"defaultMode":\n  "auto"}}\n' > "$A/cfg/settings.json"
+rc=0
+CLAUDE_CONFIG_DIR="$A/cfg" MOCK_ARGS_OUT="$A/args_auto.txt" TOOL_BIN="$A/bin/claude" SESSION_PATH="$A" PROMPT_FILE="/dev/null" \
+  EXPECTED_TURN_FILE="$A/turns/002_reviewer.md" PROJECT_ROOT="$A" bash "${SRC_DIR}/adapter_claude.sh" >"$OUT" 2>"$ERR" || rc=$?
+in_file "$A/args_auto.txt" "Edit,Write,Read,Glob,Grep,Bash" "A2 auto 사용자 — 리뷰어 턴 허용 목록"
+not_in "$A/args_auto.txt" "--permission-mode" "A2 auto 사용자 — 모드를 바꾸지 않음(명령별 안전 검사 유지)"
 
 echo "=== M1 model_select.sh show judge ==="
 show_judge() { RD_MODELS_CONFIG="$1" CODEX_HOME="$TMP/codex_home" bash "$FAKE/model_select.sh" show judge >"$OUT" 2>"$ERR" || true; }

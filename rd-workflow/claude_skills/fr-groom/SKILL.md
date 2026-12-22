@@ -4,11 +4,11 @@ description: >
   Groom idea-status future requests — read the evidence for every target FR in one turn, show a verdict
   recommendation table (validated / parked / dropped / keep idea), and apply the recommended verdicts without asking.
   Only rows that need the user's judgment are asked; `--ask` asks for confirmation of the whole table first.
-  Runs with a higher model and effort than the session default. Called by `/fr groom` and by the groom step of
+  Runs with the model and effort set in its frontmatter. Called by `/fr groom` and by the groom step of
   interactive `/fr do`; the user can also type `/fr-groom [--ask] [<slug>...]` directly.
   Requires an explicit user request — never start it on the model's own initiative.
 user-invocable: true
-model: fable
+model: opus
 effort: high
 ---
 

@@ -389,9 +389,11 @@ model_args=()
 # 묻지 않고 실행한다. 샌드박스 밖 명령은 agy 의 안전 검토가 판정한다. 무인 실행(-p)은 승인이 필요한
 # 도구를 기다리지 않고 거부한다. accept-edits 는 셸 명령을 모두 거부해 리뷰어가 git diff 도 쓰지 못했다
 # (agy 1.5.32 실측). agy 전역 hook(PreToolUse)이 사람의 답을 기다리면 모드와 상관없이 그 답을 기다린다.
+# 작업 탭의 승인을 사람에게 넘기는 hook 은 RD_CHILD_SESSION 으로 작업 탭을 알아본다. 리뷰어에는 답할 사람이 없으므로
+# 이 변수를 빼고 띄운다(agy 1.6.1 실측: hook 은 agy 의 환경을 물려받는다). 다른 hook 은 그대로 돈다.
 prompt_text="$(cat "$PROMPT_FILE")" || { echo "지시문 파일을 읽을 수 없습니다: $PROMPT_FILE" >&2; exit 1; }
 set -m
-"$agy_bin" -p "$prompt_text" ${model_args[@]+"${model_args[@]}"} \
+env -u RD_CHILD_SESSION "$agy_bin" -p "$prompt_text" ${model_args[@]+"${model_args[@]}"} \
   --mode auto --output-format json \
   < /dev/null > "$RW_LOG_PATH" 2>&1 4<&- 5<&- 6<&- 7>&- 8>&- 9>&- &
 agy_pid=$!

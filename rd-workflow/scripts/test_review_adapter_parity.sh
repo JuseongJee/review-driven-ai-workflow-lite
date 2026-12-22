@@ -111,6 +111,7 @@ mk_agy_stub() { # mk_agy_stub <경로> <capture 파일>
 #!/usr/bin/env bash
 if [ "\$1" = "-p" ]; then printf '%s' "\$2" > "$2"; fi
 printf '%s\n' "\$@" | grep -v -x -F -e "\$2" > "$2.args"
+printf '%s\n' "\${RD_CHILD_SESSION-unset}" > "$2.child"
 printf '# Turn 002 · Reviewer\n\n이의 없음\n' > "\$EXPECTED_TURN_FILE"
 sed -e 's/^awaiting-reviewer\$/awaiting-author/' -e 's/^Reviewer\$/Author/' \\
   "\$SESSION_PATH/SESSION.md" > "\$SESSION_PATH/SESSION.md.tmp"
@@ -231,11 +232,12 @@ eq "$(grep '^EFFORT_RESULT_FILE=' "$TMP/cap/codex.env")" "EFFORT_RESULT_FILE=" \
    "결과 채널은 제거됨 — 자동 재시도가 없으므로 부모가 상태를 전부 계산한다"
 
 echo "=== 케이스 4: agy — 지시문을 -p 인자로 받고 고정 옵션을 붙이는가 ==="
-r="$(run_turn agy c4_agy '' 200000)"
+r="$(RD_CHILD_SESSION=1 run_turn agy c4_agy '' 200000)"
 eq "$r" "rc=0" "agy 경로 정상 완료 (독립 리뷰어 — self-review 게이트 없음)"
 # stdin 은 후행 개행이 있고 -p 인자는 $(cat) 이라 후행 개행이 없다 — 개행을 뗀 본문으로 비교한다.
 eq "$(cat "$TMP/cap/agy")" "$(cat "$TMP/cap/c1_codex")" "agy 가 -p 인자로 받은 지시문이 codex 의 stdin 과 같은 본문"
 eq "$(tr '\n' ' ' < "$TMP/cap/agy.args")" "-p --model gemini-test --mode auto --output-format json " "agy 고정 옵션과 정한 모델 (effort 가 비면 붙이지 않음)"
+eq "$(cat "$TMP/cap/agy.child")" "unset" "작업 탭에서 돌려도 agy 는 RD_CHILD_SESSION 없이 뜸 (승인 hook 이 작업 탭으로 보지 않음)"
 
 echo "=== 케이스 4b: 자기 리뷰 표시 — 도구와 상관없이 턴 파일 첫 줄에 한 번 붙는가 ==="
 # 표시는 RUN_SELF 를 아는 run_review_turn.sh 가 넣는다. 어댑터가 넣던 때는 claude 만 붙고 codex 자기 리뷰 턴에는 빠졌다.
