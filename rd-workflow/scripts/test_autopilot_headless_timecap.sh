@@ -53,8 +53,8 @@ case "$STUB_MODE" in
     trap 'bash -c "set -m; (trap \"\" TERM; exec sleep $STUB_SLEEP) & disown; sleep 2"; exit 0' TERM
     sleep $((STUB_SLEEP+1)) &
     wait $! ;;
-  t1c)  # TERM 처리기가 별도 그룹의 TERM 무시 sleep 을 낳고 곧바로 종료 → sleep 은 부모가 먼저 끝난 채 재부모화된다 (pid 를 기록)
-    trap 'bash -c "set -m; (trap \"\" TERM; exec sleep $STUB_SLEEP) & echo \$! > \"$STUB_PIDFILE\"; disown"; exit 0' TERM
+  t1c)  # TERM 처리기가 별도 그룹의 TERM 무시 sleep 을 낳고 곧바로 종료 → sleep 은 부모가 먼저 끝난 채 재부모화된다
+    trap 'bash -c "set -m; (trap \"\" TERM; exec sleep $STUB_SLEEP) & disown"; exit 0' TERM
     sleep $((STUB_SLEEP+1)) &
     wait $! ;;
   t2)   # completed 기록 뒤에도 자식이 살아 있음. 기록 직후의 해시·mtime 을 남겨 wrapper 가 파일을 다시 쓰는지 본다
@@ -210,18 +210,16 @@ if [[ "$(uname -s)" != Darwin ]]; then
 elif need_proc T1e; then
   REAL_PY="$(command -v python3)"
   mkdir -p "${TMP}/eperm"
-  # 기동 검사·setsid 기동 호출은 진짜 python3 로 넘기고, getsid 조회 호출에서만 대역이 기록한 후손 pid 하나를 EPERM 으로 답한다.
+  # 기동 검사·setsid 기동 호출은 진짜 python3 로 넘기고, getsid 조회 호출에서만 이 시험 셸의 pid($$) 하나를 EPERM 으로 답한다.
+  # 대상은 wrapper 의 후손이 아니고 실행 내내 살아 있어야 한다. 후손을 대상으로 삼으면 그 부모가 끝나기 전에 뜬 목록에서
+  # 부모 관계로 기록돼 KILL 로 회수되고, 마지막 재수집에는 조회 오류가 없어 blocked:time-cap 이 맞는 판정이 된다(부하 때 흔들림).
   cat > "${TMP}/eperm/python3" <<SHIM
 #!/usr/bin/env bash
 if [[ "\$*" == *getsid* ]]; then
   prelude="import os, errno
 _orig = os.getsid
 def _gs(pid):
-    try:
-        tgt = int(open('${TMP}/stub-pid').read().split()[0])
-    except Exception:
-        tgt = None
-    if pid == tgt:
+    if pid == $$:
         open('${TMP}/eperm-mark', 'a').write('x\\n')
         raise OSError(errno.EPERM, 'injected')
     return _orig(pid)
@@ -231,12 +229,10 @@ fi
 exec "$REAL_PY" "\$@"
 SHIM
   chmod +x "${TMP}/eperm/python3"; rm -f "${TMP}/eperm-mark"
-  run_wrapper t1c t1em "$TMP" RD_FR_WALL_MINUTES=0.03 PATH="${TMP}/eperm:${TMP}/bin:$PATH"
+  run_wrapper t1 t1em "$TMP" RD_FR_WALL_MINUTES=0.03 PATH="${TMP}/eperm:${TMP}/bin:$PATH"
   check "세션 조회 권한 오류: 주입이 실제로 발동함" "$([[ -s "${TMP}/eperm-mark" ]]; echo $?)"
   check "세션 조회 권한 오류: outcome 첫 줄이 blocked:time-cap 아님" "$([[ "$(outcome_first)" == "blocked:time-cap-unreaped" ]]; echo $?)"
-  check "세션 조회 권한 오류: 진단 줄에 세션 조회 실패" "$(grep -q '세션 조회 실패' "${TMP}/run-outcome"; echo $?)"
-  # 주입으로 일부러 남긴 후손은 대역이 기록한 pid 로만 회수한다.
-  if [[ -s "${TMP}/stub-pid" ]]; then kill -KILL "$(cat "${TMP}/stub-pid")" 2>/dev/null; fi
+  check "세션 조회 권한 오류: 진단 줄에 세션 조회 실패(EPERM, 주입한 pid)" "$(grep -q "세션 조회 실패: 조회 오류 EPERM (pid $$)" "${TMP}/run-outcome"; echo $?)"
 fi
 
 # ── T2 completed 유지

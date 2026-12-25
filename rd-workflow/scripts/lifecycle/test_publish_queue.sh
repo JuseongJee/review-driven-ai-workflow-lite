@@ -590,6 +590,21 @@ test_gitlink_diverged() {
   mc_gl_run "$r" --gitlink-auto
   [[ "$RC" -eq 1 && "$OUT" == sub ]] && pass "갈라진 gitlink → --gitlink-auto 로도 rc 1, sub (G2)" || fail "G2: rc=$RC out=$OUT err=$ERR"
 }
+# lim_after_start <표식 파일> <상한 초> — 지금 셸이 띄우는 bash 에서 _rd_run_limited 의 상한 시계(`sleep <상한 초>`)를
+#   가짜 원격이 표식 파일에 기록을 남긴 뒤에 시작하게 한다. 부하가 크면 git 이 가짜 원격을 띄우기 전에 상한이 먼저 끝나
+#   기록을 보는 단언이 빈 값으로 실패한다. 표식을 기다리는 횟수는 끝이 있다 — 원격이 끝내 뜨지 않으면 단언이 실패한다.
+#   sleep 함수를 export 하므로 하위 셸에서 부르거나, 쓴 뒤 `unset -f sleep` 으로 되돌린다.
+lim_after_start() {
+  export LIM_MARK="$1" LIM_S="$2"
+  sleep() {
+    local i=0
+    if [[ "$1" == "$LIM_S" ]]; then
+      while [[ ! -s "$LIM_MARK" && "$i" -lt 1200 ]]; do command sleep 0.1; i=$((i + 1)); done
+    fi
+    command sleep "$@"
+  }
+  export -f sleep
+}
 test_gitlink_fetch_timeout() {
   # AC0: 객체가 어디에도 없고 submodule 원격이 응답하지 않으면 상한 안에 rc 3, 하위 프로세스 종료, fetch 는 경로당 한 번.
   local r h0 h1 res t0 el pk="$TMP/gl4.pid" ck="$TMP/gl4.cnt" dk="$TMP/gl4.done"
@@ -600,7 +615,7 @@ test_gitlink_fetch_timeout() {
   git -C "$r" checkout -q theirs; mg -C "$r" update-index --cacheinfo "160000,2222222222222222222222222222222222222222,sub"; mg -C "$r" commit -q -m t
   git -C "$r" checkout -q master; mg -C "$r" submodule update -q 2>/dev/null
   h0="$(git -C "$r" rev-parse master)"; t0=$SECONDS
-  res="$(RD_MERGE_FETCH_TIMEOUT=1 bash -c '
+  res="$(lim_after_start "$ck" 1; RD_MERGE_FETCH_TIMEOUT=1 bash -c '
     source "$1/../_state_common.sh"; source "$1/_merge_precheck.sh"
     s=$SECONDS; rc1=0; rd_merge_gitlink_pick "$2" sub 1111111111111111111111111111111111111111 2222222222222222222222222222222222222222 || rc1=$?
     el=$((SECONDS - s)); kids="$(pgrep -P $$ | tr "\n" " ")"; done1=0; [[ -e "$3" ]] && done1=1
@@ -1748,8 +1763,11 @@ test_request_dup_timeout_unverified() {
   [[ "$(pqf "$W" "pq_get dq-i dup-unverified")" == *"초 안에 끝나지 않았습니다"* ]] \
     && pass "Q7 요청 파일에 확인하지 못한 사유" || fail "Q7 dup-unverified=[$(pqf "$W" "pq_get dq-i dup-unverified")]"
   # 시간 초과가 아닌 조회 실패는 다시 시도하지 않는다 — 최종 기록만으로는 구분되지 않아 원격 호출 횟수를 센다.
+  # 끝나는 조회이므로 상한은 넉넉히 두고, 시계는 원격 호출이 기록된 뒤에 시작한다(lim_after_start).
   dq_slow "$W" fail
+  RD_DUP_CHECK_TIMEOUT="$DQ_RETRY_LIM"; lim_after_start "$W.calls" "$DQ_RETRY_LIM"
   pq "$W" request
+  unset -f sleep
   n="$(wc -l <"$W.calls" 2>/dev/null | tr -d ' ')"
   [[ "$RC" -eq 0 && "$OUT" != *"다시 시도합니다"* && "$OUT" == *"확인 없이 요청합니다"* && "$n" == 1 ]] \
     && pass "Q7 조회 실패 → 다시 시도 없이(원격 호출 1번) 경고 뒤 요청" || fail "Q7 조회 실패: rc=$RC 호출=$n out=$OUT"
