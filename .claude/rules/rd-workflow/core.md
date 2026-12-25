@@ -11,7 +11,7 @@
 
 ## Intake 규칙
 
-새 작업 요청은 등급을 판정한다. `light`·`standard` 는 FR 등록 없이 바로 진행한다(`light` 를 여기서 할지 새 줄기에서 할지는 `rd-workflow/docs/flows/LIGHT.md` 「light 등급 체크리스트」 0항). `full` 은 시작 보고 블록을 낸 뒤 FR 에 등록하고(`/fr add` 절차) "FR 등록: **{title}** — {summary}. 다음 단계를 지정해주세요."를 출력한 뒤 지시를 기다린다. `/fr take` 로 만든 FR 은 `full` 이어도 기다리지 않는다. 등록된 FR 을 `light`·`standard` 로 착수하면 마감에서 FR 을 done 처리한다.
+새 작업 요청은 등급을 판정한다. `light`·`standard` 는 FR 등록 없이 바로 진행한다(`light` 는 묻지 않고 새 탭에서 시작한다: `rd-workflow/docs/flows/LIGHT.md` 「light 등급 체크리스트」 0항). `full` 은 시작 보고 블록을 낸 뒤 FR 에 등록하고(`/fr add` 절차) "FR 등록: **{title}** — {summary}. 다음 단계를 지정해주세요."를 출력한 뒤 지시를 기다린다. `/fr take` 로 만든 FR 은 `full` 이어도 기다리지 않는다. 등록된 FR 을 `light`·`standard` 로 착수하면 마감에서 FR 을 done 처리한다.
 
 진행 중(`CURRENT_TASK.md` Status ≠ `대기 중`)에 들어온 독립 요청은 **FR 로 등록**한다. **동시 착수 여부는 사용자가 정한다.** 지시가 있으면 별도 worktree 로 착수하고, 없으면 "FR 등록: **{title}**. 현재 작업 완료 후 진행하거나, 지금 별도 worktree 로 동시에 진행할 수 있습니다." 를 알린 뒤 현재 작업으로 복귀한다. 등록 제외: `/fr add` 직접 호출 / 단순 질문·확인, 워크플로 지시, 메타 대화 / 이미 등록된 요청의 후속 대화.
 

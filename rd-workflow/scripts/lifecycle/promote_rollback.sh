@@ -224,19 +224,25 @@ if tasks_lock_acquire rollback "$SLUG"; then
 else
   _lock_rc=$?
   if [[ "$_lock_rc" -eq 2 ]]; then
-    printf 'rollback: 락 상태가 불확실합니다 — 위 stderr 안내(rm -rf 명령)를 확인해 다른 프로세스가 없음을 검증한 뒤 회수하고 재시도하십시오.\n' >&2
+    printf 'rollback: 락 상태가 불확실합니다 — 위 stderr 의 회수 안내대로 다른 프로세스가 없음을 확인한 뒤 회수하고 재시도하십시오.\n' >&2
   else
     printf 'rollback: 다른 작업이 색인을 쓰는 중입니다 — 잠시 후 다시 시도하세요.\n' >&2
   fi
   exit 1
 fi
 LOCK_HELD=1
+# macOS 기본 bash 3.2 는 set -e 와 EXIT trap 이 함께 있으면 미정의 변수로 죽을 때 종료 코드를 0 으로 둔다(trap 이 없으면 1).
+#   그래서 끝까지 갔다는 표시(_DONE) 없이 0 으로 끝나면 실패로 바꾼다. trap 을 건 뒤의 정상 종료는 exit 0 대신 leave 로 한다.
+#   TERM 같은 신호로 끝날 때도 trap 의 $? 가 0 일 수 있어 같은 안내가 나온다(TERM 의 종료 상태는 그대로다). 그래서 안내는 원인을 하나로 단정하지 않는다.
+_DONE=0
+leave() { _DONE=1; exit 0; }
 _rollback_on_exit() {
   local ec=$?
   if [[ "${LOCK_HELD:-0}" -eq 1 ]]; then
     tasks_lock_release
     LOCK_HELD=0
   fi
+  if [[ "$ec" -eq 0 && "$_DONE" -eq 0 ]]; then echo "rollback: 명령이 중간에 멈췄습니다(위에 오류가 있으면 그 오류, 없으면 종료 신호 때문입니다). 끝나지 않은 것으로 보십시오." >&2; exit 1; fi
   return 0
 }
 trap '_rollback_on_exit' EXIT
@@ -422,4 +428,4 @@ tasks_index_remove "$SLUG"
 
 
 printf 'rollback: 완료. removed=%s (slug=%s)\n' "$TARGET_BRANCH" "$SLUG"
-exit 0
+leave

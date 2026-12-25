@@ -101,9 +101,10 @@ frc_sec == 1 && frc_n > 0 { frc_sec = 2 }
 '
 
 # frc_awk <파일> <END 프로그램> [awk 인자...] — 표를 읽은 뒤 END 프로그램을 돌린다.
+#   LC_ALL=C: macOS awk 는 en_US.UTF-8 에서 서로 다른 한글을 == 로 같다고 하므로 제목·상태 칸을 바이트로 비교한다.
 frc_awk() {
   local f="$1" prog="$2"; shift 2
-  awk "$@" "${FRC_AWK_LIB}${prog}" "$f"
+  LC_ALL=C awk "$@" "${FRC_AWK_LIB}${prog}" "$f"
 }
 
 # frc_lock <파일> <하던 일> — index-row 와 같은 폴더 잠금. 10초 안에 못 잡으면 rc 4.
@@ -125,7 +126,7 @@ frc_rewrite() {
   local f="$1" what="$2" prog="$3" out rc=0
   frc_lock "$f" "$what" || return 4
   out="$(mktemp "$f.XXXXXX")" || { echo "$what 실패: 임시 파일을 만들지 못했습니다. 다음 조치: 인덱스 폴더의 쓰기 권한을 확인한 뒤 다시 실행하십시오. 아무것도 쓰지 않았습니다." >&2; rmdir "$f.lock"; return 1; }
-  awk "${FRC_AWK_LIB}${prog}" "$f" > "$out"; rc=$?
+  LC_ALL=C awk "${FRC_AWK_LIB}${prog}" "$f" > "$out"; rc=$?
   if [ "$rc" -eq 0 ]; then mv "$out" "$f" || { rc=$?; rm -f "$out"; }; else rm -f "$out"; fi
   rmdir "$f.lock"
   return "$rc"
@@ -675,7 +676,7 @@ cmd_add() {
   frc_read_stdin "${FRC_TMP}/in" || {
     echo "fr_cmd.sh add: 필드를 stdin 으로 주십시오 — 입력이 비어 있거나 ${FRC_STDIN_WAIT:-5}초 안에 들어오지 않았습니다. 필드는 명령 안의 heredoc 이나 '< 파일' 로 넘깁니다(heredoc 예시는 add.md 3단계). 아무것도 쓰지 않았습니다." >&2
     return 2; }
-  FRC_D="$FRC_TMP" FRC_KEYS="$FRC_ADD_KEYS" awk '
+  FRC_D="$FRC_TMP" FRC_KEYS="$FRC_ADD_KEYS" LC_ALL=C awk '
     BEGIN { d = ENVIRON["FRC_D"]; n = split(ENVIRON["FRC_KEYS"], ks, "|"); for (i = 1; i <= n; i++) known[ks[i]] = 1 }
     sec == 1 { print > (d "/raw"); next }
     $0 == "=== 원본 입력 ===" { sec = 1; printf "" > (d "/raw"); next }
@@ -712,6 +713,10 @@ cmd_add() {
   [ -n "$f_summary" ] || { echo "summary 가 없습니다 — 한두 문장 요약을 \"summary: …\" 줄로 주십시오. 아무것도 쓰지 않았습니다." >&2; return 2; }
   [ -n "$f_kind" ] || f_kind="feature"
   frc_relation "$f_dep" "$f_series" || { echo "아무것도 쓰지 않았습니다." >&2; return 2; }
+  if [ -f "${SCRIPT_DIR}/_fr_related_files.sh" ]; then
+    . "${SCRIPT_DIR}/_fr_related_files.sh"; fr_related_parse "$f_files"
+    [ "$FR_RELATED_STATE" != unread ] || echo "경고: related files 에서 경로를 읽지 못했습니다('${f_files}') — 등록은 계속합니다. 저장소 상대 경로를 쉼표로 나눠 적으면 /fr do 의 겹침 판정과 존재·이력 검사가 읽습니다." >&2
+  fi
   dep_disp="${FRC_DEP_CSV//,/, }"
 
   # 중복 검사 — 인덱스의 같은 제목, items/ 와 기본 브랜치 items/(fr 브랜치 세션 대비)의 같은 제목 상세.
@@ -1135,7 +1140,6 @@ cmd_usage() {
 - `/fr push [제목]` — 내 FR 을 팀 GitHub Issue 로 넘김 (FR 은 handed-off 로 닫힘)
 - `/fr do [--model <값>] [--effort <값>] [<slug들>]` — 여러 FR 을 줄기로 묶어 병렬로 띄우고 감시·발행 허가·마감까지 처리 (터미널 herdr)
 - `/fr do --headless [--finish push|merge|none] [--model <값>] [--effort <값>] [<slug들>]` — 고른 FR 을 무인으로 순차 완주 (모델·effort 는 그 회차에만 적용)
-- `/fr batch <인자>` — `/fr do --headless` 의 별칭 (별칭, 다음 배포에서 제거)
 
 예: `/fr add autopilot에서 review gate 자동화`
 FRC_USAGE

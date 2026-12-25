@@ -23,6 +23,8 @@ review-kind:
   project-context
   spec-plan [spec-path] [plan-path]    # REQUEST.md 도 함께 리뷰합니다
   diff [--base <ref>] [diff-target]   # diff-target: [git diff ]<a>...<b> | <a>..<b> | <ref>
+       [--request-file <경로>]        # REQUEST.md 대신 이 파일을 완료 기준으로 읽습니다(rd light 의 기록). task-state 에 세션을 적지 않습니다
+       [--repo <submodule 경로>]      # 그 저장소의 커밋을 리뷰합니다. --base 와 함께만 씁니다
 
 예:
   bash rd-workflow/scripts/prepare_review_pipeline.sh project-context
@@ -318,6 +320,9 @@ DIFF_TARGET_UNRESOLVED=0
 # 직접 PR 발행이라 origin/<기본> 과의 분기점을 base 로 골랐으면 그 ref 이름과 로컬 기본 브랜치와의 분기점(알림용)
 DIFF_ORIGIN_BASE_REF=""
 DIFF_LOCAL_BASE_OID=""
+# --request-file·--repo 의 값(rd light review 가 넘깁니다)
+DIFF_REQUEST_FILE=""
+DIFF_REPO=""
 
 case "$review_kind" in
   project-context|project-context-review)
@@ -368,6 +373,24 @@ ${plan_path}"
     diff_positional=""
     while [[ $# -gt 0 ]]; do
       case "$1" in
+        --request-file)
+          DIFF_REQUEST_FILE="${2:-}"
+          case "/${DIFF_REQUEST_FILE}/" in //*|*/../*) DIFF_REQUEST_FILE="" ;; esac
+          if [[ -z "$DIFF_REQUEST_FILE" || ! -f "$DIFF_REQUEST_FILE" ]]; then
+            echo "diff review: --request-file 에 저장소 안의 파일을 상대 경로로 지정하세요" >&2
+            exit 1
+          fi
+          shift 2
+          ;;
+        --repo)
+          DIFF_REPO="${2:-}"; DIFF_REPO="${DIFF_REPO%/}"
+          case "/${DIFF_REPO}/" in //*|*/../*) DIFF_REPO="" ;; esac
+          if [[ -z "$DIFF_REPO" ]] || ! _rd_is_repo_root "$DIFF_REPO"; then
+            echo "diff review: --repo 에 초기화된 submodule 의 상대 경로를 지정하세요" >&2
+            exit 1
+          fi
+          shift 2
+          ;;
         --base)
           if [[ $# -lt 2 || -z "${2:-}" ]]; then
             echo "diff review: --base 에 ref 를 지정하세요 (예: --base main)" >&2
@@ -406,7 +429,12 @@ ${plan_path}"
       exit 1
     fi
 
-    _head_oid="$(rd_resolve_commit_oid "HEAD")" \
+    if [[ -n "$DIFF_REPO" && "$diff_base_given" -ne 1 ]]; then
+      echo "diff review: --repo 는 --base 와 함께만 쓸 수 있습니다." >&2
+      exit 1
+    fi
+
+    _head_oid="$(review_in_repo "$DIFF_REPO" rd_resolve_commit_oid "HEAD")" \
       || diff_fail "현재 HEAD 를 커밋으로 해석할 수 없습니다 (빈 저장소이거나 손상되었습니다)"
 
     _base_oid=""
@@ -480,7 +508,7 @@ ${plan_path}"
       fi
     elif [[ "$diff_base_given" -eq 1 ]]; then
       # --- 우선순위 1: --base <ref> ---
-      _base_oid="$(rd_resolve_commit_oid "$diff_base_ref")" \
+      _base_oid="$(review_in_repo "$DIFF_REPO" rd_resolve_commit_oid "$diff_base_ref")" \
         || diff_fail "--base '${diff_base_ref}' 가 존재하지 않거나 커밋이 아닙니다"
     else
       # --- 우선순위 2: task-state fr-branch (merge-base 계산의 입력이지 base 자체가 아닙니다) ---
@@ -526,7 +554,7 @@ ${plan_path}"
     if [[ -n "$_base_oid" ]]; then
       # 공통 검증: base 는 head 의 조상이어야 하고, 둘이 같으면 리뷰할 변경이 없습니다.
       # 조상 검사가 "입력이 서로 모순" 을 잡는 자리입니다 — 다른 계보의 base 는 여기서 걸립니다.
-      if ! diff_is_ancestor "$_base_oid" "$_head_oid"; then
+      if ! review_in_repo "$DIFF_REPO" diff_is_ancestor "$_base_oid" "$_head_oid"; then
         diff_fail "base ${_base_oid} 가 현재 HEAD 의 조상이 아닙니다 — 입력이 서로 모순입니다"
       fi
       if [[ "$_base_oid" == "$_head_oid" ]]; then
@@ -541,7 +569,7 @@ ${plan_path}"
       # `|| _cs=$?` 로 받는 이유: set -e 아래에서 nonzero 를 그대로 두면 스크립트가 즉시 끝나
       # 아래 사유 안내가 나오지 않습니다.
       _cs=0
-      diff_change_state "$_base_oid" "$_head_oid" || _cs=$?
+      review_in_repo "$DIFF_REPO" diff_change_state "$_base_oid" "$_head_oid" || _cs=$?
       case "$_cs" in
         1) diff_fail "base ${_base_oid} 와 head ${_head_oid} 사이에 변경이 없습니다 (커밋은 다르지만 트리가 같습니다) — 리뷰할 변경이 없습니다" ;;
         2) diff_fail "base ${_base_oid} 와 head ${_head_oid} 의 diff 판정에 실패했습니다 (git 오류) — 판정 불가이므로 차단합니다" ;;
@@ -549,9 +577,9 @@ ${plan_path}"
       REVIEW_BASE_OID="$_base_oid"
       REVIEW_HEAD_OID="$_head_oid"
       # submodule 포인터가 바뀐 구간은 안쪽 코드를 펼친 형식으로 대상을 만들고, 펼치지 못하면 세션 생성 전에 멈춥니다.
-      rd_review_input_check "$REVIEW_BASE_OID" "$REVIEW_HEAD_OID" \
+      review_in_repo "$DIFF_REPO" rd_review_input_check "$REVIEW_BASE_OID" "$REVIEW_HEAD_OID" \
         || diff_fail "리뷰 입력에 submodule 코드를 펼칠 수 없습니다 — 위 안내를 따르십시오"
-      diff_target="$(rd_review_diff_target "$REVIEW_BASE_OID" "$REVIEW_HEAD_OID")"
+      diff_target="$(review_diff_target "$DIFF_REPO" "$REVIEW_BASE_OID" "$REVIEW_HEAD_OID")"
     fi
     review_type="diff-review"
     session_slug="final-diff-review"
@@ -626,7 +654,7 @@ ${session_path}
 \`\`\`
 
 ## Step 3. Repeat
-- 권장 흐름에서는 Claude가 최신 Reviewer 턴이 \`이의 없음\`을 명시할 때까지 같은 세션을 계속 읽고 필요할 때 리뷰 어댑터를 호출한다.
+- 권장 흐름에서는 Claude가 \`rd review converged <세션>\` 이 \`converged\` 로 판정할 때까지 같은 세션을 계속 읽고 필요할 때 리뷰 어댑터를 호출한다.
 - 수동 fallback에서는 같은 이어가기 프롬프트를 계속 재사용한다.
 - 총 턴 수는 최대 ${turn_limit}개이며, ${turn_limit}턴에 도달하면 남은 쟁점을 정리하고 \`awaiting-user\`로 넘긴다.
 - 현재 차례는 \`SESSION.md\`의 \`Current Owner\`를 본다.
@@ -683,10 +711,11 @@ if [[ -n "$REVIEW_BASE_OID" && -n "$REVIEW_HEAD_OID" ]]; then
 - review-head-oid: $REVIEW_HEAD_OID
 - review-head-policy: $REVIEW_HEAD_POLICY
 EOF
+  [[ -z "$DIFF_REPO" ]] || printf -- '- review-repo: %s\n' "$DIFF_REPO" >> "${session_path}/SESSION.md"
 fi
 
 # final diff review 세션 포인터 (§3.3) — 소비처는 디렉터리를 뒤지지 않고 이 값 하나만 씁니다.
-if [[ "$review_type" == "diff-review" ]]; then
+if [[ "$review_type" == "diff-review" && -z "$DIFF_REQUEST_FILE" ]]; then
   if ! state_write_review_session "${session_path##*/}"; then
     echo "diff review: task-state 에 review-session 포인터를 기록하지 못했습니다." >&2
     echo "  세션은 ${session_path} 에 만들어졌지만, 포인터 없이는 발행 게이트가 이 세션의 마커를 찾지 못합니다." >&2
@@ -708,9 +737,9 @@ if [[ "$DIFF_TARGET_UNRESOLVED" -eq 1 ]]; then
 fi
 
 # 리뷰 입력 규모 경고 — reviewed OID 가 둘 다 있을 때만 잽니다 (경고 전용, 세션 생성은 막지 않음).
-review_input_size_warning "${REVIEW_BASE_OID:-}" "${REVIEW_HEAD_OID:-}" || true
+review_in_repo "$DIFF_REPO" review_input_size_warning "${REVIEW_BASE_OID:-}" "${REVIEW_HEAD_OID:-}" || true
 if [[ "$review_type" == "diff-review" ]]; then
-  review_submodule_notice "${REVIEW_BASE_OID:-}" "${REVIEW_HEAD_OID:-}" || true
+  review_in_repo "$DIFF_REPO" review_submodule_notice "${REVIEW_BASE_OID:-}" "${REVIEW_HEAD_OID:-}" || true
 fi
 
 # Review Scope section (review-turn-latency-reduction — A / review-tiering-by-risk — D8)
@@ -722,7 +751,9 @@ fi
 # _state_common.sh 의 review_execution_path_from_request 에 있고 test_review_effort_override.sh 가 표로 검증한다.
 # 기록 커밋 뒤에 여는 세션(main 병합 확인 등)은 루트 REQUEST.md 가 비어 있으므로 구간에 추가된 보관본을 씁니다.
 CTX_REQUEST_FILE="REQUEST.md"
-if [[ "$review_type" == "diff-review" ]]; then
+if [[ -n "$DIFF_REQUEST_FILE" ]]; then
+  CTX_REQUEST_FILE="$DIFF_REQUEST_FILE"
+elif [[ "$review_type" == "diff-review" ]]; then
   CTX_REQUEST_FILE="$(review_request_file "${REVIEW_BASE_OID:-}" "${REVIEW_HEAD_OID:-}")"
   if [[ "$CTX_REQUEST_FILE" != "REQUEST.md" ]]; then
     echo "diff review: 구간에 REQUEST 보관본이 있어 완료 기준과 리뷰 effort 를 ${CTX_REQUEST_FILE} 에서 읽습니다." >&2
@@ -735,6 +766,7 @@ cat >> "${session_path}/SESSION.md" <<EOF
 ## Review Scope
 - execution-path: $CTX_EXEC_PATH
 EOF
+[[ -z "$DIFF_REQUEST_FILE" ]] || printf -- '- request-file: %s\n' "$DIFF_REQUEST_FILE" >> "${session_path}/SESSION.md"
 
 cat <<EOF
 review pipeline prepared

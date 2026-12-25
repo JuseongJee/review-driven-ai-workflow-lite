@@ -10,6 +10,24 @@
 
 <!-- 관리 규칙(템플릿 개발 저장소): 발행 전에 마지막 VERSION 이후 완료 보고의 「사용자에게 달라진 것」 절에서 골라 `## 다음 발행` 절에 적습니다. 발행 스크립트가 이 제목을 새 VERSION 으로 바꿉니다. -->
 
+## 2026-12-25-104144
+
+- **`rd publish run --help` 가 발행하지 않음**: `run`·`cancel`·`approve`·`recover`·`status` 가 `-h`·`--help` 에는 사용법만 보이고, 모르는 인자와 빈 값·잘못된 slug 에는 아무것도 하지 않고 종료 코드 2 로 멈춥니다. 전에는 남는 인자를 무시하고 그대로 실행해, 옵션을 확인하려던 `rd publish run --help` 가 병합·tag·push 까지 했습니다.
+- **고쳐 쓴 REQUEST.md 템플릿의 발행 검사**: 프로젝트가 `REQUEST.md` 템플릿을 고쳐 쓴 경우, 되돌린 파일이 착수 때와 줄 끝 공백·끝 줄바꿈만 다르면 발행합니다(전에는 멈춤). 내용이 남아 있으면 다른 줄과 되돌리는 명령을 보이고, `rd publish request` 와 `/fr do` 의 허가 전 점검(`grant_check.sh`)이 발행 허가 전에 먼저 알립니다.
+- **FR 의 `related files` 를 읽는 규칙을 하나로 맞춤**: `/fr do` 고르기(`pick.sh`), 존재 검사, 변경 이력 검사가 백틱 없는 쉼표 구분 경로와 `(app)`·`[id]`·`+page` 같은 라우트 경로를 똑같이 읽습니다. 전에는 백틱이 없으면 `/fr do` 가 같은 파일을 고치는 FR 을 서로 다른 줄기로 나눴습니다. 존재 검사는 `rd-workflow/` 밖의 제품 경로도 봅니다. 값이 있는데 경로를 읽지 못하면 `pick.sh` 는 `unread` 줄로, 두 검사는 「판정 불가」 로, `/fr add` 는 경고로 알립니다.
+- **`fr_related_history.sh` 가 submodule 안의 변경도 셈**: FR 을 등록할 때의 submodule 커밋부터 지금 체크아웃된 커밋까지를 그 submodule 에서 셉니다. 셀 수 없으면 「변경 0건」 대신 「판정 불가」 와 사유를 냅니다.
+- **`related files` 의 공백이 든 이름과 갱신하지 않은 submodule**: 백틱으로 감싼 `App/My File.swift` 를 `/fr do` 고르기와 두 검사가 한 경로로 읽습니다(전에는 공백에서 둘로 나눔). `git submodule update` 를 하지 않아 submodule 이 비었거나 뒤처졌으면 존재 검사는 「부재」 대신, 이력 검사는 「변경 0건」 대신 「판정 불가」 와 사유를 냅니다.
+- **`light` 작업은 묻지 않고 새 탭에서 시작**: 시작 전에 「여기서 / 새 줄기」 를 묻던 것을 없앴습니다. 지금 세션에서 하는 경우는 넷입니다: 「여기서 해」 라고 말함, 새 탭을 띄울 수 없는 환경, 무인 실행이거나 이미 줄기 안, 프로젝트 규칙이 worktree 를 쓰지 않는다고 정한 저장소. `rd light check` 의 출력 `ask` 가 `new` 로 바뀌었습니다.
+- **`standard` 를 명령 넷으로 하는 경로 (비교 중)**: `rd light start --tier standard` 로 시작하면 새 탭의 세션이 `verify`·`review`·`finish` 로 끝냅니다. REQUEST·CURRENT_TASK·발행 요청·기록 커밋 대신 기록 한 장을 쓰고, 기본 브랜치에는 커밋 하나만 남습니다. 다른 모델의 최종 리뷰와 리뷰한 코드의 대조는 그대로입니다. 팀 저장소 submodule 은 `--repo` 로 PR 을 엽니다. 지정했을 때만 쓰며 `standard` 의 기본 절차는 바뀌지 않았습니다(`LIGHT.md` 「standard 줄기 체크리스트 (비교 중)」).
+- **새 설치의 리뷰어 Codex 가 `gpt-6.3-astra`·`high`**: `models.json.example` 의 Codex 리뷰어 모델이 `gpt-6.1-sol` 에서 `gpt-6.3-astra` 로, effort 가 `high` 로 바뀌었습니다. `standard`·`full` 리뷰와 병렬 첫 리뷰의 Codex 자리가 모두 같은 값입니다. 이미 있는 `models.json` 은 갱신이 덮어쓰지 않으므로 따르려면 `review.codex` 의 `model`·`effort`·`small_task_effort`·`review_types.spec-plan-review.effort` 와 `parallel_review.reviewers` 의 codex 자리를 직접 고칩니다.
+- **`/fr batch` 별칭을 없앰**: `/fr batch` 를 입력하면 실행하지 않고 `/fr do --headless` 를 쓰라고 알립니다. 무인 순차 실행은 `/fr do --headless` 로 합니다. 안내 스크립트 `fr_do/batch_legacy.sh` 도 지웠습니다. 남은 batch manifest 안내는 `/tpl update` 의 M017 이 합니다.
+- **`promote.sh`·`rd light start` 로 띄운 작업의 멈춤도 호출 세션에 알림**: `/fr do` 가 아니어도 띄운 작업이 멈추거나, 승인·질문 창을 띄우거나, 대화 길이가 85% 를 넘으면 호출 세션에 `[rd-watch]` 글이 옵니다. `rd light start` 는 감시 등록까지 하므로 `rd watch register` 를 따로 실행하지 않습니다. 등록하지 못했거나 Orca 로 띄웠으면 알림이 오지 않는다고 출력합니다. 받은 뒤 할 일은 `PUBLISH.md` 「띄운 작업의 멈춤·답 대기·대화 길이」 에 있습니다.
+- **`RD_LIFECYCLE_BYPASS_REASON` 접두로 커밋 게이트를 지나지 못함**: 이 접두를 붙인 커밋도 접두 없는 커밋과 똑같이 검사합니다. 전에는 기록을 남기지 않고 검사에서 뺐습니다. 이 접두를 쓰던 스크립트가 있으면 게이트 조건에 걸릴 때 막힙니다.
+- **`/fr do` 고르기와 `rd watch register` 가 스크립트가 놓인 저장소를 기준으로 함**: 셸이 옛 worktree 나 다른 저장소에 서 있어도 기본 체크아웃의 `pick.sh` 는 기본 체크아웃의 FR 목록으로 고르고, `rd watch register` 는 그 `rd` 가 속한 저장소를 등록합니다. 전에는 현재 폴더를 기준으로 했습니다.
+- **`FUTURE_REQUESTS.md` 충돌 자동 해소가 표 뒤의 절을 허용**: 인덱스 표 뒤에 다른 절이 있어도 양쪽이 같으면 발행 때 충돌이 자동으로 풀립니다. 절이 다르면 멈추고 처음 다른 줄의 위치와 내용을 알립니다.
+- **영어 로케일의 macOS 에서 한글을 바르게 비교**: `en_US.UTF-8` 환경에서 서로 다른 한글을 같다고 보던 것을 고쳤습니다. 유효한 판정 턴이 「판정 없음」 으로 버려지거나, 양쪽이 다르게 고친 FR 인덱스 칸 가운데 하나가 조용히 사라지거나, 이름의 한글만 다른 브랜치·파일·worktree 를 헷갈리던 문제가 없어집니다. 설정을 바꿀 필요는 없습니다.
+- **스크립트가 도중에 죽으면 종료 코드 1 로 끝남**: `promote.sh`·`archive.sh`·`promote_rollback.sh`·`rd light`·`self_test.sh`·리뷰 턴이 오류로 중간에 죽으면 멈췄다는 안내를 내고 1 로 끝납니다. macOS 기본 bash 3.2 에서는 0 으로 끝나 성공처럼 보일 수 있었습니다.
+
 ## 2026-12-22-212844
 
 - **agy·claude 리뷰어도 승인을 요청하지 않음**: agy 리뷰어는 `RD_CHILD_SESSION` 없이 뜹니다. 작업 탭의 승인을 사람에게 넘기는 agy 전역 hook 이 이 변수로 작업 탭을 알아보면, 전에는 리뷰어가 명령마다 그 답을 기다렸습니다. claude 리뷰어는 `--permission-mode dontAsk` 로 떠서 허용 목록 밖의 도구를 `PermissionRequest` hook 없이 바로 거부합니다. 사용자·관리 설정의 `defaultMode` 가 `auto` 이거나 WSL·Windows 이면 명령별 안전 검사를 지키려고 모드를 바꾸지 않습니다. 이때는 사용자가 `ask` 규칙을 둔 도구에서 hook 이 불릴 수 있습니다.

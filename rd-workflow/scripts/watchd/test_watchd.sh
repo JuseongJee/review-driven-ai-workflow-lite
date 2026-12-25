@@ -31,6 +31,17 @@ TMP="$(mktemp -d)" || { echo "test_watchd.sh: 임시 디렉터리 생성 실패 
 TMP="$(cd "$TMP" && pwd -P)"
 FAKE_PIDS=""
 HOMES=""
+# forget_pid <PID>: 끝난 것을 확인한 PID 를 종료 정리 목록에서 뺀다. PID 는 몇 분이면 재사용되므로, 끝난 PID 를 목록에 두면
+#   종료 때의 TERM 이 그 번호를 새로 받은 다른 시험의 프로세스를 끊는다(2026-12-25).
+forget_pid() {
+  local p k1="" k2="" k3=""
+  for p in $FAKE_PIDS; do [ "$p" = "$1" ] || k1="$k1 $p"; done
+  for p in $EXTRA_PIDS; do [ "$p" = "$1" ] || k2="$k2 $p"; done
+  for p in $CASE_FAKES; do [ "$p" = "$1" ] || k3="$k3 $p"; done
+  FAKE_PIDS="$k1"; EXTRA_PIDS="$k2"; CASE_FAKES="$k3"
+}
+# stop_child <PID>: 이 셸이 띄운 자식을 끝내고 거둔 뒤 목록에서 뺀다.
+stop_child() { kill "$1" 2>/dev/null; wait "$1" 2>/dev/null; forget_pid "$1"; }
 cleanup() {
   local h p
   for h in $HOMES; do RD_WATCHD_HOME="$h" python3 -I "$WD" stop >/dev/null 2>&1 || true; done
@@ -99,8 +110,7 @@ CASE_FAKES=""
 end_case() {
   local p
   [ -n "${HOME_W:-}" ] && RD_WATCHD_HOME="$HOME_W" python3 -I "$WD" stop >/dev/null 2>&1
-  for p in $CASE_FAKES; do kill "$p" 2>/dev/null && wait "$p" 2>/dev/null; done
-  CASE_FAKES=""
+  for p in $CASE_FAKES; do stop_child "$p"; done
   return 0
 }
 # new_case <이름> [IDLE_EXIT]: 임시 홈·저장소·가짜 도구·환경을 만든다.
@@ -491,7 +501,7 @@ check "세션이 둘 등록됨" test "$(st | grep -c '받는 세션')" -eq 2
 echo "STREAM s5 blocked" >"$F/lines"
 waitfor 12 ge "$A_RECV" . 1
 check "띄운 세션이 받음(더 늦게 등록한 세션이 아님)" test "$(grep -c . "$A_RECV")" -eq 1 -a "$(grep -c . "$B_RECV")" -eq 0
-kill "$A_PID" 2>/dev/null; wait "$A_PID" 2>/dev/null
+stop_child "$A_PID"
 waitfor 12 st_dropped 's1.sock'
 check "생존 확인이 실패한 세션만 빠짐" test "$(st | grep -c '받는 세션')" -eq 1 -a "$(st | grep -c 's2.sock')" -eq 1
 echo "STREAM s6 blocked" >"$F/lines"
@@ -504,7 +514,7 @@ echo "== 6. 받는 세션 없음 (AC7)"
 new_case c6
 reg; ok0 || fail "등록 실패: $OUT"
 waitfor 12 ge "$F/calls" '^beat' 1
-kill "$LAST_FAKE_PID" 2>/dev/null; wait "$LAST_FAKE_PID" 2>/dev/null
+stop_child "$LAST_FAKE_PID"
 # 생존 확인이 실패하면 데몬이 그 세션을 빼고, 세션이 없어진 저장소도 목록에서 뺀다. 그 판정을 본 뒤에 기준 횟수를 읽는다.
 waitfor 12 st_dropped "저장소 $REPO"
 check "받는 세션이 없어지면 데몬이 살아 있는 채로 저장소를 목록에서 뺌" st_dropped "저장소 $REPO"
@@ -941,6 +951,17 @@ HOUT="$(hook A=1)"
 trk
 hchk "기본 체크아웃에서 hook 을 실행하면 등록됨" st_has claude-socket
 hchk "hook 출력에 감시 줄이 없음" lacks "$HOUT" '감시'
+# 없으면 새는 실수: 끝난 작업의 worktree 에 셸이 서 있는 호출 세션이 줄기로 판정돼 감시를 받지 못한다.
+git -C "$REPO" worktree add -q -b fr/old "$CASE/w-old" >/dev/null 2>&1
+OUT="$(cd "$CASE/w-old" && bash "$REPO/rd-workflow/scripts/rd" watch register 2>&1)"; RC=$?
+check "옛 worktree 에 서서 기본 체크아웃의 rd 로 등록하면 0" rc_is 0
+OUT="$(cd "$CASE/w-old" && bash rd-workflow/scripts/rd watch register 2>&1)"; RC=$?
+check "worktree 안의 rd 로 등록하면 3" rc_is 3
+# 없으면 새는 실수: 다른 저장소에 서서 부르면 그 저장소가 등록되고 이 저장소의 알림은 오지 않는다.
+git init -q "$CASE/other"
+OUT="$(cd "$CASE/other" && bash "$REPO/rd-workflow/scripts/rd" watch register 2>&1)"; RC=$?
+check "다른 저장소에 서서 부르면 rd 가 놓인 저장소만 등록" test "$RC" -eq 0 -a "$(python3 -I -c 'import json,os,sys
+print(" ".join(os.path.basename(os.path.dirname(r))+"/"+os.path.basename(r) for r in json.load(open(sys.argv[1]))["repos"]))' "$HOME_W/registry.json")" = h1/repo
 new2 h2 300
 add_report a.md x
 HOUT="$(hook RD_CHILD_SESSION=1)"
@@ -988,7 +1009,7 @@ check "herdr app 터미널이면 hc-prompt 통로로 등록됨" test "$RC" -eq 0
 echo "== 22. 알리지 않은 31일 전 결과와 새 세션의 hook (AC6)"
 new2 s1c 300
 rreg; ok0 || fail "등록 실패: $OUT"; trk
-kill "$LAST_FAKE_PID" 2>/dev/null; wait "$LAST_FAKE_PID" 2>/dev/null
+stop_child "$LAST_FAKE_PID"
 pqset zz state=done seq=777
 python3 -I -c 'import os,sys,time;t=time.time()-31*86400;os.utime(sys.argv[1],(t,t))' "$QD/zz.req"
 (cd "$REPO" && bash rd-workflow/scripts/rd publish status) >/dev/null 2>&1
@@ -1055,7 +1076,7 @@ add_report rb-closing.md x
 BPID=$!; EXTRA_PIDS="$EXTRA_PIDS $BPID"
 waitfor $WS ge "$CASE/trace" 'lock-held' 1
 rm -f "$CASE/pause"
-wait "$BPID"
+wait "$BPID"; forget_pid "$BPID"
 scanx -- --commit "$GENA"
 check "scan.sh --commit <A 를 낸 세대> 가 5 로 끝남" test "$RC" -eq 5
 check "B 의 watch-seen.tsv 가 확정되지 않음" nofile "$STATE/watch-seen.tsv"
@@ -1096,6 +1117,7 @@ check "멈춤을 풀면 옛 훑기의 줄이 다음 전달에 도착" msg_has "^
 waitfor $WS test -f "$STATE/watch-seen.tsv"
 check "전달 뒤에 기록이 확정됨" grep -q 'r-closing.md' "$STATE/watch-seen.tsv"
 unset RD_WATCH_SCAN_TRACE
+waitfor 5 gone "$OLD" && forget_pid "$OLD"
 
 echo "== 25. 실제 promote.sh 의 등록 (AC2·AC9)"
 mkstub() { printf '#!/usr/bin/env bash\nprintf "ok\\n"\n' >"$CASE/stub.sh"; chmod +x "$CASE/stub.sh"; }
@@ -1119,7 +1141,7 @@ p2_setup
 echo "== 26. 받는 세션을 죽인 뒤 옛 rd publish watch (AC9)"
 new2 ow 300
 rreg; ok0 || fail "등록 실패: $OUT"; trk
-kill "$LAST_FAKE_PID" 2>/dev/null; wait "$LAST_FAKE_PID" 2>/dev/null
+stop_child "$LAST_FAKE_PID"
 pqset ow1 state=done seq=31
 OUT="$(cd "$REPO" && bash rd-workflow/scripts/rd publish watch --timeout 5 2>&1)"; RC=$?
 check "옛 rd publish watch --timeout 5 가 발행 결과 줄을 받음" has "$OUT" '발행 결과 ow1: 성공'
@@ -1130,6 +1152,9 @@ check "새 저장소에 공유 폴더와 fr-do 상태 폴더가 아직 없음" t
 (cd "$REPO" && bash rd-workflow/scripts/watchd/scan.sh --pending >/dev/null 2>&1); PRC=$?
 check "남은 일이 없으면 3" test "$PRC" -eq 3
 check "판정 뒤에도 .git/rd-workflow 와 fr-do 상태 폴더가 생기지 않음" test ! -e "$REPO/.git/rd-workflow" -a ! -e "$STATE"
+mkdir -p "$REPO/.git/rd-workflow"; printf 'schema=1\nslug=l1\tfr-branch=light/l1\tlaunch=ok\tcaller-id=c1\n' >"$REPO/.git/rd-workflow/light.local"
+(cd "$REPO" && bash rd-workflow/scripts/watchd/scan.sh --pending >/dev/null 2>&1); PRC=$?
+check "진행 중인 light 줄기만 있어도 남은 일로 침(데몬이 저장소를 빼지 않음)" test "$PRC" -eq 0
 fi
 
 echo "== 27. 정리: 이 시험이 띄운 프로세스가 남지 않음"
@@ -1137,6 +1162,7 @@ for h in $HOMES; do RD_WATCHD_HOME="$h" python3 -I "$WD" stop >/dev/null 2>&1 ||
 for p in $FAKE_PIDS $EXTRA_PIDS; do kill "$p" 2>/dev/null || true; done
 LEFT=""
 for p in $DPIDS $FAKE_PIDS $EXTRA_PIDS; do waitfor 5 gone "$p" || LEFT="$LEFT $p"; done
+[ -n "$LEFT" ] || { FAKE_PIDS=""; EXTRA_PIDS=""; }   # 모두 끝난 것을 확인했으면 종료 정리(cleanup)가 다시 신호를 보내지 않게 비운다
 check "띄운 데몬·가짜 소켓·멈춘 훑기가 남아 있지 않음" test -z "$LEFT"
 
 echo

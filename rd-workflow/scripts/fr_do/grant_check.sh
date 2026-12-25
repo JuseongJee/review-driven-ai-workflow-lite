@@ -55,6 +55,13 @@ else
     2) hold+=("충돌 판정 실패 — fr/$slug 의 archive_publish 를 판정할 수 없습니다: ${amerr:-원인 불명}") ;;
     *) hold+=("충돌 판정 실패 — git merge-tree --write-tree 가 결과를 내지 못했습니다(git 2.38 이상 필요)") ;;
   esac
+  # 기록 커밋이 REQUEST.md 를 빈 템플릿으로 되돌렸는지 archive.sh 와 같은 판정으로 봅니다. 허가한 뒤에야 발행이 멈추지 않게 합니다.
+  mb="$(git -C "$ROOT" merge-base "$base" "fr/$slug" 2>/dev/null)" || mb=""
+  rv="$(rd_request_reset_check "$ROOT" "fr/$slug" "$mb")"
+  case "$rv" in
+    blank|content) hold+=("$(rd_request_reset_reason "$rv")
+$(rd_request_reset_guide '    ' "$ROOT" "fr/$slug" "$mb" "작업 worktree(${wt:-fr/$slug 체크아웃})" '다시 요청하십시오')") ;;
+  esac
 fi
 if [[ ${#hold[@]} -eq 0 ]]; then
   echo "GRANT-OK $slug"

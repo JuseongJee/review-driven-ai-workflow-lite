@@ -74,7 +74,7 @@ printf 'pid=999999\ncmd=promote\nslug=dead\nstarted-at=2026-01-01-0000\n' \
 if tasks_lock_acquire promote delta 2>"$TMP/err2"; then
   fail "죽은 pid 락을 자동 회수해 버렸다 (남의 새 락을 지울 수 있는 경로)"
 else
-  grep -q "rm -rf" "$TMP/err2" && grep -q "dead" "$TMP/err2" \
+  grep -q "trash " "$TMP/err2" && grep -q "dead" "$TMP/err2" \
     && pass "불확실한 락은 중단하고 회수 명령을 안내한다" || fail "회수 안내"
 fi
 rm -rf "$(tasks_shared_dir)/tasks.lock"

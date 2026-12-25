@@ -13,7 +13,7 @@ user-invocable: true
 
 # /compete — 여러 AI 경쟁·수렴
 
-같은 작업을 여러 AI 줄기에 따로 맡긴 뒤, 이 세션(진행 세션)이 같은 조건 측정·변이 확인·토론 3바퀴로 파일마다 가장 나은 안을 모아 도출안 PR 하나를 만듭니다. 진행 세션은 안을 내지 않고 측정·변이·진행·결정 기록만 합니다. 설계 정본은 `rd-workflow-workspace/specs/base/2026-12-15-2005-multi-ai-compete-converge-spec.md` 입니다(2026-12-14 test-diet 실험의 진행을 옮긴 것).
+같은 작업을 여러 AI 줄기에 따로 맡긴 뒤, 이 세션(진행 세션)이 같은 조건 측정·변이 확인·토론 3바퀴로 파일마다 가장 나은 안을 모아 도출안 PR 하나를 만듭니다. 진행 세션은 안을 내지 않고 측정·변이·진행·결정 기록만 합니다.
 
 - 기계적인 단계는 도우미 `bash rd-workflow/scripts/compete/compete.sh <명령> <이름>` 이 합니다. 판단(지시 파일 쓰기, 댓글 읽기, 투표 집계, 결정, PR 본문)은 이 세션이 합니다.
 - 바퀴마다 지시는 파일로 씁니다(틀: `rd-workflow/claude_skills/compete/rounds.md`). 줄기 탭에는 `compete.sh send` 로 경로 한 문장만 보냅니다.

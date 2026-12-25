@@ -434,6 +434,15 @@ session_branch_field() {
     }' "$session_file"
 }
 
+# session_scope_field <session-file> <key> — `## Review Scope` 의 `- key: value` 값
+session_scope_field() {
+  [[ -f "$1" ]] || return 0
+  awk -v k="- ${2}:" '
+    $0 == "## Review Scope" { f = 1; next }
+    f && /^## / { exit }
+    f && index($0, k) == 1 { sub(/^[^:]*:[ \t]*/, ""); sub(/[ \t]+$/, ""); print; exit }' "$1"
+}
+
 # turn_change_state <base> <head> — 두 커밋 사이에 실제 변경이 있는지 판정합니다.
 #   0 = 변경 있음 / 1 = 빈 diff / 2 = 판정 오류
 # `git diff --quiet` 의 종료 코드는 일반 명령과 의미가 반대입니다 (0 = 차이 없음). 세 값을
@@ -462,11 +471,13 @@ turn_change_state() {
 # ("기록된 OID 와 reviewer 가 읽은 diff 가 다름") 가 그대로 생깁니다.
 resnapshot_review_head() {
   local session_dir="$1" session_file="$2" rtype="$3"
-  local base_oid old_head new_head policy tmp rc cs render_target
+  local base_oid old_head new_head policy tmp rc cs render_target rr
 
   # diff-review 가 아니면 대상이 아닙니다 (author 턴은 호출부에서 이미 걸러집니다).
   [[ "$rtype" == "diff-review" ]] || return 0
 
+  # 리뷰 대상 커밋이 다른 저장소(submodule)에 있는 세션이면 아래 git 판정을 그 저장소에서 합니다.
+  rr="$(session_branch_field "$session_file" "review-repo")"
   base_oid="$(session_branch_field "$session_file" "review-base-oid")"
   old_head="$(session_branch_field "$session_file" "review-head-oid")"
   # 둘 다 없으면 §5.2.1 의 파싱 불가 세션이거나 이 계약 이전의 legacy 세션이므로
@@ -508,7 +519,7 @@ resnapshot_review_head() {
     return 1
   fi
   local resolved_base head_input head_label
-  resolved_base="$(rd_resolve_commit_oid "$base_oid")" || {
+  resolved_base="$(review_in_repo "$rr" rd_resolve_commit_oid "$base_oid")" || {
     echo "review turn: 세션의 review-base-oid '${base_oid}' 를 커밋으로 해석할 수 없습니다 — 판정 불가로 중단합니다." >&2
     return 1
   }
@@ -519,11 +530,11 @@ resnapshot_review_head() {
     head_input="HEAD"
     head_label="현재 HEAD"
   fi
-  new_head="$(rd_resolve_commit_oid "$head_input")" || {
+  new_head="$(review_in_repo "$rr" rd_resolve_commit_oid "$head_input")" || {
     echo "review turn: ${head_label} ('${head_input}') 를 커밋으로 해석할 수 없습니다 — 판정 불가로 중단합니다." >&2
     return 1
   }
-  if ! git merge-base --is-ancestor "$resolved_base" "$new_head" >/dev/null 2>&1; then
+  if ! review_in_repo "$rr" git merge-base --is-ancestor "$resolved_base" "$new_head" >/dev/null 2>&1; then
     echo "review turn: ${head_label} (${new_head}) 가 review-base-oid (${resolved_base}) 의 후손이 아닙니다." >&2
     echo "  amend·reset 등으로 계보가 끊긴 상태입니다. 판정 불가이므로 SESSION 을 바꾸지 않고 중단합니다." >&2
     return 1
@@ -531,7 +542,7 @@ resnapshot_review_head() {
   # 조상 관계만으로는 빈 target 을 막지 못합니다 — iteration 중 변경이 완전히 revert 되면
   # base 와 head 의 OID 는 달라도 트리가 같아 diff 가 비어 있습니다 (AC 4).
   cs=0
-  turn_change_state "$resolved_base" "$new_head" || cs=$?
+  review_in_repo "$rr" turn_change_state "$resolved_base" "$new_head" || cs=$?
   if [[ "$cs" == "1" ]]; then
     echo "review turn: base (${resolved_base}) 와 ${head_label} (${new_head}) 사이에 변경이 없습니다 (커밋은 다르지만 트리가 같습니다)." >&2
     echo "  빈 diff 를 리뷰 대상으로 기록하지 않기 위해 SESSION 을 바꾸지 않고 중단합니다." >&2
@@ -570,8 +581,8 @@ resnapshot_review_head() {
   if [[ "$policy" == "pinned" ]]; then
     local cur_target want_target
     cur_target="$(extract_section "$session_file" "Review Target" | trim_blank_lines)"
-    rd_review_input_check "$resolved_base" "$new_head" || return 1
-    want_target="$(rd_review_diff_target "$resolved_base" "$new_head")"
+    review_in_repo "$rr" rd_review_input_check "$resolved_base" "$new_head" || return 1
+    want_target="$(review_diff_target "$rr" "$resolved_base" "$new_head")"
     if [[ "$cur_target" != "$want_target" ]]; then
       echo "review turn: SESSION 의 Review Target 이 기록된 OID 와 어긋납니다." >&2
       echo "  기록된 OID 기준: ${want_target}" >&2
@@ -589,8 +600,8 @@ resnapshot_review_head() {
   fi
 
   # 대상 문자열 계산과 완전성 검사는 임시 파일을 만들기 전에 합니다 — 차단돼도 SESSION 디렉터리에 찌꺼기가 남지 않습니다.
-  rd_review_input_check "$resolved_base" "$new_head" || return 1
-  render_target="$(rd_review_diff_target "$resolved_base" "$new_head")"
+  review_in_repo "$rr" rd_review_input_check "$resolved_base" "$new_head" || return 1
+  render_target="$(review_diff_target "$rr" "$resolved_base" "$new_head")"
 
   # ② 같은 디렉터리 임시 파일에 SESSION 전체를 렌더링
   tmp="$(mktemp "${session_dir}/.SESSION.md.XXXXXX")" || {
@@ -1137,7 +1148,7 @@ review_build_run_order() {
 # compute_selection_inputs — 모델·effort 규칙 판정 입력 (spec D9). tier·바뀐 줄·바뀐 파일·content.
 # 바뀐 줄·파일·content 는 diff-review 만 구한다. 계산이 안 되면 그 칸을 비우고 그 조건을 가진 규칙은 맞지 않는다.
 compute_selection_inputs() {
-  local t="" base head f nums
+  local t="" base head f nums rr
   local paths=()
   SEL_TIER="full"; SEL_LINES=""; SEL_FILES=""; SEL_CONTENT=""
   if declare -f risk_tier_from_request >/dev/null 2>&1; then
@@ -1151,11 +1162,12 @@ compute_selection_inputs() {
   base="$(session_branch_field "$SESSION_FILE" review-base-oid 2>/dev/null || true)"
   head="$(session_branch_field "$SESSION_FILE" review-head-oid 2>/dev/null || true)"
   [[ -n "$base" && -n "$head" ]] || return 0
-  nums="$(git diff --numstat "$base" "$head" 2>/dev/null | awk -F'\t' '{ a = ($1 ~ /^[0-9]+$/) ? $1 : 0; d = ($2 ~ /^[0-9]+$/) ? $2 : 0; l += a + d; n++ } END { printf "%d %d", l, n }')" || nums=""
+  rr="$(session_branch_field "$SESSION_FILE" review-repo 2>/dev/null || true)"
+  nums="$(review_in_repo "$rr" git diff --numstat "$base" "$head" 2>/dev/null | awk -F'\t' '{ a = ($1 ~ /^[0-9]+$/) ? $1 : 0; d = ($2 ~ /^[0-9]+$/) ? $2 : 0; l += a + d; n++ } END { printf "%d %d", l, n }')" || nums=""
   if [[ -n "$nums" ]]; then SEL_LINES="${nums% *}"; SEL_FILES="${nums#* }"; fi
   while IFS= read -r f; do
     [[ -n "$f" ]] && paths+=("$f")
-  done < <(git diff --name-only "$base" "$head" 2>/dev/null)
+  done < <(review_in_repo "$rr" git diff --name-only "$base" "$head" 2>/dev/null)
   if ms_jq_available; then
     SEL_CONTENT="$(ms_review_content ${paths[@]+"${paths[@]}"})" || SEL_CONTENT=""
   fi
@@ -1432,6 +1444,16 @@ override_seal_precheck() {
     echo "$next" >&2
     return 1
   fi
+  # 기록 한 장으로 리뷰하는 세션(rd light)은 task-state·seal 을 쓰지 않습니다. 리뷰한 트리와 지금 트리만 견줍니다.
+  if [[ -n "$(session_scope_field "$SESSION_FILE" request-file)" ]]; then
+    local rr; rr="$(session_branch_field "$SESSION_FILE" "review-repo")"
+    if ! review_in_repo "$rr" git diff --quiet "$head" HEAD >/dev/null 2>&1; then
+      echo "--override 를 받을 수 없습니다 — 마지막 리뷰(review-head-oid ${head}) 뒤 코드가 바뀌었습니다." >&2
+      echo "$next" >&2
+      return 1
+    fi
+    return 0
+  fi
   if ! declare -f rd_protected_tree_hash >/dev/null 2>&1; then
     echo "--override 를 받을 수 없습니다 — 보호 경로 대조 함수(_state_common.sh)를 불러올 수 없어 판정할 수 없습니다." >&2
     return 1
@@ -1547,7 +1569,8 @@ apply_user_override() {
   # 표시는 사람이 내린 결정이고 적용 완료를 뜻하지 않습니다. 적용 여부는 SESSION 의 Status·Closure Reason 이 정본입니다.
   # 비교 값은 환경 변수로 넘겨 awk -v 의 백슬래시 해석을 피합니다.
   local ua_body="결정: 남은 이의를 덮고 종결하기로 정함(user-override). ${basis_line} — 적용 여부는 SESSION.md 의 Status·Closure Reason 에서 확인"
-  if ! RD_UA_WANT="$ua_body" awk '
+  # LC_ALL=C: macOS awk 는 en_US.UTF-8 에서 한글만 다른 근거를 == 로 같다고 해 새 결정을 적지 않는다.
+  if ! RD_UA_WANT="$ua_body" LC_ALL=C awk '
       BEGIN { want = ENVIRON["RD_UA_WANT"] }
       $0 == "## User Decision" { f = 1; next } f && /^## / { exit }
       f { n = length($0) - length(want); if (n >= 0 && substr($0, n + 1) == want && (n == 0 || substr($0, n, 1) == " ")) { found = 1; exit } }
@@ -1607,7 +1630,8 @@ apply_user_override() {
   echo "리뷰 세션 종결: 사람의 결정으로 남은 이의를 덮고 종결했습니다 (Status closed, Closure Reason user-override)." >&2
   echo "  ${basis_line}" >&2
   echo "  CHECKPOINT 의 Open Issues 를 '- 없음' 으로 바꾸고 남은 이의 원문을 「사용자 종결」 문단에 옮겼습니다." >&2
-  echo "  다음 단계: 검증 증거를 확인한 뒤 bash rd-workflow/scripts/rd review seal ${rel} 로 종결 마커를 만드십시오." >&2
+  [[ -n "$(session_scope_field "$SESSION_FILE" request-file)" ]] \
+    || echo "  다음 단계: 검증 증거를 확인한 뒤 bash rd-workflow/scripts/rd review seal ${rel} 로 종결 마커를 만드십시오." >&2
   return 0
 }
 
@@ -2756,12 +2780,18 @@ RUN_HEAD="$(session_branch_field "$SESSION_FILE" review-head-oid 2>/dev/null || 
 sync_user_decisions || true
 # 이 작업의 REQUEST 경로 — 기록 커밋 뒤에는 루트 REQUEST.md 가 비어 있어 구간의 보관본을 씁니다 (review_request_file).
 REVIEW_REQUEST_FILE="REQUEST.md"
-if [[ "$REVIEW_TYPE" == "diff-review" ]] && declare -f review_request_file >/dev/null 2>&1; then
+REVIEW_REQUEST_RECORD=""
+request_file_opt="$(session_scope_field "$SESSION_FILE" request-file)"
+if [[ -n "$request_file_opt" ]]; then
+  # rd light 의 기록 한 장. 없으면 완료 기준 없이 리뷰하게 되므로 멈춥니다.
+  [[ -f "${project_root}/${request_file_opt}" ]] || { echo "review turn: 이 세션의 완료 기준 파일이 없습니다: ${request_file_opt}" >&2; exit 1; }
+  REVIEW_REQUEST_FILE="$request_file_opt"; REVIEW_REQUEST_RECORD=1
+elif [[ "$REVIEW_TYPE" == "diff-review" ]] && declare -f review_request_file >/dev/null 2>&1; then
   REVIEW_REQUEST_FILE="$(review_request_file \
     "$(session_branch_field "$SESSION_FILE" review-base-oid 2>/dev/null || true)" \
     "$(session_branch_field "$SESSION_FILE" review-head-oid 2>/dev/null || true)")"
 fi
-export REVIEW_REQUEST_FILE
+export REVIEW_REQUEST_FILE REVIEW_REQUEST_RECORD
 # 갱신된 Review Target 을 프롬프트에 반영합니다 — 기록된 OID 와 reviewer 가 읽는 diff 를 같게 유지합니다.
 load_session_state "$SESSION_FILE"
 # 작업 AI·리뷰 대상 서명·모델 규칙 판정 입력 (spec D5·D6·D9). 갱신된 Review Target 기준이라 재snapshot 뒤에 구한다.
@@ -2773,10 +2803,16 @@ compute_selection_inputs
 prompt_file="$(mktemp)" || { echo "run_review_turn: 임시 파일 생성 실패 (mktemp rc≠0, TMPDIR='${TMPDIR:-}')" >&2; exit 1; }
 [[ -n "$prompt_file" && -f "$prompt_file" ]] || { echo "run_review_turn: 임시 파일 경로 검증 실패 (TMPDIR='${TMPDIR:-}')" >&2; exit 1; }
 chmod 600 "$prompt_file"
+# macOS 기본 bash 3.2 는 set -e 와 EXIT trap 이 함께 있으면 미정의 변수로 죽을 때 종료 코드를 0 으로 둔다(trap 이 없으면 1).
+#   그래서 끝까지 갔다는 표시(_DONE) 없이 0 으로 끝나면 실패로 바꾼다. trap 을 건 뒤 0 으로 끝내는 자리는 먼저 이 표시를 세운다.
+#   신호로 끝날 때도 trap 의 $? 가 0 일 수 있어 같은 안내가 나온다(신호의 종료 상태는 그대로다). 그래서 안내는 원인을 하나로 단정하지 않는다.
+_DONE=0
 cleanup() {
+  local rc=$?
   rm -f "$prompt_file"
   # 병렬 첫 리뷰 턴이 띄운 pane 이 남았으면 닫는다(예기치 않은 종료 — 평소에는 이미 닫혀 있다).
   if declare -f parallel_pane_close_all >/dev/null 2>&1; then parallel_pane_close_all; fi
+  if [[ "$rc" -eq 0 && "$_DONE" -eq 0 ]]; then echo "review turn: 중간에 멈췄습니다(위에 오류가 있으면 그 오류, 없으면 종료 신호 때문입니다). 리뷰 턴이 끝나지 않은 것으로 보십시오." >&2; exit 1; fi
 }
 trap cleanup EXIT
 
@@ -3196,7 +3232,8 @@ if [[ "$updated_status" == "awaiting-user" && "$NEXT_TURN_INDEX" -ge "$turn_limi
   print_finding_trend "$session_dir" || true
 fi
 # 종결(남은 후보 없는 awaiting-user 수렴, closed)이면 측정 기록을 한 파일로 모읍니다 (spec D10) — 실패는 경고만.
-if [[ "$updated_status" == "awaiting-user" || "$updated_status" == "closed" ]]; then
+# 기록 한 장으로 리뷰하는 세션(rd light)은 추적 파일을 만들지 않습니다. 턴별 기록은 세션 폴더에 있습니다.
+if [[ -z "$REVIEW_REQUEST_RECORD" && ( "$updated_status" == "awaiting-user" || "$updated_status" == "closed" ) ]]; then
   if review_converged_check "$session_dir" 2>/dev/null; then
     write_review_metrics_report || echo "⚠️  리뷰 측정 기록(reports/review-metrics)을 쓰지 못했습니다 (리뷰 진행에는 영향 없음)" >&2
   fi
@@ -3208,3 +3245,4 @@ if [[ -n "$oos_out" ]]; then
     printf '%s\n' "$oos_out" | sed 's/^/  /'
   } >&2
 fi
+_DONE=1

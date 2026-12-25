@@ -452,7 +452,10 @@ _ast_cleanup+=("$LSOF_STUB_DIR")
 printf '#!/usr/bin/env bash\nexit 1\n' > "$LSOF_STUB_DIR/lsof"
 chmod +x "$LSOF_STUB_DIR/lsof"
 o2_tip="$(git -C "$REPO" rev-parse fr/unk)"
-o2_rc=0; o2_out="$( cd "$REPO" && PATH="$LSOF_STUB_DIR:$PATH" bash "$ARCHIVE_SH" --task unk --force-skip-review-check "테스트" --allow-status-mismatch "테스트" 2>&1 )" || o2_rc=$?
+# 이름의 한글만 다른 잠긴 worktree 를 이 작업의 것으로 보지 않는다(macOS awk 는 en_US.UTF-8 에서 둘을 == 로 같다고 한다).
+git -C "$REPO" worktree add -q --lock -b fr/unk가 "$REPO/.worktrees/unk가" main
+o2_loc=(); if LC_ALL=en_US.UTF-8 awk 'BEGIN{exit !("상세"=="제목")}' 2>/dev/null; then o2_loc=(LC_ALL=en_US.UTF-8); fi
+o2_rc=0; o2_out="$( cd "$REPO" && env ${o2_loc[@]+"${o2_loc[@]}"} PATH="$LSOF_STUB_DIR:$PATH" bash "$ARCHIVE_SH" --task unk --force-skip-review-check "테스트" --allow-status-mismatch "테스트" 2>&1 )" || o2_rc=$?
 [[ "$o2_rc" -eq 0 ]] && pass "O2: 판정 불가여도 발행이 rc=0 으로 끝난다" || fail "O2: rc=$o2_rc — $o2_out"
 git -C "$REPO" merge-base --is-ancestor "$o2_tip" main \
   && pass "O2: 기본 브랜치에 병합된다" || fail "O2: 병합 누락"
@@ -463,6 +466,7 @@ git -C "$REPO" rev-parse --verify -q refs/heads/fr/unk >/dev/null \
 [[ "$o2_out" == *"세션이 있는지 확인하지 못해"* && "$o2_out" == *"조회 실패"* ]] \
   && pass "O2: 출력에 판정 불가 문구와 사유가 있다" || fail "O2: 판정 불가 문구·사유 누락 — $o2_out"
 aw_deferred_only "$o2_out" "O2" "$REPO"
+git -C "$REPO" worktree remove -f -f "$REPO/.worktrees/unk가"; git -C "$REPO" branch -q -D fr/unk가
 
 # O2L — 점유 판정 불가에 사람이 건 잠금이 겹친 작업. 잠긴 worktree 는 rd task list 도 잠금을 풀 때까지 보류하므로
 # 지연 정리로 세지 않고 등록 잔존·브랜치 수동 확인 항목을 지금처럼 낸다. 없으면 새는 실수: 잠긴 worktree 를 지연 정리로
@@ -902,7 +906,7 @@ mo_hdr=$'# short_title\tfrom_status\tto_status\tepoch'
 printf '%s\nmo-base\t대기 중\t구현 중\t100\n' "$mo_hdr" > "$REPO/$mo_sm"
 printf 'base\n' > "$REPO/x.txt"
 git -C "$REPO" add -A
-RD_LIFECYCLE_BYPASS_REASON=lifecycle git -C "$REPO" commit -q -m "mo: 기준 stage_metrics"
+git -C "$REPO" commit -q -m "mo: 기준 stage_metrics"
 
 # mo_diverge <slug> <main-sm-row> [x]  — fr 와 main 이 stage_metrics.tsv 끝에 서로 다른 행을 추가한다.
 #   세 번째 인자 x 가 있으면 x.txt 도 양쪽에서 다르게 바꿔 함께 충돌시킨다.
@@ -917,7 +921,7 @@ mo_diverge() {
   printf '%b' "$mrow" >> "$REPO/$mo_sm"
   [[ -z "$withx" ]] || printf 'main-side\n' > "$REPO/x.txt"
   git -C "$REPO" add -A
-  RD_LIFECYCLE_BYPASS_REASON=lifecycle git -C "$REPO" commit -q -m "main 쪽 추가: $slug"
+  git -C "$REPO" commit -q -m "main 쪽 추가: $slug"
 }
 mo_archive() {  # <slug> — 출력은 mo_out, 종료코드는 mo_rc
   mo_rc=0
@@ -977,7 +981,7 @@ git -C "$REPO" merge --abort >/dev/null 2>&1 || true
 #   (FR stage-metrics-add-add-auto-resolve). 헤더는 한 번, 기본 브랜치 행 뒤에 줄기의 새 행, 같은 행은 어느 쪽에서 왔든 한 번이다
 #   (기본 쪽 안의 중복 mo4-main 포함).
 git -C "$REPO" rm -q -- "$mo_sm"
-RD_LIFECYCLE_BYPASS_REASON=lifecycle git -C "$REPO" commit -q -m "main: stage_metrics 없음 (mo4)"
+git -C "$REPO" commit -q -m "main: stage_metrics 없음 (mo4)"
 bash "$PROMOTE_SH" --short-title mo4 --size large --source-fr - >/dev/null 2>&1
 mo4_wt="$REPO/.worktrees/mo4"
 [[ -f "$mo4_wt/$mo_sm" ]] || printf '%s\n' "$mo_hdr" > "$mo4_wt/$mo_sm"
@@ -987,7 +991,7 @@ git -C "$mo4_wt" add -A
 git -C "$mo4_wt" commit -q -m "구현: mo4"
 printf '%s\nmo4-main\t대기 중\t구현 중\t300\nmo4-dup\t대기 중\t구현 중\t150\nmo4-main\t대기 중\t구현 중\t300\n' "$mo_hdr" > "$REPO/$mo_sm"
 git -C "$REPO" add -A
-RD_LIFECYCLE_BYPASS_REASON=lifecycle git -C "$REPO" commit -q -m "main: stage_metrics 새로 만듦 (mo4)"
+git -C "$REPO" commit -q -m "main: stage_metrics 새로 만듦 (mo4)"
 mo_archive mo4
 mo4_sm="$(git -C "$REPO" show "main:$mo_sm" 2>/dev/null || true)"
 if [[ "$mo_rc" -eq 0 && "$mo_out" == *"stage_metrics.tsv 충돌을 줄 합집합으로 해결했습니다 (공통 조상에 파일 없음"* \
@@ -1033,18 +1037,18 @@ mo_ct_diverge() {
   if ! grep -qx '대기 중' "$REPO/CURRENT_TASK.md"; then
     sed_inplace 's/^구현 중$/대기 중/' "$REPO/CURRENT_TASK.md"
     git -C "$REPO" add -A
-    RD_LIFECYCLE_BYPASS_REASON=lifecycle git -C "$REPO" commit -q -m "main: CURRENT_TASK 기준 복구 ($slug)"
+    git -C "$REPO" commit -q -m "main: CURRENT_TASK 기준 복구 ($slug)"
   fi
   if [[ "$extra" == sm || "$extra" == ve ]]; then  # 앞 케이스(mo3b)가 main 에 남긴 형식 오류 행을 기준 상태로 되돌린다
     printf '%s\nmo-base\t대기 중\t구현 중\t100\n' "$mo_hdr" > "$REPO/$mo_sm"
     git -C "$REPO" add -A
-    RD_LIFECYCLE_BYPASS_REASON=lifecycle git -C "$REPO" commit -q -m "main: stage_metrics 기준 복구 ($slug)" || true
+    git -C "$REPO" commit -q -m "main: stage_metrics 기준 복구 ($slug)" || true
   fi
   case "$extra" in ve|vedel|veonly)  # 증거(·인덱스) 공통 조상
     mo_ev base "$REPO/$mo_ve"
     [[ "$extra" != ve ]] || printf '# FR\n\n## 인덱스\n\n| 날짜 | 제목 | 요약 | 종류 | 상태 | 우선순위 | 상세 |\n|---|---|---|---|---|---|---|\n' > "$REPO/$mo_idx"
     git -C "$REPO" add -A
-    RD_LIFECYCLE_BYPASS_REASON=lifecycle git -C "$REPO" commit -q -m "main: 증거 기준 ($slug)" || true ;;
+    git -C "$REPO" commit -q -m "main: 증거 기준 ($slug)" || true ;;
   esac
   bash "$PROMOTE_SH" --short-title "$slug" --size large --source-fr - >/dev/null 2>&1
   (( ct )) && sed_inplace 's/^대기 중$/아카이브 보류/' "$REPO/.worktrees/$slug/CURRENT_TASK.md"
@@ -1064,7 +1068,7 @@ mo_ct_diverge() {
   case "$extra" in ve|vedel|veonly) mo_ev "main-$slug" "$REPO/$mo_ve" ;; esac
   [[ "$extra" != ve ]] || printf '| 2026-02-03 | main-%s | s | tooling | idea | - | [상세](items/main-%s.md) |\n' "$slug" "$slug" >> "$REPO/$mo_idx"
   git -C "$REPO" add -A
-  RD_LIFECYCLE_BYPASS_REASON=lifecycle git -C "$REPO" commit -q -m "main: $slug"
+  git -C "$REPO" commit -q -m "main: $slug"
 }
 
 # T1 — CURRENT_TASK.md 단독 충돌은 main 쪽으로 해소된다.
@@ -1137,7 +1141,7 @@ if ! grep -qx '대기 중' "$REPO/CURRENT_TASK.md" 2>/dev/null; then
   git -C "$REPO" checkout -q HEAD -- CURRENT_TASK.md 2>/dev/null || true
   sed_inplace 's/^구현 중$/대기 중/' "$REPO/CURRENT_TASK.md"
   git -C "$REPO" add -A
-  RD_LIFECYCLE_BYPASS_REASON=lifecycle git -C "$REPO" commit -q -m "main: CURRENT_TASK 기준 복구 (ct1b)" || true
+  git -C "$REPO" commit -q -m "main: CURRENT_TASK 기준 복구 (ct1b)" || true
 fi
 bash "$PROMOTE_SH" --short-title ct1b --size large --source-fr - >/dev/null 2>&1
 sed_inplace 's/^대기 중$/아카이브 보류/' "$REPO/.worktrees/ct1b/CURRENT_TASK.md"
@@ -1145,7 +1149,7 @@ printf 'work-ct1b\n' > "$REPO/.worktrees/ct1b/src-ct1b.txt"
 git -C "$REPO/.worktrees/ct1b" add -A
 git -C "$REPO/.worktrees/ct1b" commit -q -m "구현: ct1b"
 git -C "$REPO" rm -q CURRENT_TASK.md
-RD_LIFECYCLE_BYPASS_REASON=lifecycle git -C "$REPO" commit -q -m "main: CURRENT_TASK 삭제 (ct1b)"
+git -C "$REPO" commit -q -m "main: CURRENT_TASK 삭제 (ct1b)"
 mo_archive ct1b
 [[ "$mo_rc" -ne 0 ]] && pass "T1b: main 이 삭제한 CURRENT_TASK.md 충돌은 rc≠0 이다" || fail "T1b: rc=0 — $mo_out"
 [[ "$mo_out" == *"CURRENT_TASK.md main 쪽 버전이 없어"* ]] \
@@ -1267,7 +1271,7 @@ echo "== archive.sh — 인덱스 병합기가 거부하는 충돌은 병합 전
 a2_idx="rd-workflow-workspace/backlog/FUTURE_REQUESTS.md"
 printf '# FR\n\n## 인덱스\n\n| 날짜 | 제목 | 요약 | 종류 | 상태 | 우선순위 | 상세 |\n|---|---|---|---|---|---|---|\n| 2026-01-01 | base | s | tooling | idea | - | [상세](items/base.md) |\n<!-- 여러 줄\n주석 -->\n' > "$ATR/$a2_idx"
 git -C "$ATR" add -A
-RD_LIFECYCLE_BYPASS_REASON=lifecycle git -C "$ATR" commit -q -m "main: 여러 줄 주석 인덱스"
+git -C "$ATR" commit -q -m "main: 여러 줄 주석 인덱스"
 ap_promote "$ATR" ix1
 ap_promote "$ATR" ix2
 for _a2 in ix1 ix2; do

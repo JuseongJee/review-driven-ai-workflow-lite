@@ -305,7 +305,7 @@ FR 상세 파일과 인덱스를 읽어 FR 사이의 관계(선행 FR 의 완료
 | `validate` | 관계 위반을 찾아 줄마다 냅니다. 위반이 있으면 1 로 끝납니다. |
 | `candidates` | `/fr do` 가 고를 수 있는 FR 후보를 냅니다. |
 | `auto-pick` | autopilot 이 고를 FR 을 냅니다. |
-| `pick` | `/fr do` 의 줄기 배정(stream·hold·skip·stale)을 냅니다. |
+| `pick` | `/fr do` 의 줄기 배정(stream·hold·unread·skip·stale)을 냅니다. |
 
 명령 뒤에 인자는 없습니다. 인자가 있으면 입력을 읽기 전에 64 입니다. 명령별 출력 줄의 형식은 이관 전 `fr_relations.sh`·`pick.py` 가 낸 바이트와 같고, 오류 줄의 접두(`fr_relations.sh: `, `pick.sh: `)도 바이너리가 씁니다.
 
@@ -321,7 +321,7 @@ FR 상세 파일과 인덱스를 읽어 FR 사이의 관계(선행 FR 의 완료
 | 필드 | 타입 | 값 |
 | --- | --- | --- |
 | `mode` | 문자열 | `interactive` 또는 `headless`. 필수입니다. |
-| `root` | 문자열·null | `--root` 값. 없으면 null 이고 바이너리가 현재 폴더의 실제 경로를 씁니다. |
+| `root` | 문자열·null | `--root` 값. `--root` 가 없으면 셸이 스크립트 위치에서 찾은 기준 체크아웃(평소 기본 체크아웃, 목표 루프에서는 루프 체크아웃)을 넣습니다. null 이면 바이너리가 현재 폴더의 실제 경로를 쓰지만 `pick.sh` 는 null 을 넘기지 않습니다. |
 | `slugs` | 문자열 | `--slugs` 값. 없으면 빈 문자열입니다. |
 | `max_streams` | 수·null | `--max-streams` 값. 없으면 null 입니다. |
 | `active` | 문자열·null | `active.tsv` 경로. 셸은 `--active` 값을 넣고, 대화형이면 그 파일(`--active` 가 없으면 기본 체크아웃의 `active.tsv`)을 브랜치 조회 전에 임시 사본으로 떠서 사본 경로를 넣습니다. 파일이 없거나 읽지 못하면 빈 사본입니다. 사본 파일을 만들지 못하면 `--active` 값 그대로이고(`--active` 도 없으면 null), 이때 `fr_branches` 는 null 입니다. |
@@ -341,7 +341,7 @@ FR 상세 파일과 인덱스를 읽어 FR 사이의 관계(선행 FR 의 완료
 | `active.tsv`(`--active` 또는 `<main_checkout>/rd-workflow-workspace/.lifecycle/fr-do/active.tsv`) | `pick` |
 | `<root>/rd-workflow/config/workflow.json` (`fr_do_max_streams`) | `pick`, `max_streams` 가 null 일 때만 |
 
-FR 의 status 규칙(어떤 status 가 활성·완료·선행으로 쓸 수 있는 상태인지)은 두 곳에 있습니다. 셸의 `scripts/_fr_status.sh` 와 Rust 의 `rd-core/fr-index/src/items.rs` 입니다. status 규칙을 바꾸는 작업은 두 곳을 함께 고칩니다.
+FR 의 status 규칙(어떤 status 가 활성·완료·선행으로 쓸 수 있는 상태인지)은 두 곳에 있습니다. 셸의 `scripts/_fr_status.sh` 와 Rust 의 `rd-core/fr-index/src/items.rs` 입니다. status 규칙을 바꾸는 작업은 두 곳을 함께 고칩니다. `related files` 에서 경로를 읽는 규칙도 셸의 `scripts/_fr_related_files.sh` 와 `items.rs` 두 곳에 있고 함께 고칩니다.
 
 종료 코드는 이 바이너리의 의미를 따로 갖습니다.
 

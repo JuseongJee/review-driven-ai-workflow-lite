@@ -193,7 +193,15 @@ pub fn pick(src: &Source, inp: &PickInput) -> Output {
         return Output { stdout: join_lines(order), stderr: Vec::new(), code: 0 };
     }
 
-    let own: Vec<Vec<String>> = eligible.iter().map(|s| item_related_files(src, s)).collect();
+    let mut unread: Vec<Vec<u8>> = Vec::new();
+    let mut own: Vec<Vec<String>> = Vec::new();
+    for s in &eligible {
+        let rel = item_related_files(src, s);
+        if rel.unread {
+            unread.push(format!("unread\t{s}\trelated files 에 값이 있지만 경로를 읽지 못해 겹침을 판정하지 못함").into_bytes());
+        }
+        own.push(rel.paths);
+    }
     let limit = inp.max_streams.unwrap_or_else(|| max_streams_default(&inp.workflow_json));
 
     let mut free: Vec<usize> = Vec::new();
@@ -267,6 +275,7 @@ pub fn pick(src: &Source, inp: &PickInput) -> Output {
             lines.push(line(&[b"hold\t", c.stem.as_bytes(), b"\t", why]));
         }
     }
+    lines.extend(unread);
     lines.extend(skips);
     for slug in &stale {
         lines.push(line(&[b"stale\t", slug, "\t로컬 브랜치 fr/".as_bytes(), slug, " 없음".as_bytes()]));

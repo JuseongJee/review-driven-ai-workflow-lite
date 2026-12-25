@@ -330,7 +330,8 @@ tp_record_get() {
   for i in $_TP_RECORD_FIELDS; do n=$((n + 1)); [[ "$i" == "$field" ]] && idx=$n; done
   [[ "$idx" -gt 0 ]] || return 2
   [[ -f "$f" ]] || return 1
-  out="$(awk -F'\t' -v p="$p" -v n="$idx" 'NR == 1 && $1 == "path" && $2 == "repo" { next } $1 == p { print $n; found = 1; exit } END { exit found ? 0 : 1 }' "$f")" || return 1
+  # LC_ALL=C: macOS awk 는 en_US.UTF-8 에서 한글만 다른 경로를 == 로 같다고 한다(아래 upsert 도 같다).
+  out="$(LC_ALL=C awk -F'\t' -v p="$p" -v n="$idx" 'NR == 1 && $1 == "path" && $2 == "repo" { next } $1 == p { print $n; found = 1; exit } END { exit found ? 0 : 1 }' "$f")" || return 1
   printf '%s\n' "$out"
 }
 
@@ -351,7 +352,7 @@ tp_record_upsert() {
   {
     printf 'path\trepo\tbranch\tbase\turl\thead-oid\tstate\tmerged-oid\tcommits\n'
     if [[ -f "$f" ]]; then
-      awk -F'\t' -v p="$p" -v nl="$newline" '
+      LC_ALL=C awk -F'\t' -v p="$p" -v nl="$newline" '
         NR == 1 && $1 == "path" && $2 == "repo" { next }
         $0 == "" { next }
         $1 == p { if (!done) { print nl; done = 1 } ; next }
@@ -632,7 +633,7 @@ tp_manual_lag() {
     fi
   else
     out="$(_tp_run_bounded "$lim" "$errf" "${RD_GIT_NOPROMPT_ENV[@]}" git -C "$dir" ls-remote origin "refs/heads/${br}")" || rc=$?
-    [[ "$rc" -ne 0 ]] || tip="$(printf '%s\n' "$out" | awk -F'\t' -v r="refs/heads/${br}" '$2 == r { print $1; exit }')"
+    [[ "$rc" -ne 0 ]] || tip="$(printf '%s\n' "$out" | LC_ALL=C awk -F'\t' -v r="refs/heads/${br}" '$2 == r { print $1; exit }')"
   fi
   if [[ "$rc" -ne 0 ]]; then
     if [[ "$rc" -eq 124 ]]; then _TP_LAG_CAUSE="${lim}초 안에 끝나지 않았습니다"

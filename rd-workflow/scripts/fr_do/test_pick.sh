@@ -34,8 +34,9 @@ need_bin() {
 fx() {
   D="$T/$1"; ITEMS="$D/rd-workflow-workspace/backlog/items"; IDX="$D/rd-workflow-workspace/backlog/FUTURE_REQUESTS.md"
   mkdir -p "$ITEMS" "$D/rd-workflow/config"
-  printf '## 인덱스\n\n| 날짜 | 제목 | 요약 | 종류 | 상태 | 우선순위 | 관계 | 상세 |\n|---|---|---|---|---|---|---|---|\n' > "$IDX"
+  fx_index
 }
+fx_index() { printf '## 인덱스\n\n| 날짜 | 제목 | 요약 | 종류 | 상태 | 우선순위 | 관계 | 상세 |\n|---|---|---|---|---|---|---|---|\n' > "$IDX"; }
 # item <short-title> <status> <priority> [related files 줄 본문] [depends-on stem]
 item() {
   local t="$1" st="$2" pri="$3" rel="${4-}" dep="${5-}" d="2026-02-01"
@@ -106,6 +107,23 @@ noline pick_stale_row "줄기 gone"
 line pick_stale_row "stale	gone	로컬 브랜치 fr/gone 없음"; count pick_stale_row stale 1; rc0 pick_stale_row
 fi
 
+# 백틱 없는 related files 도 읽어 같은 파일의 FR 을 묶고, 값이 있는데 경로를 못 읽은 FR 은 unread 로 냅니다.
+fx plain
+item a validated P1 'src/(app)/[id]/+page.ts, src/b.ts'; item b validated P2 '`src/b.ts`'; item c validated P3 '로그인 화면'; item d validated P4 '-'
+if need_bin pick_plain; then
+pick pick_plain --mode interactive
+line pick_plain "$(S 1 ${ST}a,${ST}b 'src/(app)/[id]/+page.ts;src/b.ts')"
+line pick_plain "unread	${ST}c	related files 에 값이 있지만 경로를 읽지 못해 겹침을 판정하지 못함"; count pick_plain unread 1; rc0 pick_plain
+fi
+
+# 공백이 든 이름은 백틱 안에서 한 소유 경로입니다.
+fx space
+item a validated P1 '`App/My File.swift`'; item b validated P2 '`App/My File.swift`, `b/1`'; item c validated P3 '`Other/File.swift`'
+if need_bin pick_space; then
+pick pick_space --mode interactive
+line pick_space "$(S 1 ${ST}a,${ST}b 'App/My File.swift;b/1')"; line pick_space "$(S 2 ${ST}c 'Other/File.swift')"; rc0 pick_space
+fi
+
 # --exclude 의 FR 은 이번 회차 중복 착수로 뺍니다.
 fx exclude
 item a validated P1 '`a/1`'; item b validated P2 '`b/1`'
@@ -139,6 +157,13 @@ if need_bin P1; then
   printf 's9\t\t%sa\n' "$ST" > "$M/rd-workflow-workspace/.lifecycle/fr-do/active.tsv"
   ( cd "$T/p1wt" && bash rd-workflow/scripts/fr_do/pick.sh --mode interactive > "$T/P1.out" 2> "$T/P1.err" ); RC=$?
   line P1 "hold	${ST}a	실행 중 줄기 s9 의 FR"; rc0 P1
+  # P1_stale_cwd: 옛 worktree 에 서서 기본 체크아웃의 pick.sh 를 --root 없이 부르면 기본 체크아웃의 FR 목록을 읽는다.
+  #   없으면 새는 실수: 현재 폴더의 옛 목록으로 닫은 FR(b)을 띄우고 새 FR(c)을 빠뜨린다.
+  D="$M"; ITEMS="$M/rd-workflow-workspace/backlog/items"; IDX="$M/rd-workflow-workspace/backlog/FUTURE_REQUESTS.md"
+  fx_index; item a validated P1 '`a/1`'; item b dropped P1 '`b/1`'; item c validated P1 '`c/1`'
+  ( cd "$T/p1wt" && bash "$M/rd-workflow/scripts/fr_do/pick.sh" --mode interactive > "$T/P1_stale_cwd.out" 2> "$T/P1_stale_cwd.err" ); RC=$?
+  line P1_stale_cwd "$(S 1 ${ST}c 'c/1')"; noline P1_stale_cwd "${ST}b"; rc0 P1_stale_cwd
+  [ ! -s "$T/P1_stale_cwd.err" ] && P "P1_stale_cwd: 기본 체크아웃이면 stderr 빔" || F P1_stale_cwd "stderr $(cat "$T/P1_stale_cwd.err")"
 fi
 
 # P2: 인자.
@@ -177,6 +202,9 @@ fi
 # P3: 바이너리를 쓸 수 없는 사본(이 단언은 모든 플랫폼에서 돈다).
 W="$T/p3"; copy_scripts "$W"
 PLAT="$RD_CORE_PLATFORM"
+# 저장소 밖에 놓인 사본은 기준을 정할 수 없으므로 현재 폴더의 목록으로 넘어가지 않고 멈춘다.
+( cd "$D" && bash "$W/rd-workflow/scripts/fr_do/pick.sh" --mode headless > "$T/P3_nobase.out" 2> "$T/P3_nobase.err" ); RC=$?
+[ "$RC" = 2 ] && [ ! -s "$T/P3_nobase.out" ] && grep -q '^pick.sh: 기준 체크아웃을 찾지 못했습니다' "$T/P3_nobase.err" && P "P3_nobase: stdout 빔, 사유, rc 2" || F P3_nobase "rc=$RC out=$(cat "$T/P3_nobase.out") err=$(cat "$T/P3_nobase.err")"
 for m in interactive headless; do
   bash "$W/rd-workflow/scripts/fr_do/pick.sh" --mode "$m" --root "$D" --active "$D/none" > "$T/P3_$m.out" 2> "$T/P3_$m.err"; RC=$?
   case "$(head -n1 "$T/P3_$m.err")" in "pick.sh: rd-fr-index 바이너리가 없습니다"*) e=1 ;; *) e=0 ;; esac

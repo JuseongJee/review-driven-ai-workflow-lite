@@ -101,6 +101,7 @@ rd-workflow/docs/prompts/review/spec_review.md
 rd-workflow/scripts/_autopilot_publish.sh
 rd-workflow/scripts/_autopilot_result.sh
 rd-workflow/scripts/_fr_register_common.sh
+rd-workflow/scripts/_fr_related_files.sh
 rd-workflow/scripts/_fr_status.sh
 rd-workflow/scripts/_mktemp_scan.awk
 rd-workflow/scripts/_rd_core_common.sh
@@ -142,7 +143,6 @@ rd-workflow/scripts/fixtures/template.gitignore
 rd-workflow/scripts/fr_backlog_scan.sh
 rd-workflow/scripts/fr_cmd.sh
 rd-workflow/scripts/fr_do/_state.sh
-rd-workflow/scripts/fr_do/batch_legacy.sh
 rd-workflow/scripts/fr_do/close.sh
 rd-workflow/scripts/fr_do/grant_check.sh
 rd-workflow/scripts/fr_do/handoff-tail.md
@@ -151,7 +151,6 @@ rd-workflow/scripts/fr_do/pick.sh
 rd-workflow/scripts/fr_do/relaunch.sh
 rd-workflow/scripts/fr_do/self_compact.sh
 rd-workflow/scripts/fr_do/stream.sh
-rd-workflow/scripts/fr_do/test_batch_legacy.sh
 rd-workflow/scripts/fr_do/test_pick.sh
 rd-workflow/scripts/fr_do/test_stream_ops.sh
 rd-workflow/scripts/fr_do/watch.sh
@@ -189,6 +188,7 @@ rd-workflow/scripts/lifecycle/README.md
 rd-workflow/scripts/lifecycle/_direct_pr_common.sh
 rd-workflow/scripts/lifecycle/_dup_guard.sh
 rd-workflow/scripts/lifecycle/_lifecycle_common.sh
+rd-workflow/scripts/lifecycle/_light_solo.sh
 rd-workflow/scripts/lifecycle/_merge_precheck.sh
 rd-workflow/scripts/lifecycle/_tasks_index.sh
 rd-workflow/scripts/lifecycle/_team_publish_common.sh
@@ -215,6 +215,7 @@ rd-workflow/scripts/lifecycle/test_archive_worktree.sh
 rd-workflow/scripts/lifecycle/test_direct_pr.sh
 rd-workflow/scripts/lifecycle/test_integration.sh
 rd-workflow/scripts/lifecycle/test_lifecycle.sh
+rd-workflow/scripts/lifecycle/test_light_solo.sh
 rd-workflow/scripts/lifecycle/test_light_stream.sh
 rd-workflow/scripts/lifecycle/test_merge_fr_index.sh
 rd-workflow/scripts/lifecycle/test_promote_autopilot.sh
@@ -284,6 +285,7 @@ rd-workflow/scripts/test_autopilot_blocked_contract.sh
 rd-workflow/scripts/test_autopilot_headless.sh
 rd-workflow/scripts/test_autopilot_headless_timecap.sh
 rd-workflow/scripts/test_defect_reports.sh
+rd-workflow/scripts/test_exit_guard.sh
 rd-workflow/scripts/test_fr_backlog_scan.sh
 rd-workflow/scripts/test_fr_blocked_status.sh
 rd-workflow/scripts/test_fr_changes_hash.sh

@@ -173,7 +173,7 @@ _tl_fail() { _tl_note "정리 부분 실패: ${1} — ${2}. 복구: ${3}"; }  # 
 _tl_branch_regs() {
   local out
   out="$(git worktree list --porcelain 2>/dev/null)" || return 1
-  printf '%s\n' "$out" | awk -v ref="branch refs/heads/$1" -v ours="locked ${RD_TURNS_LOCK_REASON}:" -v oursq="locked \"${RD_TURNS_LOCK_REASON}:" '
+  printf '%s\n' "$out" | LC_ALL=C awk -v ref="branch refs/heads/$1" -v ours="locked ${RD_TURNS_LOCK_REASON}:" -v oursq="locked \"${RD_TURNS_LOCK_REASON}:" '
     BEGIN { RS = ""; FS = "\n" }
     { p = ""; l = 0; m = 0
       for (i = 1; i <= NF; i++) {
@@ -226,7 +226,7 @@ _tl_row_base() { if [[ -n "${TL_TARGET:-}" ]]; then printf '%s\n' "$TL_TARGET"; 
 _tl_row_base_checkout() {
   local p
   if [[ -z "${TL_TARGET:-}" ]]; then _tl_default_checkout_dir; return $?; fi
-  p="$(git worktree list --porcelain 2>/dev/null | awk -v ref="branch refs/heads/$TL_TARGET" '
+  p="$(git worktree list --porcelain 2>/dev/null | LC_ALL=C awk -v ref="branch refs/heads/$TL_TARGET" '
     /^worktree /{p=$0; sub(/^worktree /,"",p); next}
     $0==ref{print p; exit}')"
   [[ -n "$p" ]] || return 1
@@ -763,7 +763,7 @@ _tl_pr_review_rows() {
       # 목록을 본 사용자가 실행 위치를 알 수 있게 기본 체크아웃 경로를 붙인다.
       if [[ "$fr_ref" == null && -n "$trows" ]]; then
         trows="$(printf '%s' "$trows" | TL_LOC="복구 명령은 기본 체크아웃에서 실행합니다: ${cdq} <복구 명령>" \
-          awk -F'\t' -v OFS='\t' '$4 == "대상 판정 실패" { $5 = $5 " / " ENVIRON["TL_LOC"] } { print }')"$'\n'
+          LC_ALL=C awk -F'\t' -v OFS='\t' '$4 == "대상 판정 실패" { $5 = $5 " / " ENVIRON["TL_LOC"] } { print }')"$'\n'
       fi
       rows="${rows}${srows}${trows}"
     }

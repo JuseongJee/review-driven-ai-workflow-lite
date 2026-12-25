@@ -2,11 +2,11 @@
   "version": 1,
   "review": {
     "codex": {
-      "model": "gpt-6.1-sol",
-      "effort": null,
-      "small_task_effort": "medium",
+      "model": "gpt-6.3-astra",
+      "effort": "high",
+      "small_task_effort": "high",
       "review_types": {
-        "spec-plan-review": { "effort": "medium" }
+        "spec-plan-review": { "effort": "high" }
       },
       "rules": []
     },
@@ -58,7 +58,7 @@
     "max_reviewers": 3,
     "login_wait_seconds": 180,
     "reviewers": [
-      { "tool": "codex", "model": "gpt-6.1-sol", "effort": null },
+      { "tool": "codex", "model": "gpt-6.3-astra", "effort": "high" },
       { "tool": "claude", "model": "opus", "effort": null }
     ],
     "model_rank": {

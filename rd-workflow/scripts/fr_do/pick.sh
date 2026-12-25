@@ -6,11 +6,13 @@
 #
 # 사용: bash rd-workflow/scripts/fr_do/pick.sh --mode interactive|headless [--slugs "<s> <s>"] [--max-streams N]
 #        [--root <ROOT>] [--active <active.tsv>] [--exclude "<stem> <stem>"]
-# 출력: stream/order/hold/skip/stale 줄(탭 구분). rc 0 정상 / 2 실행 불가.
+# 출력: stream/order/hold/unread/skip/stale 줄(탭 구분). unread 는 related files 에 값이 있는데 경로를 읽지 못한 FR(대화형만). rc 0 정상 / 2 실행 불가.
 # 인자는 `--opt 값` 과 `--opt=값` 두 형태로 받는다. 같은 인자가 두 번이면 뒤 값이다.
 # 바이너리의 종료 코드 3(판정 불가)은 2 로 바꿔 낸다. 바이너리를 쓸 수 없으면(없음·실행 불가·규약 밖 종료 코드)
 # stdout 에 아무것도 내지 않고 stderr 에 `pick.sh: <사유>` 를 낸 뒤 2 로 끝낸다.
-# git 사실은 대화형일 때만 모은다. 대화형이면 감시 목록(active.tsv) 사본을 브랜치 조회보다 먼저 떠서(파일이 없으면 빈 사본) 그 경로를 넘긴다.
+# --root 가 없으면 현재 폴더가 아니라 이 스크립트가 놓인 저장소의 기준 체크아웃을 쓴다(handoff.py 와 같음). 평소에는 기본 체크아웃,
+# 목표 루프의 루프 체크아웃에 놓인 사본이면 그 체크아웃이고, 이때는 stderr 로 경로를 알린다. 정하지 못하면 2 로 끝낸다.
+# 감시 목록과 브랜치 목록은 대화형일 때만 모은다. 대화형이면 감시 목록(active.tsv) 사본을 브랜치 조회보다 먼저 떠서(파일이 없으면 빈 사본) 그 경로를 넘긴다.
 #
 # bash 3.2 호환.
 set -uo pipefail
@@ -92,10 +94,22 @@ core_reason() {
   REASON="$why"
 }
 
+# base_checkout — 기준 체크아웃 경로. 평소에는 기본 체크아웃(worktree 목록 첫 항목), 목표 루프의 루프 체크아웃에서는 그 체크아웃이다.
+#   _state.sh 의 fr_do_main_root 가 그 판정을 한다. 그 파일이 없는 배치에서는 worktree 목록 첫 항목을 쓴다.
+#   실패 사유(깨진 루프 기록 등)는 stderr 로 나온다.
+default_checkout() { git -C "$SCRIPT_DIR" worktree list --porcelain 2>/dev/null | sed -n '1s/^worktree //p'; }
+base_checkout() {
+  if [ -f "${SCRIPT_DIR}/_state.sh" ]; then
+    ( source "${SCRIPT_DIR}/_state.sh" 2>/dev/null && fr_do_main_root )
+  else
+    default_checkout
+  fi
+}
+
 # run_core — 바이너리를 한 번 실행해 stdout(fd 3 → 바깥 치환)·stderr(안쪽 치환)·종료 코드를 받는다.
 #   종료 코드를 본 뒤에야 stdout 을 낸다. 0·3 에서만 낸다.
 run_core() {
-  local res out err rc n json active="null" main="null" fb="null" gc gout gdir apath snap_ok=1
+  local res out err rc n json active="null" main="null" fb="null" gc gout apath snap_ok=1
   if ! declare -F rd_core_run >/dev/null; then
     core_reason 69 "rd-core 셸 헬퍼가 없습니다: ${SCRIPT_DIR}/../_rd_core_common.sh" pick
     printf 'pick.sh: %s\n' "$REASON" >&2; return 2
@@ -104,13 +118,7 @@ run_core() {
   if [ "$MODE" = interactive ]; then
     apath=""; [ "$ACTIVE_SET" = 0 ] || apath="$ACTIVE"
     if [ "$ACTIVE_SET" = 0 ]; then
-      # 기준 체크아웃: 평소에는 기본 체크아웃(worktree 목록 첫 항목), 목표 루프의 루프 체크아웃에서는 그 체크아웃이다.
-      # _state.sh 의 fr_do_main_root 가 그 판정을 한다. 그 파일이 없는 배치에서는 종전대로 worktree 목록 첫 항목을 쓴다.
-      if [ -f "${SCRIPT_DIR}/_state.sh" ]; then
-        gout="$( source "${SCRIPT_DIR}/_state.sh" 2>/dev/null && fr_do_main_root 2>/dev/null )"; gc=$?
-      else
-        gout="$(git -C "$SCRIPT_DIR" worktree list --porcelain 2>/dev/null | sed -n '1s/^worktree //p')"; gc=$?
-      fi
+      if [ "$ROOT_SET" = 0 ]; then gout="$ROOT"; gc=0; else gout="$(base_checkout 2>/dev/null)"; gc=$?; fi
       if [ "$gc" -eq 0 ] && [ -n "$gout" ]; then
         main="$(rd_json_str "$gout")"
         apath="${gout}/rd-workflow-workspace/.lifecycle/fr-do/active.tsv"
@@ -129,13 +137,12 @@ run_core() {
         snap_ok=0
       fi
     fi
-    gdir="."; [ "$ROOT_SET" = 0 ] || gdir="$ROOT"
     if [ "$snap_ok" = 1 ]; then
-      gout="$(git -C "$gdir" for-each-ref --format='%(refname)' refs/heads/fr 2>/dev/null)"; gc=$?
+      gout="$(git -C "$ROOT" for-each-ref --format='%(refname)' refs/heads/fr 2>/dev/null)"; gc=$?
       [ "$gc" -ne 0 ] || fb="$(rd_json_str "$gout")"
     fi
   fi
-  json="{\"mode\":$(rd_json_str "$MODE"),\"root\":$([ "$ROOT_SET" = 1 ] && rd_json_str "$ROOT" || printf null)"
+  json="{\"mode\":$(rd_json_str "$MODE"),\"root\":$(rd_json_str "$ROOT")"
   json="${json},\"slugs\":$(rd_json_str "$SLUGS"),\"max_streams\":${MAXS_JSON},\"active\":${active}"
   json="${json},\"exclude\":$(rd_json_str "$EXCLUDE"),\"main_checkout\":${main},\"fr_branches\":${fb}}"
   res="$( { err="$(printf '%s' "$json" | rd_core_run fr-index "$RD_FR_INDEX_ABI" pick 2>&1 >&3 3>&-)"; n=$?; printf '%s\037%s\037%s' "$err" "${#err}" "$n"; } 3>&1 )"
@@ -163,6 +170,13 @@ if [ "$ROOT_SET" = 1 ]; then
       printf 'fr_relations.sh: --root 에 값이 없습니다.\npick.sh: candidates 실행 불가 (rc 2)\n' >&2
       exit 2 ;;
   esac
+else
+  ROOT="$(base_checkout)" || ROOT=""
+  if [ -z "$ROOT" ]; then
+    printf 'pick.sh: 기준 체크아웃을 찾지 못했습니다 (스크립트 위치: %s) — --root 로 지정하십시오\n' "$SCRIPT_DIR" >&2
+    exit 2
+  fi
+  [ "$ROOT" -ef "$(default_checkout)" ] || printf 'pick.sh: 기본 체크아웃이 아니라 %s 의 FR 목록을 읽습니다\n' "$ROOT" >&2
 fi
 run_core
 exit $?

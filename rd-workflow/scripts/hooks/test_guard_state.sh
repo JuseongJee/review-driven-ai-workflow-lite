@@ -174,9 +174,8 @@ echo "--- fixture 4: legacy 체인 (CURRENT_TASK '-' → active-fr fallback) ---
 # ---------------------------------------------------------------------------
 # Fixture 6: 손상 task-state(status=이상한값)
 #   get_task_status → 값 그대로 반환("이상한값")
-#   is_nonblocking_status "이상한값" → return 1 (차단 대상)
 # ---------------------------------------------------------------------------
-echo "--- fixture 6: 손상 task-state — 값 반환 + 비차단 판정 ---"
+echo "--- fixture 6: 손상 task-state — 값 반환 ---"
 {
   f="$(make_base_fixture)" || { echo "test_guard_state.sh:235: make_base_fixture 실패 (rc=$?)" >&2; exit 1; }
   _current_fixture="$f"
@@ -186,23 +185,6 @@ echo "--- fixture 6: 손상 task-state — 값 반환 + 비차단 판정 ---"
   # get_task_status는 "이상한값" 그대로 반환해야 함
   result="$(call_guard_fn "$f" "get_task_status")"
   assert_eq "fixture 6a: 손상 task-state(이상한값) → get_task_status='이상한값' 그대로 반환" "이상한값" "$result"
-
-  # is_nonblocking_status "이상한값" → return 1 (차단 대상 = block)
-  (
-    project_root="$f"
-    export project_root
-    export TASK_STATE_PATH="$f/rd-workflow-workspace/.lifecycle/task-state"
-    source "$f/rd-workflow/scripts/hooks/_guard_common.sh"
-    is_nonblocking_status "이상한값"
-  ) 2>/dev/null
-  rc_nonblocking=$?
-  if [[ "$rc_nonblocking" -eq 1 ]]; then
-    echo "[PASS] fixture 6b: is_nonblocking_status('이상한값') = return 1(차단 대상)"
-    PASS=$((PASS + 1))
-  else
-    echo "[FAIL] fixture 6b: is_nonblocking_status('이상한값') expected rc=1 actual rc=$rc_nonblocking" >&2
-    FAIL=$((FAIL + 1))
-  fi
   cleanup_fixture
 }
 

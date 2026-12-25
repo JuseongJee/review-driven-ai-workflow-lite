@@ -749,7 +749,7 @@ if [[ -z "$REF_OID" ]]; then
   DECISION=fresh
 else
   # worktree 등록·생존 여부
-  WT_ALIVE_PATH="$(git worktree list --porcelain | awk -v b="$TARGET_BRANCH" '
+  WT_ALIVE_PATH="$(git worktree list --porcelain | LC_ALL=C awk -v b="$TARGET_BRANCH" '
     /^worktree /{p=$0; sub(/^worktree /,"",p); next}
     $0=="branch refs/heads/"b{print p; exit}')"
   [[ -n "$WT_ALIVE_PATH" && -d "$WT_ALIVE_PATH" ]] || WT_ALIVE_PATH=""
@@ -1123,7 +1123,7 @@ if tasks_lock_acquire promote "$SLUG"; then
 else
   _lock_rc=$?
   if [[ "$_lock_rc" -eq 2 ]]; then
-    echo "promote: 락 상태가 불확실합니다 — 위 stderr 안내(rm -rf 명령)를 확인해 다른 프로세스가 없음을 검증한 뒤 회수하고 재시도하십시오." >&2
+    echo "promote: 락 상태가 불확실합니다 — 위 stderr 의 회수 안내대로 다른 프로세스가 없음을 확인한 뒤 회수하고 재시도하십시오." >&2
   else
     echo "promote: 다른 작업이 색인을 쓰는 중입니다 — 잠시 후 다시 시도하세요." >&2
   fi
@@ -1135,10 +1135,17 @@ LOCK_HELD=1
 # 낸다(AC 15 밴드 2 — brief 208행). `_STEP789_DONE` 이 비어 있는데 rc≠0 이면 이 구간
 # 안에서 죽은 것이다.
 _STEP789_DONE=""
+# macOS 기본 bash 3.2 는 set -e 와 EXIT trap 이 함께 있으면 미정의 변수로 죽을 때 종료 코드를 0 으로 둔다(trap 이 없으면 1).
+#   그래서 끝까지 갔다는 표시(_DONE) 없이 0 으로 끝나면 실패로 바꾼다. trap 을 건 뒤의 정상 종료는 exit 0 대신 leave 로 한다.
+#   TERM 같은 신호로 끝날 때도 trap 의 $? 가 0 일 수 있어 같은 안내가 나온다(TERM 의 종료 상태는 그대로다). 그래서 안내는 원인을 하나로 단정하지 않는다.
+_DONE=0
+leave() { _DONE=1; exit 0; }
 _promote_on_exit() {
-  local ec=$?
+  local ec=$? died=0 rcs
+  rcs="(rc=${ec})"
+  if [[ "$ec" -eq 0 && "$_DONE" -eq 0 ]]; then echo "promote: 명령이 중간에 멈췄습니다(위에 오류가 있으면 그 오류, 없으면 종료 신호 때문입니다). 끝나지 않은 것으로 보십시오." >&2; ec=1; died=1; rcs=""; fi
   if [[ "$ec" -ne 0 && -z "$_STEP789_DONE" ]]; then
-    echo "promote: 착수 중 실패했습니다(rc=${ec}) — 이미 만든 branch·worktree 는 보존됩니다(지우지 않습니다)." >&2
+    echo "promote: 착수 중 실패했습니다${rcs} — 이미 만든 branch·worktree 는 보존됩니다(지우지 않습니다)." >&2
     echo "  대상: fr-branch=${TARGET_BRANCH}, worktree=${TARGET_DIR}" >&2
     echo "  재개: 같은 명령을 다시 실행하십시오(다음 실행은 D11 판정 2·3 번으로 재개합니다)." >&2
   fi
@@ -1156,6 +1163,7 @@ _promote_on_exit() {
     tasks_lock_release
     LOCK_HELD=0
   fi
+  if [[ "$died" -eq 1 ]]; then exit 1; fi
   return 0
 }
 trap '_promote_on_exit' EXIT
@@ -1194,7 +1202,7 @@ _promote_absorb_legacy() {
   git rev-parse --verify --quiet "refs/heads/${legacy_branch}" >/dev/null 2>&1 || return 0
   have="$(tasks_index_get "$legacy_slug" fr-branch 2>/dev/null)" || have=""
   [[ -n "$have" ]] && return 0
-  legacy_wt="$(git worktree list --porcelain | awk -v b="$legacy_branch" '
+  legacy_wt="$(git worktree list --porcelain | LC_ALL=C awk -v b="$legacy_branch" '
     /^worktree /{p=$0; sub(/^worktree /,"",p); next}
     $0=="branch refs/heads/"b{print p; exit}')"
   if [[ -n "$legacy_wt" ]]; then
@@ -1646,6 +1654,7 @@ if [[ -n "$LAUNCH_TOKEN" ]]; then
     sleep 0.25
   done
   if [[ "$_lock_rc" -eq 0 ]]; then
+    LOCK_HELD=1   # 기록 중에 죽으면 EXIT trap 이 이 락도 푼다
     _cur_token="$(tasks_index_get "$SLUG" launch-token 2>/dev/null)" || _cur_token=""
     if [[ "$_cur_token" == "$LAUNCH_TOKEN" ]]; then
       # 새 기동이므로 launch-tab 은 항상 덮어쓴다 — 값이 없으면 빈 값으로 옛 탭을 가리키지 않게 한다.
@@ -1654,6 +1663,7 @@ if [[ -n "$LAUNCH_TOKEN" ]]; then
         launch-reason="$_LAUNCH_REASON" launch-handoff="$_LAUNCH_HANDOFF"
     fi
     tasks_lock_release
+    LOCK_HELD=0
     _rec_ok=1
   else
     [[ -n "$_lock_err" ]] && printf '%s\n' "$_lock_err" >&2
@@ -1698,7 +1708,9 @@ if [[ -n "$LAUNCH_TOKEN" ]]; then
         [[ -z "$_wd_out" ]] || printf '%s\n' "$_wd_out"
       fi
       if [[ "$_wd_rc" -ne 0 ]]; then
-        echo "promote: 호출 세션은 발행 요청을 받으려면 bash rd-workflow/scripts/rd publish watch 를 백그라운드로 실행해 두십시오"
+        echo "promote: 호출 세션은 발행 요청을 받으려면 bash rd-workflow/scripts/rd publish watch 를 백그라운드로 실행해 두십시오 (작업의 멈춤·답 대기·대화 길이는 알리지 않습니다)"
+      elif [[ "$_LAUNCH_BACKEND" == orca ]]; then
+        echo "promote: Orca 로 띄운 작업은 발행 요청·결과만 알립니다 — 멈춤·답 대기·대화 길이는 Orca 화면에서 확인하십시오"
       fi
     fi
   fi
@@ -1716,3 +1728,4 @@ if [[ -n "$LAUNCH_TOKEN" ]]; then
 fi
 
 echo "promote: 완료 (${DECISION}). fr-branch=${TARGET_BRANCH}, worktree=${TARGET_DIR}"
+leave

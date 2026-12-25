@@ -4,6 +4,9 @@
 //! fr-index-legacy-quirks(2026-12-03)가 기대값을 바꾼 행: `pick_root_file_overlap`, `pick_root_file_active_hold`
 //! (`/` 도 `.` 도 없는 `Makefile` 을 경로로 보지 않음). 같은 작업이 더한 행: `legacy/related-funcname`.
 //! 이 행들의 기대값은 그 작업 change spec D6 의 결과입니다.
+//! related-files-path-reading(2026-12-23)이 기대값을 바꾼 행: `pick_root_file_overlap`, `pick_root_file_active_hold`(`unread` 줄),
+//! `pick_non_path_tokens`(백틱 안도 공백으로 나눠 명령의 스크립트 이름을 읽음), `parser/related-tokens`(같은 이유와 `./` 떼기,
+//! `..` 폴더·ASCII 밖 공백이 붙은 단어를 읽지 않음). 기대값은 `_fr_related_files.sh` 의 규칙대로 적었습니다.
 //! I4 행(`I4_ROWS`)은 이관 전에 Python 예외로 죽던 입력이라, 기대값을 짝 행(`-twin`, 문제 바이트 `ff` 를
 //! UTF-8 `ÿ` 로 바꾼 입력)의 stdout 에서 `c3 bf` 를 `ff` 로 되돌려 얻었습니다(spec D9 I4).
 
@@ -400,7 +403,7 @@ static ROWS: &[Row] = &[
         active_known: true,
         fr_branches: None,
         workflow_json: None,
-        stdout: b"stream\t1\t2026-02-01-a,2026-02-01-b\tCLAUDE.md\nstream\t2\t2026-02-01-c,2026-02-01-d\tnewdir/new.sh\nstream\t3\t2026-02-01-e\t\nstream\t4\t2026-02-01-f\t\n",
+        stdout: b"stream\t1\t2026-02-01-a,2026-02-01-b\tCLAUDE.md\nstream\t2\t2026-02-01-c,2026-02-01-d\tnewdir/new.sh\nstream\t3\t2026-02-01-e\t\nstream\t4\t2026-02-01-f\t\nunread\t2026-02-01-e\trelated files \xec\x97\x90 \xea\xb0\x92\xec\x9d\xb4 \xec\x9e\x88\xec\xa7\x80\xeb\xa7\x8c \xea\xb2\xbd\xeb\xa1\x9c\xeb\xa5\xbc \xec\x9d\xbd\xec\xa7\x80 \xeb\xaa\xbb\xed\x95\xb4 \xea\xb2\xb9\xec\xb9\xa8\xec\x9d\x84 \xed\x8c\x90\xec\xa0\x95\xed\x95\x98\xec\xa7\x80 \xeb\xaa\xbb\xed\x95\xa8\nunread\t2026-02-01-f\trelated files \xec\x97\x90 \xea\xb0\x92\xec\x9d\xb4 \xec\x9e\x88\xec\xa7\x80\xeb\xa7\x8c \xea\xb2\xbd\xeb\xa1\x9c\xeb\xa5\xbc \xec\x9d\xbd\xec\xa7\x80 \xeb\xaa\xbb\xed\x95\xb4 \xea\xb2\xb9\xec\xb9\xa8\xec\x9d\x84 \xed\x8c\x90\xec\xa0\x95\xed\x95\x98\xec\xa7\x80 \xeb\xaa\xbb\xed\x95\xa8\n",
         stderr: b"",
         code: 0,
     },
@@ -417,7 +420,7 @@ static ROWS: &[Row] = &[
         active_known: true,
         fr_branches: None,
         workflow_json: None,
-        stdout: b"stream\t1\t2026-02-01-b\t\nhold\t2026-02-01-a\t\xec\x8b\xa4\xed\x96\x89 \xec\xa4\x91 \xec\xa4\x84\xea\xb8\xb0 s9 \xec\x99\x80 \xea\xb2\xb9\xec\xb9\xa8\n",
+        stdout: b"stream\t1\t2026-02-01-b\t\nhold\t2026-02-01-a\t\xec\x8b\xa4\xed\x96\x89 \xec\xa4\x91 \xec\xa4\x84\xea\xb8\xb0 s9 \xec\x99\x80 \xea\xb2\xb9\xec\xb9\xa8\nunread\t2026-02-01-b\trelated files \xec\x97\x90 \xea\xb0\x92\xec\x9d\xb4 \xec\x9e\x88\xec\xa7\x80\xeb\xa7\x8c \xea\xb2\xbd\xeb\xa1\x9c\xeb\xa5\xbc \xec\x9d\xbd\xec\xa7\x80 \xeb\xaa\xbb\xed\x95\xb4 \xea\xb2\xb9\xec\xb9\xa8\xec\x9d\x84 \xed\x8c\x90\xec\xa0\x95\xed\x95\x98\xec\xa7\x80 \xeb\xaa\xbb\xed\x95\xa8\n",
         stderr: b"",
         code: 0,
     },
@@ -434,7 +437,7 @@ static ROWS: &[Row] = &[
         active_known: true,
         fr_branches: None,
         workflow_json: None,
-        stdout: b"stream\t1\t2026-02-01-a\t\nstream\t2\t2026-02-01-b\t\n",
+        stdout: b"stream\t1\t2026-02-01-a,2026-02-01-b\tfr_relations.sh\n",
         stderr: b"",
         code: 0,
     },
@@ -553,7 +556,7 @@ static ROWS: &[Row] = &[
         active_known: true,
         fr_branches: None,
         workflow_json: None,
-        stdout: b"stream\t1\t2026-02-01-a\ta/1;b/2;c/3;d/4;e/5;f/6;m/12;_ROOT_FILES/g/7;./h/8;i/../9;j/10/\nstream\t2\t2026-02-01-b\tz/1\nstream\t3\t2026-02-01-c\t\n",
+        stdout: b"stream\t1\t2026-02-01-a\ta/1;b/2;fr_relations.sh;c/3;_ROOT_FILES/g/7;h/8;j/10/\nstream\t2\t2026-02-01-b\tz/1\nstream\t3\t2026-02-01-c\t\n",
         stderr: b"",
         code: 0,
     },

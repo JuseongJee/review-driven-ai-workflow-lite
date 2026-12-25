@@ -48,9 +48,10 @@ fi
 # 브랜치는 전체 ref 로 읽습니다. `--short` 는 같은 이름의 태그가 있으면 `heads/fr/<slug>` 를 내어 fr 판정을 놓칩니다.
 task_slug=""
 current_ref="$(git symbolic-ref --quiet HEAD 2>/dev/null)" || current_ref=""
-if [[ "$current_ref" == refs/heads/fr/* ]]; then
-  task_slug="$(to_safe_slug "${current_ref#refs/heads/fr/}")"
-fi
+case "$current_ref" in
+  refs/heads/fr/*) task_slug="$(to_safe_slug "${current_ref#refs/heads/fr/}")" ;;
+  refs/heads/light/*) task_slug="$(to_safe_slug "${current_ref#refs/heads/light/}")" ;;
+esac
 
 timestamp="$(date '+%Y%m%d_%H%M%S')"
 if [[ -n "$task_slug" && "$safe_slug" != [0-9][0-9][0-9][0-9]-"${task_slug}"-spec-plan-review ]]; then
@@ -58,7 +59,12 @@ if [[ -n "$task_slug" && "$safe_slug" != [0-9][0-9][0-9][0-9]-"${task_slug}"-spe
 else
   session_id="${timestamp}_${safe_slug}"
 fi
-session_dir="rd-workflow-workspace/handoffs/review_pipeline/${session_id}"
+# 세션을 둘 폴더. rd light review 는 커밋하지 않는 자리(.lifecycle/light-review)를 환경 변수로 넘깁니다. 저장소 안의 상대 경로만 받습니다.
+session_parent="${RD_REVIEW_SESSION_PARENT:-rd-workflow-workspace/handoffs/review_pipeline}"
+case "/${session_parent}/" in
+  //*|*/../*) echo "RD_REVIEW_SESSION_PARENT 는 저장소 안의 상대 경로여야 합니다 (받은 값: ${session_parent})" >&2; exit 1 ;;
+esac
+session_dir="${session_parent%/}/${session_id}"
 
 mkdir -p "${session_dir}/turns"
 
@@ -98,7 +104,7 @@ Author
 ${turn_limit} total turns in \`turns/*.md\`
 
 ## Stop Rule
-- 기본값: 최신 Reviewer 턴이 \`이의 없음\`을 명시할 때까지 Author와 Reviewer가 번갈아 검토한다.
+- 기본값: \`rd review converged <세션>\` 이 \`converged\` 로 판정할 때까지 Author와 Reviewer가 번갈아 검토한다. 이의 없이 끝났는데 남은 후보의 확인 턴이 있으면 Author 턴을 쓰지 않고 \`run_review_turn.sh\` 를 그대로 다시 실행한다.
 - Author는 Reviewer 지적에 답한 뒤 최신 Reviewer 재확인 없이 \`awaiting-user\`로 넘기지 않는다.
 - \`awaiting-user\`로 전환하는 경우는 둘뿐이다: 요구사항·범위가 바뀌는 선택이 필요할 때, 총 턴 수가 턴 한도에 닿았을 때. 이의 없음으로 수렴한 세션도 \`awaiting-user\`로 끝난다.
 - 총 턴 수가 ${turn_limit}에 도달하면 더 이상 다음 턴을 만들지 않고 \`awaiting-user\`로 전환한다.

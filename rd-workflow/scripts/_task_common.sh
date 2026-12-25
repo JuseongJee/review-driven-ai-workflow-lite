@@ -86,7 +86,8 @@ assert_no_symlink_in_path() {
 # LC-19/21: 상태 전이표 — 단일 출처 (spec §5). 모든 상태→'대기 중'은 중단/rollback 경로(LC-14).
 # '구현 중→spec/plan 작성 중'은 autopilot 모드 B→A 중간 승격 경로 (autopilot SKILL.md "실행 모드" 참조).
 # '아카이브 보류'(change-spec §4.1)는 리뷰 종결과 발행 사이의 상태다. 'diff review 대기' 에서
-# 들어와 '완료' 로 나가며, '구현 중' 으로 되돌아갈 수도 있다 — 리뷰 후 변경이 필요해진 경우이고,
+# 들어오고, 발행하면 archive.sh 가 '대기 중' 으로 되돌린다('완료' 를 쓰는 스크립트는 없다).
+# '구현 중' 으로 되돌아갈 수도 있다 — 리뷰 후 변경이 필요해진 경우이고,
 # 그때는 보호 트리 해시 판정이 기존 종결을 무효로 만든다.
 # '아카이브 보류→검증 중' 은 외부 검증 대기다. 돌아올 때는 '검증 중→diff review 대기→아카이브 보류'.
 # '구현 대기'(change-spec 2026-09-24-1836-task-status-no-implementation-pending)는 spec/plan
@@ -140,7 +141,7 @@ task_set_status() {
           allowed="${allowed:+$allowed, }${cand}"
         fi
       done
-      echo "전이표 위반: ${from} → ${to}. 허용된 다음 상태: ${allowed:-없음} (그래도 강제 전이하려면 --force)" >&2
+      echo "전이표 위반: ${from} → ${to}. 허용된 다음 상태: ${allowed:-없음} (강제 전이 --force 를 쓸지는 사람이 정합니다)" >&2
       return 4
     fi
   fi
@@ -1383,7 +1384,7 @@ task_set_title() {
   if [[ -n "$cur" && "$cur" != "-" && "$cur" != "$slug" && "$force" != "1" ]]; then
     echo "set-title: 이미 다른 작업 이름이 있습니다 — 현재 값: '${cur}'" >&2
     echo "  작업 이름은 시작 시 1회 정하고 archive 까지 유지합니다." >&2
-    echo "  정말 바꾸려면 --force 를 쓰세요 (복구 전용)." >&2
+    echo "  복구하려고 바꿔야 하는지는 사람이 정합니다: --force (복구 전용)." >&2
     return 2
   fi
   # 미러 섹션 부재를 **task-state 쓰기 전에** 잡는다. 뒤에서 잡으면 권위는 갱신되고

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 호출 세션(AI)이 줄기 세션을 읽고 말 거는 명령입니다(claude_skills/fr/do.md 「감시 이벤트 처리」 가 부릅니다). bash 3.2 호환.
-#   줄기는 slug 로 가리킵니다. 줄기의 백엔드(작업 색인의 launch-backend, 빈 값은 herdr)와 에이전트 이름(32자 초과 slug 는 잘린 이름)은
+#   줄기는 slug 로 가리킵니다. 줄기의 백엔드(작업 색인이나 light 줄기 기록의 launch-backend, 빈 값은 herdr)와 에이전트 이름(32자 초과 slug 는 잘린 이름)은
 #   이 스크립트가 정하고, 세션은 그 백엔드의 동작(상태·화면·보내기 — docs/guides/session-backends.md)으로 다룹니다.
 # 사용: bash rd-workflow/scripts/fr_do/stream.sh <명령> [인자]
 #   backend              이 세션의 백엔드를 한 줄로 냅니다(herdr|hc|orca|none). herdr·hc 면 rc 0(대화형 병렬을 쓸 수 있음), 그 밖은 rc 1.
@@ -32,8 +32,7 @@ project_root="$ROOT"
 source "$HERE/../lifecycle/_lifecycle_common.sh"
 source "$HERE/../lifecycle/_tasks_index.sh"
 source "$HERE/../lifecycle/session_launch.sh"
-be="$(tasks_index_get "$slug" launch-backend 2>/dev/null)" || be=""
-[[ -n "$be" ]] || be=herdr
+be="$(fr_do_stream_backend "$slug")"
 name="$(fr_do_agent_name "$slug")"
 # 한 줄 <상태>⇥<변화 표지>⇥<화면 ID>. 동작이 없는 백엔드는 rc 3(안내는 디스패치가 stderr 로 냄), 판정 불가는 rc 1.
 line="$(session_backend_call "$be" status "$name" </dev/null)"; src=$?

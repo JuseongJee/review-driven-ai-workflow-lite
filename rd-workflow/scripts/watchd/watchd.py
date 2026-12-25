@@ -932,7 +932,7 @@ def cmd_register(argv):
     except (RuntimeError, OSError, ValueError) as e:
         print("감시: 공유 데몬에 연결하지 못했습니다 — %s" % e)
         return 5
-    print("감시: 공유 데몬에 등록했습니다 (%s) — 사건이 생기면 이 세션에 알림이 옵니다" % channel)
+    print("감시: 공유 데몬에 등록했습니다 (%s) — 이 저장소의 발행 요청·결과와, 여기서 띄운 작업의 멈춤·답 대기·대화 길이를 이 세션에 알립니다" % channel)
     return 0
 
 

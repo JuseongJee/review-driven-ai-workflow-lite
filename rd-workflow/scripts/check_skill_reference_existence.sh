@@ -144,9 +144,7 @@ _skref_main() {
   exit 0
 }
 
-# 직접 실행될 때만 main을 호출한다 — source될 때(check_fr_related_files_existence.sh
-# 가 skref_match_path_token_r()·skref_inline_segments_r()만 가져다 쓸 때)는 이 아래가
-# 실행되지 않는다(spec D1).
+# 직접 실행될 때만 main을 호출한다 — source될 때는 이 아래가 실행되지 않는다.
 if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
   _skref_main "$@"
 fi

@@ -692,6 +692,8 @@ echo "== archive Step 0 기본 체크아웃 검사 (archive-clean-check-transien
 # 비교할 수 없는 인용 경로는 겹침이다. 같은 폴더의 다른 파일(a/z.txt)·무관한 파일(d.txt)은 겹치지 않는다.
 _ov="$(archive_untracked_overlap "$(printf 'a/b.txt\nc.txt\n')" "$(printf 'a/b.txt\na\nc.txt/x\na/z.txt\nd.txt\n"q\\tq"\n')")"
 assert_eq "$_ov" "$(printf 'a/b.txt\na\nc.txt/x\n"q\\tq"')" "archive_untracked_overlap: 같은 경로·상위 폴더 충돌·인용 경로만 겹침"
+# macOS awk 는 en_US.UTF-8 에서 `한글*` 과 `*` 를 == 로 같다고 한다(없는 로캘이면 bash 가 경고만 내고 C 로 돈다).
+assert_eq "$( { export LC_ALL=en_US.UTF-8; } 2>/dev/null; archive_untracked_overlap '한글*' other.txt )" "" "archive_untracked_overlap: 한글이 든 경로를 모두 겹침 표식(*)으로 보지 않음"
 # 추적 변경 대기 — 대기 중에 사라지면 통과하고, 상한 뒤에도 남으면 멈춘다. 실제로 기다린다(합쳐 약 5초, 대부분 sleep).
 #   사라지는 사례가 없으면 루프가 다시 보지 않는 실수(한 번 보고 바로 멈춤)를 잡지 못한다.
 _cw="$TMPDIR_TEST/clean-wait"
@@ -2923,6 +2925,14 @@ if gdb_in "$R" >/dev/null; then FAIL=$((FAIL+1)); echo "  FAIL: 후보 전무에
 R="$GDB_TMP/c7"; make_gdb_repo "$R" master
 assert_eq "$( cd "$R" && get_main_worktree_path )" "$( cd "$R" && pwd -P )" "get_main_worktree_path master 일반화"
 
+# 한글 기본 브랜치: 이름의 한글만 다른 브랜치의 worktree 가 목록에서 먼저 나와도 기본 브랜치의 worktree 를 고른다.
+# macOS awk 는 en_US.UTF-8 에서 서로 다른 한글을 == 로 같다고 하므로 그런 환경이면 그 로캘로 부른다.
+R="$GDB_TMP/c8"; make_gdb_repo "$R" 개발
+mkdir -p "$R/rd-workflow/config"; printf '{"default_branch":"배포"}\n' > "$R/rd-workflow/config/workflow.json"
+git -C "$R" worktree add -q -b 배포 "$GDB_TMP/c8-wt" >/dev/null 2>&1
+assert_eq "$( cd "$R" && unset project_root && if LC_ALL=en_US.UTF-8 awk 'BEGIN{exit !("상세"=="제목")}' 2>/dev/null; then export LC_ALL=en_US.UTF-8; fi; get_main_worktree_path )" \
+  "$( cd "$GDB_TMP/c8-wt" && pwd -P )" "get_main_worktree_path 한글 기본 브랜치"
+
 rm -rf "$GDB_TMP"
 
 echo "== registration_commit_shape / classify_ahead_commits =="
@@ -4009,6 +4019,48 @@ fi
 _blk_leave
 ) >"$_BLK_DIR/rollback2.out" 2>"$_BLK_DIR/rollback2.err" &
 _blk_started rollback2
+fi
+
+# 블록 exit-guard — archive·promote·rollback 이 락을 잡은 뒤 미정의 변수로 죽으면 0 이 아닌 코드로 끝난다(lifecycle-exit-zero-on-bash32-arith).
+#   없으면 새는 실수: bash 3.2 는 set -e + EXIT trap 에서 미정의 변수로 죽을 때 종료 코드를 0 으로 둔다 — 실패한 발행·착수가 성공으로 보인다.
+#   정상 종료(0)가 실패로 바뀌지 않는지는 이 스크립트들을 끝까지 부르는 다른 블록과 test_integration.sh·test_direct_pr.sh 가 본다.
+if _blk_want exit-guard; then
+(
+_blk_enter exit-guard
+trap 'ec=$?; echo "  FAIL: 블록 ${_BLK_NAME} 이 line ${LINENO} 에서 rc=${ec} 로 중단됐습니다 (조용한 중단)" >&2' ERR
+echo "== 미정의 변수로 죽은 lifecycle 스크립트의 종료 코드 =="
+EGREPO="$(mktemp -d)" || { echo "test_lifecycle.sh: 임시 디렉터리 생성 실패 (exit-guard 저장소)" >&2; exit 1; }
+[[ -n "$EGREPO" && -d "$EGREPO" ]] || { echo "test_lifecycle.sh: 임시 디렉터리 경로 검증 실패 (exit-guard 저장소)" >&2; exit 1; }
+EGREPO="$(cd "$EGREPO" && pwd -P)"
+_ast_cleanup+=("$EGREPO")
+seed_repo "$EGREPO"
+# RDT_DIE 를 주면 락을 잡은 뒤 부르는 라이브러리 함수가 미정의 변수를 읽는다. 커밋해 두어 archive 의 clean 검사를 지난다.
+cat >> "$EGREPO/rd-workflow/scripts/lifecycle/_tasks_index.sh" <<'EOF_EG'
+case "${RDT_DIE:-}" in
+  promote) tasks_index_upsert() { (( rdt_undefined > 0 )); } ;;
+  promote-record) eval "_rdt_$(declare -f tasks_index_upsert)"   # 기동 결과 기록(launch=…)에서만 죽는다 — 다시 잡은 락 구간
+                  tasks_index_upsert() { if [[ "$2" == launch=* ]]; then (( rdt_undefined > 0 )); fi; _rdt_tasks_index_upsert "$@"; } ;;
+  rollback) tasks_index_remove() { echo "$rdt_undefined"; } ;;
+esac
+EOF_EG
+echo '[[ "${RDT_DIE:-}" != archive ]] || archive_status_precheck() { (( rdt_undefined > 0 )); }' >> "$EGREPO/rd-workflow/scripts/hooks/_guard_common.sh"
+git -C "$EGREPO" add -A && git -C "$EGREPO" commit -qm "exit-guard fixture"
+EGLC="$EGREPO/rd-workflow/scripts/lifecycle"
+eg_die() {  # <단계> <스크립트> <인자…> — 죽인 실행이 1 로 끝나고, 멈췄다고 알리고, 락을 남기지 않는지
+  local step="$1" sh="$2" out rc=0; shift 2
+  out="$(cd "$EGREPO" && RDT_DIE="$step" bash "$EGLC/$sh" "$@" 2>&1)" || rc=$?
+  [[ "$out" == *"rdt_undefined: unbound variable"* ]] || { fail "$sh: 주입한 자리까지 가지 못했습니다 — rc=$rc out=$out"; return 0; }
+  assert_eq "$rc|$([[ "$out" == *"중간에 멈췄습니다"* ]] && echo 안내 || echo 안내없음)|$([[ -e "$EGREPO/.git/rd-workflow/tasks.lock" ]] && echo 락남음 || echo 락없음)" \
+    "1|안내|락없음" "$sh($step): 락을 잡은 뒤 미정의 변수로 죽으면 rc 1 + 안내, 락 해제"
+}
+bash "$EGLC/promote.sh" --short-title eg-a --size large --source-fr - >/dev/null 2>&1
+eg_die promote promote.sh --short-title eg-b --size large --source-fr -
+eg_die promote-record promote.sh --short-title eg-c --size large --source-fr -
+eg_die archive archive.sh --task eg-a --no-remote
+eg_die rollback promote_rollback.sh --task eg-a
+_blk_leave
+) >"$_BLK_DIR/exit-guard.out" 2>"$_BLK_DIR/exit-guard.err" &
+_blk_started exit-guard
 fi
 
 # 블록 rollback-orca — Orca 갈래 resolve-launch·rollback (새 저장소, 자기 stub 폴더).

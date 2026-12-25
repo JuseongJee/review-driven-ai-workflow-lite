@@ -8,6 +8,10 @@ export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
 export GIT_ALLOW_PROTOCOL=file
 
+# macOS awk·sort -u 는 en_US.UTF-8 에서 서로 다른 한글을 같다고 한다. 그런 환경이면 이 파일을 그 로캘로 돌려
+# 한글 이름을 다루는 제품 awk·sort 에서 LC_ALL=C 가 빠지는 회귀를 잡는다.
+if LC_ALL=en_US.UTF-8 awk 'BEGIN{exit !("상세"=="제목")}' 2>/dev/null; then export LC_ALL=en_US.UTF-8; fi
+
 PASS=0; FAIL=0
 pass() { PASS=$((PASS+1)); echo "  PASS: $1"; }
 fail() { FAIL=$((FAIL+1)); echo "  FAIL: $1" >&2; }
@@ -286,9 +290,10 @@ echo "[S3d] 안쪽 .gitmodules 의 ignore=all 은 출력 누락으로 차단한�
 N3="$(nested_copy "$TMP/s3d")"
 A="$(head_of "$N3")"
 git -C "$N3/my mid" config -f .gitmodules "submodule.inner.ignore" all; git -C "$N3/my mid" add .gitmodules; git -C "$N3/my mid" commit -q -m ign-inner
+: > "$N3/my mid/inner/가.txt"; : > "$N3/my mid/inner/나.txt"; git -C "$N3/my mid/inner" add -A
 bump "$N3" two; B="$(head_of "$N3")"
 chk "$N3" "$A" "$B"
-[[ "$CK_RC" == 1 ]] && has "출력 누락" "$CK_ERR" && has "my mid/inner/" "$CK_ERR" \
+[[ "$CK_RC" == 1 ]] && has "출력 누락" "$CK_ERR" && has "my mid/inner/가.txt" "$CK_ERR" && has "my mid/inner/나.txt" "$CK_ERR" \
   && pass "S3d" || fail "S3d rc=$CK_RC err=$CK_ERR"
 
 echo "[S3e] 새 커밋 객체가 없으면 객체 부재로 차단한다"

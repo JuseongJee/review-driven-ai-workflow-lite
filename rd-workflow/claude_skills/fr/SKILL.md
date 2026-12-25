@@ -2,10 +2,10 @@
 name: fr
 description: >
   Manage future requests — add, list, prioritize, lifecycle, take team GitHub Issues, hand FRs to the team.
-  Subcommands: /fr add, /fr list, /fr pri, /fr inspect, /fr groom, /fr archive, /fr park, /fr status, /fr take, /fr push, /fr do (/fr batch is an alias of /fr do --headless until the next release).
+  Subcommands: /fr add, /fr list, /fr pri, /fr inspect, /fr groom, /fr archive, /fr park, /fr status, /fr take, /fr push, /fr do.
   Use when the user wants to manage backlog items.
   Model self-invocation is limited to list / pri / inspect and local add; take (claims a team Issue), push (creates a GitHub Issue)
-  and do (batch alias), groom, archive, park, status all require an explicit user request.
+  and do, groom, archive, park, status all require an explicit user request.
 user-invocable: true
 ---
 
@@ -30,7 +30,7 @@ user-invocable: true
 | `pull` | `rd-workflow/claude_skills/fr/pull.md` 파일이 있으면(rd 정본 저장소) `fr/github.md` 와 그 파일을 Read 하고 그 절차(결함 보고 흡수)를 따릅니다. 파일이 없으면 "`/fr pull` 은 없어졌습니다 — 팀 Issue 는 `/fr take` 로 집습니다" 를 출력하고 파일을 바꾸지 않습니다. |
 | `sync` | "`/fr sync` 는 없어졌습니다 — 팀 Issue 는 `/fr take` 로 집고, 내 FR 은 `/fr push` 로 넘깁니다" 를 출력하고 파일을 바꾸지 않습니다. |
 | `do` | Read `rd-workflow/claude_skills/fr/do.md` and follow it. |
-| `batch` | 별칭입니다. Read `rd-workflow/claude_skills/fr/do.md` 의 「`/fr batch` 별칭」 절 and follow it. |
+| `batch` | "`/fr batch` 는 없어졌습니다 — 무인 순차 실행은 `/fr do --headless` 를 쓰십시오" 를 출력하고 아무것도 실행하지 않습니다. |
 | 그 외 / 인자 없음 | `bash rd-workflow/scripts/fr_cmd.sh usage` 의 출력(사용법)을 보이고 끝냅니다. 파일을 절대 수정하지 않습니다. |
 
 스크립트가 0 이 아닌 종료 코드를 내면 stderr 안내를 그대로 보이고 멈춥니다. 표를 다시 조립하거나 인덱스를 손으로 고쳐 이어 가지 않습니다.

@@ -16,7 +16,8 @@ resolve_path() {
 extract_section() {
   local file="$1"
   local section="$2"
-  awk -v target="## ${section}" '
+  # LC_ALL=C — macOS awk 는 en_US.UTF-8 에서 서로 다른 한글을 == 로 같다고 한다(다른 한글 절까지 읽는다).
+  LC_ALL=C awk -v target="## ${section}" '
     $0 == target { in_section = 1; next }
     in_section && /^## / { exit }
     in_section { print }
@@ -209,6 +210,22 @@ _strip_html_comments() {
   '
 }
 
+# review_in_repo <저장소 상대 경로|""> <명령> [인자…] — 리뷰 대상 커밋이 다른 저장소(submodule)에 있으면 그 저장소에서 명령을 돌립니다.
+# 값이 비면 지금 저장소에서 그대로 돌립니다. rd_repo_root 가 project_root 를 보므로 함께 바꿉니다.
+# PROJECT_ROOT 는 보지 않습니다. 리뷰어가 다른 저장소의 rd 를 돌리면 바깥 run_review_turn.sh 가 export 한 값을 물려받기 때문입니다.
+review_in_repo() {
+  local rel="$1"; shift
+  if [[ -z "$rel" ]]; then "$@"; return; fi
+  ( cd "${project_root:-.}/${rel}" 2>/dev/null && project_root="$PWD" && "$@" )
+}
+
+# review_diff_target <저장소 상대 경로|""> <base> <head> — 리뷰 대상 문자열. 다른 저장소면 `git -C <경로>` 로 시작합니다.
+review_diff_target() {
+  local rel="$1" t
+  t="$(review_in_repo "$rel" rd_review_diff_target "$2" "$3")" || return 1
+  if [[ -n "$rel" ]]; then printf 'git -C %q %s\n' "$rel" "${t#git }"; else printf '%s\n' "$t"; fi
+}
+
 # AC 누락 enforcement notice 생성 (safeguard-ac-enforcement)
 # 사용: build_ac_enforcement_notice [request_md_path]
 # 출력: 주입할 notice 문자열. 주입 불필요(AC 채워짐) 시 빈 문자열.
@@ -217,9 +234,11 @@ build_ac_enforcement_notice() {
   local req="${1:-${PROJECT_ROOT:-.}/${REVIEW_REQUEST_FILE:-REQUEST.md}}"
   [[ -f "$req" ]] || return 0
 
-  local ac_meaningful reason
+  local ac_meaningful reason ac_head="Acceptance Criteria"
+  # rd light 의 기록 한 장은 완료 기준을 「완료 기준」 절에 적습니다.
+  if ! grep -qx '## Acceptance Criteria' "$req" && grep -qx '## 완료 기준' "$req"; then ac_head="완료 기준"; fi
   # AC 비어있음 판정 (강화): HTML comment(한 줄+multi-line) 제거 → '-' 단독/공백 줄 제외 → 남은 의미있는 줄
-  ac_meaningful="$(extract_section "$req" "Acceptance Criteria" \
+  ac_meaningful="$(extract_section "$req" "$ac_head" \
     | _strip_html_comments \
     | awk 'NF && $0 !~ /^[[:space:]]*-[[:space:]]*$/ {print}')"
 
@@ -664,7 +683,7 @@ judge_pick_candidate() {
 judge_latest_verdicts() {
   local runs="${1}/judge_runs.tsv"
   [[ -f "$runs" ]] || return 0
-  awk -F'\t' '
+  LC_ALL=C awk -F'\t' '
     $1 !~ /^#/ && $10 == "ok" && $6 != "-" && $7 != "판정 없음" {
       if (!($6 in row)) order[++n] = $6
       row[$6] = $6 "\t" $7 "\t" $8 "\t" $9 "\t" $1
@@ -679,7 +698,8 @@ judge_latest_verdicts() {
 judge_parse() {
   local file="$1"; shift
   [[ -f "$file" ]] || return 1
-  awk -v targets="$*" '
+  # LC_ALL=C — 판정·칸 이름(한글)을 바이트로 비교한다(extract_section 과 같은 이유).
+  LC_ALL=C awk -v targets="$*" '
     BEGIN {
       n = split(targets, T, " ")
       for (i = 1; i <= n; i++) want[T[i]] = 1
@@ -1280,7 +1300,12 @@ build_review_prompt() {
   # 기록 커밋 뒤에는 루트 REQUEST.md 가 빈 템플릿입니다. 리뷰어가 그 파일을 보고 완료 기준이 없다고
   # 판단하지 않도록, 보관본을 쓸 때만 그 경로를 완료 기준 출처로 알립니다.
   local _rp_request_line=""
-  if [[ -n "${REVIEW_REQUEST_FILE:-}" && "${REVIEW_REQUEST_FILE}" != "REQUEST.md" ]]; then
+  if [[ -n "${REVIEW_REQUEST_RECORD:-}" ]]; then
+    _rp_request_line="
+Task record (goal, completion criteria, decisions, out-of-scope items): ${REVIEW_REQUEST_FILE}
+- This task has no REQUEST.md. Read this file wherever the review criteria refer to REQUEST.md or acceptance criteria (「완료 기준」). Do not treat the empty root REQUEST.md as missing acceptance criteria.
+"
+  elif [[ -n "${REVIEW_REQUEST_FILE:-}" && "${REVIEW_REQUEST_FILE}" != "REQUEST.md" ]]; then
     _rp_request_line="
 Task REQUEST (acceptance criteria and Risk Tier): ${REVIEW_REQUEST_FILE}
 - The root REQUEST.md was emptied by the archive record commit. Read this archived copy wherever the review criteria refer to REQUEST.md. Do not treat the empty root REQUEST.md as missing acceptance criteria.
@@ -1470,9 +1495,9 @@ UNWANTED POINTS (every reviewer turn):
   - 문서·출력 메시지 문체. 서술이 사실과 틀린 경우는 동작 결함으로 지적할 수 있습니다.
   - 측정 근거 없는 성능 미세 최적화
   - import·함수 배치 순서
-  - 테스트 추가 요구
+  - 테스트 추가 요구. 고친 동작을 덮는 테스트가 없다는 사실은 요구가 아니므로 "메모:" 줄로 적습니다.
   - 커밋 메시지·PR 본문·완료 보고·REQUEST 형식
-- If the Author answers an open objection with a line "- F<number> — 금지 범주(<category>). 응답 생략", remove that objection from Open Issues. If it is worth keeping, move it to a "메모:" line. Raise it again as an objection only with evidence of a behaviour defect.
+- If the Author answers an open objection with a line "- F<number> — 금지 범주(<category>). 응답 생략", remove that objection from Open Issues and do not move it to a "메모:" line. Raise it again as an objection only with evidence of a behaviour defect.
 - Do not raise again an Author rebuttal that an earlier Reviewer turn accepted and removed from Open Issues, unless you give new evidence (a "path:line" citation or a run result). If the Author answers such an objection with "- F<number> — 재제기(턴 NNN 에서 받아들임). 응답 생략" and you have no new evidence, remove it from Open Issues.
 - A defect that existed before this task's change and lies outside what the task changed is not an objection and is not a request to the Author. Write it at the end of Summary as one line: "범위 밖: <항목> — FR 등록 후보". Do not ask the Author to fix it in this task.
 
@@ -1554,7 +1579,7 @@ Findings format (a script checks it after your turn; violations are shown to the
 - Give every main finding at least one line "  - 근거: \`path:line\` — \`verbatim text\`". The path is relative to the project root. Copy the text exactly from within 3 lines of that line.
 - Move a finding you cannot cite to a "### 부록: 인용하지 못한 발견" subsection.
 - If there are no findings, write the single line "- 없음". Put resolutions and agreements in Agreement, not in Findings.
-- Removal candidates use the same head line, with "제거:" at the start of the title.
+- Removal candidates are not findings. Write each one at the end of Summary as one line: "제거: <path> — <content>".
 Example:
 ## Findings
 - F3 <title>

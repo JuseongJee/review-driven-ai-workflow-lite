@@ -144,6 +144,67 @@ run "$DETAIL" --root "$REPO"
 check_contains "병합 때만 생긴 수정도 집계" "변경 2건" "$FIRST"
 check_contains "목록 첫 줄이 그 병합" "merge: side2 와 함께 x 수정" "$(printf '%s\n' "$OUT" | sed -n 2p)"
 
+echo "[라우트 경로]"
+# ( ) [ ] + 가 든 경로를 읽고, [ ] 를 glob 으로 풀지 않는다([s] 가 폴더 s 와 맞으면 안 된다).
+new_repo
+R1='src/routes/(lnb)/[[lang]]/[s]/+page.svelte'; R2='src/routes/+error.svelte'
+bump "$R1"; bump "$R2"; bump 'src/routes/(lnb)/l/s/+page.svelte'
+detail "- related files: ${R1}, ${R2}"; commit_all "docs: 상세 등록"
+bump "$R1"; commit_all "fix: 라우트 수정"
+bump 'src/routes/(lnb)/l/s/+page.svelte'; commit_all "fix: 다른 폴더 수정"
+run "$DETAIL" --root "$REPO"
+check_contains "라우트 경로 변경 1건" "변경 1건" "$FIRST"
+check_contains "라우트 경로 2개" "경로 2개" "$FIRST"
+
+echo "[값이 있는데 경로를 읽지 못함]"
+new_repo
+detail '- related files: 로그인 화면 쪽'; commit_all "docs: 상세 등록"
+run "$DETAIL" --root "$REPO"
+check_contains "0건이 아니라 판정 불가" "판정 불가 (related files 에 값이 있지만" "$FIRST"
+
+echo "[submodule]"
+new_sub_repo() { # REPO 에 submodule app(파일 src/a.ts, 등록 전 커밋 1개)을 붙인다
+  new_repo
+  rm -rf "${base:?}/sub"; git init -q "${base}/sub"; mkdir "${base}/sub/src"
+  echo 1 > "${base}/sub/src/a.ts"; git -C "${base}/sub" add -A; git -C "${base}/sub" commit -q -m "init"
+  git -C "$REPO" -c protocol.file.allow=always submodule --quiet add "${base}/sub" app 2>/dev/null
+}
+sub_commit() { # sub_commit <파일> <제목> — submodule 체크아웃에 커밋한다
+  echo "$RANDOM" >> "${REPO}/app/$1"; git -C "${REPO}/app" add -A; git -C "${REPO}/app" commit -q -m "$2"
+}
+new_sub_repo
+bump scripts/y.sh
+detail '- related files: app/src/a.ts, scripts/y.sh'; commit_all "docs: 상세 등록"
+sub_commit src/other.ts "chore: 무관"; commit_all "chore: gitlink 갱신"
+run "$DETAIL" --root "$REPO"
+check_contains "submodule 무관한 커밋은 0건" "변경 0건" "$FIRST"
+sub_commit src/a.ts "fix: submodule 수정"
+run "$DETAIL" --root "$REPO"
+check_contains "submodule 안 커밋 집계" "변경 1건" "$FIRST"
+check_contains "submodule 커밋 제목" "fix: submodule 수정" "$OUT"
+# 바깥 저장소만 pull 한 상태: HEAD 의 gitlink 는 새 커밋인데 체크아웃은 등록 때 커밋이다.
+commit_all "chore: gitlink 갱신 2"; new_link="$(git -C "${REPO}/app" rev-parse HEAD)"
+git -C "${REPO}/app" checkout -q HEAD~2
+run "$DETAIL" --root "$REPO"
+check_contains "뒤처진 submodule 은 0건이 아니라 판정 불가" "판정 불가 (submodule 경로" "$FIRST"
+git -C "${REPO}/app" checkout -q "$new_link"
+run "$DETAIL" --root "$REPO"
+check_contains "submodule 을 갱신하면 셈" "변경 1건" "$FIRST"
+git -C "$REPO" submodule --quiet deinit -f app
+run "$DETAIL" --root "$REPO"
+check_contains "체크아웃 안 된 submodule 은 판정 불가" "판정 불가 (submodule 경로" "$FIRST"
+bump scripts/y.sh; commit_all "fix: 바깥 수정"
+run "$DETAIL" --root "$REPO"
+check_contains "바깥 변경은 세고" "변경 1건" "$FIRST"
+check_contains "submodule 몫은 판정 불가로 함께 표시" "판정 불가 1개" "$FIRST"
+
+echo "[등록 뒤에 붙은 submodule]"
+new_repo
+detail '- related files: app/src/a.ts'; commit_all "docs: 상세 등록"
+git -C "$REPO" -c protocol.file.allow=always submodule --quiet add "${base}/sub" app 2>/dev/null; commit_all "chore: submodule 추가"
+run "$DETAIL" --root "$REPO"
+check_contains "기준 커밋을 모르면 판정 불가" "판정 불가 (submodule 경로" "$FIRST"
+
 echo "[인자 없음]"
 run
 check "rc 2" "2" "$RC"

@@ -13,7 +13,8 @@
 |---|---|
 | 작업을 시작한다 — 등급 판정과 시작 보고 블록 | 「위험 등급 (risk tier)」·「판정 신호표」·「등급 × 단계 절차표」 |
 | `light`·`standard` 를 시작하기 전 확인할 것과 마감 상태 | 「시작 계약 (`light`·`standard` 공통)」·「마감 상태 계약」 |
-| `light` 로 판정했다 — 여기서 할지 새 줄기에서 할지, light 줄기 세션의 순서 | [`LIGHT.md`](LIGHT.md) 「light 등급 체크리스트」·「light 줄기 체크리스트」 |
+| `light` 로 판정했다 — 새 탭에서 시작하기, light 줄기 세션의 순서 | [`LIGHT.md`](LIGHT.md) 「light 등급 체크리스트」·「light 줄기 체크리스트」 |
+| `standard` 를 `rd light start --tier standard` 로 하라는 지정을 받았다 (비교 중) | [`LIGHT.md`](LIGHT.md) 「standard 줄기 체크리스트 (비교 중)」 |
 | 커밋 직전 재분류·상향, 이미 기본 브랜치에 반영한 `light` 의 사후 발견 | 「커밋 전 재분류와 상향」 |
 | tier-log 와 `REQUEST.md ## Risk Tier` 기록 | 「감사 기록」 |
 | 실행해 봐야 답이 나오는 설계 질문 | 「설계 중 동작 질문 — 일회용 시제품」 |
@@ -45,7 +46,7 @@
   - `/workflow-router` 는 등급과 근거 신호만 말하고 블록을 내지 않습니다.
 - **`full` 의 preflight**: 블록 직전에 **비변경 preflight** `bash rd-workflow/scripts/lifecycle/start_preflight.sh` 를 실행합니다(원격 모드면 fetch 포함, 워킹트리·브랜치는 바꾸지 않습니다). 출력의 `push 예정` 줄과 `미병합 브랜치 FR 후보` 줄을 블록에 그대로 옮기며, ahead 수를 읽어 `push 예정` 을 `archive.sh 경유(기본 브랜치 미push N개 포함)` 로 적고, fetch 실패·upstream 부재면 `archive.sh 경유(미push 수 판정 실패: 사유)` 로 적습니다.
   - 대화 Intake 의 `full` 은 블록 뒤 "다음 단계를 지정해주세요" 로 지시를 기다리므로 사용자가 그 자리에서 ahead 커밋 발행을 막거나 채택할 수 있습니다.
-  - autopilot 모드 A 는 지시 대기가 없으므로 ahead N>0 이면 시작하지 않고 인계합니다(사용자 명시 채택 시 진행·채택 수 병기 — `standard` 와 같은 규칙).
+  - autopilot 모드 A 는 지시 대기가 없으므로 preflight 가 exit 10 이면 시작하지 않고 인계합니다. ahead 가 전부 FR 등록 커밋이면 자동 채택되어(exit 0) 시작합니다(그 밖의 ahead 는 사용자 명시 채택 시 진행·채택 수 병기 — `standard` 와 같은 규칙).
 - **블록 뒤**: `light`·`standard` 는 승인을 기다리지 않고 진행하고 `full` 은 현행 실행 모드 규칙(manual 은 단계별 확인, semi-auto·autopilot 은 `AUTONOMY.md`) 을 따릅니다.
 - **마감**: **종료 보고 블록**(검증 결과 / review 결과 / 커밋·archive·push 상태 / 남은 조치) 을 냅니다.
 
@@ -152,7 +153,7 @@
 - **판정**: 변경 집합에 현재 등급의 신호를 벗어나는 항목이 있으면 상향하고, 상향된 등급의 필수 단계 중 생략한 것을 그 시점부터 수행합니다. 하향했으면 그 하향 근거에 적은 신호는 상향 사유로 다시 세지 않습니다. 하향 뒤 새로 생긴 신호는 종전대로 상향 사유입니다. 되돌리기 어려운 실행은 등급을 올리지 않고 「되돌리기 어려운 실행 — 등급과 별개」 대로 실행 직전에 확인받습니다.
   - `light → standard`: [`PROMOTE.md`](PROMOTE.md) 「작업 세션 모델 기준」 으로 모델을 정해 모델과 이유를 한 줄로 보인 뒤 `promote.sh --size small --source-fr <FR|->` (dirty 변경은 `git switch` 로 새 fr 브랜치에 실림) → 축약 REQUEST 작성(`## Risk Tier` 의 baseline HEAD 는 tier-log 행과 같은 값, 이력에 상향 사유) → 변경 + REQUEST 를 **같은 커밋** → final diff review → `archive.sh`. tier-log 에는 이 시점에 확정 행 1개를 append 합니다(최종 등급 `standard`, 이력 `light → standard`) — 같은 커밋에 포함하며 canonical token 밖의 값은 쓰지 않습니다.
   - `standard → full`: 별도 spec/plan 파일 작성 → spec/plan review → final diff review. 브랜치 유지.
-- **사후 발견** (`light` 커밋이 이미 기본 브랜치에 있음): `bash rd-workflow/scripts/prepare_review_pipeline.sh diff "git diff <오분류 커밋>^..HEAD"` 로 세션 1개를 만들고 iteration commit 규칙으로 진행합니다. Finding 이 있으면 `이의 없음` 까지 새 작업 착수·발행을 차단하고 force-push 는 금지합니다. revert 는 리뷰가 권고할 때 사용자가 결정합니다. Finding 이 없으면 tier-log 에 사후 리뷰 결과 한 줄을 추가합니다.
+- **사후 발견** (`light` 커밋이 이미 기본 브랜치에 있음): `bash rd-workflow/scripts/prepare_review_pipeline.sh diff "git diff <오분류 커밋>^..HEAD"` 로 세션 1개를 만들고 iteration commit 규칙으로 진행합니다. Finding 이 있으면 `rd review converged` 가 `converged` 로 판정할 때까지 새 작업 착수·발행을 차단하고 force-push 는 금지합니다. revert 는 리뷰가 권고할 때 사용자가 결정합니다. Finding 이 없으면 tier-log 에 사후 리뷰 결과 한 줄을 추가합니다.
 
 ### 감사 기록
 
@@ -206,7 +207,7 @@
 ### 자유 텍스트 요구사항 (기본)
 
 사용자가 직접 요구사항을 말하면 위험 등급을 판정합니다(Intake 규칙). 시작 보고 블록은 위 위험 등급 절의 생산자·시점(`full` 은 판정 직후, `light`·`standard` 는 시작 계약 확인 직후) 을 따릅니다:
-1. `light`·`standard` → FR 등록 없이 그 등급의 절차로 즉시 진행합니다. `light` 는 시작 전에 여기서 할지 새 줄기에서 할지 한 번 묻습니다([`LIGHT.md`](LIGHT.md) 「light 등급 체크리스트」 0항). `light` 의 범위는 현재 요청과 시작 보고 블록이 권위입니다.
+1. `light`·`standard` → FR 등록 없이 그 등급의 절차로 즉시 진행합니다. `light` 는 묻지 않고 새 탭에서 시작합니다(지금 세션에서 하는 경우는 [`LIGHT.md`](LIGHT.md) 「light 등급 체크리스트」 0항). `light` 의 범위는 현재 요청과 시작 보고 블록이 권위입니다.
 2. `full` → FR 에 자동 등록하고 사용자가 다음 단계를 지정하면 해당 skill 로 진행합니다.
 
 `full` 등급의 자유 텍스트 진행 순서:
@@ -235,7 +236,7 @@ Design Reference가 있으면 추천. 없어도 에러/엣지 케이스 점검 �
 
 ### `light`
 
-`구현 → 검증 → 커밋 전 재분류 → 기본 브랜치 커밋 1회 (+ tier-log 행)` — [`LIGHT.md`](LIGHT.md) 「light 등급 체크리스트」. 새 줄기를 고르면 같은 문서의 「light 줄기 체크리스트」.
+`구현 → 검증 → 커밋 전 재분류 → 기본 브랜치 커밋 1회 (+ tier-log 행)` — [`LIGHT.md`](LIGHT.md) 「light 등급 체크리스트」. 새 탭의 세션은 같은 문서의 「light 줄기 체크리스트」.
 
 ### `standard`
 
@@ -259,7 +260,7 @@ autopilot 에서는 이 분기가 모드 A(`full`)/모드 B(`standard`) 로 나�
 - 새 REQUEST로 덮어쓰기 전에 먼저 아카이브합니다
 - 아카이브 후 `REQUEST.md`는 빈 템플릿으로 되돌립니다
 - `full`·`standard`(fr 브랜치 작업): fr branch에서 archive content commit 후 발행한다.
-  - 발행은 작업 worktree 에서 부른다(`rd publish run` 또는 `archive.sh`). archive 가 기본 체크아웃에서 merge + tag + push 를 하고 작업 worktree 는 남긴다.
+  - 발행은 작업 세션이 자기 작업 worktree 에서 부른다(`rd publish run` 또는 `archive.sh`). archive 가 기본 체크아웃에서 merge + tag + push 를 하고 호출한 worktree 는 남긴다. `archive.sh --task <slug>` 는 다른 위치에서 불러도 된다(위 「마감 상태 계약」).
   - 세션은 자기 worktree 를 직접 지우지 않는다. 세션이 끝난 뒤 기본 체크아웃의 `rd task list` 가 worktree 와 branch 를 정리한다. 그 실행은 작업을 띄운 호출 세션의 몫이며, 작업 tab 의 세션은 마지막 응답에 이 정리를 적지 않는다.
   - 기본 체크아웃에서 다른 작업을 `--task` 로 발행해도, 그 작업의 세션이 worktree 안에 있으면 archive 가 지우지 않고 정리 대기로 남긴다.
   - `workflow.json` 의 `archive_publish` 가 `pr` 이면 archive 는 기본 브랜치를 바꾸지 않고 fr 브랜치를 push 해 PR 을 올리는 데서 멈춘다. 팀이 GitHub 에서 merge 한 뒤 `rd pr check --apply` 로 태그를 달고 마감한다. 순서와 명령은 [`TEAM_PR.md`](TEAM_PR.md) 「직접 설치 PR 발행 — `archive_publish: pr`」 절을 따른다.
@@ -272,7 +273,7 @@ autopilot 에서는 이 분기가 모드 A(`full`)/모드 B(`standard`) 로 나�
 
 ### `구현 대기` — spec/plan review 종결과 구현 착수 사이
 
-`구현 대기` 는 canonical Status 10종 중 하나이며, 의미는 「**spec/plan review 종결·구현 착수 대기**」입니다. 전이는 `spec/plan review 대기 → 구현 대기 → 구현 중` 이고, 리뷰 후 변경이 필요해지면 `구현 대기 → spec/plan 작성 중` 으로 되돌아갑니다. spec/plan review 세션의 최신 Reviewer 턴이 `이의 없음` 을 명시해 종결되면 orchestrator 가 그 자리에서 `구현 대기` 로 전이하고, 구현을 실제로 시작하면 `구현 중` 으로 전이합니다(`아카이브 보류` 와 같은 패턴 — [`PUBLISH.md`](PUBLISH.md) 「`아카이브 보류` — 리뷰 종결과 발행 사이」 참조, 다만 `구현 대기` 자체는 별도 발행 절차를 갖지 않는 단순 중간 상태입니다).
+`구현 대기` 는 canonical Status 10종 중 하나이며, 의미는 「**spec/plan review 종결·구현 착수 대기**」입니다. 전이는 `spec/plan review 대기 → 구현 대기 → 구현 중` 이고, 리뷰 후 변경이 필요해지면 `구현 대기 → spec/plan 작성 중` 으로 되돌아갑니다. spec/plan review 세션이 종결되면(`rd review converged` 가 `converged` 로 판정) orchestrator 가 그 자리에서 `구현 대기` 로 전이하고, 구현을 실제로 시작하면 `구현 중` 으로 전이합니다(`아카이브 보류` 와 같은 패턴 — [`PUBLISH.md`](PUBLISH.md) 「`아카이브 보류` — 리뷰 종결과 발행 사이」 참조, 다만 `구현 대기` 자체는 별도 발행 절차를 갖지 않는 단순 중간 상태입니다).
 
 ## Raw Capture
 
@@ -300,14 +301,14 @@ autopilot 에서는 이 분기가 모드 A(`full`)/모드 B(`standard`) 로 나�
 - 부여 후 ~ archive 까지 원칙적으로 immutable (변경 금지). 예외: `rd task set-title -` — `## Status == 대기 중` 이고 `fr-branch` 가 비활성일 때만 허용되는 수동 reset(상세는 `task-state-guide.md` 「Short Title reset」)
 - 캡처 단계 (`request-to-reviewed-plan` 의 일반 진입) 는 short-title 부재 시 부여 안 함, 캡처 생략 + 경고
 - post-plan skill (`implement-reviewed-plan`, `final-diff-review`) 은 read-only
-- reset trigger 4 가지: (1) autopilot REQUEST archive, (2) 수동 archive (`request-archive/README.md` 4 단계), (3) `planning-design-intake` overwrite-backup (implicit archive), (4) `rd task set-title -` 수동 reset(위 예외 조건 충족 시). (1)~(3) 은 default `-` 로 복귀, (4) 는 `short-title` 과 `source-fr` 을 함께 `-` 로 복귀
+- reset trigger 3 가지: (1) 발행(`archive.sh` 가 metadata 를 정리할 때 — autopilot·수동 공통. 기록 커밋 단계에서 손으로 비우지 않는다), (2) `planning-design-intake` overwrite-backup (implicit archive), (3) `rd task set-title -` 수동 reset(위 예외 조건 충족 시). (1)·(2) 는 default `-` 로 복귀, (3) 은 `short-title` 과 `source-fr` 을 함께 `-` 로 복귀
 
 ### Archive 통합
 
 archive trigger 3 가지:
 
 - `/fr archive`: `done`/`dropped` FR 의 short-title → `*-fr-{short-title}.md` 를 `raw-captures/archive/` 로 이동
-- REQUEST archive (autopilot / 수동): 활성 작업 short-title → `*-{request,spec,plan}-{short-title}.md` 를 `raw-captures/archive/` 로 이동 + `## Short Title` reset
+- REQUEST archive (autopilot / 수동): 활성 작업 short-title → `*-{request,spec,plan}-{short-title}.md` 를 `raw-captures/archive/` 로 이동 (`## Short Title` reset 은 발행 때 `archive.sh` 가 한다)
 - `planning-design-intake` overwrite-backup = implicit archive: 기존 REQUEST.md 존재 시 자동으로 REQUEST 백업 + 같은 short-title 의 request/spec/plan 캡처 archive + `## Short Title` reset → 새 작업 진행. drift 상태 (REQUEST.md 있는데 `## Short Title` = `-`/부재) 는 캡처 archive skip + 명시적 경고
 
 archive 매칭은 frontmatter exact match (filename prefix collision + body-content collision 모두 차단).
@@ -332,7 +333,7 @@ fr branch lifecycle 관련 스크립트 요약:
 | `rd-workflow/scripts/lifecycle/slug.sh` | slug 정규화 (`normalize_slug()`) |
 | `rd-workflow/scripts/lifecycle/test_lifecycle.sh` | lifecycle 전체 self-test |
 | `rd-workflow/scripts/goal_loop.sh` | 목표 루프 — `rd goal start·launch·status·check·gate·round·judge·fr·note·finish`. 기록은 `<git common dir>/rd-workflow/goal-loop/<이름>/` |
-| `rd-workflow/scripts/lifecycle/light_stream.sh` | light 줄기 — `rd light check·start·finish·upgrade`. 기록은 `<git common dir>/rd-workflow/light.local` |
+| `rd-workflow/scripts/lifecycle/light_stream.sh` | light 줄기 — `rd light check·start·finish·upgrade`, standard 줄기는 `verify·review` 도(`_light_solo.sh`). 기록은 `<git common dir>/rd-workflow/light.local` |
 | `rd-workflow/scripts/lifecycle/start_preflight.sh` | 작업 시작 계약 진입점 — fetch·ahead 분류(등록 커밋 자동 채택)·미병합 브랜치 backlog 대조를 한 번에 |
 | `rd-workflow/scripts/lifecycle/merge_fr_index.sh` | `FUTURE_REQUESTS.md` 행 집합 3-way 병합 (archive 의 인덱스 단독 충돌 해결) |
 | `rd-workflow/scripts/fr_backlog_scan.sh` | 미병합 브랜치의 backlog 추가 파일 대조 (단독 실행 가능) |
@@ -351,7 +352,7 @@ fr branch lifecycle 관련 스크립트 요약:
 - skill이 있으면 skill부터 호출합니다
 - skill이 없거나 원하는 출력이 안 나오면 `rd-workflow/docs/prompts/`에서 맞는 프롬프트를 꺼냅니다
 - `full` 등급은 reviewed spec / plan 파일을 만든 뒤에만 구현합니다
-- 범위를 벗어난 아이디어는 `rd-workflow-workspace/backlog/FUTURE_REQUESTS.md`에 적습니다
+- 범위를 벗어난 아이디어는 완료 보고 「정리 후보」 에 남기고, 사용자가 고른 것만 `/fr add` 로 등록합니다(`.claude/rules/rd-workflow/core.md` 「우선 원칙」 3항)
 - plan 은 실행 시간(self_test 그룹 소요 등)을 통과 판정 기준으로 쓰지 않고 기록만 합니다. 같은 트리·같은 조건에서도 회차 간 분산이 24~34% 라 구현 전후 1회씩 잰 값의 비교는 사실이 아니라 측정 순서를 반영합니다(2026-09-10 실측, `rd-workflow-workspace/reports/mktemp-guard-timing.md`). 가드·검사 추가의 오버헤드는 「단가 × 지점 수 × 실행 횟수」 산술 상한으로 논증합니다.
 
 ## 권장 skill 순서

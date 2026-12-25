@@ -20,7 +20,9 @@
 #   전환 요청 보고(reports/<slug>-relaunch.md)가 있는 줄기의 STREAM gone 도 내지 않습니다(상태 기억은 바꿈). 재기동(fr_do/relaunch.sh)이
 #     설계 탭을 닫고 새 세션을 띄우는 동안이며, 재기동은 끝나면 그 보고를 waves/closed/ 로 옮깁니다.
 #     비어 있는 보고 파일은 쓰는 중으로 보고 판정을 미룹니다(보고 기록도 남기지 않아 다음 훑기가 다시 판정).
-# 줄기 목록: <상태 폴더>/active.tsv 첫 열(로컬 브랜치 fr/<slug> 가 없는 낡은 줄은 건너뜀). 보고 폴더: <상태 폴더>/reports/. 컨텍스트 알림 기록: <상태 폴더>/watch-ctx/<slug>.1·.2
+# 줄기 목록: <상태 폴더>/active.tsv 첫 열(/fr do 줄기)과 fr_do_index_streams(_state.sh — promote·rd light start 로 띄운 진행 중 줄기)를 합친 것.
+#   같은 slug 는 한 번만 봅니다. 색인의 진행 중 행이 먼저입니다(그 행이 실제 브랜치를 압니다). 줄기의 로컬 브랜치(fr/<slug>, light 줄기는 light/<slug>)가 없는 낡은 줄은 건너뜁니다.
+# 보고 폴더: <상태 폴더>/reports/. 컨텍스트 알림 기록: <상태 폴더>/watch-ctx/<slug>.1·.2
 # CTX 담당 감시 기록: <상태 폴더>/watch-owner/owner.<세대>(내용: 그 세대 담당 감시의 PID). 가장 큰 세대가 지금 담당입니다.
 # 발행 큐를 읽은 반복마다 큐에 감시 생존 표시를 남깁니다(작업 세션의 rd publish request·wait 가 감시 없음을 경고하는 근거).
 # 큐를 읽지 못한 반복은 표시를 남기지 않으므로, 조회 실패가 5분 넘게 이어지면 작업 세션도 경고합니다.
@@ -28,7 +30,7 @@
 # env: RD_FR_DO_WATCH_INTERVAL(30) RD_FR_DO_CTX_LIMIT(85) RD_FR_DO_CTX_URGENT(100)
 #      RD_FR_DO_QUEUE_CMD(bash rd-workflow/scripts/lifecycle/publish_queue.sh status)
 #      RD_FR_DO_BEAT_CMD(bash rd-workflow/scripts/lifecycle/publish_queue.sh _beat fr-do)
-# 기억의 위치: 줄기 상태(prev.<slug>·rep.<slug>·seq.<slug>)와 큐(prevq·prevqe)는 루프 방식에서 프로세스 안(임시 폴더)에만 있고,
+# 기억의 위치: 줄기 상태(prev.<slug>·rep.<slug>·seq.<slug>·pane.<slug>)와 큐(prevq·prevqe)는 루프 방식에서 프로세스 안(임시 폴더)에만 있고,
 #   --once 방식에서는 <상태 폴더>/watch-state/<키> 파일입니다. 보고 기록(watch-seen.tsv)과 컨텍스트 기록(watch-ctx/)은 두 방식이 같은 파일을 씁니다.
 # 한 번만 훑기(공유 데몬의 scan.sh 가 부름): 줄은 stdout 이 아니라 묶음 폴더에 쌓습니다.
 #   --once --stage-dir <묶음 폴더>    실제 기록을 고치지 않습니다. 실제 기록 위에 <묶음 폴더>/watch/ 를 덮어 읽어 판정하고,
@@ -69,6 +71,8 @@ source "$HERE/../lifecycle/session_launch.sh"
 STATE="$(fr_do_state_dir)" || exit 1
 LIST="$STATE/active.tsv"
 REPORTS="$STATE/reports"
+# 이 체크아웃이 목표 루프의 것이면 그 루프 브랜치. 색인은 저장소 전체가 함께 쓰므로 자기 대상의 작업만 골라 봅니다.
+GOAL="$(rd_goal_ctx_fill "$ROOT" >/dev/null 2>&1 && printf '%s' "$RD_GOAL_BRANCH")"
 CTX_LIMIT="${RD_FR_DO_CTX_LIMIT:-85}"
 CTX_URGENT="${RD_FR_DO_CTX_URGENT:-100}"
 QUEUE_CMD="${RD_FR_DO_QUEUE_CMD:-bash rd-workflow/scripts/lifecycle/publish_queue.sh status}"
@@ -221,6 +225,13 @@ commit_stage() {
   rm -rf "$w"
 }
 if [[ "$MODE" == commit ]]; then commit_stage; exit $?; fi
+# 볼 줄기: 한 줄 <slug>⇥<브랜치>⇥<submodule|->⇥<백엔드|->. 백엔드가 - 이면 색인에서 찾습니다.
+#   색인 행을 먼저 둡니다. active.tsv 에 남은 끝난 줄기의 이름을 light 작업이 다시 쓰면 fr/<slug> 가 없어 가려지기 때문입니다.
+#   active.tsv 의 줄기는 색인이 정리 대기·기동 미확인이어도 봅니다. /fr do 는 마감(close.sh)이 줄을 지울 때까지 사건을 받습니다(do.md).
+stream_rows() {
+  { fr_do_index_streams "$GOAL"
+    [[ -f "$LIST" ]] && awk -F'\t' '$1 != "" { print $1 "\tfr/" $1 "\t-\t-" }' "$LIST"; } | awk -F'\t' '!seen[$1]++'
+}
 scan_body() {
   if [[ -n "$ONCE" ]]; then
     # CTX 담당: 살아 있는 루프 감시가 담당이면 건너뜁니다. 담당 파일은 만들지도 고치지도 않습니다.
@@ -229,71 +240,74 @@ scan_body() {
   else
     own=""; ctx_owner && own=1
   fi
-  if [[ -f "$LIST" ]]; then
-    while IFS=$'\t' read -r s _ <&3; do
-      [[ -z "$s" ]] && continue
-      # 로컬 브랜치 fr/<slug> 가 없다고 git 이 답한(rc 1) 줄은 끝난 줄기의 낡은 줄입니다(pick.sh·중복 착수 확인과 같은 기준).
-      #   세션을 읽지 않고 건너뜁니다. 같은 slug 로 다시 뜨면 처음부터 알리도록 이전 상태 기억을 지웁니다. git 실패는 건너뛰지 않습니다.
-      grc=0; git show-ref --verify --quiet "refs/heads/fr/$s" 2>/dev/null || grc=$?
-      if [[ "$grc" -eq 1 ]]; then put "prev.$s" ""; put "rep.$s" ""; put "seq.$s" ""; continue; fi
-      # 에이전트 이름은 slug 와 다를 수 있습니다(32자 초과면 잘림). 이벤트 줄은 slug 를 씁니다.
-      be="$(tasks_index_get "$s" launch-backend 2>/dev/null)" || be=""
-      [[ -n "$be" ]] || be=herdr
-      # 상태를 읽는 동작이 없는 백엔드와 이번 주기에 판정하지 못한 줄기(rc 1)는 건너뜁니다. 이전 상태 기억·컨텍스트 기록을
-      #   바꾸지 않으므로 다음 주기가 이어서 판정합니다(조회가 잠깐 실패한 주기에 gone 을 내지 않음).
-      session_backend_has "$be" status || continue
-      info="$(session_backend_call "$be" status "$(fr_do_agent_name "$s")" </dev/null 2>/dev/null)" || continue
-      # 한 줄 <상태>⇥<변화 표지>⇥<화면 ID>. 빈 칸이 있을 수 있어 read 로 나누지 않습니다(탭은 이어진 구분자를 하나로 읽음).
-      st="${info%%$'\t'*}"; rest="${info#*$'\t'}"; sq="${rest%%$'\t'*}"; pn="${rest#*$'\t'}"
-      [[ -z "$st" ]] && st=gone
-      # working 중에도 읽습니다. subagent 를 오래 기다리는 턴은 working 이 이어지는 동안 문턱을 넘습니다(2026-11-22 107%).
-      if [[ -n "$own" ]] && [[ "$st" == idle || "$st" == done || "$st" == working ]]; then
-        scr="$(session_backend_call "$be" screen "$pn" 8 </dev/null 2>/dev/null)"
-        # 상태줄은 입력줄(❯) 아래에 있습니다. 마지막 입력줄 아래에서만 찾아, 작업 출력에 보인 같은 형식의 수치를 읽지 않습니다.
-        # 입력줄이 안 보이면(스크롤 등) 상태줄인지 확인할 수 없으므로 읽지 않습니다. 컨텍스트 표시를 끈 세션은 아무것도 찾지 않습니다.
-        # self_compact.sh 의 컨텍스트 판독과 같은 식 — 바꾸면 함께 바꿉니다.
-        pct="$(printf '%s\n' "$scr" | awk '/^❯/ { f = 1; b = ""; next } f { b = b $0 "\n" } END { printf "%s", b }' | grep -o '[0-9]*% [0-9]*k/' | tail -1 | cut -d% -f1)"
-        # 알림 기록은 상태와 무관하게 줄기마다 하나입니다. 문턱 알림 파일(<slug>.1)이 있으면 이번 구간의 문턱 줄을 정했습니다.
-        bid=""; bpn=""; bok=""; read -r bid bpn bok <<EOT
+  while IFS=$'\t' read -r s br repo be <&3; do
+    [[ -z "$s" ]] && continue
+    # 줄기의 로컬 브랜치가 없다고 git 이 답한(rc 1) 줄은 끝난 줄기의 낡은 줄입니다(pick.sh·중복 착수 확인과 같은 기준).
+    #   세션을 읽지 않고 건너뜁니다. 같은 slug 로 다시 뜨면 처음부터 알리도록 이전 상태 기억을 지웁니다. git 실패는 건너뛰지 않습니다.
+    [[ "$repo" == - ]] && repo=.
+    grc=0; git -C "$repo" show-ref --verify --quiet "refs/heads/$br" 2>/dev/null || grc=$?
+    if [[ "$grc" -eq 1 ]]; then put "prev.$s" ""; put "rep.$s" ""; put "seq.$s" ""; continue; fi
+    # 에이전트 이름은 slug 와 다를 수 있습니다(32자 초과면 잘림). 이벤트 줄은 slug 를 씁니다.
+    [[ "$be" != - ]] || be="$(fr_do_stream_backend "$s")"
+    # 상태를 읽는 동작이 없는 백엔드와 이번 주기에 판정하지 못한 줄기(rc 1)는 건너뜁니다. 이전 상태 기억·컨텍스트 기록을
+    #   바꾸지 않으므로 다음 주기가 이어서 판정합니다(조회가 잠깐 실패한 주기에 gone 을 내지 않음).
+    session_backend_has "$be" status || continue
+    info="$(session_backend_call "$be" status "$(fr_do_agent_name "$s")" </dev/null 2>/dev/null)" || continue
+    # 한 줄 <상태>⇥<변화 표지>⇥<화면 ID>. 빈 칸이 있을 수 있어 read 로 나누지 않습니다(탭은 이어진 구분자를 하나로 읽음).
+    st="${info%%$'\t'*}"; rest="${info#*$'\t'}"; sq="${rest%%$'\t'*}"; pn="${rest#*$'\t'}"
+    [[ -z "$st" ]] && st=gone
+    # 화면 ID 가 바뀌었으면 같은 slug 로 새로 띄운 줄기입니다. 이전 줄기의 상태 기억이 새 줄기의 첫 사건을 막지 않게 지웁니다(아래 컨텍스트 기록과 같은 기준).
+    if [[ -n "$pn" && "$pn" != "$(get "pane.$s")" ]]; then
+      [[ -z "$(get "pane.$s")" ]] || { put "prev.$s" ""; put "rep.$s" ""; put "seq.$s" ""; }
+      put "pane.$s" "$pn"
+    fi
+    # working 중에도 읽습니다. subagent 를 오래 기다리는 턴은 working 이 이어지는 동안 문턱을 넘습니다(2026-11-22 107%).
+    if [[ -n "$own" ]] && [[ "$st" == idle || "$st" == done || "$st" == working ]]; then
+      scr="$(session_backend_call "$be" screen "$pn" 8 </dev/null 2>/dev/null)"
+      # 상태줄은 입력줄(❯) 아래에 있습니다. 마지막 입력줄 아래에서만 찾아, 작업 출력에 보인 같은 형식의 수치를 읽지 않습니다.
+      # 입력줄이 안 보이면(스크롤 등) 상태줄인지 확인할 수 없으므로 읽지 않습니다. 컨텍스트 표시를 끈 세션은 아무것도 찾지 않습니다.
+      # self_compact.sh 의 컨텍스트 판독과 같은 식 — 바꾸면 함께 바꿉니다.
+      pct="$(printf '%s\n' "$scr" | awk '/^❯/ { f = 1; b = ""; next } f { b = b $0 "\n" } END { printf "%s", b }' | grep -o '[0-9]*% [0-9]*k/' | tail -1 | cut -d% -f1)"
+      # 알림 기록은 상태와 무관하게 줄기마다 하나입니다. 문턱 알림 파일(<slug>.1)이 있으면 이번 구간의 문턱 줄을 정했습니다.
+      bid=""; bpn=""; bok=""; read -r bid bpn bok <<EOT
 $(cread "$s.1")
 EOT
-        # 화면 ID(herdr 는 pane, herdr app 은 터미널 주소)가 다르면 같은 slug 로 새로 띄운 줄기이므로 이전 줄기의 기록을 지웁니다(감시를 다시 걸면 pane 은 그대로).
-        if [[ -n "$bid" && "$bpn" != "$pn" ]]; then cclear "$s"; bid=""; fi
-        if [[ -n "$pct" && "$pct" -ge "$CTX_LIMIT" ]]; then
-          if [[ -z "$bid" ]]; then
-            bid="$(date +%s)"; bok=0; cset "$s.1" "$bid $pn 0"
-          fi
-          # 문턱 줄을 먼저 냅니다. 출력 표시가 0 이면 아직 내지 않은 줄이므로 같은 구간 ID 로 냅니다.
-          if [[ -n "$bid" && "$bok" == 0 ]]; then out "CTX $s $pct% $st @$bid"; cset "$s.1" "$bid $pn 1"; fi
-          if [[ -n "$bid" ]]; then
-            ubid=""; upn=""; uok=""; read -r ubid upn uok <<EOT
+      # 화면 ID(herdr 는 pane, herdr app 은 터미널 주소)가 다르면 같은 slug 로 새로 띄운 줄기이므로 이전 줄기의 기록을 지웁니다(감시를 다시 걸면 pane 은 그대로).
+      if [[ -n "$bid" && "$bpn" != "$pn" ]]; then cclear "$s"; bid=""; fi
+      if [[ -n "$pct" && "$pct" -ge "$CTX_LIMIT" ]]; then
+        if [[ -z "$bid" ]]; then
+          bid="$(date +%s)"; bok=0; cset "$s.1" "$bid $pn 0"
+        fi
+        # 문턱 줄을 먼저 냅니다. 출력 표시가 0 이면 아직 내지 않은 줄이므로 같은 구간 ID 로 냅니다.
+        if [[ -n "$bid" && "$bok" == 0 ]]; then out "CTX $s $pct% $st @$bid"; cset "$s.1" "$bid $pn 1"; fi
+        if [[ -n "$bid" ]]; then
+          ubid=""; upn=""; uok=""; read -r ubid upn uok <<EOT
 $(cread "$s.2")
 EOT
-            if [[ -z "$ubid" && "$pct" -ge "$CTX_URGENT" ]]; then ubid="$bid"; uok=0; cset "$s.2" "$bid $pn 0"; fi
-            if [[ -n "$ubid" && "$uok" == 0 ]]; then out "CTX $s $pct% $st 긴급 @$ubid"; cset "$s.2" "$ubid $pn 1"; fi
-          fi
+          if [[ -z "$ubid" && "$pct" -ge "$CTX_URGENT" ]]; then ubid="$bid"; uok=0; cset "$s.2" "$bid $pn 0"; fi
+          if [[ -n "$ubid" && "$uok" == 0 ]]; then out "CTX $s $pct% $st 긴급 @$ubid"; cset "$s.2" "$ubid $pn 1"; fi
         fi
-        [[ -n "$pct" && "$pct" -lt "$CTX_LIMIT" ]] && cclear "$s"
       fi
-      if [[ "$(get "prev.$s")" != "$st" ]]; then
-        case "$st" in
-          # 줄기가 사용자 답을 기다리는 중(질문 파일 대기 표시)이면 blocked 는 사용자에게 띄운 창이라 내지 않습니다.
-          blocked) [[ "$(qa_first "$s")" != "$QA_WAIT" ]] && out "STREAM $s $st"; put "rep.$s" "$st" ;;
-          # 전환 요청 보고가 있는 동안의 gone 은 재기동이 설계 탭을 닫은 것이라 내지 않습니다(do.md 「감시 이벤트 처리」).
-          gone|error) [[ "$st" == gone && -f "$REPORTS/$s-relaunch.md" ]] || out "STREAM $s $st"; put "rep.$s" "$st" ;;
-          # 줄기가 사용자 답을 기다리는 중(질문 파일 대기 표시)이면 호출 세션이 할 일이 없으므로 내지 않습니다.
-          idle|done) [[ "$(get "rep.$s")" != rest && "$(qa_first "$s")" != "$QA_WAIT" ]] && out "STREAM $s $st"; put "rep.$s" rest ;;
-          # 다시 일하기 시작하면 휴지 표시를 지워, 일을 마치고 다시 멈출 때 알립니다(idle·done 사이 전환만 억제).
-          *) put "rep.$s" "" ;;
-        esac
-        put "prev.$s" "$st"
-      elif [[ "$st" == blocked && -n "$sq" && -n "$(get "seq.$s")" && "$sq" != "$(get "seq.$s")" ]]; then
-        # blocked 가 이어지지만 그 사이 상태가 바뀌었다 돌아왔습니다. 떠 있는 창이 앞 창과 다를 수 있으므로 다시 알립니다(사용자 답 대기 중이면 내지 않음).
-        [[ "$(qa_first "$s")" != "$QA_WAIT" ]] && out "STREAM $s blocked"
-      fi
-      put "seq.$s" "$sq"
-    done 3< "$LIST"
-  fi
+      [[ -n "$pct" && "$pct" -lt "$CTX_LIMIT" ]] && cclear "$s"
+    fi
+    if [[ "$(get "prev.$s")" != "$st" ]]; then
+      case "$st" in
+        # 줄기가 사용자 답을 기다리는 중(질문 파일 대기 표시)이면 blocked 는 사용자에게 띄운 창이라 내지 않습니다.
+        blocked) [[ "$(qa_first "$s")" != "$QA_WAIT" ]] && out "STREAM $s $st"; put "rep.$s" "$st" ;;
+        # 전환 요청 보고가 있는 동안의 gone 은 재기동이 설계 탭을 닫은 것이라 내지 않습니다(do.md 「감시 이벤트 처리」).
+        gone|error) [[ "$st" == gone && -f "$REPORTS/$s-relaunch.md" ]] || out "STREAM $s $st"; put "rep.$s" "$st" ;;
+        # 줄기가 사용자 답을 기다리는 중(질문 파일 대기 표시)이면 호출 세션이 할 일이 없으므로 내지 않습니다.
+        idle|done) [[ "$(get "rep.$s")" != rest && "$(qa_first "$s")" != "$QA_WAIT" ]] && out "STREAM $s $st"; put "rep.$s" rest ;;
+        # 다시 일하기 시작하면 휴지 표시를 지워, 일을 마치고 다시 멈출 때 알립니다(idle·done 사이 전환만 억제).
+        *) put "rep.$s" "" ;;
+      esac
+      put "prev.$s" "$st"
+    elif [[ "$st" == blocked && -n "$sq" && -n "$(get "seq.$s")" && "$sq" != "$(get "seq.$s")" ]]; then
+      # blocked 가 이어지지만 그 사이 상태가 바뀌었다 돌아왔습니다. 떠 있는 창이 앞 창과 다를 수 있으므로 다시 알립니다(사용자 답 대기 중이면 내지 않음).
+      [[ "$(qa_first "$s")" != "$QA_WAIT" ]] && out "STREAM $s blocked"
+    fi
+    put "seq.$s" "$sq"
+  done 3< <(stream_rows)
   mt="$(report_mtimes)"
   while IFS=$'\t' read -r n m sz; do
     [[ -n "$n" ]] || continue

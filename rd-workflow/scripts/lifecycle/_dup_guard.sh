@@ -299,7 +299,7 @@ $out
 EOF
   DUP_DEF_OID="$def_oid"
   local slug_oid=""
-  slug_oid="$(printf '%s' "$branches" | awk -v s="$slug" '($1"")==(s""){print $2; exit}')"
+  slug_oid="$(printf '%s' "$branches" | LC_ALL=C awk -v s="$slug" '($1"")==(s""){print $2; exit}')"
   DUP_REMOTE_SLUG_OID="$slug_oid"
 
   # 2. 로컬에 없는 끝 객체만 한 번에 받는다(객체만 — 원격 추적 ref·FETCH_HEAD·태그 ref 는 바꾸지 않는다).
@@ -364,7 +364,7 @@ EOF
     if [[ -n "$own_s" ]] && _dup_is_ancestor "$root" "$own_s" "$base"; then
       while IFS=' ' read -r tg oid; do
         [[ -n "$tg" ]] || continue
-        tgt="$(printf '%s' "$peeled" | awk -v t="$tg" '($1"")==(t""){print $2; exit}')"
+        tgt="$(printf '%s' "$peeled" | LC_ALL=C awk -v t="$tg" '($1"")==(t""){print $2; exit}')"
         [[ -n "$tgt" ]] || tgt="$oid"
         if _dup_is_ancestor "$root" "$own_s" "$tgt"; then own_pub="${tg#refs/tags/}"; own_pub_tgt="$tgt"; fi
       done <<EOF
@@ -392,7 +392,7 @@ EOF
   #   자기 발행 태그(위)는 세지 않는다.
   while IFS=' ' read -r tg oid; do
     [[ -n "$tg" ]] || continue
-    tgt="$(printf '%s' "$peeled" | awk -v t="$tg" '($1"")==(t""){print $2; exit}')"
+    tgt="$(printf '%s' "$peeled" | LC_ALL=C awk -v t="$tg" '($1"")==(t""){print $2; exit}')"
     [[ -n "$tgt" ]] || tgt="$oid"
     if [[ -n "$own_s" ]] && _dup_is_ancestor "$root" "$own_s" "$tgt"; then continue; fi
     if ! _dup_is_ancestor "$root" "$tgt" "$base"; then
@@ -516,7 +516,7 @@ DUP_EOF
             *) x="" ;;
           esac
           [[ -n "$x" ]] || continue
-          r="$(printf '%s' "$DUP_FOUND_OIDS" | awk -v x="$x" '($1"")==(x""){print $2; exit}')"
+          r="$(printf '%s' "$DUP_FOUND_OIDS" | LC_ALL=C awk -v x="$x" '($1"")==(x""){print $2; exit}')"
           # 원격에서 온 이름·OID 는 복사 명령에 넣기 전에 셸 인용한다(slug 형식이면 출력이 그대로다).
           qlease="$(printf '%q' "refs/heads/fr/${x}:${r}")"
           qdel="$(printf '%q' ":refs/heads/fr/${x}")"

@@ -11,7 +11,7 @@
    - **summary**: 한국어 한두 문장 요약. 입력이 너무 짧아 만들 수 없으면 한 줄 질문으로 보충을 요청합니다.
    - **kind**: feature | bug | refactor | tech-debt | tooling | research | test (맥락에서 추론, 불확실하면 feature)
    - 그 밖의 필드(없으면 줄을 빼면 됩니다 — 괄호 안이 기본값):
-     `depends-on` 선행 FR 의 items 파일 stem(`YYYY-MM-DD-short-title`), 쉼표 구분 (`-`) / `series` 시리즈에 속하면 `<name> #N/M` (생략) / `relates` 참고 관계 stem, 쉼표 구분 (`-`) / `why` 사용자 입력에서 추론 (`-`) / `related context` 대화 맥락에서 추론 (`-`) / `related files` (`-`) / `not now because` (`별도 작업으로 진행 예정`) / `request seed` REQUEST 로 만들 때 쓸 초안 (summary 반복)
+     `depends-on` 선행 FR 의 items 파일 stem(`YYYY-MM-DD-short-title`), 쉼표 구분 (`-`) / `series` 시리즈에 속하면 `<name> #N/M` (생략) / `relates` 참고 관계 stem, 쉼표 구분 (`-`) / `why` 사용자 입력에서 추론 (`-`) / `related context` 대화 맥락에서 추론 (`-`) / `related files` 고칠 파일의 저장소 상대 경로, 쉼표 구분. 예: `src/a.ts, src/routes/(app)/[id]/+page.svelte` — 백틱은 있어도 되고 없어도 됩니다. 이름에 공백이 든 파일은 경로마다 백틱으로 감쌉니다(예: `` `App/My File.swift` ``). 백틱 하나에는 경로 하나만 넣고 명령은 넣지 않습니다. 백틱 안에 경로가 하나라도 있으면 백틱 안만 읽으므로, 백틱을 쓰려면 모든 경로를 감쌉니다. 경로를 모르면 글로 적지 말고 `-` 로 둡니다. 값에서 경로를 하나도 읽지 못하면 등록은 되고 경고가 나옵니다 (`-`) / `not now because` (`별도 작업으로 진행 예정`) / `request seed` REQUEST 로 만들 때 쓸 초안 (summary 반복)
 3. 아래 명령을 한 번 실행합니다. `--source` 는 직접 호출이면 `direct`, 자연어 라우팅이면 `routed` 입니다. `=== 원본 입력 ===` 아래에는 사용자 원문을 그대로 둡니다(raw capture 로 저장됩니다). 그 줄 아래는 입력 끝까지 원문으로 저장되며, 원문 안의 어떤 줄도 구분자로 읽지 않습니다. 그래서 이 절은 항상 맨 끝에 둡니다.
 
    ```bash

@@ -29,7 +29,9 @@ rd-workflow/scripts/check_fixture_name_convention.sh
 rd-workflow/scripts/fr_do/__pycache__/handoff.cpython-315.pyc
 rd-workflow/scripts/fr_do/_backend.sh
 rd-workflow/scripts/fr_do/_tab_close_hc.sh
+rd-workflow/scripts/fr_do/batch_legacy.sh
 rd-workflow/scripts/fr_do/pick.py
+rd-workflow/scripts/fr_do/test_batch_legacy.sh
 rd-workflow/scripts/hooks/_commit_scan.awk
 rd-workflow/scripts/hooks/edit_provenance_record.sh
 rd-workflow/scripts/hooks/fr_branch_gate.sh

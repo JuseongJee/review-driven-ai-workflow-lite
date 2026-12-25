@@ -472,11 +472,18 @@ cleanup() {
 }
 # write_ref(시작 시각 기준 파일)는 cleanup 이 아니라 종료 시에만 지운다. cleanup 은 타임아웃
 # 분기 **앞에서** 명시 호출되는데, 타임아웃 보고(report_write_progress)가 그 뒤에 이 파일을 읽는다.
+# macOS 기본 bash 3.2 는 set -e 와 EXIT trap 이 함께 있으면 미정의 변수로 죽을 때 종료 코드를 0 으로 둔다(trap 이 없으면 1).
+#   그래서 끝까지 갔다는 표시(_DONE) 없이 0 으로 끝나면 실패로 바꾼다. trap 을 건 뒤 0 으로 끝내는 자리는 먼저 이 표시를 세운다.
+#   신호로 끝날 때도 trap 의 $? 가 0 일 수 있어 같은 안내가 나온다(신호의 종료 상태는 그대로다). 그래서 안내는 원인을 하나로 단정하지 않는다.
+_DONE=0
 exit_cleanup() {
+  local rc=$?
   cleanup
   if [ -n "$write_ref" ]; then
     rm -f "$write_ref" 2>/dev/null || true
   fi
+  if [[ "$rc" -eq 0 && "$_DONE" -eq 0 ]]; then echo "adapter_codex: 중간에 멈췄습니다(위에 오류가 있으면 그 오류, 없으면 종료 신호 때문입니다). 리뷰 턴이 끝나지 않은 것으로 보십시오." >&2; exit 1; fi
+  return 0
 }
 trap exit_cleanup EXIT
 # 신호는 명시적으로 처리한다. EXIT trap 만 두어도 cleanup 자체는 실행되지만,
@@ -883,4 +890,5 @@ if [ ! -f "$EXPECTED_TURN_FILE" ]; then
   exit 1
 fi
 
+_DONE=1
 exit 0

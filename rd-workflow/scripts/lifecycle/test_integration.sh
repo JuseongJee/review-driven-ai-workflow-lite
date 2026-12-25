@@ -42,7 +42,13 @@ fi
 # 전역·시스템 git 설정 간섭 차단. fixture 의 .git/hooks 가 전역 core.hooksPath 로
 # 무력화되면 hook 기반 테스트가 조용히 거짓 통과한다.
 # git 2.32+ 에서 유효하고 그 이하 버전에서는 무시되므로 부작용이 없다.
-export GIT_CONFIG_GLOBAL=/dev/null
+#
+# 전역 설정 자리에는 자동 유지보수를 끄는 파일을 둔다. commit·push 뒤 백그라운드로 남는 git maintenance 가
+# repack 하며 .git/objects 에 쓰는 동안 시나리오 끝의 rm -rf 가 돌면 「Directory not empty」 로 실패한다
+# (Apple git 2.54 에서 재현). gc.auto=0 은 gc --auto 를 직접 부르는 옛 git 용이다.
+# GIT_CONFIG_COUNT 로 넘기지 않는 이유: 로컬 push 를 받는 bare 저장소의 receive-pack 에는 그 환경변수가 전달되지 않는다.
+printf '[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n[receive]\n\tautogc = false\n' > "$TMPROOT/gitconfig"
+export GIT_CONFIG_GLOBAL="$TMPROOT/gitconfig"
 export GIT_CONFIG_SYSTEM=/dev/null
 
 PASS=0; FAIL=0
@@ -149,7 +155,7 @@ mk_bare() {  # mk_bare <tag> → bare repo 절대경로
 }
 
 # 실제 Claude Code 설치 pre-commit hook 과 같은 판정 — main|master 직접 커밋 차단.
-# --no-verify 로만 우회 가능하며 RD_LIFECYCLE_BYPASS_REASON 은 참조하지 않는다.
+# --no-verify 로만 우회 가능하다.
 #
 # marker 파일과 고유 문구를 남기는 이유: 통제군에서 rc != 0 만 보면 "커밋할 내용 없음"
 # 같은 다른 git 오류도 통과해 hook 이 실행되지 않는데도 활성으로 오판할 수 있다.
@@ -1029,7 +1035,7 @@ REPO="$(setup_repo)"
 run_promote "$REPO" --short-title test-conflict --size small --no-worktree >/dev/null
 ( cd "$REPO" && echo "fr-side" > conflict.txt && git add conflict.txt && git commit -q -m "fr edit" )
 ( cd "$REPO" && git switch main -q && echo "main-side" > conflict.txt \
-  && RD_LIFECYCLE_BYPASS_REASON=lifecycle git commit -q -am "main edit" )
+  && git commit -q -am "main edit" )
 rc14c=0
 ( cd "$REPO" && bash rd-workflow/scripts/lifecycle/archive.sh --task test-conflict --no-remote \
     --force-skip-review-check "통합 테스트 fixture" --allow-status-mismatch "테스트" ) >/dev/null 2>&1 || rc14c=$?
@@ -2230,7 +2236,7 @@ sm_fixture() {
       nohdr)  tail -n +2 "$sm" > "$sm.tmp" && mv "$sm.tmp" "$sm" ;;  # sed -i 는 GNU·BSD 문법이 달라 쓰지 않는다
       other)  echo main-side > conflict.txt ;;
     esac
-    RD_LIFECYCLE_BYPASS_REASON=lifecycle git commit -q -am "main 쪽 추가"
+    git commit -q -am "main 쪽 추가"
   ) >/dev/null 2>&1
   echo "$d"
 }
@@ -2530,6 +2536,35 @@ _rq_case() {  # _rq_case <slug> <REQUEST.md 내용> <기대 문구> <설명>
 }
 _rq_case test-rq-empty "" "REQUEST.md 가 비어 있습니다" "REQUEST.md 0바이트"
 _rq_case test-rq-junk "[still running] The command did not finish within its 3s timeout."$'\n' "REQUEST.md 가 빈 템플릿이 아닙니다" "REQUEST.md 에 도구 안내문"
+
+# 새로 설치해 task-state 가 아직 없는 저장소의 첫 rd publish 호출(publish-run-ignores-unknown-args). 없으면 새는 실수: 도움말이나
+# 잘못된 인자가 큐의 인자 검사에 닿기 전에 rd 가 task-state 를 만들어 미추적 파일을 남기는 것. 정상 호출은 전처럼 만든다.
+REPO="$(setup_repo main)"; rpa_f="$REPO/rd-workflow-workspace/.lifecycle/task-state"
+rpa_rc=0; rpa_out="$( cd "$REPO" && bash rd-workflow/scripts/rd publish run --help 2>&1 )" || rpa_rc=$?
+[[ "$rpa_rc" -eq 0 && "$rpa_out" == "사용법: rd publish run"* && ! -e "$rpa_f" ]] \
+  && pass "task-state 없는 저장소의 rd publish run --help → 사용법만, 파일을 만들지 않음" || fail "첫 run --help (rc=$rpa_rc) — $rpa_out"
+rpa_rc=0; rpa_out="$( cd "$REPO" && bash rd-workflow/scripts/rd publish cancel "" 2>&1 )" || rpa_rc=$?
+[[ "$rpa_rc" -eq 2 && ! -e "$rpa_f" ]] && pass "task-state 없는 저장소의 빈 slug → rc 2, 파일을 만들지 않음" || fail "첫 cancel 빈 slug (rc=$rpa_rc) — $rpa_out"
+rpa_rc=0; rpa_out="$( cd "$REPO" && bash rd-workflow/scripts/rd publish status 2>&1 )" || rpa_rc=$?
+[[ "$rpa_rc" -eq 0 && "$rpa_out" == *"발행 큐 비어 있음"* && -f "$rpa_f" ]] && pass "정상 호출은 전처럼 task-state 를 만들고 이어 감" || fail "첫 status (rc=$rpa_rc) — $rpa_out"
+rm -rf "$REPO"
+
+# 프로젝트가 고쳐 쓴 템플릿(archive-request-reset-custom-template): 내용이 남으면 다른 줄과 되돌리는 명령을 보이고 멈추고,
+# 줄 끝 공백·끝 줄바꿈만 다르면 발행한다. 없으면 새는 실수: 내용이 같은데 발행이 막히고 푸는 방법을 알 수 없는 것.
+REPO="$(setup_repo main)"
+( cd "$REPO" && printf '# Change Request\n\n## 우리 팀 항목\n- 담당: \n' > REQUEST.md && git commit -q -am "고친 템플릿" )
+run_promote "$REPO" --short-title test-rq-custom --size large >/dev/null 2>&1
+rqc_wt="$REPO/.worktrees/test-rq-custom"
+( cd "$rqc_wt" && mkdir -p rd-workflow-workspace/backlog/request-archive && echo x > rd-workflow-workspace/backlog/request-archive/x.md \
+  && printf '# Change Request\n\n## 우리 팀 항목\n- 담당: 남은 내용\n' > REQUEST.md && git add -A && git commit -q -m "docs: 기록 커밋" )
+rqc_rc=0; rqc_out="$(arc_archive "$rqc_wt")" || rqc_rc=$?
+[[ "$rqc_rc" -ne 0 && "$rqc_out" == *"REQUEST.md 가 빈 템플릿이 아닙니다"* && "$rqc_out" == *"+- 담당: 남은 내용"* \
+   && "$rqc_out" == *"git checkout $(git -C "$REPO" rev-parse --short main) -- REQUEST.md"* ]] \
+  && pass "고친 템플릿에 내용이 남음 → 멈춤, 다른 줄과 되돌리는 명령" || fail "고친 템플릿에 내용이 남음 (rc=$rqc_rc) — $rqc_out"
+( cd "$rqc_wt" && printf '# Change Request\n\n## 우리 팀 항목  \n- 담당:' > REQUEST.md && git commit -q -am "docs: 되돌림" )
+rqc_rc=0; rqc_out="$(arc_archive "$rqc_wt")" || rqc_rc=$?
+[[ "$rqc_rc" -eq 0 ]] && pass "고친 템플릿과 줄 끝 공백·끝 줄바꿈만 다름 → 발행" || fail "고친 템플릿과 공백만 다름 (rc=$rqc_rc) — $rqc_out"
+rm -rf "$REPO"
 
 fi
 

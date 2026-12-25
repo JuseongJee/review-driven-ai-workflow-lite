@@ -366,7 +366,17 @@ on_signal() {  # $1=종료 코드 $2=사유 문구
   cleanup
   exit "$pending_signal_rc"
 }
-trap cleanup EXIT
+# macOS 기본 bash 3.2 는 set -e 와 EXIT trap 이 함께 있으면 미정의 변수로 죽을 때 종료 코드를 0 으로 둔다(trap 이 없으면 1).
+#   그래서 끝까지 갔다는 표시(_DONE) 없이 0 으로 끝나면 실패로 바꾼다. trap 을 건 뒤 0 으로 끝내는 자리는 먼저 이 표시를 세운다.
+#   신호로 끝날 때도 trap 의 $? 가 0 일 수 있어 같은 안내가 나온다(신호의 종료 상태는 그대로다). 그래서 안내는 원인을 하나로 단정하지 않는다.
+_DONE=0
+exit_cleanup() {
+  local rc=$?
+  cleanup
+  if [[ "$rc" -eq 0 && "$_DONE" -eq 0 ]]; then echo "adapter_claude: 중간에 멈췄습니다(위에 오류가 있으면 그 오류, 없으면 종료 신호 때문입니다). 리뷰 턴이 끝나지 않은 것으로 보십시오." >&2; exit 1; fi
+  return 0
+}
+trap exit_cleanup EXIT
 trap 'on_signal 129 "signal: SIGHUP (exit 129) — 외부 중단"' HUP
 trap 'on_signal 130 "signal: SIGINT (exit 130) — 외부 중단"' INT
 trap 'on_signal 143 "signal: SIGTERM (exit 143) — 외부 중단"' TERM
@@ -596,4 +606,5 @@ if [[ ! -f "$EXPECTED_TURN_FILE" ]]; then
   exit 1
 fi
 
+_DONE=1
 exit 0

@@ -763,7 +763,8 @@ archive_review_precheck() {
   if [[ "$force_skip" != "1" ]]; then
     printf 'archive: 종결 마커 검증 실패 — %s\n' "$fail_msg" >&2
     [[ "$show_changed" == "1" ]] && _rd_seal_changed_paths_report
-    printf 'archive: review 미종결 (마커 없음 또는 무효). --force-skip-review-check "<사유>"로만 우회 가능.\n' >&2
+    printf 'archive:   다음 행동: final diff review 를 종결하고(seal 뒤 코드가 바뀌었으면 재리뷰) bash rd-workflow/scripts/rd review seal <세션> → 마커 커밋 뒤 다시 실행하십시오.\n' >&2
+    printf 'archive: review 미종결 (마커 없음 또는 무효) — 위 순서로 재리뷰·재seal 하십시오. 검사를 건너뛸지는 사람이 정합니다: --force-skip-review-check "<사유>" (audit 기록).\n' >&2
     return 1
   fi
   if [[ -z "$reason" ]]; then
@@ -840,19 +841,20 @@ archive_status_precheck() {
       # no-fr 의 metadata cleanup 커밋은 Status 를 `대기 중` 으로 되돌립니다. 이 상태의
       # 재실행은 push 실패 같은 부분 성공 뒤의 복구입니다.
       printf "archive: HEAD 는 이미 cleanup 이후 상태('대기 중')입니다 — 부분 성공 뒤 재실행으로 보입니다.\n" >&2
-      printf 'archive: 이어서 발행하려면 --force-skip-review-check "<사유>" 와 --allow-status-mismatch "<사유>" 를 함께 주십시오 (각각 audit 기록).\n' >&2
+      printf 'archive: 앞선 실행이 멈춘 원인(push 거부·네트워크 등)을 먼저 확인해 해결하십시오.\n' >&2
       # 최초 발행인데 Status 를 아직 옮기지 않은 경우도 같은 값이므로 일반 전이 순서를 함께 안내한다.
       printf 'archive: 최초 발행인데 Status 가 아직 옮겨지지 않은 것이라면 다음 순서로 옮기십시오:\n' >&2
-      printf 'archive:   1. rd task set-status "diff review 대기"\n' >&2
+      printf 'archive:   1. rd task set-status 로 구현 중 → 검증 중 까지 옮기고 검증을 마친 뒤 rd task set-status "diff review 대기" (이미 지난 단계는 건너뜀)\n' >&2
       printf 'archive:   2. final diff review 종결 → rd review seal <세션>\n' >&2
       printf 'archive:   3. rd task set-status "아카이브 보류" 후 task-state 를 커밋\n' >&2
+      printf 'archive: 리뷰를 마친 커밋의 발행을 이어 갈지는 사람이 정합니다: --force-skip-review-check "<사유>" 와 --allow-status-mismatch "<사유>" 를 함께 줍니다 (각각 audit 기록).\n' >&2
     else
       printf "archive: Status 검사 실패 — 발행 대상 커밋의 Status 는 '%s' 입니다 ('%s' 만 발행할 수 있습니다).\n" "$shown" "$RD_ARCHIVE_STATUS_OK" >&2
       printf 'archive: 외부 검증 대기·미완료 작업의 발행을 막기 위한 검사입니다. 다음 순서로 옮기십시오:\n' >&2
-      printf 'archive:   1. rd task set-status "diff review 대기"   (현재 '"'"'검증 중'"'"' 이면 검증을 마친 뒤)\n' >&2
+      printf 'archive:   1. rd task set-status 로 구현 중 → 검증 중 까지 옮기고 검증을 마친 뒤 rd task set-status "diff review 대기" (이미 지난 단계는 건너뜀)\n' >&2
       printf 'archive:   2. final diff review 종결 → rd review seal <세션>\n' >&2
       printf 'archive:   3. rd task set-status "아카이브 보류" 후 task-state 를 커밋\n' >&2
-      printf 'archive: 이 검사만 건너뛰려면 --allow-status-mismatch "<사유>" (audit 기록)\n' >&2
+      printf 'archive: 이 검사를 건너뛸지는 사람이 정합니다: --allow-status-mismatch "<사유>" (audit 기록)\n' >&2
     fi
     return 1
   fi
@@ -1040,19 +1042,6 @@ is_shared_state_file() {
     fi
   done
   return 1
-}
-
-# --- Stop hook 전용 헬퍼 ---
-
-# is_nonblocking_status <status>
-# 비차단 집합 단일 출처. 허용 상태값은 rd-workflow/docs/guides/task-state-guide.md 「canonical 10종 Status」 참조.
-# 인자가 빈값 / '대기 중' / '완료'면 return 0 (비차단=통과 대상), 아니면 return 1 (진행 중=차단 대상).
-is_nonblocking_status() {
-  local s="$1"
-  case "$s" in
-    ""|"대기 중"|"완료") return 0 ;;
-    *) return 1 ;;
-  esac
 }
 
 # --- 차단 계측 (guard-block-instrumentation) ---

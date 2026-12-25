@@ -69,7 +69,8 @@ _session_launch_codex_add_dirs() {  # <worktree> — _SL_ARGS 에 --add-dir 를 
 _session_launch_codex_toml_has() {  # <config.toml> <trust|hooks> <경로>...
   local toml="$1" mode="$2"; shift 2
   [[ -f "$toml" ]] || return 1
-  _SL_TOML_PATHS="$(printf '%s\n' "$@")" awk -v mode="$mode" '
+  # LC_ALL=C: macOS awk 는 en_US.UTF-8 에서 한글만 다른 경로를 == 로 같다고 해 다른 프로젝트의 신뢰 기록을 이 프로젝트 것으로 본다.
+  _SL_TOML_PATHS="$(printf '%s\n' "$@")" LC_ALL=C awk -v mode="$mode" '
     BEGIN { n = split(ENVIRON["_SL_TOML_PATHS"], P, "\n") }
     function want(key,   i, q) {
       for (i = 1; i <= n; i++) {
@@ -420,7 +421,14 @@ session_handoff_text() {  # <slug> <req> <worktree-path> [<handoff-file>] [<auto
     _autopilot="autopilot: 이 작업은 autopilot 으로 진행합니다. 작업 선택(§1)은 호출 세션이 마쳤습니다. rd-workflow/claude_skills/autopilot/SKILL.md 의 '## Autonomy Override' 와 '## Execution Rules' §2 이후를 읽고 따르십시오. 멈출 때(blocked·awaiting-user·사용자 인계)와 archive.sh 호출 직전에 bash rd-workflow/scripts/autopilot_driver.sh end 를 실행하십시오."$'\n'
   fi
   # light 줄기(브랜치 light/<slug>)에는 REQUEST 가 없다. 절차와 마감 명령을 대신 알린다. 기동과 재전달이 같은 문구를 얻도록 브랜치로 가린다.
-  if [[ "$(git -C "$3" symbolic-ref -q --short HEAD 2>/dev/null)" == light/* ]]; then
+  # standard 줄기(rd light start --tier standard)는 기록 한 장의 「Risk Tier」 로 가린다. 팀 저장소 작업의 바깥 worktree 에는 브랜치가 없다.
+  local _br; _br="$(git -C "$3" symbolic-ref -q --short HEAD 2>/dev/null)" || _br=""
+  if [[ ( -z "$_br" || "$_br" == light/* ) && -n "${4:-}" ]] && _session_handoff_in_wt "$3" "$4" && grep -qx -- '- 최종 등급: standard' "$4"; then
+    printf '작업: %s\n개요: %s\n작업(FR): %s\nWorktree: %s\n기록: %s — 목표·완료 기준·결정이 들어 있습니다. 먼저 읽고 시작하십시오.\n이 작업은 standard 줄기입니다. 여기서 할지 새 줄기에서 할지 다시 묻지 마십시오. rd-workflow/docs/flows/LIGHT.md 의 「standard 줄기 체크리스트」 를 따라 이 worktree 에서 구현해 커밋하고 bash rd-workflow/scripts/rd light verify → review → finish 로 마감해 주십시오. REQUEST·CURRENT_TASK·발행 요청은 쓰지 않습니다.' \
+      "$(sed -n '1s/^# *//p' "$4")" "$(LC_ALL=C awk '$0 == "## 목표" { f = 1; next } f && /^## / { exit } f && NF { sub(/^- */, ""); print; exit }' "$4")" "$1" "$3" "$4"
+    return 0
+  fi
+  if [[ "$_br" == light/* ]]; then
     printf '%s작업(FR): %s\nWorktree: %s\n%s이 작업은 light 줄기입니다. 여기서 할지 새 줄기에서 할지 다시 묻지 마십시오. rd-workflow/docs/flows/LIGHT.md 의 「light 줄기 체크리스트」 를 따라 이 worktree 에서 진행하고 bash rd-workflow/scripts/rd light finish 로 마감해 주십시오.' "$_overview" "$1" "$3" "$_decision"
     return 0
   fi

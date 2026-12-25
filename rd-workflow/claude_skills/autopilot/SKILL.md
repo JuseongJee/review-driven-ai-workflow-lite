@@ -306,7 +306,7 @@ bash rd-workflow/scripts/run_review_turn.sh <session-path>
   - promote.sh가 `fr/<slug>` 브랜치 + task-state fr 필드 기록(commit) + CURRENT_TASK 갱신을 생성한다. 이는 §6 step 7 archive.sh가 요구하는 형식과 일치한다. **브랜치는 별도 worktree 에 부착되며, 호출 세션의 체크아웃은 기본 브랜치에 그대로 남는다** — `git switch` 는 `--no-worktree` 분기에만 있다(`promote.sh` 8단계). 이어서 아래 `launch` 처리를 반드시 수행한다.
 - **promote 직후 `launch` 결과 처리 (건너뛰지 않는다)**: promote 는 마지막에 `promote: 세션 기동 결과 — <값>` 을 출력한다. 그 값에 따라 갈린다.
   - `ok` — 이 세션은 여기서 멈춘다. 이후 단계는 기동된 세션이 진행한다. promote 가 `--autopilot` 으로 실행 주체 표식을 기동 전에 이미 두었고, 자식 세션은 인계 문구의 autopilot 줄로 이 skill 의 절차와 `end` 호출 지시를 받는다. 이 세션이 표식을 대신 두지 않는다. 자식이 그 지시를 따를지는 강제하지 못한다 — 따르지 않으면 `end` 가 실행되지 않아 표식이 남을 수 있고, 그 한계는 조건 문구 안내로 허용한다.
-    - 멈추기 전에 promote 출력의 감시 줄을 본다. 「감시: 공유 데몬에 등록했습니다」 줄이 있으면 감시를 따로 걸지 않는다. 사건은 `[rd-watch]` 로 시작하는 글로 이 세션 입력에 오고, 줄마다 아래와 같이 처리한다(같은 결과인지는 `rd-workflow/docs/flows/PUBLISH.md` 「호출 세션의 몫」 의 중복 판정을 따른다). 「호출 세션은 발행 요청을 받으려면 … `rd publish watch` 를 백그라운드로 실행해 두십시오」 줄이 있으면 `bash rd-workflow/scripts/rd publish watch` 를 백그라운드로 실행한다. 이후 감시가 끝날 때마다 `rd-workflow/docs/flows/PUBLISH.md` 「호출 세션의 몫」 대로 처리한다 — 요청이 오면 `rd publish next` 로 허가하고, 결과·부분 완료·사용자 승인 대상·발행 실패를 사용자에게 알린 뒤 감시를 다시 띄운다. 그 줄이 없으면(사용자 승인 경로) 감시를 띄우지 않는다. 작업 세션이 §6 에서 사용자에게 직접 묻는다.
+    - 멈추기 전에 promote 출력의 감시 줄을 본다. 「감시: 공유 데몬에 등록했습니다」 줄이 있으면 감시를 따로 걸지 않는다. 사건은 `[rd-watch]` 로 시작하는 글로 이 세션 입력에 오고, 줄마다 아래와 같이 처리한다(같은 결과인지는 `rd-workflow/docs/flows/PUBLISH.md` 「호출 세션의 몫」 의 중복 판정을 따른다). `STREAM`·`CTX` 줄은 그 절의 「띄운 작업의 멈춤·답 대기·대화 길이」 표대로 처리한다. 「호출 세션은 발행 요청을 받으려면 … `rd publish watch` 를 백그라운드로 실행해 두십시오」 줄이 있으면 `bash rd-workflow/scripts/rd publish watch` 를 백그라운드로 실행한다. 이후 감시가 끝날 때마다 `rd-workflow/docs/flows/PUBLISH.md` 「호출 세션의 몫」 대로 처리한다 — 요청이 오면 `rd publish next` 로 허가하고, 결과·부분 완료·사용자 승인 대상·발행 실패를 사용자에게 알린 뒤 감시를 다시 띄운다. 그 줄이 없으면(사용자 승인 경로) 감시를 띄우지 않는다. 작업 세션이 §6 에서 사용자에게 직접 묻는다.
   - `none`·`failed` — 이 세션이 이어간다. **단 §4 로 넘어가기 전에 promote 출력의 `worktree <path>` 로 이동한다.** 이동하지 않으면 기본 브랜치 체크아웃에서 구현하게 되어, 작업이 fr 브랜치가 아닌 기본 브랜치에 쌓인다. `--no-worktree` 로 호출했을 때만 이동이 불필요하다(그 경우 promote 가 현재 체크아웃을 직접 전환한다). 이동한 직후(`unknown` 을 `failed` 로 확정해 이어가는 경우 포함) `bash rd-workflow/scripts/autopilot_driver.sh begin` 을 실행한다.
   - `unknown` — 이 세션도 아직 이어받지 않는다. `bash rd-workflow/scripts/rd task resolve-launch <slug>` 로 확정한 뒤에만 갈린다(살아 있으면 멈춤 / `failed` 로 확정되면 위 이동 후 진행).
   - 무인(headless) 실행은 `autopilot_headless.sh` 가 `RD_CHILD_SESSION=1` 을 export 하므로 항상 `none` 이다. 즉 **무인 경로의 기본값이 「이동해서 이어가기」**다.
@@ -345,7 +345,10 @@ compact 후에도 한계에 가까워지면:
 
 - **Final diff review가 완료(`rd review converged` 가 `converged`)되기 전에는 마무리 단계로 넘어가지 않는다.**
 - 발행(merge·tag·push)은 자동 선택 대상이 아니다. 승인 주체와 경로는 `rd-workflow/docs/flows/PUBLISH.md` 를 따르고, 무인 실행은 아래 무인 분기의 `RD_FINISH_POLICY` 가 승인이다.
-- REQUEST 아카이브 절차 (아래 5단계를 순서대로 실행):
+- **순서는 seal → `아카이브 보류` → 기록 커밋 → 발행이다 (대화형·무인 공통).** 정본은 `rd-workflow/docs/flows/PUBLISH.md` 「`아카이브 보류` — 리뷰 종결과 발행 사이」 의 표다. 하나라도 빠지면 `archive.sh` 가 Status 검사나 종결 마커 검사에서 멈춘다.
+  - 아래 1단계 전에 `bash rd-workflow/scripts/rd review seal <final diff review 세션 경로>` 와 `bash rd-workflow/scripts/rd task set-status "아카이브 보류"` 를 차례로 실행한다.
+  - seal 이 거부되면 상태를 바꾸지 않고 seal 이 안내한 명령과 PUBLISH.md 「seal 거부와 재리뷰」 를 따라 재리뷰한 뒤 다시 seal 한다. 사람의 결정이 필요한 경우(`user-override`, `--legacy-unverified`)에는 멈춘다. 무인 분기는 outcome 에 `blocked:human-decision` 을 기록한다.
+- REQUEST 아카이브 절차 (아래 단계를 순서대로 실행):
 
   1. **Short Title 읽기**: 아래 명령으로 `SHORT_TITLE` 변수를 설정한다.
      ```bash
@@ -372,15 +375,15 @@ compact 후에도 한계에 가까워지면:
 
      **실패해도 다음 단계(발행)를 멈추지 않는다.** exit 1(실패 1건 이상)이면 `fr-done` 출력을 최종 보고서의 「FR 정리 결과」 절에 그대로 옮기고(`auto_completion_report` 가 꺼진 프로젝트는 아카이브된 REQUEST 사본 말미에), §7 최종 보고에서 **발행 결과와 FR 정리 결과를 두 줄로 분리**해 보고한다. 재시도 대상 목록은 발행 후 task-state 가 초기화되므로 아카이브된 REQUEST 사본의 `## Source FR` 과 보고서의 「FR 정리 결과」 절에서 회수해 `bash rd-workflow/scripts/rd task fr-done <path>...` 로 다시 부른다. 상세는 `fr/archive.md` 참조.
 
-  5. **REQUEST.md 비우기 + Short Title reset**: `REQUEST.md`를 초기 템플릿 상태로 비우고, `CURRENT_TASK.md`의 `## Short Title`을 기본값 `-`로 reset한다.
+  5. **REQUEST.md 비우기**: `REQUEST.md`를 초기 템플릿 상태로 되돌린다. `CURRENT_TASK.md`의 `## Short Title`은 건드리지 않는다 — 발행 때 `archive.sh` 가 비우고, fr 브랜치가 활성인 동안 `rd task set-title -` 는 거부된다.
 
   6. **fr stage capture archive**: Source FR 의 status 가 `done` 으로 변경되었으므로 `/fr archive` 를 호출하여 같은 short-title 의 `fr` stage 캡처를 `raw-captures/archive/` 로 이동한다. (autopilot REQUEST archive 에서 `request`/`spec`/`plan` 캡처는 3단계에서 이미 이동됨. `fr` stage 는 이 단계에서 `/fr archive` 에 위임)
 
-  7. **lifecycle 일괄 마무리**: 위 1–6단계(archive content commit)가 fr branch에서 완료된 후 실행한다.
+  7. **lifecycle 일괄 마무리**: 종결 마커, 상태 파일(`rd task set-status` 가 알린 「커밋할 파일」), 위 1–6단계의 결과를 fr branch 에 기록 커밋한 뒤 실행한다. 무인 분기는 정책과 관계없이 이 커밋까지 마친 뒤 outcome 을 쓴다.
 
      **무인 분기 (`RD_AUTOPILOT_FR` 설정):** 세션은 `archive.sh` 를 부르지 않는다. 발행은 wrapper 가 한다. `RD_FINISH_POLICY` 로 갈린다.
      - `none`: outcome 첫 줄에 `completed` 를 기록하고 종료한다.
-     - `push`·`merge`: `bash rd-workflow/scripts/autopilot_driver.sh end` 를 실행한 뒤, outcome 첫 줄에 `publish-ready`, 둘째 줄에 `task <SHORT_TITLE>` 를 기록하고 종료한다. `<SHORT_TITLE>` 은 1단계에서 읽은 값이다(5단계가 Short Title 을 reset 하므로 그 뒤에 다시 읽지 않는다).
+     - `push`·`merge`: `bash rd-workflow/scripts/autopilot_driver.sh end` 를 실행한 뒤, outcome 첫 줄에 `publish-ready`, 둘째 줄에 `task <SHORT_TITLE>` 를 기록하고 종료한다. `<SHORT_TITLE>` 은 1단계에서 읽은 값이다.
 
      wrapper 는 claude 종료 뒤 기본 worktree 에서 `archive.sh --task <이름>`(`merge` 는 `--no-remote` 추가)을 실행하고, 결과에 따라 `completed` 또는 `blocked:publish-*` 를 쓴다. 정리 잔여 기록 실패 판정도 wrapper 가 한다. 무인 분기에서는 이 판정 문단을 따르지 않는다. 보고 파일은 1~6단계의 기록 커밋 전에 쓰고 그 커밋에 넣는다(§7).
 

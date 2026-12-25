@@ -59,7 +59,7 @@ effort: high
 
 - 상세 파일(`items/*.md`) 전체. 이전 `## groom 기록` 이 있으면 그 문답에서 이어 갑니다.
 - `bash rd-workflow/scripts/check_fr_related_files_existence.sh <상세 파일>` — related files 가 아직 있는지.
-- `bash rd-workflow/scripts/fr_related_history.sh <상세 파일>` — 등록 뒤 related files 를 바꾼 커밋. 커밋이 있으면 그 커밋이 이미 문제를 해결했는지 코드를 열어 확인합니다.
+- `bash rd-workflow/scripts/fr_related_history.sh <상세 파일>` — 등록 뒤 related files 를 바꾼 커밋. 커밋이 있으면 그 커밋이 이미 문제를 해결했는지 코드를 열어 확인합니다. submodule 안의 경로는 그 submodule 저장소에서 셉니다. `판정 불가` 는 변경이 없다는 뜻이 아니므로 코드를 직접 봅니다.
 - 상세의 `depends-on`·`relates` 에 적힌 FR 의 상태.
 
 FR 마다 상세 파일의 `git hash-object <상세 파일>` 값, 인덱스 행, 권장의 근거로 쓴 `depends-on`·`relates` FR 의 상태를 기억해 둡니다(4단계 재확인용).

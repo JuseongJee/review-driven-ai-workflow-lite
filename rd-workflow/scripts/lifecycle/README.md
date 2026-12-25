@@ -41,11 +41,13 @@ FR 작업의 git 라이프사이클 — branch 생성 → 작업 → main merge 
 
 ### `light_stream.sh`
 
-`light` 작업을 별도 worktree·세션(light 줄기)에서 하는 전용 경로입니다. `rd light <check|start|finish|upgrade>` 로 부릅니다. 절차는 `docs/flows/LIGHT.md` 「light 등급 체크리스트」 0항과 「light 줄기 체크리스트」 입니다.
+`light` 작업을 별도 worktree·세션(light 줄기)에서 하는 전용 경로입니다. `rd light <check|start|verify|review|finish|upgrade>` 로 부릅니다. 절차는 `docs/flows/LIGHT.md` 「light 등급 체크리스트」 0항과 「light 줄기 체크리스트」 입니다.
 
 - 기록은 `<git common dir>/rd-workflow/light.local` 입니다. 작업 색인(`tasks.local`)과 파일을 나눠, 줄기가 있어도 `rd task set-status` 같은 대상 자동 선택이 달라지지 않습니다.
 - `finish` 는 줄기 worktree 를 rebase 하지 않고 `merge-tree`·`commit-tree` 로 기본 브랜치 위의 커밋 하나를 만들어 fast-forward 로 반영합니다.
 - `rd task list` 가 「light 줄기」 구역을 보이고, 반영과 push 가 끝난 줄기의 탭·worktree·브랜치를 정리합니다.
+- `start --tier standard` 는 혼자 하는 `standard` 작업의 가벼운 경로입니다(`LIGHT.md` 「standard 줄기 체크리스트 (비교 중)」). 검증 기록 `verify`, 크기 확인과 최종 리뷰 `review`, 리뷰 대조·기록·FR 완료·PR 은 `_light_solo.sh` 에 있습니다. 종료 코드 5 는 크기 기준 초과(`review`), 10 은 사용자 승인 필요(`finish`)입니다.
+- standard 줄기의 단계별 시각은 `<git common dir>/rd-workflow/light-events.tsv`(이름·사건·epoch), 리뷰 세션은 줄기 worktree 의 `.lifecycle/light-review/`, 마감 때 만드는 사본은 기본 체크아웃의 `.lifecycle/light/<시각>-<이름>/` 에 둡니다. 모두 커밋하지 않습니다.
 
 ### `start_preflight.sh`
 
@@ -154,7 +156,7 @@ final diff review 종결과 발행 사이에 `아카이브 보류` 상태가 들
 
 | # | 행위 | 비고 |
 |---|------|------|
-| 1 | final diff review 가 `이의 없음` 으로 종결 | — |
+| 1 | final diff review 종결 — `rd review converged` 가 `converged` | — |
 | 2 | `bash rd-workflow/scripts/rd review seal <세션 경로>` | 종결 마커(`rd-workflow-workspace/.lifecycle/review-seals/<session-id>.seal`) 생성 — 워킹트리 |
 | 3 | `bash rd-workflow/scripts/rd task set-status "아카이브 보류"` | task-state 파일 쓰기 (커밋 불필요 — 게이트가 워킹트리를 읽는다) |
 | 4 | seal 파일 + archive content commit | `pre_commit_archive_gate.sh` 가 「보류 상태 + 변경이 전부 기록 경로 안」이면 통과시킨다 |
@@ -289,8 +291,9 @@ lifecycle 스크립트 전체에 명문화된 git 최소 버전 정책은 없다
 bash merge_fr_index.sh <base> <ours> <theirs>   # stdout = 병합 결과, exit 0 / 1(충돌)
 ```
 
-- 파일 = 서문(`|` 로 시작하는 줄 없음) + 헤더 1줄 + 구분선 1줄(`|`·`-`·`:`·공백만, 헤더와 같은 컬럼 수) + 행들(헤더와 같은 컬럼 수, 제목 비어 있지 않고 고유) + 꼬리(빈 줄만). **세 입력 모두** 이 문법을 검증하고 하나라도 어긋나면 fail-closed(exit 1, stdout 없음) — archive 가 손상된 인덱스를 merge 커밋으로 확정하지 못하게 한다. 행 키 = 두 번째 컬럼(제목).
+- 파일 = 서문(`|` 로 시작하는 줄 없음) + 헤더 1줄 + 구분선 1줄(`|`·`-`·`:`·공백만, 헤더와 같은 컬럼 수) + 행들(헤더와 같은 컬럼 수, 제목 비어 있지 않고 고유) + 꼬리(행들이 끝난 뒤의 모든 줄). **세 입력 모두** 이 문법을 검증하고 하나라도 어긋나면 fail-closed(exit 1, stdout 없음) — archive 가 손상된 인덱스를 merge 커밋으로 확정하지 못하게 한다. 행 키 = 두 번째 컬럼(제목).
 - 컬럼 분해는 GFM 과 같게 **이스케이프되지 않은 `|` 로만** 나눈다 — 셀 본문의 `\|` 는 코드 스팬 안이든 밖이든 구분자가 아니고, `\\|` 는 「본문 역슬래시 + 구분자」다. 이스케이프되지 않은 생 `|` 는 GFM 에서도 셀이 쪼개지는 깨진 행이므로 계속 거부하며, 이때 실패 메시지가 파일 역할·행 번호·실제/기대 컬럼 수와 **구분자로 센 `|` 를 `>|<` 로 표시한 행**을 함께 알린다(어느 `|` 가 본문 의도였는지는 도구가 알 수 없으므로 지목을 추측하지 않는다).
+- 꼬리: 빈 줄이 아닌 내용(완료 항목 절 등)이 있으면 세 판이 파일 끝 개행까지 바이트로 같을 때만 그대로 두고 행을 병합한다. 하나라도 다르면(한쪽만 바뀐 것 포함) 처음 다른 줄을 알리고 exit 1. 절 제목 같은 글 뒤의 표는 꼬리 내용으로 허용하고(병합·검증하지 않음), 빈 줄만 사이에 둔 `|` 줄은 인덱스가 끊긴 것과 구별할 수 없어 거부한다. 빈 줄뿐인 꼬리는 서문·헤더와 같은 규칙이다.
 - 서문·헤더: ours==theirs → 그대로 / 한쪽==base → 다른 쪽 / 둘 다 다르면 exit 1.
 - 행: 키별 (b,o,t) — o==t → o / o==b → t (theirs 의 추가·수정·삭제) / t==b → o / 그 외 exit 1. 부재는 "삭제" 값.
 - 칸: 기존 행이 위 규칙으로 충돌하면 칸마다 같은 규칙을 다시 적용한다 — 한쪽은 우선순위만, 다른 쪽은 상태만 바꾼 행이 합쳐진다. 행 삭제 대 수정, 세 판 헤더 줄 불일치(열 이름·순서가 바뀌면 같은 위치의 칸이 다른 의미일 수 있음)는 칸 단위로 풀지 않고 `행 충돌(양쪽 상이 수정): <제목>` 으로 exit 1. 같은 칸을 양쪽이 다르게 바꾸면 `행 충돌(같은 칸을 양쪽이 다르게 수정): <제목> — 칸: <칸 이름>[, …]`(헤더 순서) 으로 exit 1.
@@ -386,7 +389,6 @@ bash rd-workflow/scripts/lifecycle/promote_rollback.sh \
 
 | 변수 | 설명 |
 |------|------|
-| `RD_LIFECYCLE_BYPASS_REASON=<reason>` | 과거 `fr_branch_gate.sh` hook 우회용이었습니다. 그 hook 은 제거됐고 템플릿에는 이 값을 읽는 곳이 없습니다. 아직 동기화하지 않은 소비 프로젝트에 hook 이 남아 있을 수 있어 lifecycle 스크립트는 접두를 그대로 유지합니다. valid reason: `bootstrap` / `lifecycle` / `small-task` / `legacy` |
 | `RD_LIFECYCLE_NO_REMOTE=1` | `detect_remote_mode`를 강제로 `local-only`로 판정 |
 | `TASK_STATE_PATH` | task-state 파일 경로 override (기본 `rd-workflow-workspace/.lifecycle/task-state`) |
 
@@ -401,17 +403,13 @@ bash rd-workflow/scripts/lifecycle/promote_rollback.sh \
 fr 브랜치 없이 하는 작업(no-fr)에서는 기본 브랜치에 생깁니다.
 
 **이유:** Claude Code 가 설치하는 `.git/hooks/pre-commit` 은 `main`/`master` 직접 커밋을
-무조건 차단하며 `--no-verify` 로만 우회를 허용합니다. 이 hook 은 브랜치명만 검사하고
-`RD_LIFECYCLE_BYPASS_REASON` 을 참조하지 않으므로, 이 플래그가 없으면 lifecycle 이 커밋
+무조건 차단하며 `--no-verify` 로만 우회를 허용합니다. 이 hook 은 브랜치명만 검사하므로, 이 플래그가 없으면 lifecycle 이 커밋
 단계에서 멈추고 사람이 hook 을 임시로 꺼야 합니다.
 
 **조건부인 이유:** `workflow.json` 의 `default_branch` 로 `trunk` 같은 커스텀 기본 브랜치를
 쓰는 프로젝트에서는 이 hook 이 애초에 커밋을 막지 않습니다. 그런 브랜치에까지 `--no-verify`
 를 붙이면 필요 없이 소비 프로젝트의 `pre-commit`·`commit-msg` 검증만 건너뛰게 되므로,
 차단 대상 브랜치에서만 붙입니다. 우회 안내 메시지도 실제로 우회한 실행에서만 출력됩니다.
-반면 `RD_LIFECYCLE_BYPASS_REASON=lifecycle` 은 별개 hook 계층(제거된 `fr_branch_gate.sh`,
-또는 아직 동기화하지 않은 소비 프로젝트에 남은 그 사본)을 상대하므로 브랜치와 무관하게
-위 모든 지점에서 항상 유지됩니다.
 
 **건너뛰는 범위:** `--no-verify` 는 `pre-commit` 과 `commit-msg` 두 hook 을 모두 건너뜁니다.
 즉 프로젝트 자체의 lint·포맷 검사뿐 아니라 **커밋 메시지 정책 검사도 실행되지 않습니다.**

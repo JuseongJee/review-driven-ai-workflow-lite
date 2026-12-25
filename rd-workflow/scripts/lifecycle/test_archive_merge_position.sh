@@ -34,6 +34,10 @@ export RD_CHILD_SESSION=1
 # 바깥 셸의 값을 물려받으면 fixture 가 아니라 바깥 저장소를 고친다 (2026-10-29 사고).
 unset project_root TASK_STATE_PATH
 
+# macOS awk·sort -u 는 en_US.UTF-8 에서 서로 다른 한글을 같다고 한다. 그런 환경이면 이 파일을 그 로캘로 돌려
+# 한글 이름을 다루는 제품 awk·sort 에서 LC_ALL=C 가 빠지는 회귀를 잡는다.
+if LC_ALL=en_US.UTF-8 awk 'BEGIN{exit !("상세"=="제목")}' 2>/dev/null; then export LC_ALL=en_US.UTF-8; fi
+
 PASS=0; FAIL=0
 pass() { PASS=$((PASS+1)); echo "  PASS: $1"; }
 fail() { FAIL=$((FAIL+1)); echo "  FAIL: $1" >&2; }
@@ -99,7 +103,7 @@ printf 'schema=1\nshort-title=-\nstatus=대기 중\nfr-branch=null\nworktree-pat
 printf '# Change Request\n\n## Source FR\n-\n' > "$SEED/REQUEST.md"
 printf 'line1\nline2\nline3\n' > "$SEED/shared.txt"
 printf 'u1\n' > "$SEED/unrelated.txt"
-mkdir -p "$SEED/d" && printf 'h1\n' > "$SEED/d/한글.md"
+mkdir -p "$SEED/d" && printf 'h1\n' > "$SEED/d/한글.md"; printf 'm1\n' > "$SEED/d/문서.md"
 printf '# short_title\tfrom_status\tto_status\tepoch\n' > "$SEED/rd-workflow-workspace/.lifecycle/stage_metrics.tsv"
 git -C "$SEED" add -A && git -C "$SEED" commit -q -m seed
 
@@ -131,7 +135,7 @@ build_tpl() {
   [[ -d "$W" ]] || { fail "틀: promote 가 worktree 를 만들지 못했습니다"; return 1; }
   printf 'line1\nline2-FR\nline3\n' > "$W/shared.txt"
   printf 'fr-only\n' > "$W/fr.txt"
-  printf 'h-FR\n' > "$W/d/한글.md"
+  printf 'h-FR\n' > "$W/d/한글.md"; printf 'm-FR\n' > "$W/d/문서.md"
   # 앞선 아카이브 사본(후속 없음)이 브랜치에 있어도 archive.sh 는 이번 마감의 사본을 읽어야 한다(T2 가 본다).
   mkdir -p "$W/rd-workflow-workspace/backlog/request-archive"
   printf '# Change Request\n\n## Source FR\n-\n' > "$W/rd-workflow-workspace/backlog/request-archive/2026-11-01-0000-older.md"
@@ -195,7 +199,7 @@ want t2 && echo "== T2: main 무관 변경 → fr 에 main 병합 → archive �
 }
 
 want t34 && echo "== T3+T4: 코드 충돌 사전 감지, 손 병합 거부" && use_tpl && {
-  printf 'line1\nline2-MAIN\nline3\n' > "$R/shared.txt"; printf 'h-MAIN\n' > "$R/d/한글.md"; main_commit "main: shared 충돌 변경"
+  printf 'line1\nline2-MAIN\nline3\n' > "$R/shared.txt"; printf 'h-MAIN\n' > "$R/d/한글.md"; printf 'm-MAIN\n' > "$R/d/문서.md"; main_commit "main: shared 충돌 변경"
   before="$(state_hashes)"; origin_before="$(git -C "$B" rev-parse main)"
   archive_main
   after="$(state_hashes)"
@@ -207,12 +211,13 @@ want t34 && echo "== T3+T4: 코드 충돌 사전 감지, 손 병합 거부" && u
   [[ "$before" == "$after" && ! -e "$R/.git/MERGE_HEAD" ]]; mark $? "T3: main HEAD·인덱스·워킹트리 불변, MERGE_HEAD 없음" "before=${before} after=${after}"
   # T4: 기본 체크아웃이 손으로 병합 → 리뷰하지 않은 해결
   ( cd "$R" && git merge fr/t ) >/dev/null 2>&1 || true
-  printf 'line1\nline2-UNREVIEWED\nline3\nsneaky\n' > "$R/shared.txt"; printf 'h-UNREVIEWED\n' > "$R/d/한글.md"
-  git -C "$R" add shared.txt d/한글.md && git -C "$R" commit -q --no-edit
+  printf 'line1\nline2-UNREVIEWED\nline3\nsneaky\n' > "$R/shared.txt"; printf 'h-UNREVIEWED\n' > "$R/d/한글.md"; printf 'm-UNREVIEWED\n' > "$R/d/문서.md"
+  git -C "$R" add shared.txt d/한글.md d/문서.md && git -C "$R" commit -q --no-edit
   m_oid="$(git -C "$R" rev-parse --short HEAD)"; m_p1="$(git -C "$R" rev-parse HEAD^1)"
   archive_main
   [[ "$ARC" -ne 0 ]]; mark $? "T4: archive rc≠0" "rc=${ARC}"
-  rc=0; { has "$AOUT" "main 의 병합 커밋 ${m_oid} 에 리뷰하지 않은 변경이 있습니다" && has "$AOUT" "archive:     - shared.txt" && has "$AOUT" "git reset --keep ${m_p1}"; } || rc=1
+  rc=0; { has "$AOUT" "main 의 병합 커밋 ${m_oid} 에 리뷰하지 않은 변경이 있습니다" && has "$AOUT" "archive:     - shared.txt" && has "$AOUT" "archive:     - d/한글.md" && has "$AOUT" "archive:     - d/문서.md" \
+    && has "$AOUT" "git reset --keep ${m_p1}"; } || rc=1
   mark $rc "T4: D5 안내(OID·경로·reset --keep)" "$AOUT"
   [[ "$(git -C "$B" rev-parse main)" == "$origin_before" ]]; mark $? "T4: 원격 main OID 불변"
 }

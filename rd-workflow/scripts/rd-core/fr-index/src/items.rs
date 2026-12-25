@@ -200,50 +200,149 @@ pub(crate) fn py_strip(s: &str) -> &str {
     s.trim_matches(|c: char| c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c))
 }
 
-fn is_path_token(t: &str) -> bool {
-    !t.is_empty()
-        && t.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'/' | b'-'))
-        && !t.starts_with('-')
-        && t != "."
-        && t != ".."
+// 경로를 읽는 규칙의 정본은 셸의 _fr_related_files.sh 입니다. 아래 related_from_value 까지의 함수는 그 규칙의 Rust 사본이므로
+// 규칙을 바꾸면 두 곳을 함께 고칩니다.
+
+/// `.<영문으로 시작하는 확장자>` 로 끝나는지.
+fn has_ext(t: &str) -> bool {
+    t.rsplit_once('.').is_some_and(|(_, e)| {
+        e.starts_with(|c: char| c.is_ascii_alphabetic()) && e.bytes().all(|c| c.is_ascii_alphanumeric())
+    })
+}
+
+/// 단어(또는 공백이 든 조각)에서 문장 부호·줄 번호·설명 괄호를 뗀 뒤 저장소 상대 경로면 돌려줍니다.
+pub(crate) fn related_token(word: &str) -> Option<&str> {
+    let mut t = word;
+    loop {
+        let prev = t;
+        t = t.strip_prefix(' ').unwrap_or(t);
+        t = t.strip_suffix(' ').unwrap_or(t);
+        t = t.strip_suffix([',', ';', ':', '.']).unwrap_or(t);
+        if let Some(p) = t.rfind(':') {
+            let digits = |s: &str| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit());
+            let tail = &t[p + 1..];
+            if digits(tail) || tail.split_once('-').is_some_and(|(a, b)| digits(a) && digits(b)) {
+                t = &t[..p];
+            }
+        }
+        t = t.strip_prefix("./").unwrap_or(t);
+        let open = t.matches('(').count();
+        let close = t.matches(')').count();
+        if t.ends_with(')') && close > open {
+            t = &t[..t.len() - 1];
+        } else if t.starts_with('(') && open > close {
+            t = &t[1..];
+        } else if t.len() > 1 && t.starts_with('(') && t.ends_with(')') {
+            let inner = &t[1..t.len() - 1];
+            if inner.chars().find(|c| matches!(c, '(' | ')')) != Some(')') {
+                t = inner;
+            }
+        } else if t.ends_with(')') || open > close {
+            // 이름 뒤에 붙은 설명: x.sh(함수), x.sh(첫단어. 폴더 이름의 시작인 괄호((lnb), (.)photo)는 두고 넘어갑니다.
+            let dir = t.rfind('/').map_or(0, |p| p + 1);
+            let cut = t[dir..].rmatch_indices('(').map(|(i, _)| dir + i).find(|&i| i > dir && t.as_bytes()[i - 1] != b'(');
+            if let Some(i) = cut {
+                t = &t[..i];
+            }
+        }
+        if t == prev {
+            break;
+        }
+    }
+    let chars_ok = t
+        .bytes()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'@' | b'+' | b'(' | b')' | b'[' | b']' | b'/' | b'-' | b' '));
+    if !chars_ok || t.starts_with(['/', '-']) || !t.bytes().any(|c| c.is_ascii_alphanumeric()) || t.split('/').any(|d| d == "..") {
+        return None;
+    }
+    (t.contains('/') || has_ext(t)).then_some(t)
+}
+
+fn related_tokens(text: &str) -> Vec<&str> {
+    let mut out: Vec<&str> = Vec::new();
+    for t in text.split([' ', '\t', '\r', ',', '`']).filter_map(related_token) {
+        if !out.contains(&t) {
+            out.push(t);
+        }
+    }
+    out
+}
+
+/// 백틱 안의 조각을 공백째 한 경로로 읽습니다. 목록·명령으로 보여 공백에서 나눠야 하면 None.
+fn related_one(piece: &str) -> Option<&str> {
+    let words: Vec<&str> = piece.split(' ').filter(|w| !w.is_empty()).collect();
+    for (i, w) in words.iter().enumerate() {
+        if i > 0 && (["/", "./", "../"].iter().any(|p| w.starts_with(p)) || (w.starts_with('-') && w.len() > 1)) {
+            return None;
+        }
+        if i + 1 < words.len() && related_token(w).is_some_and(|t| t.ends_with('/') || has_ext(t)) {
+            return None;
+        }
+    }
+    related_token(piece)
+}
+
+/// 백틱 안의 글을 쉼표로 나눠 조각마다 경로를 모읍니다.
+fn related_span(span: &str) -> Vec<&str> {
+    span.split(',')
+        .flat_map(|piece| match related_one(piece) {
+            Some(t) => vec![t],
+            None => related_tokens(piece),
+        })
+        .collect()
+}
+
+/// 백틱 쌍 안의 경로를 모읍니다. 쌍이 없거나 그 안에 경로가 없으면 값 전체에서 모읍니다. None 은 값이 없거나 - 인 것입니다.
+pub(crate) fn related_from_value(value: &str) -> Option<Vec<&str>> {
+    let bare: String = value.chars().filter(|c| !matches!(c, ' ' | '\t' | '\r' | '`')).collect();
+    if bare.is_empty() || bare == "-" {
+        return None;
+    }
+    // 홀수 번째 조각이 백틱 쌍 안입니다. 닫히지 않은 마지막 조각은 뺍니다.
+    let parts: Vec<&str> = value.split('`').collect();
+    let mut out: Vec<&str> = Vec::new();
+    for t in parts[..parts.len() - 1].iter().skip(1).step_by(2).flat_map(|s| related_span(s)) {
+        if !out.contains(&t) {
+            out.push(t);
+        }
+    }
+    Some(if out.is_empty() { related_tokens(value) } else { out })
 }
 
 fn is_shared(p: &str) -> bool {
     p == "rd-workflow/scripts/self_test.sh" || p.starts_with(".claude/rules/rd-workflow/")
 }
 
-pub(crate) fn related_from_content(content: &[u8]) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for line in lines_universal(content) {
-        if !line.starts_with(b"- related files:") {
-            continue;
-        }
-        let text = String::from_utf8_lossy(line);
-        let mut rest: &str = &text;
-        while let Some(a) = rest.find('`') {
-            let after = &rest[a + 1..];
-            let Some(b) = after.find('`') else { break };
-            let tok = py_strip(&after[..b]);
-            rest = &after[b + 1..];
-            // 경로는 `/` 나 `.` 를 담은 토큰만입니다. 함수·명령 이름(`_probe`)은 버립니다.
-            if is_path_token(tok) && tok.contains(['/', '.']) {
-                let p = tok.strip_prefix("_ROOT_FILES/").unwrap_or(tok);
-                if !p.is_empty() && !is_shared(p) && !out.iter().any(|x| x == p) {
-                    out.push(p.to_string());
-                }
-            }
-        }
+/// 겹침 판정에 쓰는 소유 경로. unread 는 값이 있는데 경로를 하나도 읽지 못한 것입니다.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Related {
+    pub paths: Vec<String>,
+    pub unread: bool,
+}
+
+pub(crate) fn related_from_content(content: &[u8]) -> Related {
+    let mut out = Related::default();
+    let Some(line) = lines_universal(content).into_iter().find(|l| l.starts_with(b"- related files:")) else {
         return out;
+    };
+    let text = String::from_utf8_lossy(&line[b"- related files:".len()..]).replace('\t', " ");
+    let Some(tokens) = related_from_value(&text) else { return out };
+    out.unread = tokens.is_empty();
+    for tok in tokens {
+        let p = tok.strip_prefix("_ROOT_FILES/").unwrap_or(tok);
+        if !p.is_empty() && !is_shared(p) && !out.paths.iter().any(|x| x == p) {
+            out.paths.push(p.to_string());
+        }
     }
     out
 }
 
-/// 상세 `<stem>.md` 의 `related files` 줄에서 백틱 안 경로를 모읍니다(spec D4).
-pub fn item_related_files(src: &Source, stem: &str) -> Vec<String> {
+/// 상세 `<stem>.md` 의 `related files` 줄에서 경로를 모읍니다.
+pub fn item_related_files(src: &Source, stem: &str) -> Related {
     let want = format!("{stem}.md");
-    let Ok(items) = &src.items else { return Vec::new() };
+    let Ok(items) = &src.items else { return Related::default() };
     match items.iter().find(|(n, _)| n.as_slice() == want.as_bytes()) {
         Some((_, content)) => related_from_content(content),
-        None => Vec::new(),
+        None => Related::default(),
     }
 }

@@ -9,6 +9,8 @@ export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@e.com GIT_COMMITTER_NAME=t GIT_COMMI
 # 부르는 세션의 환경(자식 표식·백엔드·루트)이 판정에 섞이지 않게 한다.
 unset project_root RD_CHILD_SESSION RD_AUTOPILOT HERDR_PANE_ID HC_TERMINAL_ID ORCA_TERMINAL_HANDLE ORCA_AGENT_SESSION_ID 2>/dev/null
 export HERDR_ENV=1 CLAUDE_CODE_ENTRYPOINT=cli
+# start 는 호출 세션을 공유 감시 데몬에 등록한다. 이 테스트가 실제 데몬에 등록하지 않게 끄고, 등록 시험만 대역으로 켠다.
+export RD_WATCHD_DISABLE=1
 T="$(mktemp -d)" || { echo "test_light_stream.sh: 임시 디렉터리 생성 실패 (mktemp rc≠0, TMPDIR='${TMPDIR:-}')" >&2; exit 1; }
 [[ -n "$T" && -d "$T" ]] || { echo "test_light_stream.sh: 임시 디렉터리 경로 검증 실패 (TMPDIR='${TMPDIR:-}')" >&2; exit 1; }
 T="$(cd "$T" && pwd -P)"
@@ -70,7 +72,7 @@ gone() { [[ ! -e "$1" ]] && ! git -C "$R" show-ref --verify --quiet "refs/heads/
 
 echo "== check"
 mk chk local
-rd "$R" light check; ok "대화 세션은 ask" [ "$OUT" = ask ]
+rd "$R" light check; ok "대화 세션은 new" [ "$OUT" = new ]
 for e in RD_CHILD_SESSION=1 RD_AUTOPILOT=1 CLAUDE_CODE_ENTRYPOINT=sdk-cli HERDR_ENV=; do
   OUT="$(cd "$R" && env "$e" bash rd-workflow/scripts/rd light check 2>&1)"
   ok "$e 이면 here 와 사유" [ "${OUT%%$'\t'*}" = here -a "${#OUT}" -gt 6 ]
@@ -97,6 +99,43 @@ rd "$W" light finish
 t() { [[ "$RC" == 0 && "$(cat "$R/a.txt")" == fixed && "$(cat "$R/b.txt")" == mine && "$(lrow one state)" == landed && "$(lrow one push)" == none && "$(git -C "$W" rev-parse HEAD)" == "$c" ]]; }
 ok "로컬 전용에서 반영하고 push=none 을 기록한다. 사용자 변경과 줄기는 그대로다" t
 rd "$R" task list; t() { gone "$W" light/one && [[ "$OUT" == *"진행 중인 작업이 없습니다"* ]]; }; ok "끝난 줄기의 worktree·브랜치·기록을 지우고 작업 없음을 알린다" t
+
+start det; work "$W" a.txt det; rd "$W" light finish
+git -C "$W" checkout -q --detach; commit "$W" b.txt lost "fix: 브랜치 밖 커밋"; x="$(git -C "$W" rev-parse HEAD)"
+rd "$R" task list
+t() { [[ -d "$W" && "$(git -C "$W" rev-parse HEAD)" == "$x" && "$OUT" == *"정리 보류: det"*"어느 브랜치에도 없는 커밋"*"branch <이름>"* ]]; }
+ok "어느 브랜치에도 없는 커밋이 체크아웃돼 있으면 지우지 않고 남기는 명령을 보인다" t
+git -C "$W" branch kept; rd "$R" task list
+t() { gone "$W" light/det && [[ "$(oid kept)" == "$x" ]]; }; ok "브랜치로 남긴 뒤에는 정리하고 그 커밋이 남는다" t
+
+echo "== 중간에 죽은 명령의 종료 코드"
+# macOS bash 3.2 는 산술식의 미정의 변수로 죽을 때 종료 코드를 직전 값(0)으로 둔다.
+perl -pi -e 's/^cmd_check\(\) \{$/cmd_check() {\n  true; (( rd_light_unset_var > 0 ))/' "$R/rd-workflow/scripts/lifecycle/light_stream.sh"
+rd "$R" light check
+t() { [[ "$RC" != 0 && "$OUT" == *"rd_light_unset_var"* && "$OUT" != new ]]; }; ok "산술식의 미정의 변수로 중간에 죽으면 종료 코드가 0 이 아니다" t
+
+echo "== 시작할 때 감시 등록"
+mk watch local
+W0="$R/rd-workflow/scripts/watchd/watchd.py"
+printf 'import os, sys\nopen(os.environ["WCALLS"], "a").write(" ".join(sys.argv[1:]) + "\\n")\nprint("감시: 대역 등록")\nsys.exit(int(os.environ.get("WRC", "0")))\n' > "$W0"
+export WCALLS="$T/watch.calls"
+wstart() {  # <줄기> <등록 종료 코드> [환경...]
+  local s="$1" rc="$2"; shift 2; : > "$WCALLS"
+  OUT="$(cd "$R" && env RD_WATCHD_DISABLE= WRC="$rc" "$@" bash rd-workflow/scripts/rd light start "$s" --handoff "$T/handoff.md" 2>&1)"; RC=$?
+}
+wstart w1 0
+t() { [[ "$RC" == 0 && "$(cat "$WCALLS")" == "register --launcher"* && "$OUT" == *"감시: 대역 등록"* && "$OUT" != *"알림이 오지 않습니다"* ]]; }
+ok "기동에 성공하면 호출 세션을 감시에 등록한다" t
+wstart w2 5
+t() { [[ "$RC" == 0 && "$OUT" == *"감시: 대역 등록"*"알림이 오지 않습니다"*"rd watch register --launcher"* ]]; }
+ok "등록하지 못하면 알림이 오지 않는다는 것과 다시 등록하는 명령을 알리고, 시작은 성공이다" t
+mkdir -p "$T/orcabin"; printf '#!/usr/bin/env bash\nexit 1\n' > "$T/orcabin/orca"; chmod +x "$T/orcabin/orca"
+wstart w3 0 HERDR_ENV= ORCA_TERMINAL_HANDLE=term_x PATH="$T/orcabin:$PATH"
+t() { [[ "$RC" == 0 && -s "$WCALLS" && "$OUT" == *"Orca"*"알림이 오지 않습니다"* ]]; }
+ok "Orca 로 띄우면 등록해도 이 작업의 알림이 오지 않는다고 알린다" t
+wstart w4 0 RD_WATCHD_DISABLE=1
+t() { [[ "$RC" == 0 && ! -s "$WCALLS" && "$OUT" == *"알림이 오지 않습니다"* ]]; }
+ok "RD_WATCHD_DISABLE=1 이면 등록을 부르지 않고 알림이 오지 않는다고 알린다" t
 
 echo "== task-state 를 추적하지 않는 저장소"
 mk nots local

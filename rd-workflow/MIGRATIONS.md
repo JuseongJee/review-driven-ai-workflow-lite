@@ -192,7 +192,7 @@ FR 항목을 가진 모든 기존 프로젝트가 sync 직후 `test_fr_blocked_s
    두 항목은 `.gitignore` 에 그대로 남겨 두었습니다 — 지우지 않고 두어도 아카이브 게이트를 막지 않습니다.
 
 **주의**:
-- **`RD_LIFECYCLE_BYPASS_REASON=<reason>` 접두는 lifecycle 스크립트에 그대로 남아 있습니다.** 읽는 hook 이 사라져 템플릿 안에서는 무의미하지만, 아직 동기화하지 않은 다른 프로젝트·worktree 에 hook 사본이 남아 있을 수 있어 제거하지 않았습니다.
+- **`RD_LIFECYCLE_BYPASS_REASON=<reason>` 접두는 이 이전에서는 lifecycle 스크립트에 남겼고, 2026-12-23 에 지웠습니다.** 옛 hook 은 AI 가 실행하는 명령 문자열만 보므로 스크립트 안의 접두는 읽힌 적이 없습니다. hook 사본이 남은 프로젝트에서도 lifecycle 스크립트의 동작은 같습니다.
 - 단계 게이트가 사라졌으므로 "리뷰 대기 중에는 구현 파일을 못 고친다" 는 **더 이상 기계가 강제하지 않습니다.** `CLAUDE.md` 의 Review 규칙을 사람과 AI 가 지킵니다.
 
 ## M008: hook command 경로 표기 정규화 (`.claude/settings.json`)
@@ -491,14 +491,14 @@ git commit -m "chore: 추적 중인 .turn_ready 마커 추적 해제"
 
 **사용자가 할 일**: 세션 안에서 worktree 를 지우려다 막히면 세션을 끝낸 뒤 기본 체크아웃에서 `cd <기본 체크아웃> && bash rd-workflow/scripts/rd task list` 를 실행합니다.
 
-## M017: `/fr batch` 별칭화 · batch manifest 폐지 · `scripts/batch/` 제거
+## M017: `/fr batch` 를 `/fr do` 로 대체 · batch manifest 폐지 · `scripts/batch/` 제거
 
 **처리**: 판단(감지) + 안내 (`migrate post`). `rd-workflow-workspace/.batch-manifest.json` 이 있으면 `ASK` 와 남은 항목 처리 안내를 냅니다. 이전 VERSION 이 2026-11-08 이하면 `NOTICE` 를 냅니다.
 
 **조건**: 이 버전 이후로 동기화하는 모든 프로젝트.
 
 **동작 변화**:
-- `/fr do` 가 새 진입점입니다. `/fr batch` 는 이번 발행까지 별칭으로 `/fr do --headless` 와 같이 동작하고, 시작할 때 별칭 안내와 남은 manifest 안내를 출력합니다. 다음 발행에서 별칭이 없어집니다.
+- `/fr do` 가 새 진입점입니다. `/fr batch` 는 없어졌습니다(별칭으로 남겼다가 2026-12-23 에 지움). 무인 순차 실행은 `/fr do --headless` 입니다.
 - batch manifest(`rd-workflow-workspace/.batch-manifest.json`)를 더는 쓰지 않습니다. `scripts/batch/` 의 `batch_manifest.sh`·`headless_result.sh`·`README.md` 와 그 테스트가 지워집니다.
 - `scripts/batch/resume_candidates.sh` 는 `scripts/resume_candidates.sh` 로 옮겨졌습니다.
 - `fr_relations.sh batch-draft` 서브커맨드가 없어졌습니다.
@@ -511,7 +511,7 @@ rd-workflow-workspace/.lifecycle/fr-do/
 ```
 
 **사용자가 할 일**:
-- 진행 중이던 batch manifest 가 있으면 파일을 지우지 않고 남은 항목(`state` 가 `completed` 가 아니고 `feasibility` 가 `excluded` 가 아닌 항목)을 `/fr do <slug들>` 로 이어 처리합니다. `/fr batch` 별칭을 실행하면 남은 slug 를 안내합니다. 확인이 끝나면 manifest 파일을 직접 지웁니다.
+- 진행 중이던 batch manifest 가 있으면 파일을 지우지 않고 남은 항목(`state` 가 `completed` 가 아니고 `feasibility` 가 `excluded` 가 아닌 항목)을 `/fr do <slug들>` 로 이어 처리합니다. 확인이 끝나면 manifest 파일을 직접 지웁니다.
 - `scripts/batch/resume_candidates.sh` 를 직접 부르던 스크립트는 `scripts/resume_candidates.sh` 로 바꿉니다.
 - `batch_manifest.sh`·`headless_result.sh` 를 직접 부르던 스크립트는 대체 경로가 없습니다. 무인 완주는 `/fr do --headless`(엔진 `ralph_drain.sh` 에 `RD_RALPH_SLUGS` 로 slug 목록 전달)로 바꿉니다.
 

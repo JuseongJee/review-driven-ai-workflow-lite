@@ -319,6 +319,10 @@ fr_out="$( cd "$LOOP" && bash "$RD" task fr-register --slug lf2 2>&1 )"
   && git -C "$R" cat-file -e "goal/demo:rd-workflow-workspace/backlog/items/2026-01-01-lf2.md" 2>/dev/null \
   && [[ "$(git -C "$R" rev-parse main)" == "$MREG" && -z "$(git -C "$LOOP" status --porcelain)" ]]
 ok $(( $? == 0 )) "rd task fr-register(루프 체크아웃): 루프 브랜치에 등록 커밋, 기본 브랜치는 그대로" "out=$fr_out status=$(git -C "$LOOP" status --porcelain | tr '\n' ';')"
+# 없으면 새는 실수: 루프 탭의 고르기가 기본 체크아웃의 FR 목록을 읽음. 바이너리가 없는 플랫폼에서도 보도록 기준 알림(stderr)으로 판정한다.
+pk_out="$( cd "$R" && bash "$LOOP/rd-workflow/scripts/fr_do/pick.sh" --mode headless 2>&1 >/dev/null )"
+has "$pk_out" "기본 체크아웃이 아니라 $LOOP 의 FR 목록을 읽습니다"
+ok $(( $? == 0 )) "루프 체크아웃의 pick.sh: --root 없이 루프 체크아웃을 기준으로 삼고 경로를 알림" "out=$pk_out"
 printf '{"wave":"w1","why":"테스트로 띄웠습니다.","streams":[{"slug":"lf2","title":"두 번째 루프 작업","frs":["2026-01-01-lf2"],"owns":"x","owns_paths":["x"],"notes":"- 메모"}]}\n' > "$T/spec.json"
 h_rc=0; h_out="$( cd "$LOOP" && python3 -I rd-workflow/scripts/fr_do/handoff.py "$T/spec.json" --launch 2>&1 )" || h_rc=$?
 W2="$R/.worktrees/lf2"; HF="$LOOP/rd-workflow-workspace/.lifecycle/fr-do/waves/w1/handoff-lf2.md"

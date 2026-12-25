@@ -509,7 +509,7 @@ EOF_DPR_P
 
     _nv=""
     if lifecycle_needs_hook_bypass; then _nv="--no-verify"; fi
-    RD_LIFECYCLE_BYPASS_REASON=lifecycle git commit -q ${_nv:+"$_nv"} \
+    git commit -q ${_nv:+"$_nv"} \
       -m "$(_dpr_cleanup_subject "$slug")" -- "${_paths[@]}" >&2 || _fail "되돌리기 커밋 실패"
     git rev-parse HEAD
   )
@@ -1277,7 +1277,8 @@ dpr_ignored_clash() {
     printf '%s\n' "${a//$'\n'/\\n}" >>"$af"
   done <"$hf"
   if [[ ! -s "$af" ]]; then rm -f "$af" "$hf"; return 0; fi
-  sort -u "$af"
+  # LC_ALL=C: macOS sort -u 는 en_US.UTF-8 에서 이름의 한글만 다른 파일을 하나로 합친다.
+  LC_ALL=C sort -u "$af"
   rm -f "$af" "$hf"
   return 1
 }

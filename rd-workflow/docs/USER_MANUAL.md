@@ -145,7 +145,7 @@ promote → 축약 REQUEST → 실행 → 검증 → 재분류 → final diff re
 ### final-diff-review
 
 실행 완료 후 산출물 최종 리뷰를 수행합니다.
-검증 통과 여부 확인 → 산출물 품질 리뷰 → 이의 없을 때까지 반복.
+검증 통과 여부 확인 → 산출물 품질 리뷰 → `rd review converged` 가 `converged` 로 판정할 때까지 반복.
 
 ```
 "final-diff-review로 진행해줘"
@@ -193,9 +193,9 @@ rd-workflow-workspace/handoffs/review-{세션명}/
 
 1. `prepare_review_pipeline.sh`로 세션 생성
 2. `run_review_turn.sh`로 턴 실행 (Author → Reviewer → Author → ...)
-3. Reviewer가 `이의 없음`을 명시하면 종료. 종결을 막는 이의가 남아 있는 동안 사용자를 기다리지 않고 턴을 이어 갑니다
+3. `rd review converged` 가 `converged` 로 판정하면 종료(리뷰어 후보가 둘 이상이면 남은 후보의 확인 턴까지 끝나야 함). 종결을 막는 이의가 남아 있는 동안 사용자를 기다리지 않고 턴을 이어 갑니다
 4. 요구사항·범위가 바뀌는 선택이 필요하거나 20턴(턴 한도 — 리뷰가 끝없이 도는 것을 막는 장치)에 도달하면 `awaiting-user`로 전환
-5. 종결을 막는 이의는 동작 결함과 실수를 잡지 못하는 검증뿐이며, 형식 지적은 참고 줄로만 남습니다
+5. 종결을 막는 이의는 동작 결함(요청·완료 조건과 다른 동작 포함)뿐이며, 검증이 실수를 잡지 못한다는 지적과 기록 지적은 `메모:` 줄로만 남습니다
 
 ## 검증 시스템
 

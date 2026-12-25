@@ -104,7 +104,7 @@ prune_stages() {
 }
 cur_gen() { local g; g="$(cat "$STAGE/current" 2>/dev/null)"; [[ "$g" =~ ^[0-9]+$ ]] && printf '%s' "$g"; return 0; }
 
-# 남은 일의 (1) active.tsv 의 살아 있는 줄기, (3) 공유 색인의 진행 중 작업, (4) 알리지 않은 보고 파일. 합계를 냅니다.
+# 남은 일의 (1) active.tsv 의 살아 있는 줄기, (3) 공유 색인의 진행 중 작업과 감시할 light 줄기, (4) 알리지 않은 보고 파일. 합계를 냅니다.
 remaining_static() {
   local n=0 s grc c r
   if [[ -f "$STATE/active.tsv" ]]; then
@@ -119,7 +119,8 @@ remaining_static() {
   if [[ -d "$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)/rd-workflow" ]]; then
     c="$( ( source "$HERE/../lifecycle/_tasks_index.sh" >/dev/null 2>&1 && tasks_index_slugs 2>/dev/null ) | grep -c . )"
   fi
-  n=$((n + ${c:-0}))
+  # light 줄기는 공유 색인에 없습니다. promote 작업도 함께 세지만 합계는 0 인지만 봅니다.
+  n=$((n + ${c:-0} + $(fr_do_index_streams | grep -c .)))
   r="$(python3 -I -c '
 import os, sys
 d, seen = sys.argv[1], sys.argv[2]

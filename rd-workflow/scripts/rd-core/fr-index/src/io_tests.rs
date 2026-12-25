@@ -1,7 +1,7 @@
 //! 입출력 테스트. 임시 폴더는 테스트마다 새로 만들고 끝에 지웁니다.
 
 use crate::dispatch_with;
-use crate::items::item_related_files;
+use crate::items::{item_related_files, related_from_value, Related};
 use crate::load::{load_source, Source};
 use std::path::{Path, PathBuf};
 
@@ -149,10 +149,34 @@ fn io_related_files() {
     );
     let src = load_source(t.root(), false);
     assert_eq!(
-        item_related_files(&src, "2026-01-01-a"),
+        item_related_files(&src, "2026-01-01-a").paths,
         ["x/y.sh", "a.md", "rd-workflow/scripts/self_test.sh.bak"]
     );
-    assert!(item_related_files(&src, "2026-01-01-none").is_empty());
+    assert_eq!(item_related_files(&src, "2026-01-01-none"), Related::default());
+}
+
+/// 셸 정본(`_fr_related_files.sh`)과 같은 규칙인지는 test_fr_related_files_existence.sh 가 같은 표로 봅니다.
+#[test]
+fn related_value_rule() {
+    let table: [(&str, Option<&[&str]>); 14] = [
+        ("", None),
+        (" - ", None),
+        ("src/A.swift, src/B.swift", Some(&["src/A.swift", "src/B.swift"])),
+        ("`a/b.sh` 와 c/d.sh", Some(&["a/b.sh"])),
+        ("a/(b)/[[c]]/[d]/+page@.svelte (e/f.ts:12-3).", Some(&["a/(b)/[[c]]/[d]/+page@.svelte", "e/f.ts"])),
+        ("(a)/(b)/c.ts ./d/e.sh(fn), CLAUDE.md", Some(&["(a)/(b)/c.ts", "d/e.sh", "CLAUDE.md"])),
+        ("/fr ../x/y.sh -z/w a/**/b.md 로그인 화면", Some(&[])),
+        ("`_probe`, v1.2", Some(&[])),
+        ("a/b.sh` c/d.sh", Some(&["a/b.sh", "c/d.sh"])),
+        ("a/b.sh(`fn`), c/d.sh (`x y`) e/f.md(첫 g/h.md(REQ i", Some(&["a/b.sh", "c/d.sh", "e/f.md", "g/h.md"])),
+        ("`App/My File.swift`, `Docs/a b/c - d (1).md:3`", Some(&["App/My File.swift", "Docs/a b/c - d (1).md"])),
+        ("`a/b.sh c/d.sh` `x/y.sh --opt z` `docs/ e/f.md`", Some(&["a/b.sh", "c/d.sh", "x/y.sh", "docs/", "e/f.md"])),
+        ("`My App/x.swift, b/c.sh` App/My File.swift", Some(&["My App/x.swift", "b/c.sh"])),
+        ("App/My File.swift", Some(&["App/My", "File.swift"])),
+    ];
+    for (v, want) in table {
+        assert_eq!(related_from_value(v).as_deref(), want, "{v}");
+    }
 }
 
 const IDX: &str = "## 인덱스\n\n| 날짜 | 제목 | 요약 | 종류 | 상태 | 우선순위 | 관계 | 상세 |\n|---|---|---|---|---|---|---|---|\n| 2026-02-01 | a | 요약 | feature | validated | P1 | - | [상세](items/2026-02-01-a.md) |\n| 2026-02-01 | b | 요약 | feature | validated | P2 | - | [상세](items/2026-02-01-b.md) |\n";

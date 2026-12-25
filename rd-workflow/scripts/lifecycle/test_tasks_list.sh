@@ -24,7 +24,16 @@ TMP="$(mktemp -d)" || { echo "test_tasks_list.sh: 임시 디렉터리 생성 실
 PS_STUB_DIR=""
 # 점유 대역(worktree 를 CWD 로 잡는 sleep)은 테스트가 끝낼 때까지 산다. 예전의 고정 수명(sleep 30)은 부하에서 재확인보다
 # 먼저 끝나 점유가 저절로 풀렸다(2026-12-20 병렬 전수 — 「최대 재확인 보류」 사례가 정리됨으로 끝남). 중단 때도 남지 않게 여기서 끝낸다.
+# 끝낸 대역은 _hold_stop 이 목록에서 뺀다. macOS 는 PID 를 99999 까지 차례로 쓰고 되돌아가므로(시험을 겹쳐 돌리면 몇 분이면 한 바퀴),
+#   끝난 PID 를 목록에 두면 종료 때의 TERM 이 그 번호를 새로 받은 다른 시험의 프로세스(archive.sh 등)를 끊는다(2026-12-25).
 _HOLD_PIDS=""
+_hold_stop() {  # <PID> — 대역을 끝내고 목록에서 뺀다. 빈 값이면 아무것도 하지 않는다(kill 0 은 프로세스 그룹 전체를 끊는다).
+  local p keep=""
+  [[ -n "${1:-}" ]] || return 0
+  kill "$1" 2>/dev/null || true; wait "$1" 2>/dev/null || true
+  for p in $_HOLD_PIDS; do [[ "$p" == "$1" ]] || keep="$keep $p"; done
+  _HOLD_PIDS="$keep"
+}
 trap 'for _p in $_HOLD_PIDS; do kill "$_p" 2>/dev/null || true; done; rm -rf "$TMP" ${PS_STUB_DIR:+"$PS_STUB_DIR"}' EXIT
 # macOS: /var → /private/var 심링크. git worktree 경로 표현을 일치시키기 위해 정규화한다.
 TMP="$(cd "$TMP" && pwd -P)"
@@ -639,7 +648,7 @@ _sw_mk s2
 ( cd "$TMP/.worktrees/s2" && exec sleep 86400 ) & _sw_pid=$!; _HOLD_PIDS="$_HOLD_PIDS $_sw_pid"
 _cwd_wait "$_sw_pid" "$TMP/.worktrees/s2" || fail "S2 준비: 대역 프로세스의 CWD 가 20초 안에 worktree 로 잡히지 않음"
 out="$(_sw_run)"
-kill "$_sw_pid" 2>/dev/null || true; wait "$_sw_pid" 2>/dev/null || true
+_hold_stop "$_sw_pid"
 if _sw_all_kept s2 && grep -E '^정리 보류: s2 — ' <<<"$out" | grep -q '점유 — 세션이' \
    && grep -E '^정리 보류: s2 ' <<<"$out" | grep -q '재시도: '; then
   pass "S2 점유된 worktree 는 보존되고 점유 사유와 재시도 안내가 나온다"
@@ -1239,7 +1248,7 @@ tb_holder() {  # <slug> — worktree 를 cwd 로 잡는 대역 프로세스(탭 
   echo "$TB_PID" > "$TB/holder.pid"
   _cwd_wait "$TB_PID" "$TMP/.worktrees/$1" || fail "tb_holder 준비($1): 대역 프로세스의 CWD 가 20초 안에 worktree 로 잡히지 않음"
 }
-tb_holder_stop() { kill "${TB_PID:-0}" 2>/dev/null || true; wait "${TB_PID:-0}" 2>/dev/null || true; TB_PID=""; }
+tb_holder_stop() { _hold_stop "${TB_PID:-}"; TB_PID=""; }
 tb_run() { PATH="$TB/bin:$PATH" bash "$SCRIPT_DIR/tasks_list.sh" 2>&1 || true; }
 tb_idle_agent='{"pane_id":"p1","tab_id":"wX:t9","name":"n","agent_status":"idle"}'
 
@@ -1325,7 +1334,7 @@ tb_stub "$tb_idle_agent" tc1; tb_holder tc1
 ( cd "$TMP/.worktrees/tc2" && exec sleep 86400 ) & tc2_pid=$!; disown "$tc2_pid" 2>/dev/null || true; _HOLD_PIDS="$_HOLD_PIDS $tc2_pid"
 _cwd_wait "$tc2_pid" "$TMP/.worktrees/tc2" || fail "tc2 준비: 대역 프로세스의 CWD 가 20초 안에 worktree 로 잡히지 않음"
 out="$(PATH="$TB/bin:$PATH" bash "$SCRIPT_DIR/tasks_list.sh" --close-tab-only tc1 2>&1 || true)"
-tb_holder_stop; kill "$tc2_pid" 2>/dev/null || true
+tb_holder_stop; _hold_stop "$tc2_pid"
 if _sw_all_gone tc1 && grep -qxF '탭 닫음: tc1' <<<"$out" && _sw_all_kept tc2 \
    && grep -E '^정리 보류: tc2 — ' <<<"$out" | grep -qF '(탭: 다른 작업의 마감 정리라 닫지 않음)' \
    && _sw_all_gone tc3 \

@@ -7,6 +7,9 @@
 #   H: 판정 동안 herdr pane 표시(대역 herdr), V: pane 안의 뷰어(judge_pane_view).
 #   run_turn 은 herdr 관련 환경 변수를 지운다 — herdr 안에서 돌려도 실제 pane 을 띄우지 않는다.
 set -uo pipefail
+# macOS awk 는 en_US.UTF-8 에서만 서로 다른 한글을 == 로 같다고 한다. 그런 환경이면 이 파일을 그 로캘로 돌려
+# 한글 이름을 비교하는 제품 awk 에서 LC_ALL=C 가 빠지는 회귀를 잡는다.
+if LC_ALL=en_US.UTF-8 awk 'BEGIN{exit !("상세"=="제목")}' 2>/dev/null; then export LC_ALL=en_US.UTF-8; fi
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SRC_DIR="${RD_JUDGE_TEST_SRC_DIR:-$script_dir}"

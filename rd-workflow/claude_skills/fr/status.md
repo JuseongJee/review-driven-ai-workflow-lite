@@ -40,5 +40,5 @@
 
 - `handed-off` 는 종료 상태입니다(`done`·`dropped` 와 같이 인덱스에 행이 없습니다). 상세에서 바꾸지 않고 `/fr push` 로만 만듭니다.
 - 상세 파일의 `- status:` 줄에는 허용값 하나만 씁니다. 사유·경위는 바로 아래 `- status note:` 줄이나 본문에 씁니다. FR 도구(`fr_cmd.sh`, `fr_relations.sh`, `rd task fr-done`, `self_test.sh` related-files 검사, `check_fr_index_detail_consistency.sh`, 아카이브 커밋 게이트, `resume_candidates.sh`)는 모두 `rd-workflow/scripts/_fr_status.sh` 의 규칙으로 읽습니다: 값이 있는 첫 `- status:` 줄의 첫 토큰, 없으면 옛 키 `- 상태:` 로 보충합니다. 첫 토큰 뒤의 글자는 판정에 쓰이지 않으므로, 사유를 그 줄에 덧붙이면 사람이 읽는 값과 도구가 판정한 값이 달라 보입니다. 그래서 허용값 하나만 씁니다. `done (…)` 처럼 덧붙인 줄은 `fr_cmd.sh status` 와 `rd task fr-done` 이 `- status: <값>` 과 `- status note: <설명>` 으로 정리합니다.
-- `dropped` 로 바꿀 때는 상세에 세 가지를 남깁니다: (1) 어느 항목이 왜 해결됐거나 무의미해졌는지 (2) 폐기된 실측치·지표 (3) 되살릴 조건. 선례는 `rd-workflow-workspace/backlog/items/2026-08-15-template-claudemd-size-governance.md` 입니다.
+- `dropped` 로 바꿀 때는 상세에 세 가지를 남깁니다: (1) 어느 항목이 왜 해결됐거나 무의미해졌는지 (2) 폐기된 실측치·지표 (3) 되살릴 조건.
 - `blocked` 은 무인 드레인(ralph)이 중단조건에 걸린 FR 을 set-aside 한 상태입니다. 활성 인덱스에 잔류하되 auto-pick·`/fr pri`·`/fr push` 대상에서 제외되고 `/fr list` 기본 목록 행에서도 제외되어 표 아래 set-aside 요약(건수)으로만 표기됩니다. 활성 ↔ blocked 전이는 인덱스 상태 칸 + 상세 status 변경(인덱스 행 유지)이고, blocked → done/dropped 는 다른 활성 항목과 같습니다. blocked 를 재시도하려면 `/fr status <slug> validated` 로 되돌립니다.

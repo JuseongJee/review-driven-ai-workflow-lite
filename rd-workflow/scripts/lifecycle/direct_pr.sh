@@ -346,8 +346,8 @@ _dp_apply() {
     _dp_fail 1 "태그 push 실패 — 색인은 바꾸지 않았습니다." "$(printf '%s\n' "$out" | head -6 | sed 's/^/  git: /')" "  재시도: $_DP_RETRY_CHECK (로컬 태그를 재사용합니다)"; return $?
   fi
   rl="$(git -C "$ROOT" ls-remote origin "refs/tags/${tag}" "refs/tags/${tag}^{}" 2>/dev/null)" || rl=""
-  peeled="$(printf '%s\n' "$rl" | awk -v t="refs/tags/${tag}^{}" '$2==t{print $1; exit}')"
-  [[ -n "$peeled" ]] || peeled="$(printf '%s\n' "$rl" | awk -v t="refs/tags/${tag}" '$2==t{print $1; exit}')"
+  peeled="$(printf '%s\n' "$rl" | LC_ALL=C awk -v t="refs/tags/${tag}^{}" '$2==t{print $1; exit}')"
+  [[ -n "$peeled" ]] || peeled="$(printf '%s\n' "$rl" | LC_ALL=C awk -v t="refs/tags/${tag}" '$2==t{print $1; exit}')"
   if [[ "$peeled" != "$mo" ]]; then
     _dp_fail 1 "원격 태그 $tag 가 merge 커밋을 가리키는지 확인하지 못했습니다 (원격: ${peeled:-없음}) — 색인은 바꾸지 않았습니다." "  재시도: $_DP_RETRY_CHECK"; return $?
   fi
@@ -736,7 +736,7 @@ _dp_sync_done() {
   printf '  PR: %s\n' "$_DPS_URL"
   files=""
   if p1="$(git -C "$ROOT" rev-parse -q --verify "${head}^1" 2>/dev/null)" && p2="$(git -C "$ROOT" rev-parse -q --verify "${head}^2" 2>/dev/null)"; then
-    files="$(git -C "$ROOT" merge-tree --write-tree --name-only --no-messages "$p1" "$p2" 2>/dev/null | sed '1d' | grep -v '^$' | sort -u | tr '\n' ' ')"
+    files="$(git -C "$ROOT" merge-tree --write-tree --name-only --no-messages "$p1" "$p2" 2>/dev/null | sed '1d' | grep -v '^$' | LC_ALL=C sort -u | tr '\n' ' ')"
   fi
   printf '  해소한 기록 파일: %s\n' "${files:-없음}"
   printf '다음: bash rd-workflow/scripts/rd pr check --task %s\n' "$SLUG"

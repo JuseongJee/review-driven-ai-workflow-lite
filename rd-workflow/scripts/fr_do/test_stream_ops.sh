@@ -57,8 +57,10 @@ case "$1" in
     echo . >> "$d/calls"
     [ -e "$d/hcfail.$2" ] && exit 1                     # 일시 조회 실패: 응답 없이 rc 1
     if [ ! -f "$d/hcstatus.$2" ]; then echo '{"error":{"kind":"not_found"}}' >&2; exit 3; fi
+    # 상태를 시각보다 먼저 읽습니다. 시험은 시각을 먼저 바꾸므로(fset) 거꾸로 읽으면 두 쓰기가 사이에 끼어 새 상태를 옛 시각과 함께 냅니다.
+    st="$(cat "$d/hcstatus.$2")"
     ms=1; [ -f "$d/hcms.$2" ] && ms="$(cat "$d/hcms.$2")"
-    printf '{"address":"t-%s","state":"live","status":{"app":"claude-code","state":"%s"},"status_ms":%s,"turn":1}\n' "$2" "$(cat "$d/hcstatus.$2")" "$ms" ;;
+    printf '{"address":"t-%s","state":"live","status":{"app":"claude-code","state":"%s"},"status_ms":%s,"turn":1}\n' "$2" "$st" "$ms" ;;
   read)  # read <대상> --lines 0 — 색 없는 글자
     [ -f "$d/hcscreen.$2" ] || exit 1
     cat "$d/hcscreen.$2" ;;
@@ -153,6 +155,20 @@ grant_no_branch_skips_merge() {
 grant_auto_only_ok() {
   local n=grant_auto_only_ok; local r="$T/$n" o="$T/$n.out"; mkrepo "$r"; mkwt "$r" s1 "아카이브 보류"
   conflict_edit "$r" s1 CURRENT_TASK.md
+  GC "$r" s1 > "$o" 2>&1; has "$n" "$o" "GRANT-OK s1"
+}
+
+# 기록 커밋이 되돌리지 않은 REQUEST.md 는 허가 전에 HOLD 로 알립니다(archive.sh 와 같은 판정).
+# 없으면 새는 실수: 허가한 뒤에야 archive.sh 가 멈춰 그 작업이 발행에 실패합니다.
+grant_request_not_reset_hold() {
+  local n=grant_request_not_reset_hold; local r="$T/$n" o="$T/$n.out"; mkrepo "$r"
+  printf '# 고친 템플릿\n- 담당: \n' > "$r/REQUEST.md"; git -C "$r" add -A; git -C "$r" commit -qm "고친 템플릿"
+  mkwt "$r" s1 "아카이브 보류"; local wt="$r-wt-s1"
+  mkdir -p "$wt/rd-workflow-workspace/backlog/request-archive"; echo x > "$wt/rd-workflow-workspace/backlog/request-archive/s1.md"
+  printf '# 고친 템플릿\n- 담당: 남은 내용\n' > "$wt/REQUEST.md"; git -C "$wt" add -A; git -C "$wt" commit -qm "기록"
+  GC "$r" s1 > "$o" 2>&1; has "$n" "$o" "HOLD s1"; has "$n" "$o" "REQUEST.md 가 빈 템플릿이 아닙니다"
+  has "$n" "$o" "git checkout $(git -C "$r" rev-parse --short main) -- REQUEST.md"
+  printf '# 고친 템플릿\n- 담당:' > "$wt/REQUEST.md"; git -C "$wt" commit -qam "되돌림"
   GC "$r" s1 > "$o" 2>&1; has "$n" "$o" "GRANT-OK s1"
 }
 
@@ -1140,6 +1156,38 @@ watch_hc_stream() {
   count_is "$n" "$o" "STREAM s1 idle" 1; count_is "$n" "$o" "STREAM s1 blocked" 2; count_is "$n" "$o" "STREAM s1 error" 1; count_is "$n" "$o" "STREAM s1 gone" 1
   count_is "$n" "$o" "CTX s1 87% idle" 1
 }
+# idx_row <저장소> <색인 파일> <slug> <k=v…> — promote(tasks.local)·rd light start(light.local)가 남기는 행을 만듭니다.
+idx_row() { ( cd "$1" && project_root="$1" bash -c 'source rd-workflow/scripts/lifecycle/_tasks_index.sh; TASKS_INDEX_NAME="$1"; shift; tasks_index_upsert "$@"' _ "${@:2}" ) > /dev/null; }
+# /fr do 를 거치지 않은 줄기(색인에만 있음)도 STREAM·CTX 를 내고, active.tsv 에도 있는 s1 은 한 번만 냅니다.
+# 끝났거나(cp·ld) 기동을 확인하지 못했거나(un) 호출 세션이 없거나(nc) 브랜치가 없거나(nb) 목표 루프의 것(gl)이면 내지 않습니다.
+# active.tsv 에 남은 l1(끝난 /fr do 줄기의 이름)은 같은 이름의 light 줄기를 가리지 않습니다.
+once_index_streams() {
+  local n=once_index_streams a b k; once_start $n; a="$(nstage $n 1)"
+  printf 's1\t\nl1\t\n' > "$WS/active.tsv"
+  idx_row "$WR" tasks.local s1 fr-branch=fr/s1 launch=ok caller-id=c
+  for k in p1 cp un nc gl; do git -C "$WR" branch "fr/$k"; done; git -C "$WR" branch light/l1; git -C "$WR" branch light/ld
+  idx_row "$WR" tasks.local p1 fr-branch=fr/p1 launch=ok caller-id=c
+  idx_row "$WR" tasks.local cp fr-branch=fr/cp launch=ok caller-id=c state=cleanup-pending
+  idx_row "$WR" tasks.local un fr-branch=fr/un launch=unknown caller-id=c
+  idx_row "$WR" tasks.local nc fr-branch=fr/nc launch=ok
+  idx_row "$WR" tasks.local gl fr-branch=fr/gl launch=ok caller-id=c target-branch=goal/x
+  idx_row "$WR" tasks.local nb fr-branch=fr/nb launch=ok caller-id=c
+  idx_row "$WR" light.local l1 fr-branch=light/l1 launch=ok caller-id=c
+  idx_row "$WR" light.local ld fr-branch=light/ld launch=ok caller-id=c state=landed push=done
+  for k in s1 p1 cp un nc gl nb l1 ld; do echo idle > "$WD/status.$k"; done
+  for k in p1 l1; do printf '❯ \n  87%% 120k/200k\n' > "$WD/screen.p$k"; done
+  once_run "$a"
+  same $n "STREAM 줄" "$(grep '^STREAM ' "$a/lines" | sort | tr '\n' '|')" "STREAM l1 idle|STREAM p1 idle|STREAM s1 idle|"
+  same $n "CTX 줄" "$(ctx_lines "$a/lines")" "CTX p1 87% idle @ID|CTX l1 87% idle @ID|"
+  # 알림을 확정한 뒤 같은 이름으로 다시 띄우면(화면 ID 가 바뀜) 상태가 같아도 다시 알리고, 그대로인 줄기는 다시 알리지 않습니다.
+  commit_run "$a"; echo pnew > "$WD/pane.l1"; a="$(nstage $n 3)"; once_run "$a"
+  same $n "다시 띄운 줄기만 다시 알림" "$(grep '^STREAM ' "$a/lines" | tr '\n' '|')" "STREAM l1 idle|"
+  # /fr do 줄기는 발행을 마쳤거나(cp) 기동을 확인하지 못했어도(un) 마감이 active.tsv 줄을 지울 때까지 봅니다.
+  printf 'cp\t\nun\t\n' > "$WS/active.tsv"; a="$(nstage $n 2)"; once_run "$a"
+  same $n "/fr do 줄기는 색인 상태와 무관" "$(grep -E '^STREAM (cp|un) ' "$a/lines" | sort | tr '\n' '|')" "STREAM cp idle|STREAM un idle|"
+  b="$(cd "$WR" && source rd-workflow/scripts/fr_do/_state.sh && fr_do_index_streams goal/x | cut -f1 | tr '\n' '|')"
+  same $n "루프 체크아웃은 자기 작업만" "$b" "gl|"
+}
 # hc 줄기의 마감: 작업 중이면 hc wait 로 기다린 뒤 목록 정리를 부릅니다. 상한으로 끝나면 hc wait 라고 알립니다.
 close_hc_waits_then_lists() {
   local n=close_hc_waits_then_lists r o; close_case $n s1 working
@@ -1192,6 +1240,9 @@ stream_send_blocked() {
   echo idle > "$FAKE_DIR/hcstatus.s2"
   bash "$S" send s2 "안녕" > "$o" 2>&1; rc=$?
   [ "$rc" = 0 ] && [ "$(cat "$FAKE_DIR/hcsend.log" 2>/dev/null)" = "send --json -- s2 안녕 id=none" ] && P "$n hc 입력 대기 → 보냄" || F "$n" "hc idle: rc=$rc hcsend.log=$(cat "$FAKE_DIR/hcsend.log" 2>/dev/null) out=$(tr '\n' '|' < "$o")"
+  idx_row "$r" light.local s3 launch=ok launch-backend=hc; echo idle > "$FAKE_DIR/hcstatus.s3"
+  bash "$S" send s3 "/compact" > "$o" 2>&1; rc=$?
+  [ "$rc" = 0 ] && grep -qx "send --json -- s3 /compact id=none" "$FAKE_DIR/hcsend.log" && P "$n light 줄기도 띄운 백엔드로 보냄" || F "$n" "light hc: rc=$rc hcsend.log=$(cat "$FAKE_DIR/hcsend.log" 2>/dev/null) out=$(tr '\n' '|' < "$o")"
   echo 9 > "$FAKE_DIR/hcsend.rc"
   bash "$S" send s2 "안녕" > "$o" 2>&1; rc=$?
   [ "$rc" = 9 ] && P "$n hc 가 거절하면 rc 9" || F "$n" "hc 거절: rc=$rc out=$(tr '\n' '|' < "$o")"
@@ -1199,15 +1250,16 @@ stream_send_blocked() {
   [ "$(bash "$S" read s2 1 2>&1)" = "화면 끝 줄" ] && P "$n read 는 줄기 화면의 마지막 줄들" || F "$n" "read: $(bash "$S" read s2 1 2>&1 | tr '\n' '|')"
 }
 
-CASES="grant_not_archive_hold grant_dirty_main_hold grant_dirty_state_dir_hint grant_merging_main_hold grant_conflict_hold grant_mergetree_error_holds grant_no_branch_skips_merge grant_auto_only_ok
+CASES="grant_not_archive_hold grant_dirty_main_hold grant_dirty_state_dir_hint grant_merging_main_hold grant_conflict_hold grant_mergetree_error_holds grant_no_branch_skips_merge grant_auto_only_ok grant_request_not_reset_hold
 watch_blocked_once watch_blocked_seq_change watch_two_streams_both_seen watch_report_once watch_report_across_restart watch_report_answered_skipped watch_idle_skipped_while_user_qa watch_idle_again_after_working watch_ctx_threshold watch_ctx_working watch_queue_change watch_queue_ignores_action_path watch_long_slug_agent_name watch_beats_queue watch_queue_fail_no_beat watch_queue_recover_reemits watch_stale_row_skipped watch_stale_then_relaunch_reports watch_relaunch_gone_hidden once_commit_then_fresh once_same_stage_no_dup once_blocked_then_working_keeps_line once_queue_reason_and_fail once_unwritable_stage_fails
 close_not_closed_keeps_row close_closed_removes_row close_numeric_slug_string_compare close_stale_branch_back_keeps_tab close_stale_branch_back_during_pull close_stale_never_closes_tab close_passes_task_list_tab_note close_passes_tab_only_through_rd close_waits_then_lists close_wait_timeout close_no_wait_when_idle close_wait_zero handoff_generate_paths handoff_design_qa handoff_impl_relaunch report_reask_rule handoff_bad_slug_rejected handoff_launch_session_env handoff_bad_session_value_rejected handoff_wave_reserved handoff_launch_verdict handoff_launch_dup_lines handoff_claim_state handoff_active_row
 relaunch_ok relaunch_refused relaunch_retry relaunch_failed
 compact_sent compact_status_below_input compact_no_status_after_input compact_below_limit compact_typing_waits compact_ghost_suggestion compact_working compact_unreadable compact_typing_from_start compact_no_input_line_from_start compact_blocked_from_start compact_recheck_typing compact_missing_input_line compact_recheck_read_fail compact_recheck_status_gone compact_recheck_below_limit compact_recheck_line_gone
-watch_hc_stream close_hc_waits_then_lists compact_hc_sent stream_backend stream_send_blocked"
+watch_hc_stream once_index_streams close_hc_waits_then_lists compact_hc_sent stream_backend stream_send_blocked"
 # 환경변수(FAKE_DIR 등)가 섞이지 않게 케이스마다 서브셸로 병렬 실행합니다.
 for c in $CASES; do ( "$c" ) > "$T/log.$c" 2>&1 & PIDS="$PIDS $!"; done
 wait
+PIDS=""   # 모두 거뒀다. 끝난 PID 는 재사용될 수 있어 cleanup 이 다시 신호를 보내지 않게 비운다(2026-12-25)
 fail=0
 # PASS 로 시작하지 않는 줄(FAIL·셸 오류)이 하나라도 있거나 PASS 가 없는 케이스는 실패입니다.
 for c in $CASES; do

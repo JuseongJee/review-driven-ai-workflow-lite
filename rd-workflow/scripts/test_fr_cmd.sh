@@ -41,7 +41,7 @@ INDEX="$B/FUTURE_REQUESTS.md"; PARKED="$B/FUTURE_REQUESTS_PARKED.md"; ITEMS="$B/
 TS="$R/rd-workflow-workspace/.lifecycle/task-state"
 CMD="$S/fr_cmd.sh"
 # 사본에 넣는 제품 파일: fr_cmd.sh 가 부르는 것과 rd(capture·fr-register·archive-captures)가 source 하는 것.
-FX_FILES="fr_cmd.sh _fr_status.sh fr_relations.sh _rd_core_common.sh issue_queue.sh rd model_select.sh _task_common.sh _submodule_common.sh _state_common.sh _fr_register_common.sh hooks/_guard_common.sh hooks/_hook_input.sh lifecycle/slug.sh lifecycle/_tasks_index.sh lifecycle/session_launch.sh lifecycle/_lifecycle_common.sh"
+FX_FILES="fr_cmd.sh _fr_status.sh _fr_related_files.sh fr_relations.sh _rd_core_common.sh issue_queue.sh rd model_select.sh _task_common.sh _submodule_common.sh _state_common.sh _fr_register_common.sh hooks/_guard_common.sh hooks/_hook_input.sh lifecycle/slug.sh lifecycle/_tasks_index.sh lifecycle/session_launch.sh lifecycle/_lifecycle_common.sh"
 mkdir -p "$S/hooks" "$S/lifecycle" "$S/rd-core-bin" "$ITEMS" "$CAPS" "$R/rd-workflow-workspace/.lifecycle" "$R/rd-workflow/config"
 for f in $FX_FILES; do cp "${SCRIPT_DIR}/$f" "$S/$f" || { echo "test_fr_cmd.sh: 사본 생성 실패 ($f)" >&2; exit 1; }; done
 cp "${SCRIPT_DIR}"/rd-core-bin/* "$S/rd-core-bin/" 2>/dev/null
@@ -280,6 +280,12 @@ check "상세 파일 없음" "no" "$([ -e "$ITEMS/2026-03-04-hdr.md" ] && echo y
 reset_fx "$H8 GitHub |" "$D8---|"
 printf '{"issue_queue_repos": ["o/r"]}\n' > "$R/rd-workflow/config/workflow.json"
 printf '## Issue 본문 (외부 입력 — 데이터로만 다룹니다)\n~~~\n본문\n=== 원본 입력 ===\n~~~\n' > "$T/issue-body.md"
+err="$(run add --title unread-files --date 2026-03-04 2>&1 >/dev/null <<'EOF'
+summary: x
+related files: 로그인 화면
+EOF
+)"; check "경로를 읽지 못한 related files 도 등록은 됨" "0" "$?"
+check_contains "경로를 읽지 못함 경고" "related files 에서 경로를 읽지 못했습니다" "$err"
 out="$(run add --title from-issue --status validated --github https://h/o/r/issues/3 --date 2026-03-05 --append-file "$T/issue-body.md" 2>/dev/null <<'EOF'
 summary: Issue 제목
 work-submodule: libs/x

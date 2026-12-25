@@ -24,9 +24,10 @@ ensure_worktree_clean() {
 #   보호 경로를 git add 하므로 같은 경로의 미추적 파일을 커밋에 담는다.
 #   보호 목록의 `*` 줄은 「판정 불가 — 모든 미추적 파일이 겹침」 이다. git 이 따옴표로 감싼 경로(특수 문자 포함)는
 #   비교할 수 없으므로 겹침으로 본다. 목록은 ENVIRON 으로 넘긴다(awk -v 는 역슬래시를 해석해 경로를 바꾼다).
+#   LC_ALL=C: macOS awk 는 en_US.UTF-8 에서 한글을 빼고 비교해 `한글*` 같은 경로를 `*` 표식과 같다고 한다.
 archive_untracked_overlap() {
   [[ -n "$2" ]] || return 0
-  _RD_PROT="$1" awk '
+  _RD_PROT="$1" LC_ALL=C awk '
     function parent(x) { if (match(x, "/[^/]*$")) return substr(x, 1, RSTART - 1); return "" }
     BEGIN {
       n = split(ENVIRON["_RD_PROT"], p, "\n")
@@ -233,7 +234,8 @@ rd_base_checkout() {
     dirname "$c"
     return 0
   fi
-  p="$(git -C "$d" worktree list --porcelain 2>/dev/null | awk -v ref="branch refs/heads/$RD_GOAL_BRANCH" '
+  # LC_ALL=C: macOS awk 는 en_US.UTF-8 에서 이름의 한글만 다른 브랜치를 == 로 같다고 한다(get_main_worktree_path 도 같다).
+  p="$(git -C "$d" worktree list --porcelain 2>/dev/null | LC_ALL=C awk -v ref="branch refs/heads/$RD_GOAL_BRANCH" '
     /^worktree /{p=$0; sub(/^worktree /,"",p); next}
     $0==ref{print p; exit}')"
   [[ -n "$p" ]] || { printf '기준 체크아웃 판정 실패: 루프 브랜치 %s 를 체크아웃한 worktree 가 없습니다\n' "$RD_GOAL_BRANCH" >&2; return 1; }
@@ -438,7 +440,7 @@ EOF
 get_main_worktree_path() {
   local b p
   b="$(get_default_branch)" || return 1
-  p="$(git worktree list --porcelain | awk -v ref="branch refs/heads/$b" '
+  p="$(git worktree list --porcelain | LC_ALL=C awk -v ref="branch refs/heads/$b" '
     /^worktree /{p=$0; sub(/^worktree /,"",p); next}
     $0==ref{print p; exit}
   ')"
@@ -1143,10 +1145,101 @@ archive_record_missing_guide() {
   printf '%s  작업 worktree(%s 를 체크아웃한 곳)에서 기록 커밋을 만든 뒤 다시 실행하십시오(절차: rd-workflow/docs/flows/WORKFLOW.md 「REQUEST 아카이브」):\n' "$p" "fr/$slug"
   [[ -z "$wt" ]] || printf '%s    cd "%s"\n' "$p" "$wt"
   printf '%s    1. REQUEST 보관: cp REQUEST.md rd-workflow-workspace/backlog/request-archive/%s-%s.md\n' "$p" "$ts" "$slug"
-  printf '%s       그다음 REQUEST.md 를 빈 템플릿으로 되돌립니다(착수 전 내용: git show %s:REQUEST.md > REQUEST.md)\n' "$p" "${from:0:9}"
+  printf '%s       그다음 REQUEST.md 를 빈 템플릿으로 되돌립니다(착수 전 내용: git checkout %s -- REQUEST.md)\n' "$p" "${from:0:9}"
   printf '%s    2. FR done(Source FR 이 - 가 아닐 때): bash rd-workflow/scripts/rd task fr-done\n' "$p"
   printf '%s    3. 완료 보고(workflow.json 의 auto_completion_report): rd-workflow-workspace/reports/completions/%s-%s.md\n' "$p" "$ts" "$slug"
   printf '%s    4. 바뀐 파일을 한 커밋으로 커밋합니다: git add -A && git commit -m "docs: %s 기록"\n' "$p" "$slug"
+}
+
+# 기록 커밋이 되돌린 REQUEST.md 검사 — archive.sh Step 2b, rd publish request, fr_do/grant_check.sh 가 같이 쓴다
+#   (FR record-commit-empties-request-md, archive-request-reset-custom-template). 허가 전 검사와 발행 때 검사가 갈리지 않게 한 곳에 둔다.
+# rd_request_verdict <root> <blob> — REQUEST.md 내용 판정을 stdout 으로: blank(공백뿐) / empty(빈 템플릿) / content(보존할 내용) / unknown.
+#   판정 함수는 _task_common.sh 에 있고, 부르는 쪽이 그 파일을 source 하지 않았을 수 있으므로 하위 셸에서 읽는다(부작용 격리).
+rd_request_verdict() {
+  local root="$1" body v
+  body="$(git -C "$root" cat-file blob "$2" 2>/dev/null)" || { echo unknown; return 0; }
+  [[ "$body" =~ [^[:space:]] ]] || { echo blank; return 0; }
+  v="$( project_root="$root"; source "$(dirname "${BASH_SOURCE[0]}")/../_task_common.sh" >/dev/null 2>&1 || exit 0
+        declare -F _task_request_is_empty_template >/dev/null || exit 0
+        if _task_request_is_empty_template <(printf '%s\n' "$body"); then echo empty; else echo content; fi )" || v=""
+  echo "${v:-unknown}"
+}
+
+# rd_request_same_text <root> <blob> <blob> — 줄 끝 공백과 파일 끝 줄바꿈만 다르면 rc 0. 읽지 못하면 rc 1(다름으로 본다).
+rd_request_same_text() {
+  local a b
+  a="$(git -C "$1" cat-file blob "$2" 2>/dev/null)" || return 1
+  b="$(git -C "$1" cat-file blob "$3" 2>/dev/null)" || return 1
+  a="$(LC_ALL=C sed 's/[[:space:]]*$//' <<<"$a")"; b="$(LC_ALL=C sed 's/[[:space:]]*$//' <<<"$b")"
+  [[ "$a" == "$b" ]]
+}
+
+# rd_request_archived <root> <발행 대상 커밋> <기준 커밋> — 그 구간에 더한 REQUEST 보관본 경로를 한 줄씩 낸다.
+rd_request_archived() {
+  git -C "$1" diff --name-only --diff-filter=A "$3" "$2" -- 'rd-workflow-workspace/backlog/request-archive/' 2>/dev/null \
+    | grep -E '^rd-workflow-workspace/backlog/request-archive/[^/]+\.md$' | grep -v '/README\.md$' || true
+}
+
+# rd_request_reset_check <root> <발행 대상 커밋> <기준 커밋(없으면 빈 값)> — stdout: pass / blank / content / unknown.
+#   - 기준 커밋과 같으면(줄 끝 공백·끝 줄바꿈 차이는 무시) pass. 기본 브랜치에 이미 있던 상태는 이 작업이 만든 것이 아니고,
+#     프로젝트가 고친 템플릿을 그대로 되돌린 경우도 여기서 통과한다.
+#   - 비어 있으면(공백뿐 포함) blank.
+#   - 구간에 보관본 추가가 있는데(기록 커밋을 했는데) 보존할 내용이 남아 있으면 content. 보관본이 없으면 pass.
+rd_request_reset_check() {
+  local root="$1" tip="$2" base="$3" tip_oid base_oid="" v
+  tip_oid="$(git -C "$root" rev-parse -q --verify "${tip}:REQUEST.md" 2>/dev/null)" || { echo pass; return 0; }
+  if [[ -n "$base" ]]; then
+    base_oid="$(git -C "$root" rev-parse -q --verify "${base}:REQUEST.md" 2>/dev/null)" || base_oid=""
+  fi
+  if [[ -n "$base_oid" ]]; then
+    if [[ "$tip_oid" == "$base_oid" ]] || rd_request_same_text "$root" "$tip_oid" "$base_oid"; then echo pass; return 0; fi
+  fi
+  v="$(rd_request_verdict "$root" "$tip_oid")"
+  case "$v" in
+    empty) v=pass ;;
+    content) [[ -n "$base" && -n "$(rd_request_archived "$root" "$tip" "$base")" ]] || v=pass ;;
+  esac
+  echo "$v"
+}
+
+# rd_request_reset_reason <blank|content> — 멈춘 사유 한 줄.
+rd_request_reset_reason() {
+  if [[ "$1" == blank ]]; then printf 'REQUEST.md 가 비어 있습니다\n'
+  else printf 'REQUEST.md 가 빈 템플릿이 아닙니다. 기록 커밋으로 보관본을 만들었는데 내용이 남아 있습니다\n'; fi
+}
+
+# rd_request_reset_guide <줄 머리> <root> <발행 대상 커밋> <기준 커밋> <고칠 위치> <커밋 뒤 할 일>
+#   보관본, 기준 커밋과 다른 줄(10줄까지), 고치는 법을 stdout 으로 낸다.
+#   기준 커밋의 파일로 되돌리면 이 검사를 통과하므로, 그 파일이 비어 있지 않으면 되돌리는 명령을 안내한다. 고친 템플릿은 빈
+#   템플릿인지 판정할 수 없어 확인하라는 말을 붙인다. checkout 은 원본을 읽지 못하면 파일을 바꾸지 않는다
+#   (`git show … > REQUEST.md` 는 실패해도 파일을 먼저 비운다).
+rd_request_reset_guide() {
+  local p="$1" root="$2" tip="$3" base="$4" where="$5" next="$6" base_oid="" bv="" bs="" added="" note=""
+  if [[ -n "$base" ]]; then
+    base_oid="$(git -C "$root" rev-parse -q --verify "${base}:REQUEST.md" 2>/dev/null)" || base_oid=""
+    bs="$(git -C "$root" rev-parse --short "$base" 2>/dev/null)" || bs="$base"
+    added="$(rd_request_archived "$root" "$tip" "$base")"
+  fi
+  [[ -z "$base_oid" ]] || bv="$(rd_request_verdict "$root" "$base_oid")"
+  printf '%s  기록 커밋은 REQUEST.md 를 보관본으로 복사한 뒤 빈 템플릿으로 되돌립니다. 되돌린 결과가 빈 템플릿이 아닙니다.\n' "$p"
+  if [[ -n "$added" ]]; then
+    printf '%s  이번 발행의 보관본:\n' "$p"
+    awk -v p="$p" 'NR<=10 { print p "    " $0 } END { if (NR>10) print p "    … 외 " NR-10 "개" }' <<<"$added"
+  fi
+  if [[ -n "$base_oid" ]]; then
+    printf '%s  기준 커밋(%s)의 REQUEST.md 와 다른 줄(- 기준, + 지금):\n' "$p" "$bs"
+    { git -C "$root" diff --no-color --no-ext-diff --no-textconv --ignore-space-at-eol -U0 "$base_oid" "${tip}:REQUEST.md" 2>/dev/null || true; } \
+      | awk -v p="$p" '/^@@/ { h=1; next } !h || /^\\/ { next } { n++; if (n<=10) print p "    " $0 } END { if (n>10) print p "    … 외 " n-10 "줄" }'
+  fi
+  case "$bv" in
+    ''|blank)
+      printf '%s  고치는 법: REQUEST.md 를 rd-workflow 배포본의 빈 템플릿으로 되돌려 커밋한 뒤 %s (기준 커밋에 되돌릴 REQUEST.md 가 없어 명령을 안내하지 않습니다).\n' "$p" "$next"
+      return 0 ;;
+    empty) ;;
+    *) note=" 기준 커밋의 REQUEST.md 는 배포본 템플릿과 다릅니다 — 프로젝트가 고쳐 쓴 빈 템플릿이 맞는지 git show ${bs}:REQUEST.md 로 확인한 뒤 되돌리십시오." ;;
+  esac
+  printf '%s  고치는 법: %s에서 git checkout %s -- REQUEST.md 로 착수 때의 빈 템플릿을 되돌리고, git commit -m "fix: 기록 커밋의 REQUEST.md 를 빈 템플릿으로 되돌림" -- REQUEST.md 로 커밋한 뒤 %s.%s\n' \
+    "$p" "$where" "$bs" "$next" "$note"
 }
 
 archive_block_notice() {

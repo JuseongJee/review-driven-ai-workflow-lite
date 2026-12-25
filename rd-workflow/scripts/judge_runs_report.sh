@@ -88,7 +88,8 @@ collect() {
   done
 }
 
-collect | awk -F'\t' '
+# LC_ALL=C — 판정 이름(한글)을 바이트로 비교한다. macOS awk 는 en_US.UTF-8 에서 서로 다른 한글을 == 로 같다고 한다.
+collect | LC_ALL=C awk -F'\t' '
   function sortn(a, n,   i, j, v) { for (i = 2; i <= n; i++) { v = a[i]; j = i - 1; while (j >= 1 && a[j] > v) { a[j + 1] = a[j]; j-- } a[j + 1] = v } }
   function stats(a, n,   i, s, med) {
     if (n == 0) return "세션 0개"

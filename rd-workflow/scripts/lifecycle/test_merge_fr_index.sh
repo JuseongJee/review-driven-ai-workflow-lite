@@ -143,8 +143,43 @@ ok "e2 같은 글의 주석 두 줄 중 한쪽이 지운 줄만 사라진다" "$
 F=base mk "$rowA"; F=ours mk "$cm2" "$rowA"; F=theirs mk "$rowA"
 ok "f 앞 원소가 없는 새 주석은 표 본문 맨 앞에 들어간다" "$cm2" "$rowA"
 F=base mk "$rowA"; F=ours mk "$rowA" '<!-- 시작' '끝 -->'; F=theirs mk "$rowA"
-[[ "$(run)" == 1 && ! -s "$T/out" ]] && grep -qF 'ours 10행 — 표 뒤에 빈 줄이 아닌 내용이 있습니다: <!-- 시작' "$T/err" \
-  && pass "g 표 안의 여러 줄 주석은 첫 줄에서 거부된다 → rc 1" || fail "g 여러 줄 주석 허용됨 — $(cat "$T/out" "$T/err")"
+[[ "$(run)" == 1 && ! -s "$T/out" ]] && grep -qF 'ours 10행 — 표 뒤 내용이 base 와 다릅니다(세 판이 같아야 합니다): <!-- 시작' "$T/err" \
+  && pass "g 한쪽만 넣은 여러 줄 주석은 표 뒤 내용으로 거부된다 → rc 1" || fail "g 여러 줄 주석 허용됨 — $(cat "$T/out" "$T/err")"
+
+# 31~39) 표 뒤의 절 — 세 판이 바이트까지 같을 때만 그대로 두고 행을 병합한다 (fr-index-merge-trailing-sections)
+tail_='
+## 완료 항목 (아카이브)
+
+| 날짜 | 제목 | 요약 |
+|---|---|---|
+| 2025-12-01 | old | 끝남 |
+
+맺음말'
+rowB2="${rowB/| idea |/| done |}"
+# no <이름> <오류 문구> — rc 1, stdout 없음, 오류 문구를 본다
+no() { local rc; rc="$(run)"; [[ "$rc" == 1 && ! -s "$T/out" ]] && grep -qF "$2" "$T/err" && pass "$1" || fail "$1 — rc=$rc $(cat "$T/out" "$T/err")"; }
+F=base mk "$rowA" "$rowB" "$tail_"; F=ours mk "$rowA2" "$rowB" "$tail_"; F=theirs mk "$rowA" "$rowB2" "$rowX" "$tail_"
+ok "h 세 판의 절(표 포함)이 같으면 행만 병합하고 절은 그대로 남는다" "$rowA2" "$rowB2" "$rowX" "$tail_"
+F=base mk "$rowA" "$tail_"; F=ours mk "$rowA2" "$tail_"; F=theirs mk "$rowA" "${tail_/| 끝남 |/| 끝남 |
+| 2025-12-02 | new | 끝남 |}"
+no "i 한쪽만 절에 행을 더해도 거부하고 처음 다른 줄을 알린다" 'theirs 16행 — 표 뒤 내용이 base 와 다릅니다(세 판이 같아야 합니다): | 2025-12-02 | new | 끝남 |'
+F=ours mk "$rowA2"; F=theirs mk "$rowA" "$tail_"
+no "j 한쪽이 절을 통째로 지우면 거부한다" 'ours — 표 뒤 내용이 base 와 다릅니다(세 판이 같아야 합니다). base 10행이 없습니다: '
+F=base mk "$rowA" '' "$rowB"; cp "$T/base" "$T/ours"; cp "$T/base" "$T/theirs"
+no "k 빈 줄로 끊긴 표는 세 판이 같아도 거부한다" 'base 11행 — 표가 둘 이상 있습니다'
+F=base mk "$rowA" "$tail_" '' ''; F=ours mk "$rowA2" "$tail_" '' ''; cp "$T/base" "$T/theirs"
+[[ "$(run)" == 0 ]] && cmp -s "$T/out" "$T/ours" && pass "n 절 뒤의 파일 끝 빈 줄까지 그대로 남는다" || fail "n 파일 끝 빈 줄 — $(cat "$T/err")"
+F=base mk "$rowA" "$tail_"; F=ours mk "$rowA2" "$tail_"; printf '%s\n' "$hdr" "$rowA" > "$T/theirs"; printf '%s' "$tail_" >> "$T/theirs"
+no "o 절이 있으면 파일 끝 개행만 달라도 거부한다" 'theirs — 표 뒤 내용이 base 와 다릅니다(세 판이 같아야 합니다): 파일 끝의 개행'
+F=base mk "$rowA" '## 완료' 2026.10; F=ours mk "$rowA2" '## 완료' 2026.10; F=theirs mk "$rowA" '## 완료' 2026.1
+no "p 숫자로 읽히는 줄도 글자로 비교해 처음 다른 줄을 알린다" 'theirs 11행 — 표 뒤 내용이 base 와 다릅니다(세 판이 같아야 합니다): 2026.1'
+# macOS awk 는 이 로캘에서 다른 한글 문자열을 같다고 본다. 로캘이 없는 환경에서는 C 로 돌아 그대로 통과한다.
+export LC_ALL=en_US.UTF-8
+F=base mk "$rowA" "$tail_"; F=ours mk "$rowA2" "$tail_"; F=theirs mk "$rowA" "${tail_/맺음말/달라짐}"
+no "l en_US.UTF-8 에서도 글자 수가 같은 한글 차이를 다른 절로 본다" 'theirs 17행 — 표 뒤 내용이 base 와 다릅니다'
+F=base mk "$rowA"; F=ours mk "${rowA/요약a/가나a}"; F=theirs mk "${rowA/요약a/다라a}"
+no "m en_US.UTF-8 에서도 한글 칸의 상이 수정을 충돌로 본다" '행 충돌(같은 칸을 양쪽이 다르게 수정): a — 칸: 요약'
+unset LC_ALL
 
 echo "merge_fr_index: PASS=$PASS FAIL=$FAIL"
 [[ "$FAIL" == 0 ]]

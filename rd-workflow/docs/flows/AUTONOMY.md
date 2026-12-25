@@ -4,7 +4,7 @@ autopilot 모드와 반자율(semi-auto) 모드가 공통으로 따르는 자율
 
 **적용 대상:**
 - autopilot 모드: `rd-workflow/claude_skills/autopilot/SKILL.md`가 이 문서를 참조한다. autopilot 특화 예외 게이트(§1 작업 선택·실행 모드 선택)는 SKILL.md에 있으며 이 문서보다 우선한다.
-- 반자율 모드: `.claude/rules/rd-workflow/core.md` "실행 모드" 규칙이 이 문서를 참조한다. 착수 지시 이후부터 적용된다 (Intake 규칙은 유지 — 새 요청은 등급 판정 후 `light`·`standard` 는 즉시 진행(`light` 는 시작 전에 새 줄기에서 할지 한 번 묻는다 — 자율 실행에서는 `rd light check` 가 `here` 라 묻지 않는다), `full` 만 FR 등록 후 착수 지시 대기).
+- 반자율 모드: `.claude/rules/rd-workflow/core.md` 「Workflow 우선순위」 의 실행 모드 항목이 이 문서를 참조한다. 착수 지시 이후부터 적용된다 (Intake 규칙은 유지 — 새 요청은 등급 판정 후 `light`·`standard` 는 즉시 진행(`light` 는 새 탭에서 시작한다 — 무인 실행에서는 `rd light check` 가 `here` 라 그 세션에서 한다), `full` 만 FR 등록 후 착수 지시 대기).
 - 절대 규칙과 일반 모드의 review 턴 한도(20턴)는 이 문서로 바뀌지 않는다. 턴 한도는 리뷰가 끝없이 도는 것을 막는 장치이고, 리뷰를 빨리 끝내는 수단이 아니다.
 
 ## 절대 멈추지 않는다
@@ -13,7 +13,7 @@ autopilot 모드와 반자율(semi-auto) 모드가 공통으로 따르는 자율
 
 - "다음 단계는...", "다음: /skill-name" 안내 후 사용자 응답을 기다리지 않는다 — 바로 실행한다
 - "어떻게 하시겠습니까?", "어떤 방식을 선호하시나요?" 묻지 않는다 — 추천안을 자율 선택한다
-- review 완료 후 "마무리를 승인해주세요" 묻지 않는다 — Reviewer "이의 없음"이면 바로 다음 단계로 간다. 이것은 리뷰 종결 후 **다음 단계 진입**을 묻지 않는다는 뜻이지 발행을 묻지 않는다는 뜻이 아니다 (발행은 [`rd-workflow/docs/flows/PUBLISH.md`](PUBLISH.md) 가 규정한다).
+- review 완료 후 "마무리를 승인해주세요" 묻지 않는다 — `rd review converged` 가 `converged` 면 바로 다음 단계로 간다. 이것은 리뷰 종결 후 **다음 단계 진입**을 묻지 않는다는 뜻이지 발행을 묻지 않는다는 뜻이 아니다 (발행은 [`rd-workflow/docs/flows/PUBLISH.md`](PUBLISH.md) 가 규정한다).
 - final-diff-review(`standard`·`full`) 이후의 merge·tag·push 는 **자동 선택 대상이 아니다** — 발행 직전 1회 사용자 승인을 받는다. 예외는 프로젝트가 `publish_approval: auto` 로 발행을 미리 승인해 두고 그 자격을 통과한 경우다. [`rd-workflow/docs/flows/PUBLISH.md`](PUBLISH.md) 를 따른다.
 - 설계 중 생기는 질문을 사용자에게 묻지 않고 자율로 정한다:
   - 요구사항 탐색 질문 → 세션 컨텍스트(REQUEST.md, PROJECT_CONTEXT.md, CURRENT_TASK.md, 대화 이력)에서 답변하고 진행
@@ -61,9 +61,9 @@ seal 뒤 발행(merge·tag·push)의 승인 주체와 순서는 [`rd-workflow/do
 |---|---|---|---|---|
 | 단계 전환 | `request-to-reviewed-plan` `planning-design-intake` `implement-reviewed-plan` `final-diff-review` `small-task-implement` `gap-check` | 모델 호출 가능하나 **사용자의 단계 진입 지시 없이 시작하지 않는다** | 자율 진입 | 자율 진입 |
 | 기록·설정 | `fr` `review-config` | 자율 (`fr` 은 아래 서브커맨드 경계를 따른다) | 자율 (같음) | 자율 (같음) |
-| 파괴적·고비용 | `comprehensive-audit` `tpl` (개발 저장소에서는 `ship` `publish` 포함) | 사람만 | 사람만 | 사람만 |
+| 파괴적·고비용 | `comprehensive-audit` `tpl` (개발 저장소에서는 `rd-ship` `publish` 포함) | 사람만 | 사람만 | 사람만 |
 
-`fr` 서브커맨드 경계 — 모델이 사용자의 명시 요청 없이 스스로 호출한 경우 `list`·`pri`·`inspect`·`pull` 과 **로컬 전용 `add`** 만 수행한다. 자기호출 `add` 는 `fr_github` 가 활성이어도 `gh issue create` 로 넘어가지 않고 로컬 등록에서 멈추며, 발행이 필요하면 사용자에게 요청을 안내한다 — **외부 발행은 파괴적·비가역 행위이므로 backend 설정이 승인을 대신하지 않는다.** `push`(외부 저장소 Issue 발행)·`sync`(원격 label 변경·Issue close)·`do`(여러 FR 처리)·`archive`·`park`·`status` 는 사용자의 명시 요청을 요구한다. 플래그가 skill 단위여서 부분 개방이 불가하므로 이 경계는 문서 계약이며 harness 강제가 아니다.
+`fr` 서브커맨드 경계 — 모델이 사용자의 명시 요청 없이 스스로 호출한 경우 `list`·`pri`·`inspect` 와 **로컬 전용 `add`** 만 수행한다. 자기호출 `add` 는 `fr_github` 가 활성이어도 `gh issue create` 로 넘어가지 않고 로컬 등록에서 멈추며, 발행이 필요하면 사용자에게 요청을 안내한다 — **외부 발행은 파괴적·비가역 행위이므로 backend 설정이 승인을 대신하지 않는다.** `push`(외부 저장소 Issue 발행)·`take`(팀 Issue 선점)·`do`(여러 FR 처리)·`groom`·`archive`·`park`·`status` 는 사용자의 명시 요청을 요구한다. 플래그가 skill 단위여서 부분 개방이 불가하므로 이 경계는 문서 계약이며 harness 강제가 아니다.
 
 `manual` 의 단계 진입 대기도 문서 계약이다. 2026-09-07 결정으로 harness 강제 대신 이 절과 각 skill 본문의 자기 점검 한 줄이 그 계약을 담당한다.
 

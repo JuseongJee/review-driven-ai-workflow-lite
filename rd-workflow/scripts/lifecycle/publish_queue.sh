@@ -440,13 +440,14 @@ _pq_req_branch() {  # <slug>
 #   요청은 심볼릭 링크 경로를 적을 수 있고 git 은 등록을 실제 경로로 적으므로, 경로는 실제 경로로 풀어 대조한다 —
 #   디렉터리가 없으니 남아 있는 가장 가까운 상위 디렉터리를 풀고 나머지 이름을 붙인다.
 #   경로는 awk -v 로 넘기지 않는다 — -v 는 \t 같은 이스케이프를 풀어 백슬래시가 든 경로가 달라진다(ENVIRON 으로 넘김).
+#   LC_ALL=C: macOS awk 는 en_US.UTF-8 에서 이름의 한글만 다른 경로·브랜치를 == 로 같다고 한다.
 #   등록을 prune 하라고 하지 않는다 — prune 은 다른 worktree 의 등록도 지운다.
 _pq_blocking_registration() {  # <worktree> <fr-branch> <기본 체크아웃>
   local wt="$1" frb="$2" main="$3" rp rest base
   rp="$wt"; rest=""
   while [[ "$rp" == /?* && ! -d "$rp" ]]; do rest="/${rp##*/}$rest"; rp="${rp%/*}"; done
   if base="$(cd "${rp:-/}" 2>/dev/null && pwd -P)"; then rp="${base%/}$rest"; else rp="$wt"; fi
-  git -C "$main" worktree list --porcelain 2>/dev/null | PQ_W="worktree $rp" PQ_B="branch refs/heads/$frb" awk '
+  git -C "$main" worktree list --porcelain 2>/dev/null | PQ_W="worktree $rp" PQ_B="branch refs/heads/$frb" LC_ALL=C awk '
     /^worktree /{ if (m && !d) { print p; d = 1 } p = substr($0, 10); m = ($0 == ENVIRON["PQ_W"]); next }
     $0 == ENVIRON["PQ_B"] { m = 1 }
     END { if (m && !d) print p }'
@@ -1175,6 +1176,32 @@ _pq_record_check() {  # <slug>
   return 1
 }
 
+# _pq_request_reset_check <slug> — 기록 커밋이 REQUEST.md 를 빈 템플릿으로 되돌렸는지 본다(FR archive-request-reset-custom-template).
+#   archive.sh Step 2b 와 같은 판정(rd_request_reset_check)을 허가 전에 해, 허가한 뒤에야 멈추지 않게 한다.
+#   대상도 archive.sh 와 같다: fr 작업은 fr 브랜치와 기본 브랜치의 병합 기준, no-fr 작업은 HEAD 와 그 부모. archive.sh 가 no-fr 에서
+#   정리 커밋을 거슬러 올라가는 것은 발행 재실행 때뿐이고, 요청 때는 아직 정리 커밋이 없다.
+_pq_request_reset_check() {  # <slug>
+  local root="${project_root:-$PWD}" frb def tip base="" v label where
+  frb="$(state_read_field fr-branch 2>/dev/null)"
+  case "$frb" in
+    ''|-) return 0 ;;
+    null)
+      tip="$(git -C "$root" rev-parse -q --verify HEAD 2>/dev/null)" || return 0
+      base="$(git -C "$root" rev-parse -q --verify "${tip}^1" 2>/dev/null)" || base=""
+      label="$(git -C "$root" rev-parse --short "$tip" 2>/dev/null)" || label="$tip"
+      where="기본 체크아웃($root)" ;;
+    *)
+      tip="$frb"; label="$frb"; where="작업 worktree($root)"
+      def="$(_pq_default_branch)" || def=""
+      if [[ -n "$def" ]]; then base="$(git -C "$root" merge-base "$def" "$frb" 2>/dev/null)" || base=""; fi ;;
+  esac
+  v="$(rd_request_reset_check "$root" "$tip" "$base")"
+  case "$v" in blank|content) ;; *) return 0 ;; esac
+  printf '요청할 수 없습니다 — %s 의 %s\n' "$label" "$(rd_request_reset_reason "$v")"
+  rd_request_reset_guide '' "$root" "$tip" "$base" "$where" '다시 요청하십시오'
+  return 1
+}
+
 # ---------------------------------------------------------------- 묻지 않고 발행 (publish_approval=auto)
 # publish-auto-defect-record spec D2·D2a. 자격을 통과하면 큐에 쓰지 않고 archive.sh --auto-publish 로 보낸다(종료 코드 12).
 # 발행 때 archive.sh --auto-publish 가 발행 락 안에서 같은 자격을 다시 본다(spec D2b).
@@ -1253,6 +1280,8 @@ pq_cmd_request() {
   _pq_dup_check "$slug" || return 1
   # 기록 커밋(REQUEST 보관본 추가) 확인 — 없으면 발행이 기본 브랜치에 REQUEST.md 를 남기므로 받지 않는다.
   _pq_record_check "$slug" || return 1
+  # 되돌린 REQUEST.md 확인 — 내용이 남았으면 archive.sh 가 멈추므로 허가 전에 알린다.
+  _pq_request_reset_check "$slug" || return 1
   mode="$(pq_approval_mode)"
   cid="$(tasks_index_get "$slug" caller-id 2>/dev/null || true)"
   launch="$(tasks_index_get "$slug" launch 2>/dev/null || true)"
@@ -2564,9 +2593,40 @@ _pq_usage() {
   printf '사용법: rd publish <request|wait|next|approve|run|watch|tidy|status|cancel|recover|scan|scan-commit> [인자]\n  tidy [<slug>] [--timeout 초]: 발행을 마친 작업 탭의 세션이 입력 대기가 되면 rd task list --close-tab-only <slug>\n  request [--allow-gitlink-drop <사유>] [--force-skip-review-check <사유>] --basis <근거>\n  request·wait 종료 코드 12: 묻지 않고 발행(publish_approval=auto) — archive.sh --auto-publish\n' >&2
 }
 
+# _pq_check_args <하위 명령> <인자...> — 인자를 스스로 읽지 않는 명령(run)과 첫 인자만 slug 로 읽는 명령(status·cancel·approve·
+#   recover)의 인자를 상태를 바꾸기 전에 본다(FR publish-run-ignores-unknown-args). 나머지 명령은 자기 파서가 모르는 인자를 거부한다.
+#   rc 0 계속 / 1 -h·--help 라 사용법만 냄 / 2 모르는 인자.
+_pq_check_args() {
+  local sub="${1:-}" max use a n=0
+  [[ $# -gt 0 ]] && shift
+  case "$sub" in
+    run) max=0; use='사용법: rd publish run (허가된 작업의 worktree 에서 인자 없이 실행하면 발행합니다)' ;;
+    status|cancel|approve|recover) max=1; use="사용법: rd publish $sub [<slug>]" ;;
+    *) return 0 ;;
+  esac
+  for a in ${1+"$@"}; do
+    case "$a" in -h|--help) printf '%s\n' "$use"; return 1 ;; esac
+  done
+  for a in ${1+"$@"}; do
+    n=$((n+1))
+    if [[ "$n" -gt "$max" || "$a" == -* ]]; then
+      printf '알 수 없는 인자: %s — 아무것도 하지 않았습니다. %s\n' "$a" "$use" >&2
+      return 2
+    fi
+    # 빈 값도 거부한다 — 명령이 빈 slug 를 생략으로 읽어 지금 worktree 의 작업을 승인·취소하기 때문이다.
+    if ! _pq_slug_ok "$a"; then
+      printf '올바르지 않은 slug: %s — 아무것도 하지 않았습니다. %s\n' "${a:-(빈 값)}" "$use" >&2
+      return 2
+    fi
+  done
+  return 0
+}
+
 main() {
   local sub="${1:-}" rc=0
   [[ $# -gt 0 ]] && shift
+  _pq_check_args "$sub" ${1+"$@"} || rc=$?
+  case "$rc" in 0) ;; 1) return 0 ;; *) return "$rc" ;; esac
   case "$sub" in
     status) pq_cmd_status "$@" ;;
     cancel) pq_cmd_cancel "$@"; rc=$?; _pq_poke; return "$rc" ;;
@@ -2582,6 +2642,7 @@ main() {
     watch) pq_cmd_watch "$@" ;;
     tidy) pq_cmd_tidy "$@" ;;
     _beat) pq_beat "$@" ;;
+    _check-args) _pq_check_args "$@" ;;   # rd 가 task-state 를 만들기 전에 부른다
     ''|-h|--help) _pq_usage; return 2 ;;
     *) printf '알 수 없는 하위 명령: %s\n' "$sub" >&2; _pq_usage; return 2 ;;
   esac

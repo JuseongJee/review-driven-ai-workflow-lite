@@ -28,6 +28,10 @@ source "$SCRIPT_DIR/../_template_gitignore.sh"
 TEMPLATE_GITIGNORE="$(rd_template_gitignore "$SCRIPT_DIR/..")" || TEMPLATE_GITIGNORE=""
 source "$RDW_SRC/scripts/fixtures/review_run_fixture.sh"
 
+# macOS awk·sort -u 는 en_US.UTF-8 에서 서로 다른 한글을 같다고 한다. 그런 환경이면 이 파일을 그 로캘로 돌려
+# 한글 이름을 다루는 제품 awk·sort 에서 LC_ALL=C 가 빠지는 회귀를 잡는다.
+if LC_ALL=en_US.UTF-8 awk 'BEGIN{exit !("상세"=="제목")}' 2>/dev/null; then export LC_ALL=en_US.UTF-8; fi
+
 PASS=0; FAIL=0
 pass() { PASS=$((PASS + 1)); printf '  PASS: %s\n' "$1"; }
 fail() { FAIL=$((FAIL + 1)); printf '  FAIL: %s\n' "$1" >&2; }
@@ -2032,7 +2036,7 @@ t_sync_ignored_file() {
   # 같은 경로(rd-local.env), 접두 경로(기본 쪽 파일 slot ↔ 무시 디렉터리 안의 slot/한글), 상위 경로(기본 쪽 deep/x ↔ 무시 파일 deep) 세 가지를 함께 둡니다.
   # 한글 이름은 git 의 기본 경로 인용(core.quotePath)이 비교를 어긋나게 하지 않는지 봅니다.
   ex="$(git -C "$WT" rev-parse --path-format=absolute --git-path info/exclude)" && mkdir -p "$(dirname "$ex")" "$WT/slot" \
-    && printf 'rd-local.env\nslot\ndeep\n' >>"$ex" && echo "kept only locally" >"$WT/rd-local.env" && echo "secret" >"$WT/slot/한글" && echo "deep keep" >"$WT/deep" \
+    && printf 'rd-local.env\nslot\ndeep\n' >>"$ex" && echo "kept only locally" >"$WT/rd-local.env" && echo "secret" >"$WT/slot/한글" && echo "secret2" >"$WT/slot/문서" && echo "deep keep" >"$WT/deep" \
     && echo incoming >"$R/rd-local.env" && echo slot-file >"$R/slot" && mkdir -p "$R/deep" && echo x >"$R/deep/x" \
     && git -C "$R" add -f rd-local.env slot deep/x && git -C "$R" commit -q -m "기본 쪽이 rd-local.env·slot·deep/x 추적" \
     && git -C "$R" push -q origin main || { fail "t_sync_ignored_file: 준비 실패(무시 파일)"; return; }
@@ -2044,6 +2048,7 @@ t_sync_ignored_file() {
   eq "t_sync_ignored_file: ORIG_HEAD 불변" "$(git -C "$WT" rev-parse ORIG_HEAD)" "$oh0"
   ok "t_sync_ignored_file: 경로 안내" "    rd-local.env" "$(pr_out)"
   ok "t_sync_ignored_file: 접두 경로 안내" "    slot/한글" "$(pr_out)"
+  ok "t_sync_ignored_file: 이름의 한글만 다른 파일도 모두 안내" "    slot/문서" "$(pr_out)"
   ok "t_sync_ignored_file: 상위 경로 안내" "    deep" "$(pr_out)"
   ok "t_sync_ignored_file: 옮긴 뒤 재실행 안내" "작업 worktree 밖으로 옮긴 뒤 다시 실행하십시오" "$(pr_out)"
   eq "t_sync_ignored_file: ref 불변(원격 추적 ref 제외)" "$(refs_snap_nort)" "$s0"

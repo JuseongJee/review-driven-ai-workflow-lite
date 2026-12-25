@@ -1,11 +1,10 @@
 #!/usr/bin/env bash
 # check_fr_related_files_existence.sh 단위 테스트 — 전부 임시 fixture, 순수 스크립트 호출.
-# fixture는 전부 백틱으로 감싼 경로를 쓴다 — 실제 FR related files 형식과 일치시켜야
-# 백틱 누락류 회귀(spec/plan review F1)를 잡는다.
+# 경로 읽기 규칙은 _fr_related_files.sh 가 맡는다. 백틱이 있는 형식과 없는 형식을 모두 본다.
 set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TARGET="${SCRIPT_DIR}/check_fr_related_files_existence.sh"
-PARSER="${SCRIPT_DIR}/check_skill_reference_existence.sh"
+PARSER="${SCRIPT_DIR}/_fr_related_files.sh"
 
 FAIL=0
 pass() { echo "  PASS: $1"; }
@@ -96,11 +95,78 @@ test_related_files_line_only_excluded_tokens() {
 - related files: $VAR/rd-workflow/x.sh 그리고 `rd-workflow/**/*.md`
 EOF
   out="$(bash "$TARGET" "${fx}/item.md" --root "$fx" 2>&1)"; rc=$?
-  if [[ "$rc" -eq 0 ]] && printf '%s' "$out" | grep -q "검사 대상 없음"; then
-    pass "대상 없음(전부 제외/백틱 밖 토큰): 검사 대상 없음, exit 0"
+  if [[ "$rc" -eq 0 ]] && printf '%s' "$out" | grep -q "판정 불가 (related files 에 값이 있지만"; then
+    pass "읽은 경로 0개(전부 제외/백틱 밖 토큰): 판정 불가, exit 0"
   else
-    fail "대상 없음(전부 제외/백틱 밖 토큰): rc=$rc out=$out"
+    fail "읽은 경로 0개(전부 제외/백틱 밖 토큰): rc=$rc out=$out"
   fi
+  rm -rf "$fx"
+}
+
+# 백틱 없는 줄과 rd-workflow/ 밖의 제품 경로(라우트 폴더 포함)도 검사한다. 괄호로 감싼 설명은 경로가 아니다.
+test_plain_product_paths() {
+  local fx out
+  fx="$(_mk_fixture_root)"
+  mkdir -p "${fx}/src/routes/(lnb)/[id]"; : > "${fx}/src/routes/(lnb)/[id]/+page.svelte"; : > "${fx}/src/App.swift"
+  echo '- related files: src/routes/(lnb)/[id]/+page.svelte, src/App.swift:12 (화면), (src/Gone.swift).' > "${fx}/item.md"
+  out="$(bash "$TARGET" "${fx}/item.md" --root "$fx" 2>&1)"
+  if printf '%s' "$out" | grep -q "대상 3개 중 1개 부재" && printf '%s' "$out" | grep -q "참조 경로 없음 — src/Gone.swift$"; then
+    pass "백틱 없는 제품 경로: 대상 3개 중 1개 부재"
+  else
+    fail "백틱 없는 제품 경로: out=$out"
+  fi
+  rm -rf "$fx"
+}
+
+# 읽기 규칙 표 — Rust 사본(rd-core/fr-index/src/io_tests.rs 의 related_value_rule)과 같은 입력·기대값이다. 함께 고친다.
+test_rule_table() {
+  local v want got p bad=0
+  source "$PARSER"
+  while IFS='|' read -r v want; do
+    fr_related_parse "$v"
+    got="$FR_RELATED_STATE"; for p in ${FR_RELATED_PATHS[@]+"${FR_RELATED_PATHS[@]}"}; do got="$got;$p"; done; got="${got/;/ }"
+    [[ "$got" == "$want" ]] || { fail "규칙 표 [$v]: 기대 [$want] 실제 [$got]"; bad=1; }
+  done <<'EOF'
+|empty
+ - |empty
+src/A.swift, src/B.swift|ok src/A.swift;src/B.swift
+`a/b.sh` 와 c/d.sh|ok a/b.sh
+a/(b)/[[c]]/[d]/+page@.svelte (e/f.ts:12-3).|ok a/(b)/[[c]]/[d]/+page@.svelte;e/f.ts
+(a)/(b)/c.ts ./d/e.sh(fn), CLAUDE.md|ok (a)/(b)/c.ts;d/e.sh;CLAUDE.md
+/fr ../x/y.sh -z/w a/**/b.md 로그인 화면|unread
+`_probe`, v1.2|unread
+a/b.sh` c/d.sh|ok a/b.sh;c/d.sh
+a/b.sh(`fn`), c/d.sh (`x y`) e/f.md(첫 g/h.md(REQ i|ok a/b.sh;c/d.sh;e/f.md;g/h.md
+`App/My File.swift`, `Docs/a b/c - d (1).md:3`|ok App/My File.swift;Docs/a b/c - d (1).md
+`a/b.sh c/d.sh` `x/y.sh --opt z` `docs/ e/f.md`|ok a/b.sh;c/d.sh;x/y.sh;docs/;e/f.md
+`My App/x.swift, b/c.sh` App/My File.swift|ok My App/x.swift;b/c.sh
+App/My File.swift|ok App/My;File.swift
+EOF
+  [[ "$bad" -eq 1 ]] || pass "규칙 표 14건"
+}
+
+# 갱신하지 않은 submodule 안의 경로는 부재가 아니라 판정 불가다. 체크아웃이 맞으면 없는 파일은 부재다.
+test_submodule_not_updated() {
+  local fx out g=(git -c protocol.file.allow=always -c user.name=t -c user.email=t@example.com)
+  fx="$(_mk_fixture_root)"
+  "${g[@]}" init -q "${fx}/up"; echo 1 > "${fx}/up/a.ts"; "${g[@]}" -C "${fx}/up" add -A; "${g[@]}" -C "${fx}/up" commit -q -m init
+  "${g[@]}" init -q "${fx}/repo"; mkdir "${fx}/repo/rd-workflow"
+  "${g[@]}" -C "${fx}/repo" submodule --quiet add "${fx}/up" "my app" 2>/dev/null
+  "${g[@]}" -C "${fx}/repo" commit -q -m init
+  echo '- related files: `my app/new.ts`, `gone/x.ts`' > "${fx}/two.md"; echo '- related files: `my app/new.ts`' > "${fx}/one.md"
+  out="$(bash "$TARGET" "${fx}/one.md" --root "${fx}/repo" 2>&1)"
+  if [[ "$out" == *"대상 1개 중 1개 부재"* ]]; then pass "submodule 이 맞으면 없는 파일은 부재"; else fail "submodule 최신: out=$out"; fi
+  # 바깥의 gitlink 만 앞으로 옮긴다(바깥 저장소만 pull 한 상태).
+  echo 1 > "${fx}/up/new.ts"; "${g[@]}" -C "${fx}/up" add -A; "${g[@]}" -C "${fx}/up" commit -q -m new
+  "${g[@]}" -C "${fx}/repo" update-index --cacheinfo "160000,$(git -C "${fx}/up" rev-parse HEAD),my app"
+  "${g[@]}" -C "${fx}/repo" commit -q -m bump
+  "${g[@]}" -C "${fx}/repo" add "my app"  # 뒤처진 체크아웃을 스테이징해도 판정은 HEAD 기준이다
+  out="$(bash "$TARGET" "${fx}/one.md" --root "${fx}/repo" 2>&1)"
+  if [[ "$out" == *"판정 불가 (submodule 경로 1개 — "*"git submodule update 필요"* && "$out" != *부재* ]]; then pass "뒤처진 submodule: 판정 불가"; else fail "뒤처진 submodule: out=$out"; fi
+  "${g[@]}" -C "${fx}/repo" submodule --quiet deinit -f "my app" 2>/dev/null
+  out="$(bash "$TARGET" "${fx}/two.md" --root "${fx}/repo" 2>&1)"
+  if [[ "$out" == *"판정 불가 — my app/new.ts (submodule 이 체크아웃되지 않음)"* && "$out" == *"대상 2개 중 1개 부재, 판정 불가 1개"* ]]; then
+    pass "체크아웃 안 된 submodule: 부재와 따로 셈"; else fail "체크아웃 안 된 submodule: out=$out"; fi
   rm -rf "$fx"
 }
 
@@ -109,7 +175,7 @@ test_cwd_independent_default_root() {
   fx="$(_mk_fixture_root)"
   mkdir -p "${fx}/rd-workflow/scripts"
   cp "$TARGET" "${fx}/rd-workflow/scripts/check_fr_related_files_existence.sh"
-  cp "$PARSER" "${fx}/rd-workflow/scripts/check_skill_reference_existence.sh"
+  cp "$PARSER" "${fx}/rd-workflow/scripts/_fr_related_files.sh"
   consumer_target="${fx}/rd-workflow/scripts/check_fr_related_files_existence.sh"
   cat > "${fx}/item.md" <<'EOF'
 # fixture
@@ -179,7 +245,7 @@ test_exec_error_parser_source_failure() {
   fx="$(_mk_fixture_root)"
   mkdir -p "${fx}/scripts_copy"
   cp "$TARGET" "${fx}/scripts_copy/check_fr_related_files_existence.sh"
-  # 파서(check_skill_reference_existence.sh)를 일부러 두지 않는다 — 배포 누락 재현.
+  # 파서(_fr_related_files.sh)를 일부러 두지 않는다 — 배포 누락 재현.
   echo "- related files: \`rd-workflow/scripts/real.sh\`" > "${fx}/item.md"
   consumer_copy="${fx}/scripts_copy/check_fr_related_files_existence.sh"
   bash "$consumer_copy" "${fx}/item.md" --root "$fx" >/dev/null 2>&1
@@ -198,7 +264,7 @@ test_exec_error_parser_missing_functions() {
   mkdir -p "${fx}/scripts_copy"
   cp "$TARGET" "${fx}/scripts_copy/check_fr_related_files_existence.sh"
   # 공개 함수가 없는 구버전 파서를 시뮬레이션 — source는 성공하지만 함수가 비어 있다.
-  cat > "${fx}/scripts_copy/check_skill_reference_existence.sh" <<'STUBEOF'
+  cat > "${fx}/scripts_copy/_fr_related_files.sh" <<'STUBEOF'
 #!/usr/bin/env bash
 set -uo pipefail
 STUBEOF
@@ -224,7 +290,7 @@ test_exec_error_parser_premature_exit0() {
   # 호출자 프로세스까지 즉시 끝내버려 무출력 exit 0(정상 신호)으로 위장된다
   # (spec/plan review Turn 004 F2 재개, 실측 재현). probe 방식(성공 마커 확인)이
   # 이 케이스를 구조적으로 잡아내는지 확인하는 것이 이 테스트의 핵심이다.
-  cat > "${fx}/scripts_copy/check_skill_reference_existence.sh" <<'STUBEOF'
+  cat > "${fx}/scripts_copy/_fr_related_files.sh" <<'STUBEOF'
 #!/usr/bin/env bash
 set -uo pipefail
 exit 0
@@ -250,7 +316,7 @@ test_probe_handles_special_char_install_path() {
   fx="${fx_base}/proj\$x \"q\""
   mkdir -p "${fx}/rd-workflow/scripts"
   cp "$TARGET" "${fx}/rd-workflow/scripts/check_fr_related_files_existence.sh"
-  cp "$PARSER" "${fx}/rd-workflow/scripts/check_skill_reference_existence.sh"
+  cp "$PARSER" "${fx}/rd-workflow/scripts/_fr_related_files.sh"
   printf '#!/usr/bin/env bash\n' > "${fx}/rd-workflow/scripts/real.sh"
   cat > "${fx}/item.md" <<'EOF'
 - related files: `rd-workflow/scripts/real.sh`
@@ -270,7 +336,7 @@ test_selftest_empty_backlog_succeeds_and_propagates_error() {
   mkdir -p "${fx}/rd-workflow/scripts" "${fx}/rd-workflow-workspace/backlog/items"
   cp "${SCRIPT_DIR}/self_test.sh" "${fx}/rd-workflow/scripts/self_test.sh"
   cp "$TARGET" "${fx}/rd-workflow/scripts/check_fr_related_files_existence.sh"
-  cp "$PARSER" "${fx}/rd-workflow/scripts/check_skill_reference_existence.sh"
+  cp "$PARSER" "${fx}/rd-workflow/scripts/_fr_related_files.sh"
   cp "${SCRIPT_DIR}/_fr_status.sh" "${fx}/rd-workflow/scripts/_fr_status.sh"
 
   # 대조군 1 — 빈 백로그는 성공해야 한다(D4 핵심 판정).
@@ -338,7 +404,7 @@ test_wrapper_active_filter() {
   mkdir -p "${fx}/rd-workflow/scripts" "${fx}/rd-workflow-workspace/backlog/items"
   cp "${SCRIPT_DIR}/self_test.sh" "${fx}/rd-workflow/scripts/self_test.sh"
   cp "$TARGET" "${fx}/rd-workflow/scripts/check_fr_related_files_existence.sh"
-  cp "$PARSER" "${fx}/rd-workflow/scripts/check_skill_reference_existence.sh"
+  cp "$PARSER" "${fx}/rd-workflow/scripts/_fr_related_files.sh"
   cp "${SCRIPT_DIR}/_fr_status.sh" "${fx}/rd-workflow/scripts/_fr_status.sh"
   printf -- '# done item\n- status: done\n- related files: `rd-workflow/scripts/gone_done.sh`\n' \
     > "${fx}/rd-workflow-workspace/backlog/items/done-item.md"
@@ -367,7 +433,7 @@ _wrapper_single_item_result() {
   mkdir -p "${fx}/rd-workflow/scripts" "${fx}/rd-workflow-workspace/backlog/items"
   cp "${SCRIPT_DIR}/self_test.sh" "${fx}/rd-workflow/scripts/self_test.sh"
   cp "$TARGET" "${fx}/rd-workflow/scripts/check_fr_related_files_existence.sh"
-  cp "$PARSER" "${fx}/rd-workflow/scripts/check_skill_reference_existence.sh"
+  cp "$PARSER" "${fx}/rd-workflow/scripts/_fr_related_files.sh"
   cp "${SCRIPT_DIR}/_fr_status.sh" "${fx}/rd-workflow/scripts/_fr_status.sh"
   printf -- "$content" > "${fx}/rd-workflow-workspace/backlog/items/one.md"
   out="$(RD_SELFTEST_CHECKER_ONLY=fr_related_files_existence_check \
@@ -397,6 +463,9 @@ test_partial_missing_channel_separated
 test_all_missing
 test_no_related_files_line
 test_related_files_line_only_excluded_tokens
+test_plain_product_paths
+test_rule_table
+test_submodule_not_updated
 test_cwd_independent_default_root
 test_exec_error_missing_input_file
 test_exec_error_missing_root_tree

@@ -22,7 +22,7 @@
 1. 현재 `REQUEST.md` 내용을 이 디렉토리에 날짜-작업명 형식으로 복사합니다
 2. `REQUEST.md`를 새 내용으로 교체합니다
 
-> **자세한 절차는 아래 `## 수동 REQUEST archive 절차` 참조.** raw-capture archive 와 `CURRENT_TASK.md ## Short Title` reset 단계 포함.
+> **자세한 절차는 아래 `## 수동 REQUEST archive 절차` 참조.** raw-capture archive 단계 포함.
 
 ## 수동 REQUEST archive 절차 (autopilot 미사용 흐름)
 
@@ -105,8 +105,8 @@ archive 실행 주체는 Claude (`.claude/rules/rd-workflow/task-tracking.md` �
    ```
    `fr` stage 캡처는 `/fr archive` 책임 — 여기서는 이동 안 함. filename glob 대신 frontmatter `short-title:` + `stage:` 둘 다 검증 → `foo` 와 `foo-bar` 충돌 방지.
 
-3. **`CURRENT_TASK.md ## Short Title` reset:**
-   default 값 `-` 로 복귀.
+3. **`CURRENT_TASK.md ## Short Title` 은 그대로 둡니다:**
+   발행 때 `archive.sh` 가 `-` 로 되돌립니다. fr 브랜치가 활성인 동안 `rd task set-title -` 는 거부됩니다.
 
 4. **REQUEST.md 비우기:**
    초기 템플릿 상태로 reset (또는 새 REQUEST 로 덮어쓰기).

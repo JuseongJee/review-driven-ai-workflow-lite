@@ -167,7 +167,7 @@ rd_review_input_check() {
           for (p in ecnt) if (ecnt[p] > dcnt[p]) print p " (submodule deleted 머리줄)"
         }' "$exp" "$out" > "$missing.raw"; then
         printf 'C\t(출력 대조 awk 실패)\n' >> "$bad"
-      elif ! sort -u "$missing.raw" > "$missing"; then
+      elif ! LC_ALL=C sort -u "$missing.raw" > "$missing"; then
         printf 'C\t(출력 대조 정렬 실패)\n' >> "$bad"
       elif [[ -s "$missing" ]]; then
         while IFS= read -r p; do printf 'M\t%s\n' "$p" >> "$bad"; done < "$missing"
@@ -730,7 +730,7 @@ _rd_turns_unlock() {
   local wt="$1" wtr out reason
   wtr="$(_rd_realdir "$wt" && printf x)" && wtr="${wtr%x}" || return 1
   out="$(git -C "$wtr" worktree list --porcelain 2>/dev/null)" || return 1
-  reason="$(printf '%s\n' "$out" | WT="$wtr" awk '
+  reason="$(printf '%s\n' "$out" | WT="$wtr" LC_ALL=C awk '
     BEGIN { RS = ""; FS = "\n" }
     { p = ""; r = ""
       for (i = 1; i <= NF; i++) {

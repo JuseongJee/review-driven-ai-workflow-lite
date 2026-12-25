@@ -66,7 +66,7 @@
 
    | 등급 | 종착 단계 |
    |---|---|
-   | `light` | light 체크리스트 0항(여기서·새 줄기 선택) → 여기서면 1항(시작 보고) 뒤 구현 착수, 새 줄기면 `rd light start` 인계 파일에 FR 상세 경로를 Source FR 로 적음 |
+   | `light` | light 체크리스트 0항(묻지 않고 새 탭. 지금 세션에서 하는 경우면 1항부터 여기서) → `rd light start` 인계 파일에 FR 상세 경로를 Source FR 로 적음 |
    | `standard` | `/small-task-implement` — `promote.sh --short-title <short-title> --size small --source-fr <상세>`, 축약 REQUEST 작성 뒤 구현 착수 |
    | `full` | `promote.sh --short-title <short-title> --size large --source-fr <상세>`, REQUEST 작성, spec/plan 작성 착수 |
 

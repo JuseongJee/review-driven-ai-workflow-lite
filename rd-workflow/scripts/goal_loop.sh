@@ -696,7 +696,7 @@ gl_cmd_finish() {
     if [[ -n "$first" && -n "$created" ]]; then
       printf -- '- 첫 FR(%s)이 루프 브랜치에 들어가기까지: %s분\n' "$fslug" "$(( (first - created) / 60 ))"
       git -C "$project_root" show "${br}:rd-workflow-workspace/.lifecycle/stage_metrics.tsv" 2>/dev/null \
-        | awk -F'\t' -v s="$fslug" '$1==s { if (prev != "") { d=$4-prev; if ($2=="구현 중") impl+=d; else proc+=d; seen=1 } prev=$4 }
+        | LC_ALL=C awk -F'\t' -v s="$fslug" '$1==s { if (prev != "") { d=$4-prev; if ($2=="구현 중") impl+=d; else proc+=d; seen=1 } prev=$4 }
             END{ if (seen) printf "- 그 FR 의 단계별 시간: 구현 %d분 · 그 밖의 절차(spec·리뷰·검증·발행 대기) %d분\n", impl/60, proc/60;
                  else print "- 그 FR 의 단계별 시간: 기록 없음" }'
     else

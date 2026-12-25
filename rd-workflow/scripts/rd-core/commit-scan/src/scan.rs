@@ -2,7 +2,7 @@
 //!
 //! 입력: 명령 문자열 전체(바이트열), 시작 위치 절대 경로, 내보낸 CDPATH 가 비어 있지 않은지(`cdpath_set`).
 //! 출력: `Scan { gate, uncertain, candidates }`. `None` 은 판정 불가(awk 의 `exit 2`).
-//!   gate=false      -> 커밋이 없거나 발견된 모든 커밋에 유효 bypass 가 붙음 -> 통과
+//!   gate=false      -> 커밋이 없음 -> 통과
 //!   uncertain=true  -> 차단 후보 중 실행 위치를 확정할 수 없는 것이 있음 -> 무조건 판정
 //!   candidates      -> 위치가 확정된 차단 후보들. 호출측이 각각 프로젝트 밖인지 검사해
 //!                      **전부 밖일 때만** 판정을 생략한다 (하나라도 안이면 판정)
@@ -47,7 +47,6 @@ pub struct Scan {
 
 /// 차단 후보 커밋 하나. awk 의 `CB`·`CT`·`CX`.
 struct Cand {
-    bypass: bool,
     /// None = 위치 불확정(awk 의 `"?"`)
     target: Option<Vec<u8>>,
     /// 가능한 위치(alt). 비어 있으면 없음.
@@ -128,14 +127,11 @@ pub fn scan(command: &[u8], start_dir: &[u8], cdpath_set: bool, resolver: &dyn R
     };
     decompose(&mut st, &masked, raw, false);
 
-    // 집계: 유효 bypass 가 붙은 커밋은 면제되고, 나머지가 차단 후보다.
+    // 집계: 발견한 커밋은 모두 차단 후보다. 명령 앞의 환경 대입으로 면제하는 길은 없다.
     let mut gate = false;
     let mut unc = false;
     let mut candidates: Vec<Vec<u8>> = Vec::new();
     for c in &st.cands {
-        if c.bypass {
-            continue;
-        }
         gate = true;
         match &c.target {
             None => unc = true,
@@ -786,14 +782,6 @@ fn is_cdpath_var(w: &[u8], eq_or_end: bool) -> bool {
     }
 }
 
-fn is_bypass(w: &[u8]) -> bool {
-    // /^RD_LIFECYCLE_BYPASS_REASON=(bootstrap|lifecycle|small-task|legacy)$/
-    match w.strip_prefix(b"RD_LIFECYCLE_BYPASS_REASON=") {
-        Some(v) => [&b"bootstrap"[..], b"lifecycle", b"small-task", b"legacy"].contains(&v),
-        None => false,
-    }
-}
-
 impl<'a> State<'a> {
     /// git -C·env -C 는 chdir 로 위치를 옮기므로 심링크 뒤의 `..` 를 물리 경로에서 푼다. 문자열로 지우면
     /// git 이 실제로 커밋하는 체크아웃과 다른 곳을 고른다. `cd -P` 도 같다. 옵션 없는 cd 와 `cd -L`(셸의 논리
@@ -908,9 +896,8 @@ impl<'a> State<'a> {
         // 명령명 앞에 올 수 있는 것들을 순서 무관하게 걷어낸다. 모두 **정적 lexical** 이므로
         // 미탐 범위(런타임 결정·간접 호출)가 아니다 — `command git commit`·`exec git commit`·
         // `env -i git commit`·`if git commit; then`·`>/tmp/log git commit` 은 전부 실제 커밋이다.
-        // judge 의 지역 상태(edir·eunc·genv·lb·ext_wrap·split_unsure)는 호출마다 새로 둔다.
+        // judge 의 지역 상태(edir·eunc·genv·ext_wrap·split_unsure)는 호출마다 새로 둔다.
         let mut k = 1usize;
-        let mut lb = false;
         let mut genv = false;
         let mut edir: Vec<u8> = Vec::new();
         let mut eunc = false;
@@ -1047,9 +1034,6 @@ impl<'a> State<'a> {
             //     명령명으로 취급하므로, 인용이 섞인 워드를 대입으로 인식하면 안 된다.
             if is_assign(&mw[k]) {
                 only_reserved = false;
-                if is_bypass(&rw[k]) {
-                    lb = true;
-                }
                 // repo 대상을 바꾸는 환경 대입은 추적하지 않고 **불확실로 떨어뜨린다**(fail-closed).
                 // cd/-C 로 계산한 위치가 실제 커밋 repo 와 달라져 외부 생략이 우회되기 때문이다.
                 if is_repo_var(&mw[k], false) {
@@ -1132,7 +1116,7 @@ impl<'a> State<'a> {
                 Some(self.cwd.clone())
             };
             let extra = if self.uncertain && !self.alt.is_empty() && edir.is_empty() { self.alt.clone() } else { Vec::new() };
-            self.cands.push(Cand { bypass: lb, target, extra });
+            self.cands.push(Cand { target, extra });
             return Kind::CommitUnsure;
         }
         // 명령 없이 대입만 있는 서브커맨드(`GIT_DIR=…;`)는 **셸 변수를 설정**한다. 그 변수가
@@ -1324,8 +1308,7 @@ impl<'a> State<'a> {
             return Kind::Git;
         }
 
-        // 커밋 하나를 후보로 기록한다. bypass 는 **이 커밋의 환경 prefix** 에 붙은 것만 인정한다
-        // (다른 서브커맨드의 bypass 가 이 커밋을 면제시키면 안 된다).
+        // 커밋 하나를 후보로 기록한다.
         // 절대 -C 가 기준을 세우면 **cwd 불확실**과 무관하게 실행 위치가 확정된다.
         // 상대 -C 만으로 구성되면 cwd 에 의존하므로 불확실이 전파된다.
         // 다만 repo override 불확실(repo_unc)은 -C 로 해소되지 않으므로 항상 우선한다.
@@ -1348,7 +1331,7 @@ impl<'a> State<'a> {
         } else {
             Vec::new()
         };
-        self.cands.push(Cand { bypass: lb, target, extra });
+        self.cands.push(Cand { target, extra });
         Kind::Commit { words: rw[k + 1..=nw].to_vec() }
     }
 }

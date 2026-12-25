@@ -837,6 +837,44 @@ test_run_without_grant() {
   pq "$W" run
   [[ "$RC" -eq 1 && "$(logn)" == 0 ]] && pass "허가 없는 run → rc 1, archive 미호출" || fail "허가 없음: rc=$RC log=$(logn) out=$OUT"
 }
+# 하위 명령이 모르는 인자를 조용히 무시하지 않는다(FR publish-run-ignores-unknown-args).
+#   없으면 새는 실수: 옵션을 확인하려던 rd publish run --help 가 병합·tag·push 까지 끝내는 것, 잘못 적은 취소·승인이 실행되는 것.
+test_args_rejected() {
+  local c st
+  setup_run args1 ra
+  mkstate ra granted
+  pq "$W" run --help
+  [[ "$RC" -eq 0 && "$OUT" == *"사용법: rd publish run"* && "$(getk ra state)" == granted && "$(logn)" == 0 ]] \
+    && pass "run --help → rc 0·사용법만, 발행하지 않음" || fail "run --help: rc=$RC state=$(getk ra state) archive=$(logn) out=$OUT"
+  pq "$W" run --dry-run
+  [[ "$RC" -eq 2 && "$OUT" == *"--dry-run"*"사용법: rd publish run"* && "$(getk ra state)" == granted && "$(logn)" == 0 ]] \
+    && pass "run 모르는 인자 → rc 2, 발행하지 않음" || fail "run --dry-run: rc=$RC state=$(getk ra state) archive=$(logn) out=$OUT"
+  # 명령마다 인자를 무시하면 상태가 실제로 바뀌는 요청을 두고, 남는 인자와 뒤에 붙은 --help 로 바뀌지 않는지 본다.
+  mkreq "$W" cx state=requested seq=2; mkreq "$W" ax state=user-approval seq=3; mkreq "$W" rx state=running run-pid="$(deadpid)" seq=4
+  pqf "$W" pq_slot_clear
+  for c in cancel:cx:requested approve:ax:user-approval recover:rx:running; do
+    st="${c##*:}"; c="${c%:*}"
+    pq "$W" "${c%%:*}" "${c#*:}" extra
+    [[ "$RC" -eq 2 && "$OUT" == *"extra"*"사용법: rd publish ${c%%:*}"* && "$(getk "${c#*:}" state)" == "$st" ]] \
+      && pass "${c%%:*} 남는 인자 → rc 2, 상태 유지" || fail "${c%%:*} extra: rc=$RC state=$(getk "${c#*:}" state) out=$OUT"
+    pq "$W" "${c%%:*}" "${c#*:}" --help
+    [[ "$RC" -eq 0 && "$OUT" == *"사용법: rd publish ${c%%:*}"* && "$(getk "${c#*:}" state)" == "$st" ]] \
+      && pass "${c%%:*} --help → rc 0, 상태 유지" || fail "${c%%:*} --help: rc=$RC state=$(getk "${c#*:}" state) out=$OUT"
+  done
+  # 빈 값으로 준 slug(조회 결과가 빈 변수)를 생략으로 읽어 현재 작업을 승인·취소하지 않는다. 생략은 전처럼 현재 작업이다.
+  mkreq "$W" ra state=user-approval
+  for c in approve cancel; do
+    pq "$W" "$c" ""
+    [[ "$RC" -eq 2 && "$OUT" == *"slug"* && "$(getk ra state)" == user-approval ]] \
+      && pass "$c 빈 slug → rc 2, 현재 작업 상태 유지" || fail "$c 빈 slug: rc=$RC state=$(getk ra state) out=$OUT"
+  done
+  pq "$W" cancel
+  [[ "$RC" -eq 0 && "$(getk ra state)" == cancelled ]] && pass "cancel 인자 생략 → 현재 작업 취소" || fail "cancel 생략: rc=$RC state=$(getk ra state) out=$OUT"
+  # 잘못된 slug 는 오래된 끝난 요청을 옮기는 등 큐를 건드리기 전에 거부한다.
+  local q; q="$(pqf "$W" pq_dir)"; mkreq "$W" old state=done seq=5; age_req "$q/old.req"
+  pq "$W" status fr/ra
+  [[ "$RC" -eq 2 && -f "$q/old.req" ]] && pass "status 잘못된 slug → rc 2, 큐 그대로" || fail "status 잘못된 slug: rc=$RC req=$(ls "$q") out=$OUT"
+}
 test_run_twice() {
   setup_run rn2 rb
   mkstate rb granted
@@ -1583,6 +1621,27 @@ test_request_no_record() {
     && pass "R1 기록 커밋 없음 → rc 1·기록 커밋 순서 안내" || fail "R1: rc=$RC out=$OUT"
   [[ -z "$(pqf "$W" "pq_get nr state" 2>/dev/null)" ]] && pass "R1 .req 없음" || fail "R1 .req 있음"
 }
+# 되돌리지 않은 REQUEST.md 는 허가 전에 알린다(FR archive-request-reset-custom-template). 판정은 archive.sh Step 2b 와 같은 함수다.
+#   없으면 새는 실수: 허가를 받은 뒤에야 archive 에서 멈추는 것, 고친 템플릿에서 끝 줄바꿈·줄 끝 공백 차이로 멈추는 것.
+test_request_reset_check() {
+  local W main; W="$(mk_work rq41 rs)"; main="$TMP/rq41"
+  printf '# Change Request\n\n## 우리 팀 항목\n- 담당: \n' >"$main/REQUEST.md"
+  git -C "$main" add -A && git -C "$main" commit -q -m "고친 템플릿" && git -C "$main" push -q origin master 2>/dev/null
+  git -C "$W" rebase -q master >/dev/null 2>&1
+  mkdir -p "$W/rd-workflow-workspace/backlog/request-archive"; printf 'x\n' >"$W/rd-workflow-workspace/backlog/request-archive/rs.md"
+  printf '# Change Request\n\n## 우리 팀 항목\n- 담당: 남은 내용\n' >"$W/REQUEST.md"
+  git -C "$W" add -A && git -C "$W" commit -q -m "docs: rs 기록"
+  pq "$W" request
+  [[ "$RC" -eq 1 && "$OUT" == *"요청할 수 없습니다"*"REQUEST.md 가 빈 템플릿이 아닙니다"* && "$OUT" == *"+- 담당: 남은 내용"* \
+     && "$OUT" == *"git checkout $(git -C "$W" rev-parse --short master) -- REQUEST.md"* && -z "$(pqf "$W" "pq_get rs state" 2>/dev/null)" ]] \
+    && pass "R2 내용이 남은 REQUEST.md → rc 1·다른 줄·되돌리는 명령, .req 없음" || fail "R2: rc=$RC out=$OUT"
+  printf '# Change Request\n\n## 우리 팀 항목  \n- 담당:' >"$W/REQUEST.md"; git -C "$W" commit -q -am "docs: 되돌림"
+  pq "$W" request
+  [[ "$RC" -eq 0 && "$(pqf "$W" "pq_get rs state")" == requested ]] && pass "R2 고친 템플릿과 줄 끝 공백·끝 줄바꿈만 다름 → 요청됨" || fail "R2 공백 차이: rc=$RC out=$OUT"
+  : >"$W/REQUEST.md"; git -C "$W" commit -q -am "docs: 비움"
+  pq "$W" request
+  [[ "$RC" -eq 1 && "$OUT" == *"REQUEST.md 가 비어 있습니다"* && "$OUT" == *"-## 우리 팀 항목"* ]] && pass "R2 빈 REQUEST.md → rc 1·사라진 줄" || fail "R2 빈 파일: rc=$RC out=$OUT"
+}
 test_request_dup_published() {
   local W o; W="$(dq_work rq30 dq-a)"; o="$(dq_other rq30)"
   printf -- '- status: done\n' >"$o/$DQ_FR"; git -C "$o" commit -q -am "fr done" && git -C "$o" push -q origin master 2>/dev/null
@@ -1852,6 +1911,14 @@ test_auto_nofr() {
   M="$(mk_nofr an2 an-b foreign)"
   pq "$M" request
   [[ "$RC" -eq 10 && "$OUT" == *"리뷰가 보지 않은 미push 커밋"* ]] && pass "auto no-fr: review-base 이전 등록 커밋 아닌 미push → rc 10 + 사유" || fail "auto no-fr 밖 커밋: rc=$RC out=$OUT"
+}
+# fr 브랜치 없는 작업도 archive.sh 가 볼 커밋(HEAD 와 그 부모)으로 승인 전에 막는다. 없으면 새는 실수: 승인을 받은 뒤에야 멈추는 것.
+test_request_reset_nofr() {
+  local M; M="$(mk_nofr rq42 rs-n)"
+  mkdir -p "$M/rd-workflow-workspace/backlog/request-archive"; printf 'x\n' >"$M/rd-workflow-workspace/backlog/request-archive/n.md"
+  printf '# Change Request\n\n## User Goal\n남은 내용\n' >"$M/REQUEST.md"; git -C "$M" add -A && git -C "$M" commit -q -m "docs: 기록"
+  pq "$M" request
+  [[ "$RC" -eq 1 && "$OUT" == *"REQUEST.md 가 빈 템플릿이 아닙니다"* ]] && pass "R3 no-fr 내용이 남은 REQUEST.md → rc 1" || fail "R3: rc=$RC out=$OUT"
 }
 test_auto_request_lost() {
   local W; W="$(mk_auto al1 al-a)"
@@ -2390,6 +2457,17 @@ test_run_no_worktree_fail_restores() {
     || fail "--no-worktree 실패 복귀: rc=$RC state=$(getk nwb state) log=$(cat "$PQ_ARCH_LOG" 2>&1) branch=$(git -C "$W" symbolic-ref -q --short HEAD) out=$OUT"
 }
 
+# 이름의 한글만 다른 브랜치의 등록을 막는 등록으로 보지 않는다. 없으면 새는 실수: 등록이 없는데 다른 작업의 worktree 를 확인하라고 안내한다.
+# macOS awk 는 en_US.UTF-8 에서 서로 다른 한글을 == 로 같다고 하므로 그런 환경이면 그 로캘로 부른다.
+test_blocking_registration_hangul() {
+  local r="$TMP/breg" out
+  git init -q -b main "$r" && git -C "$r" -c user.name=t -c user.email=t@t commit -q --allow-empty -m init \
+    && git -C "$r" worktree add -q -b fr/개발 "$TMP/breg-개발" || { fail "막는 등록(한글): 준비 실패"; return; }
+  if LC_ALL=en_US.UTF-8 awk 'BEGIN{exit !("상세"=="제목")}' 2>/dev/null; then local -x LC_ALL=en_US.UTF-8; fi
+  out="$(pqf "$r" "_pq_blocking_registration '$TMP/breg-배포' fr/배포 '$r'")"
+  [[ -z "$out" ]] && pass "이름의 한글만 다른 브랜치·경로의 등록은 막는 등록이 아님" || fail "막는 등록(한글): out=$out"
+}
+
 SEQ_CASES="test_config_default_caller test_config_invalid_user test_config_file_without_key test_cancel_granted_releases_slot test_cancel_running_refused test_cancel_terminal_and_missing test_cancel_more_states test_status_line test_status_orders_by_seq test_corrupt_req_is_undecidable test_stale_lock_reclaimed test_stale_guard_cleared test_lock_reclaim_rechecks_pid test_lock_without_pid test_unlock_not_owner test_live_lock_blocks test_unimplemented_and_usage"
 PAR_CASES="test_scan_stage_and_commit test_scan_rerequest_seq test_scan_check_and_exit_codes test_scan_write_failures test_scan_archived test_scan_archive_boundary test_request_seq_after_archive test_scan_rerequest_race test_scan_same_seq_change_race test_watch_same_seq_change_race test_poke_after_request test_slot_state_must_hold test_prune_done_path_with_space test_request_user_mode test_request_no_caller test_request_preconditions test_request_auto_files_ok test_request_hangul_conflict test_request_auto_plus_code test_request_newline_path test_precheck_task_state_auto test_precheck_index_merge_fails test_precheck_index_merge_ok test_precheck_merger_missing test_gitlink_desc_and_optin test_gitlink_pr_mode_no_auto test_gitlink_diverged test_gitlink_fetch_timeout test_gitlink_rollback test_gitlink_crisscross test_gitlink_base_not_gitlink test_request_undecidable test_request_caller_lost test_request_parks_stray test_request_duplicate_updates test_next_blocked_by_merge_head test_next_oldest_first test_next_parallel_single_grant test_next_refuses_with_corrupt test_approve_user_approval test_run_without_grant test_run_twice test_run_head_changed test_run_success test_partial_retry test_partial_reverify_keeps_slot test_partial_recover_with_worktree test_detached_request_branch test_partial_other_checkout test_partial_orphan_recover_published test_partial_orphan_unpublished test_partial_orphan_publish_choice test_recover_alive_pid test_recover_not_merged test_recover_orphan_archive test_recover_lock_owner test_exec_refused_after_recover test_exec_records_pgid_then_recover_refused test_exec_stale_token_next_generation test_exec_refused_non_running_state test_run_failed_reason_last_line test_wait_wakes_on_grant test_wait_timeout test_wait_caller_lost test_request_watch_warning test_wait_watch_gone test_watch_no_default_timeout test_watch_on_request test_watch_on_result test_watch_result_between_watches test_watch_claim_rechecks test_real_archive_partial_recovery test_status_wait_reason test_recover_ps_fail test_exec_ps_fail test_request_bypass_rejects test_request_bypass_passes test_request_bypass_cleared test_run_bypass_hint test_user_approval_bypass_shown test_request_no_record test_request_dup_published test_request_dup_same_slug test_request_dup_rerun_ok test_request_dup_claim_warns test_request_dup_own_remote_ahead test_request_dup_own_rebased test_request_dup_timeout_retry test_request_dup_timeout_unverified test_request_dup_timeout_then_found test_grant_shows_dup_unverified test_auto_mode_source test_auto_request_direct test_auto_request_pr_mode test_auto_request_preconditions test_auto_request_ineligible test_auto_nofr test_auto_request_lost test_auto_wait_lost"
 want() { [[ -z "${PQ_TEST_ONLY:-}" || "$PQ_TEST_ONLY" == "$1" ]]; }
@@ -2401,6 +2479,10 @@ PAR_CASES="$PAR_CASES test_tidy_hc"
 PAR_CASES="$PAR_CASES test_next_refuses_unreadable"
 # --no-worktree 배치의 run 사례(no-worktree-publish-run-ff-misjudge) — 같은 이유로 따로 덧붙임. 둘 다 ps 로 프로세스 그룹을 확인한다
 PAR_CASES="$PAR_CASES test_run_no_worktree test_run_no_worktree_fail_restores"
+# 발행 명령 인자·REQUEST.md 되돌림 사례(publish-input-guards) — 같은 이유로 따로 덧붙임
+PAR_CASES="$PAR_CASES test_args_rejected test_request_reset_check test_request_reset_nofr"
+# 한글 이름 비교 사례(publish-hangul-compare-locale) — 같은 이유로 따로 덧붙임
+PAR_CASES="$PAR_CASES test_blocking_registration_hangul"
 # 실제 ps 를 한 번 실행해 쓸 수 있는지 정한다(샌드박스 등에서는 실패).
 PQ_PS_OK=0
 ps -o pgid= -p $$ >/dev/null 2>&1 && PQ_PS_OK=1

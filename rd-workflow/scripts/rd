@@ -61,6 +61,13 @@ if [[ "$RD_STATE_MIGRATED" == "1" && "${1:-}" == "task" && "${2:-}" == "guard" &
   echo "guard --dry-run: task-state 가 아직 없어 마이그레이션이 필요합니다 — 판정 전용 경로는 파일을 쓰지 않으므로 멈춥니다. 'bash rd-workflow/scripts/rd task status' 로 마이그레이션한 뒤 다시 부르세요." >&2
   exit 3
 fi
+# publish 의 -h·--help 와 모르는 인자는 아무것도 바꾸지 않기로 했으므로, 마이그레이션 전이면 발행 큐의 인자 검사를 먼저 부릅니다
+#   (0 계속 / 1 사용법을 냄 / 2 거부). task-state 가 있으면 발행 큐가 같은 검사를 하므로 여기서 부르지 않습니다.
+if [[ "$RD_STATE_MIGRATED" == "1" && "${1:-}" == "publish" ]]; then
+  _rc=0
+  bash "${SCRIPT_DIR}/lifecycle/publish_queue.sh" _check-args "${@:2}" || _rc=$?
+  case "$_rc" in 0) ;; 1) exit 0 ;; *) exit "$_rc" ;; esac
+fi
 state_ensure || exit 3
 
 # ---------------------------------------------------------------------------
@@ -347,7 +354,7 @@ _rd_seal_reason_hint() {
       echo "  마커 표기 오류(예: '- 없음。')라면 이의가 모두 해소된 경우에만 '- 없음' 으로 고친 뒤 다시 실행하십시오." >&2
       ;;
     status:*|session-missing)
-      echo "  세션이 아직 진행 중이거나 없습니다. 리뷰를 종결(최신 Reviewer 턴 '이의 없음', Status awaiting-user 또는 closed)한 뒤 다시 실행하십시오." >&2
+      echo "  세션이 아직 진행 중이거나 없습니다. 리뷰를 종결(rd review converged 가 converged)한 뒤 다시 실행하십시오." >&2
       ;;
     checkpoint-missing|parser-missing:*)
       echo "  파일 배치 문제입니다. CHECKPOINT.md 또는 hooks 스크립트(_open_issues.awk) 설치를 복구한 뒤 다시 실행하십시오." >&2
@@ -1100,8 +1107,8 @@ usage() {
   원천: worktree 에서는 메인 체크아웃에서 초기화된 submodule 을 로컬 복제하고, 그 밖은 원격에서 받습니다
   종료 코드: 0 성공 / 1 하나 이상 실패 또는 submodule 이 아닌 경로 인자
 
-사용법: bash rd-workflow/scripts/rd light <check|start|finish|upgrade> [args...]
-  light 작업을 별도 worktree·세션에서 합니다. 자세한 사용법은 rd light --help
+사용법: bash rd-workflow/scripts/rd light <check|start|verify|review|finish|upgrade> [args...]
+  light 작업과 혼자 하는 standard 작업(비교 중)을 별도 worktree·세션에서 합니다. 자세한 사용법은 rd light --help
 
 사용법: bash rd-workflow/scripts/rd publish <subcommand> [args...]
   발행 큐 명령. lifecycle/publish_queue.sh 로 그대로 넘기며 종료 코드도 그대로입니다
@@ -1142,6 +1149,9 @@ if [[ "$ns" == "watch" ]]; then
   _w_py="${SCRIPT_DIR}/watchd/watchd.py"
   command -v python3 >/dev/null 2>&1 || { echo "감시: python3 가 없어 공유 감시 데몬을 쓸 수 없습니다" >&2; exit 5; }
   [[ -f "$_w_py" ]] || { echo "감시: watchd.py 가 없습니다 (${_w_py})" >&2; exit 5; }
+  # 줄기 판정과 감시할 저장소는 현재 폴더가 아니라 이 rd 가 놓인 체크아웃으로 정합니다. 호출 세션의 셸이 끝난 작업의 worktree 나
+  # 다른 저장소에 서 있어도 줄기로 보지 않고, 다른 저장소를 등록하지 않습니다.
+  cd "$SCRIPT_DIR" || exit 5
   _w_extra=()
   if [[ "${1:-}" == "register" ]]; then
     _w_env="${SCRIPT_DIR}/watchd/session_env.sh"

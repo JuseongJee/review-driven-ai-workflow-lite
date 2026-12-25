@@ -132,22 +132,9 @@ _tp_pr_template_heads() {
   if [[ -n "$h" ]]; then printf '%s\n' "$h"; else printf '%s\n' "$_TP_PR_HEADS_DEFAULT"; fi
 }
 
-# tp_extract_pr_body <root> — final diff review 세션(task-state review-session)에서 `## PR 본문` 절을 담은
-# 가장 최근 Author 턴의 그 절을 stdout 으로 냅니다.
-#   끝 경계: `## PR 본문` 뒤에서 PR 템플릿(_tp_pr_template_heads)에 없는 제목의 첫 `## ` 줄, 또는 첫 `# ` 줄.
-#            템플릿 제목(`## Summary` 등)은 본문의 일부로 남깁니다. 제목 비교는 앞뒤 공백을 무시한 전체 일치입니다.
-#            코드 블록(``` · ~~~ 로 여는 줄부터 닫는 줄까지) 안의 `#` 줄은 경계로 보지 않습니다.
-#   정리: HTML 주석(`<!-- … -->`, 여러 줄 포함, 코드 블록 밖)을 지웁니다. 주석만 있던 줄은 줄째 지웁니다.
-#         본문 첫 비어 있지 않은 줄이 `# ` H1 이면(템플릿 파일 제목을 같이 옮긴 경우) 그 줄을 지웁니다.
-#         끝으로 앞뒤 빈 줄을 지웁니다. 그 밖의 내용은 고치지 않습니다.
-# Source FR 의 github-issue 가 있으면 빈 줄 뒤에 줄마다 `Closes <참조>` 를 붙입니다(_tp_issue_refs --closes).
-# 형식이 어긋난 값이 있으면 Closes 줄을 하나도 붙이지 않고 stderr 에 경고만 냅니다(본문은 그대로 rc 0).
-# 절이 없거나 정리 뒤 비어 있으면 rc 1 (빈 본문으로 PR 을 만들지 않습니다).
-tp_extract_pr_body() {
-  local root="${1:?root}" sid dir f body="" urls u heads
-  sid="$(state_read_field "review-session" 2>/dev/null)" || sid=""
-  [[ -n "$sid" && "$sid" != "null" && "$sid" != */* && "$sid" != *..* ]] || return 1
-  dir="$root/rd-workflow-workspace/handoffs/review_pipeline/$sid/turns"
+# tp_pr_body_from_turns <root> <turns 폴더> — 아래 tp_extract_pr_body 의 추출·정리 부분. rd light finish 도 자기 세션의 턴 폴더로 부릅니다.
+tp_pr_body_from_turns() {
+  local root="${1:?root}" dir="${2:?turns}" f body="" heads
   [[ -d "$dir" ]] || return 1
   heads="$(_tp_pr_template_heads "$root")"
   for f in $(ls "$dir" 2>/dev/null | grep -E '^[0-9]+_author\.md$' | sort -r); do
@@ -194,6 +181,26 @@ tp_extract_pr_body() {
     break
   done
   [[ -n "$body" ]] || return 1
+  printf '%s\n' "$body"
+}
+
+# tp_extract_pr_body <root> — final diff review 세션(task-state review-session)에서 `## PR 본문` 절을 담은
+# 가장 최근 Author 턴의 그 절을 stdout 으로 냅니다.
+#   끝 경계: `## PR 본문` 뒤에서 PR 템플릿(_tp_pr_template_heads)에 없는 제목의 첫 `## ` 줄, 또는 첫 `# ` 줄.
+#            템플릿 제목(`## Summary` 등)은 본문의 일부로 남깁니다. 제목 비교는 앞뒤 공백을 무시한 전체 일치입니다.
+#            코드 블록(``` · ~~~ 로 여는 줄부터 닫는 줄까지) 안의 `#` 줄은 경계로 보지 않습니다.
+#   정리: HTML 주석(`<!-- … -->`, 여러 줄 포함, 코드 블록 밖)을 지웁니다. 주석만 있던 줄은 줄째 지웁니다.
+#         본문 첫 비어 있지 않은 줄이 `# ` H1 이면(템플릿 파일 제목을 같이 옮긴 경우) 그 줄을 지웁니다.
+#         끝으로 앞뒤 빈 줄을 지웁니다. 그 밖의 내용은 고치지 않습니다.
+# Source FR 의 github-issue 가 있으면 빈 줄 뒤에 줄마다 `Closes <참조>` 를 붙입니다(_tp_issue_refs --closes).
+# 형식이 어긋난 값이 있으면 Closes 줄을 하나도 붙이지 않고 stderr 에 경고만 냅니다(본문은 그대로 rc 0).
+# 절이 없거나 정리 뒤 비어 있으면 rc 1 (빈 본문으로 PR 을 만들지 않습니다).
+tp_extract_pr_body() {
+  local root="${1:?root}" sid dir body urls u
+  sid="$(state_read_field "review-session" 2>/dev/null)" || sid=""
+  [[ -n "$sid" && "$sid" != "null" && "$sid" != */* && "$sid" != *..* ]] || return 1
+  dir="$root/rd-workflow-workspace/handoffs/review_pipeline/$sid/turns"
+  body="$(tp_pr_body_from_turns "$root" "$dir")" || return 1
   printf '%s\n' "$body"
   if urls="$(_tp_issue_refs "$root" --closes)"; then
     if [[ -n "$urls" ]]; then
@@ -549,13 +556,13 @@ _tp_do_push() {
 
 # _tp_commit <root> <git commit 인자...> — 이 명령의 lifecycle 커밋(기록·Status·포인터) 한 곳.
 # archive 의 lifecycle 커밋과 같은 규약입니다(lifecycle/README.md 「pre-commit·commit-msg hook 우회」): <root> 의 현재
-# 브랜치가 main·master 면 --no-verify(no-fr 작업은 기본 브랜치에 커밋합니다), RD_LIFECYCLE_BYPASS_REASON=lifecycle 은 항상.
+# 브랜치가 main·master 면 --no-verify(no-fr 작업은 기본 브랜치에 커밋합니다).
 # git commit 의 stdout 은 버리고, 우회했을 때만 우회 안내를 stdout 에 냅니다. rc 는 git commit 의 rc 입니다.
 _tp_commit() {
   local root="$1" nv="" rc=0
   shift
   if ( cd "$root" && lifecycle_needs_hook_bypass ); then nv="--no-verify"; fi
-  RD_LIFECYCLE_BYPASS_REASON=lifecycle git -C "$root" commit ${nv:+"$nv"} "$@" >/dev/null || rc=$?
+  git -C "$root" commit ${nv:+"$nv"} "$@" >/dev/null || rc=$?
   [[ "$rc" == 0 ]] || return "$rc"
   if [[ -n "$nv" ]]; then ( cd "$root" && lifecycle_notify_hook_bypass "rd pr" ); fi
   return 0

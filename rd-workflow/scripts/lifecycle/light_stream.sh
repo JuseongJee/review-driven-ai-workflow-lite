@@ -5,7 +5,9 @@
 #   행의 칸: fr-branch=light/<slug> worktree-path start-oid state(없음|landing|landed) source-oid(C) landed-oid(L) push(pending|held|done|none) launch*
 #   마감은 줄기 worktree 를 rebase 하지 않는다. 기본 브랜치 B 위에 올릴 커밋 L 을 merge-tree·commit-tree 로 따로 만든다.
 #   Spec: rd-workflow-workspace/specs/changes/2026-12-09-0815-light-ask-new-stream-change-spec.md
-# 종료 코드: 0 성공 / 1 멈춤(사유와 다음 행동은 stderr) / 2 사용법 / 4 새 줄기를 열 수 없는 환경(start)
+#   standard 줄기(start --tier standard)의 기록·검증·리뷰·마감 확인·PR 은 _light_solo.sh 에 있다.
+#     더하는 칸: tier kind(merge|pr|team) repo base-ref keep verify-oid verify-cmd size-ok review-session reviewed-oid pr-branch pr-next pr-head pr-url issue approved(승인을 거친 landed-oid)
+# 종료 코드: 0 성공 / 1 멈춤(사유와 다음 행동은 stderr) / 2 사용법 / 4 새 줄기를 열 수 없는 환경(start) / 5 크기 기준 초과(review) / 10 사용자 승인 필요(finish)
 set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 if [[ -z "${project_root:-}" ]]; then
@@ -24,7 +26,17 @@ RD="bash rd-workflow/scripts/rd"
 TIER_LOG="rd-workflow-workspace/reports/tier-log.md"
 _LOCKED=0
 _TMP="$(mktemp -d "${TMPDIR:-/tmp}/rd-light.XXXXXX")" || { echo "rd light: 임시 디렉터리를 만들지 못했습니다." >&2; exit 1; }
-_light_exit() { [[ "$_LOCKED" -eq 0 ]] || tasks_lock_release; rm -rf "$_TMP"; return 0; }
+# macOS bash 3.2 는 산술식(`(( ))`·`$(( ))`·`[[ -eq ]]`·배열 첨자)의 미정의 변수로 죽을 때 종료 코드를 직전 값(대개 0)으로 둔다.
+#   그래서 끝까지 갔다는 표시(_DONE) 없이 0 으로 끝나면 실패로 바꾼다. 정상 종료는 leave 로 한다.
+_DONE=0
+leave() { local rc=$?; _DONE=1; exit "$rc"; }
+_light_exit() {
+  local rc=$?
+  [[ "$_LOCKED" -eq 0 ]] || tasks_lock_release
+  rm -rf "$_TMP"
+  if [[ "$rc" -eq 0 && "$_DONE" -eq 0 ]]; then echo "light: 명령이 중간에 멈췄습니다. 끝나지 않은 것으로 보십시오(원인은 위 오류)." >&2; rc=1; fi
+  exit "$rc"
+}
 trap _light_exit EXIT
 
 say() { printf 'light: %s\n' "$*"; }
@@ -35,10 +47,15 @@ short() { printf '%s' "${1:0:9}"; }
 usage() {
   cat <<'EOF'
 사용법: bash rd-workflow/scripts/rd light <subcommand>
-  check                                  새 줄기를 열지 물을지 판정합니다. ask 또는 here<TAB><사유> (아무것도 바꾸지 않음)
-  start <slug> --handoff <파일> [--agent claude|codex]
+  check                                  새 줄기를 열 수 있는지 판정합니다. new 또는 here<TAB><사유> (아무것도 바꾸지 않음)
+  start <slug> --handoff <파일> [--agent claude|codex] [--tier standard [--repo <submodule>]]
                                          light/<slug> worktree 를 만들고 새 세션을 띄웁니다 (열 수 없는 환경이면 종료 코드 4)
+                                         --tier standard 의 파일은 기록 한 장입니다. --repo 는 팀 저장소 submodule 의 작업이고 마감 때 PR 을 엽니다
   finish [--adopt-ahead <커밋>]          줄기 worktree 안에서 실행합니다. 커밋 1개를 기본 브랜치에 반영하고 push 합니다. 멈추면 같은 명령으로 이어 갑니다
+         [--approved] [-m <제목>]        standard 줄기 전용. 리뷰한 코드인지 대조한 뒤 커밋 하나로 반영하거나 PR 을 엽니다. 종료 코드 10 이면 사용자 승인을 받고 --approved 로 다시 실행합니다
+  verify -- <명령…>                      standard 줄기 전용. 검증 명령을 돌려 통과한 커밋을 기록합니다
+  review [--keep-standard <이유>] [--decision <결정>|--override <결정>] [--extend-turns <N>]
+                                         standard 줄기 전용. 변경 크기를 확인하고(기준을 넘으면 종료 코드 5) 다른 모델의 최종 리뷰를 끝까지 돌립니다
   upgrade --to <standard|full> [--source-fr <경로|->] [--adopt-ahead <커밋>]
                                          줄기 worktree 안에서 실행합니다. 같은 worktree·탭에서 standard·full 작업으로 바꿉니다
   --agent: 줄기 실행 AI. 없으면 RD_SESSION_AGENT > models.json 의 session.agent > claude 순서로 정합니다(promote 와 같음)
@@ -89,18 +106,19 @@ fetch_up() {  # 원격 모드에서 upstream 원격을 받는다. rc 1 실패
 
 # 기본 브랜치를 체크아웃한 worktree 경로(없으면 빈 값)
 default_wt() {
-  git worktree list --porcelain | awk -v b="branch refs/heads/$DEFAULT_BRANCH" '/^worktree /{p=substr($0,10)} $0==b{print p; exit}'
+  # LC_ALL=C: macOS awk 는 en_US.UTF-8 에서 한글만 다른 브랜치 이름을 == 로 같다고 한다.
+  git worktree list --porcelain | LC_ALL=C awk -v b="branch refs/heads/$DEFAULT_BRANCH" '/^worktree /{p=substr($0,10)} $0==b{print p; exit}'
 }
 
 # 발행을 막는 커밋 — 원격에 없는 <끝>의 커밋 가운데 허용되지 않는 것을 줄 단위로 낸다(끝에 가까운 것부터).
 #   허용: 제외로 넘긴 커밋(이 줄기의 커밋), FR 등록 커밋, 반영됐고 push 대기 중인 다른 줄기의 L, 채택한 커밋과 그 조상.
-blockers() {  # <끝> <제외 커밋|-> [<채택 커밋>]
-  local tip="$1" own="$2" adopt="${3:-}" c s pend=" "
+blockers() {  # <끝> <제외 커밋(공백으로 여럿)|-> [<채택 커밋>]
+  local tip="$1" own=" $2 " adopt="${3:-}" c s pend=" "
   while IFS= read -r s; do
     [[ -n "$s" && "$(row "$s" state)" == landed && "$(row "$s" push)" == pending ]] && pend="${pend}$(row "$s" landed-oid) "
   done < <(tasks_index_all_slugs)
   while IFS= read -r c; do
-    [[ -n "$c" && "$c" != "$own" ]] || continue
+    [[ -n "$c" && "$own" != *" $c "* ]] || continue
     case "$pend" in *" $c "*) continue ;; esac
     [[ -z "$adopt" ]] || ! is_anc "$c" "$adopt" || continue
     ! registration_commit_shape "$c" >/dev/null 2>&1 || continue
@@ -120,17 +138,25 @@ resolve_adopt() {  # <값> → ADOPT
   ADOPT="$(git rev-parse -q --verify "$1^{commit}" 2>/dev/null)" || die "--adopt-ahead 값을 커밋으로 해석할 수 없습니다: $1"
 }
 
-# 지금 worktree 의 줄기 → SLUG·WT·BR
+# <worktree 실제 경로> 의 줄기 이름. 팀 저장소 작업의 바깥 worktree 에는 브랜치가 없으므로 경로로 찾는다.
+stream_of() {
+  local s
+  while IFS= read -r s; do
+    [[ -n "$s" && "$(cd "$(row "$s" worktree-path)" 2>/dev/null && pwd -P)" == "$1" ]] && { printf '%s' "$s"; return 0; }
+  done < <(tasks_index_all_slugs)
+  return 1
+}
+# 지금 worktree 의 줄기 → SLUG·WT·BR·TIER·KIND·REPO·BASEREF·CODE(커밋이 쌓이는 저장소)
 current_stream() {
   WT="$(cd "$(git rev-parse --show-toplevel)" && pwd -P)"
-  BR="$(git symbolic-ref -q --short HEAD)" || die "브랜치가 체크아웃돼 있지 않습니다. 진행 중인 rebase 가 있으면 끝내거나 취소한 뒤 다시 실행하십시오."
+  SLUG="$(stream_of "$WT")" || die "light 줄기 worktree 안에서 실행하십시오(이 폴더의 줄기 기록이 없습니다: $WT). 확인: $RD task list"
+  TIER="$(row "$SLUG" tier)"; TIER="${TIER:-light}"; KIND="$(row "$SLUG" kind)"; KIND="${KIND:-merge}"
+  REPO="$(row "$SLUG" repo)"; CODE="$WT${REPO:+/$REPO}"; BASEREF="$(row "$SLUG" base-ref)"; BASEREF="${BASEREF:-refs/heads/$DEFAULT_BRANCH}"
+  BR="$(git -C "$CODE" symbolic-ref -q --short HEAD)" || die "브랜치가 체크아웃돼 있지 않습니다. 진행 중인 rebase 가 있으면 끝내거나 취소한 뒤 다시 실행하십시오."
   case "$BR" in
-    light/?*) SLUG="${BR#light/}" ;;
-    fr/?*) SLUG="${BR#fr/}" ;;
-    *) die "light 줄기 worktree 안에서 실행하십시오(지금 브랜치: $BR)." ;;
+    "light/$SLUG"|"fr/$SLUG") ;;
+    *) die "'$SLUG' 줄기의 브랜치가 아닙니다(지금 브랜치: $BR). git switch light/$SLUG 뒤 다시 실행하십시오." ;;
   esac
-  [[ -n "$(row "$SLUG" slug)" && "$(cd "$(row "$SLUG" worktree-path)" 2>/dev/null && pwd -P)" == "$WT" ]] \
-    || die "'$SLUG' 의 light 줄기 기록이 이 worktree 와 맞지 않습니다. 확인: $RD task list"
 }
 
 # ---------------------------------------------------------------- submodule
@@ -229,9 +255,9 @@ sub_checkout() {  # <저장소> <커밋> <표시 경로>
 
 # 사용자가 충돌을 풀려고 줄기를 직접 rebase 하면 C 가 바꾸지 않은 submodule 의 체크아웃만 옛 커밋에 남는다. 그것을 맞춘다.
 #   맞추지 못해도 마감은 계속한다(정리만 늦어진다).
-heal_stream_subs() {  # <C>
+heal_stream_subs() {  # <C> <줄기가 바꾸기 전 커밋>
   local g p own=$'\n' st
-  while IFS=$'\t' read -r st g p; do own="${own}${p}"$'\n'; done < <(changed_subs "$WT" "$1^" "$1")
+  while IFS=$'\t' read -r st g p; do own="${own}${p}"$'\n'; done < <(changed_subs "$WT" "$2" "$1")
   while IFS=$'\t' read -r g p; do
     [[ -n "$p" ]] && _rd_is_repo_root "$WT/$p" || continue
     case "$own" in *$'\n'"$p"$'\n'*) continue ;; esac
@@ -245,6 +271,8 @@ heal_stream_subs() {  # <C>
   done < <(tree_subs "$WT" "$1")
 }
 
+source "$SCRIPT_DIR/_light_solo.sh"
+
 # ---------------------------------------------------------------- check
 
 # 새 줄기를 열 수 없는 사유 한 줄. 열 수 있으면 빈 값.
@@ -253,6 +281,7 @@ here_reason() {
   if [[ -n "${RD_CHILD_SESSION:-}" ]] || session_is_orca_child; then echo "이미 줄기로 띄운 세션입니다"; return 0; fi
   b="$(git symbolic-ref -q --short HEAD 2>/dev/null)" || b=""
   case "$b" in fr/*|light/*) echo "이미 작업 줄기($b) 안입니다"; return 0 ;; esac
+  if [[ -z "$b" ]] && b="$(stream_of "$(cd "$(git rev-parse --show-toplevel)" && pwd -P)")"; then echo "이미 작업 줄기($b) 안입니다"; return 0; fi
   if [[ -n "${RD_AUTOPILOT:-}" || -f "$project_root/.autopilot_active" ]]; then echo "autopilot 실행 중입니다"; return 0; fi
   # claude -p 같은 무인 실행은 질문에 답할 사람이 없다.
   case "${CLAUDE_CODE_ENTRYPOINT:-}" in sdk-*) echo "무인 실행입니다"; return 0 ;; esac
@@ -263,22 +292,40 @@ here_reason() {
 }
 cmd_check() {
   local why; why="$(here_reason)"
-  if [[ -n "$why" ]]; then printf 'here\t%s\n' "$why"; else printf 'ask\n'; fi
+  if [[ -n "$why" ]]; then printf 'here\t%s\n' "$why"; else printf 'new\n'; fi
 }
 
 # ---------------------------------------------------------------- start
 
+# 띄운 작업의 멈춤·답 대기·대화 길이를 받도록 호출 세션을 공유 감시 데몬에 등록한다.
+#   등록하지 못해도 줄기는 이미 떴으므로 시작은 성공이다. 알림이 오지 않는다는 것만 알린다.
+watch_register() {  # <백엔드>
+  local out rc=1
+  if [[ "${RD_WATCHD_DISABLE:-}" != 1 && -f "$SCRIPT_DIR/../watchd/watchd.py" && -f "$SCRIPT_DIR/../rd" ]]; then
+    rc=0; out="$(bash "$SCRIPT_DIR/../rd" watch register --launcher 2>&1)" || rc=$?
+    [[ -z "$out" ]] || printf '%s\n' "$out"
+  fi
+  if [[ "$rc" -ne 0 ]]; then
+    say "감시에 등록하지 못했습니다 — 이 작업이 멈추거나 답을 기다려도 이 세션에 알림이 오지 않습니다. 다시 등록: $RD watch register --launcher"
+  elif [[ "$1" == orca ]]; then
+    say "Orca 로 띄운 작업의 멈춤·답 대기·대화 길이는 알림이 오지 않습니다 — Orca 화면에서 확인하십시오."
+  fi
+}
+
 cmd_start() {
-  local slug="" handoff="" agent_flag="" agent_kv=() why out rc=0 base wt br hf token backend caller=() cid meta result reason
+  local slug="" handoff="" agent_flag="" agent_kv=() why out rc=0 base wt br hf token backend caller=() cid meta result reason tier=light repo="" solo_kv=()
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --handoff) [[ -n "${2:-}" ]] || { usage >&2; exit 2; }; handoff="$2"; shift 2 ;;
       --agent) [[ -n "${2:-}" ]] || { usage >&2; exit 2; }; agent_flag="$2"; shift 2 ;;
+      --tier) case "${2:-}" in light|standard) tier="$2" ;; *) usage >&2; exit 2 ;; esac; shift 2 ;;
+      --repo) [[ -n "${2:-}" ]] || { usage >&2; exit 2; }; repo="${2%/}"; shift 2 ;;
       -*) usage >&2; exit 2 ;;
       *) [[ -z "$slug" ]] || { usage >&2; exit 2; }; slug="$1"; shift ;;
     esac
   done
   [[ -n "$slug" && -n "$handoff" ]] || { usage >&2; exit 2; }
+  [[ -z "$repo" || "$tier" == standard ]] || die "--repo 는 --tier standard 와 함께만 씁니다."
   slug="$(normalize_slug "$slug")" && [[ -n "$slug" ]] || die "작업 이름을 쓸 수 없습니다."
   [[ -f "$handoff" && -s "$handoff" ]] || die "인계 파일이 없거나 비어 있습니다: $handoff"
   why="$(here_reason)"
@@ -287,26 +334,40 @@ cmd_start() {
   # 줄기 실행 AI — promote 와 같은 순서(플래그 > RD_SESSION_AGENT > models.json session.agent > claude). 잘못된 값은 아무것도 만들기 전에 거부한다.
   ms_resolve_session_agent "$agent_flag" "$project_root" || die "줄기를 만들지 않았습니다. 실행 AI 값을 고친 뒤 다시 실행하십시오."
   [[ "$MS_SAG_AGENT" == claude ]] || agent_kv=(agent="$MS_SAG_AGENT")
+  S_KIND=merge
+  if [[ "$tier" == standard ]]; then solo_start_prepare "$slug" "$handoff" "$repo"; handoff="$S_REC"; fi
 
-  out="$(bash "$SCRIPT_DIR/start_preflight.sh" 2>&1)" || rc=$?
-  printf '%s\n' "$out"
-  case "$rc:$out" in
-    0:*) ;;
-    10:*decision=handover-ahead*) say "원격에 없는 일반 커밋이 있어 마감 때 push 를 보류합니다." ;;
-    *) die "시작 계약을 채우지 못해 줄기를 만들지 않았습니다. 위 사유를 해소한 뒤 다시 실행하십시오." ;;
-  esac
+  # PR 로 올리는 작업은 원격의 대상 브랜치에서 시작하므로 로컬 기본 브랜치의 ahead·behind 를 보지 않는다.
+  if [[ "$S_KIND" == merge ]]; then
+    out="$(bash "$SCRIPT_DIR/start_preflight.sh" 2>&1)" || rc=$?
+    printf '%s\n' "$out"
+    case "$rc:$out" in
+      0:*) ;;
+      10:*decision=handover-ahead*) say "원격에 없는 일반 커밋이 있어 마감 때 push 를 보류합니다." ;;
+      *) die "시작 계약을 채우지 못해 줄기를 만들지 않았습니다. 위 사유를 해소한 뒤 다시 실행하십시오." ;;
+    esac
+  fi
 
   br="light/$slug"; wt="$MAIN_WT/.worktrees/light-$slug"
   lock "$slug"
   if [[ -n "$(row "$slug" slug)" ]] || ( TASKS_INDEX_NAME=tasks.local; tasks_index_get "$slug" slug >/dev/null 2>&1 ) \
-     || git show-ref --verify --quiet "refs/heads/$br" || git show-ref --verify --quiet "refs/heads/fr/$slug" || [[ -e "$wt" ]]; then
+     || git show-ref --verify --quiet "refs/heads/$br" || git show-ref --verify --quiet "refs/heads/fr/$slug" || [[ -e "$wt" ]] \
+     || { [[ -n "$repo" ]] && git -C "$MAIN_WT/$repo" show-ref --verify --quiet "refs/heads/$br"; }; then
     die "같은 이름의 작업이나 브랜치·worktree 가 있습니다: $slug. 다른 이름으로 다시 실행하십시오(확인: $RD task list)."
   fi
-  base="$(git rev-parse "refs/heads/$DEFAULT_BRANCH")"
-  git worktree add -q -b "$br" "$wt" "$base" || die "worktree 를 만들지 못했습니다: $wt"
+  if [[ "$tier" == standard ]]; then
+    base="$S_BASE"
+    solo_make_wt "$wt" "$br" "$repo" || die "worktree 를 만들지 못했습니다: $wt"
+    solo_kv=(tier=standard kind="$S_KIND" base-ref="$S_BASEREF" keep="$(solo_keep_name "$slug")")
+    [[ -z "$repo" ]] || solo_kv+=(repo="$repo")
+    [[ -z "$S_PRBR" ]] || solo_kv+=(pr-branch="$S_PRBR")
+  else
+    base="$(git rev-parse "refs/heads/$DEFAULT_BRANCH")"
+    git worktree add -q -b "$br" "$wt" "$base" || die "worktree 를 만들지 못했습니다: $wt"
+  fi
   hf="$(session_handoff_file_path "$wt")"
   if ! { mkdir -p "$(dirname "$hf")" && cp "$handoff" "$hf" && cmp -s "$handoff" "$hf"; }; then
-    git worktree remove --force "$wt" >/dev/null 2>&1; git branch -q -D "$br" >/dev/null 2>&1
+    solo_undo_wt "$wt" "$br" "$repo"
     die "인계 파일을 worktree 에 쓰지 못해 줄기를 만들지 않았습니다."
   fi
   token="$(date -u '+%Y-%m-%d-%H%M')-$$"; backend="$(session_launch_backend)"; cid=""
@@ -316,8 +377,9 @@ cmd_start() {
     orca) cid="${ORCA_TERMINAL_HANDLE:-${ORCA_AGENT_SESSION_ID:-}}" ;;
   esac
   [[ -z "$cid" ]] || caller=(caller-backend="$backend" caller-id="$cid")
-  put "$slug" fr-branch="$br" worktree-path="$wt" start-oid="$base" launch=launching launch-token="$token" launch-backend="$backend" ${caller[@]+"${caller[@]}"} ${agent_kv[@]+"${agent_kv[@]}"}
+  put "$slug" fr-branch="$br" worktree-path="$wt" start-oid="$base" launch=launching launch-token="$token" launch-backend="$backend" ${caller[@]+"${caller[@]}"} ${agent_kv[@]+"${agent_kv[@]}"} ${solo_kv[@]+"${solo_kv[@]}"}
   unlock
+  [[ "$tier" != standard ]] || { SLUG="$slug"; ev start; }
   say "worktree $wt 생성 ($br, 시작 $(short "$base"))"
   if [[ -f "$wt/.gitmodules" ]]; then
     RD_SUBMODULE_REMOTE_BUDGET="${RD_SUBMODULE_REMOTE_TIMEOUT:-120}" rd_submodule_fill "$wt" "$MAIN_WT" main-only >/dev/null \
@@ -337,7 +399,7 @@ cmd_start() {
   fi
   unlock
   case "$result" in
-    ok) say "세션 기동 — ok. 이 작업은 $slug 탭이 진행합니다. 이 세션은 다른 일을 할 수 있습니다." ;;
+    ok) say "세션 기동 — ok. 이 작업은 $slug 탭이 진행합니다. 이 세션은 다른 일을 할 수 있습니다."; watch_register "$backend" ;;
     unknown) say "세션 기동 — 확인 필요${reason:+ ($reason)}. 확인: $RD task resolve-launch $slug" ;;
     *) say "세션 기동 — $result. 직접 여십시오: $(session_launch_command "$wt" "$slug" "$SL_MODEL" "$SL_EFFORT" "$SL_AGENT")" ;;
   esac
@@ -348,15 +410,16 @@ cmd_start() {
 # 커밋 C 가 바꾼 submodule 만 보고 팀 저장소 반영 대상인지 판정한다(rd pr light-check 와 같은 규칙).
 #   light-check 는 작업 트리의 submodule 체크아웃도 보므로, 직접 rebase 뒤 맞추지 못한 남의 포인터를 이 줄기의 변경으로 센다.
 #   마감은 위 확인에서 C 가 바꾼 submodule 의 체크아웃과 미커밋 변경을 이미 봤으므로 커밋 내용만 본다.
-light_check() {  # <C>
+light_check() {  # <C> <줄기가 바꾸기 전 커밋>
   local st g p mode light hit=""
   source "$SCRIPT_DIR/_team_publish_common.sh" || die "팀 저장소 반영 설정을 읽지 못했습니다."
   while IFS=$'\t' read -r st g p; do
     [[ -n "$p" ]] || continue
     mode="$(tp_config "$WT" "$p" mode)" || die "팀 저장소 반영 설정을 판정하지 못했습니다(submodule $p)."
     if [[ "$mode" == pr || "$mode" == push ]]; then hit="$p ($mode)"; break; fi
-  done < <(changed_subs "$WT" "$1^" "$1")
+  done < <(changed_subs "$WT" "$2" "$1")
   if [[ -z "$hit" ]]; then say "반영 대상 없음"; return 0; fi
+  [[ "$TIER" != standard ]] || die "팀 저장소에 올릴 submodule 변경이 있습니다($hit). 이 경로에서는 start --repo 로 시작한 작업만 올립니다. 기존 standard 로 바꾸십시오: $RD light upgrade --to standard"
   light="$(tp_config "$WT" "" light)" || die "팀 저장소 반영 설정을 판정하지 못했습니다."
   if [[ "$light" == merge ]]; then say "light 유지 — team_publish.light=merge"; return 0; fi
   say "standard 로 상향 — $hit, team_publish.light=pr"
@@ -463,25 +526,43 @@ publish() {  # <L>
 }
 
 cmd_finish() {
-  local adopt="" try state c b n cls st g p rc l start
+  local adopt="" try state c b n cls st g p rc l start approved=0 msg="" from
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --adopt-ahead) [[ -n "${2:-}" ]] || { usage >&2; exit 2; }; adopt="$2"; shift 2 ;;
+      --approved) approved=1; shift ;;
+      -m) [[ -n "${2:-}" ]] || { usage >&2; exit 2; }; msg="$2"; shift 2 ;;
       *) usage >&2; exit 2 ;;
     esac
   done
   need_default; current_stream; resolve_adopt "$adopt"
+  [[ "$approved" == 0 && -z "$msg" ]] || solo_only
   [[ "$BR" == light/* ]] || die "이 줄기는 상향하는 중입니다. 같은 rd light upgrade 명령으로 이어 가십시오."
   start="$(row "$SLUG" start-oid)"
+  if [[ "$TIER" == standard ]]; then
+    case "$(row "$SLUG" state)" in landed) ;; *) ev finish ;; esac
+    if [[ "$KIND" != merge ]]; then solo_finish_pr "$approved" "$msg"; return 0; fi
+  fi
 
   for try in 1 2 3; do
     state="$(row "$SLUG" state)"; l="$(row "$SLUG" landed-oid)"
-    if [[ "$state" == landed ]]; then heal_stream_subs "$(row "$SLUG" source-oid)"; break; fi
+    if [[ "$state" == landed ]]; then
+      c="$(row "$SLUG" source-oid)"; from="$c^"
+      if [[ "$TIER" == standard ]]; then
+        from="$start"
+        [[ "$(git rev-parse HEAD)" == "$c" ]] || err "반영한 뒤 더한 커밋은 올리지 않습니다. 새 줄기로 시작해 옮기십시오. 확인: git log --oneline $(short "$c")..HEAD"
+      fi
+      heal_stream_subs "$c" "$from"; break
+    fi
     if [[ "$state" == landing && -n "$l" ]] && is_anc "$l" "refs/heads/$DEFAULT_BRANCH"; then
       lock "$SLUG"; settle "$l" || exit 1; unlock; break
     fi
 
     # 1. 줄기 확인
+    if [[ "$TIER" == standard ]]; then
+      solo_clean; c="$(git rev-parse HEAD)"; solo_ready "$c"; from="$SOLO_B1"
+      solo_approve "$approved" "${msg:-$(solo_subject "$from" "$c")} → $DEFAULT_BRANCH"
+    else
     [[ -z "$(git status --porcelain --ignore-submodules=all)" ]] || die "커밋하지 않은 변경이 있습니다. 커밋 1개로 만든 뒤 다시 실행하십시오."
     # stage 한 submodule 포인터는 위 검사(--ignore-submodules=all)에 보이지 않는다. 반영하면 커밋에 없는 그 변경이 빠지므로 멈춘다.
     #   stage 하지 않은 체크아웃 불일치(직접 rebase 뒤 남는 것)는 아래 heal_stream_subs 가 맞춘다.
@@ -491,17 +572,19 @@ cmd_finish() {
     [[ "$n" == 1 ]] || die "기본 브랜치에 없는 커밋이 ${n}개입니다. light 줄기는 커밋 1개만 반영합니다. 확인: git log --oneline $DEFAULT_BRANCH..HEAD"
     [[ -z "$start" ]] || ! is_anc "$c" "$start" || die "반영할 커밋이 줄기를 시작하기 전부터 있던 커밋입니다. 이 줄기에서 커밋한 것이 없습니다."
     git rev-parse -q --verify "$c^2" >/dev/null && die "병합 커밋은 반영하지 않습니다. 커밋 1개로 다시 만드십시오."
+    from="$c^"
+    fi
     while IFS=$'\t' read -r st g p; do
       [[ -n "$p" ]] || continue
       [[ "$st" == M ]] || die "submodule 추가·삭제는 light 가 아닙니다: $p. 상향하십시오: $RD light upgrade --to standard"
       [[ "$(git -C "$WT/$p" rev-parse HEAD 2>/dev/null)" == "$g" ]] || die "submodule $p 의 체크아웃이 커밋한 포인터와 다릅니다. 포인터를 커밋에 맞춘 뒤 다시 실행하십시오."
-    done < <(changed_subs "$WT" "$c^" "$c")
+    done < <(changed_subs "$WT" "$from" "$c")
     while IFS=$'\t' read -r g p; do
       [[ -n "$p" ]] && _rd_is_repo_root "$WT/$p" || continue
       sub_clean_rec "$WT/$p" "$p" || die "submodule $SUB_WHY 안에 커밋하지 않은 변경이 있습니다. 확인: git -C $(printf '%q' "$WT/$SUB_WHY") status --short"
     done < <(tree_subs "$WT" "$c")
-    heal_stream_subs "$c"
-    light_check "$c"
+    heal_stream_subs "$c" "$from"
+    light_check "$c" "$from"
 
     # 2·3. 기준 B 와 원격 비교
     fetch_up || die "원격을 조회하지 못해 반영하지 않았습니다. 다시 실행하십시오: $RD light finish"
@@ -516,7 +599,7 @@ cmd_finish() {
       esac
     fi
     # 4·5. L 을 만들고 submodule 커밋을 옮긴 뒤 의도를 기록
-    make_landed "$b" "$c" || exit 1
+    if [[ "$TIER" == standard ]]; then solo_make_landed "$b" "$c" "$msg"; else make_landed "$b" "$c" || exit 1; fi
     l="$LAND_OID"
     g="$(default_wt)"
     while IFS=$'\t' read -r st n p; do
@@ -525,12 +608,14 @@ cmd_finish() {
       sub_carry "${g:-$MAIN_WT}/$p" "$n" "$WT/$p" "$p" "rd-light/$SLUG" || die "submodule 커밋을 옮기지 못해 반영하지 않았습니다 — $SUB_WHY"
     done < <(changed_subs "$WT" "$b" "$l")
     put "$SLUG" state=landing source-oid="$c" landed-oid="$l"
+    [[ "$TIER" != standard || "$REMOTE_MODE" != remote ]] || put "$SLUG" approved="$l"
     # 6. 반영
     rc=0; land "$b" "$l" || rc=$?
     if [[ "$rc" -eq 0 ]]; then
       say "기본 브랜치 $DEFAULT_BRANCH 에 반영했습니다: $(git log -1 --format='%h %s' "$l")"
       settle "$l" || exit 1
-      unlock; break
+      unlock; [[ "$TIER" != standard ]] || ev landed
+      break
     fi
     unlock
     if [[ "$rc" -eq 1 ]]; then err "해소한 뒤 다시 실행하십시오: $RD light finish"; exit 1; fi
@@ -539,7 +624,12 @@ cmd_finish() {
   done
 
   l="$(row "$SLUG" landed-oid)"
+  # 원격을 쓰지 않는 상태에서 반영했으면 발행 승인을 거치지 않았다. 원격에 올리기 전에 확인한다.
+  if [[ "$TIER" == standard && "$REMOTE_MODE" == remote && "$(row "$SLUG" approved)" != "$l" && "$(row "$SLUG" push)" != done ]]; then
+    solo_approve "$approved" "$(git log -1 --format=%s "$l") → $DEFAULT_BRANCH"; putl "$SLUG" approved="$l"
+  fi
   publish "$l" || exit 1
+  [[ "$TIER" != standard ]] || solo_close_issues "$l"
   say "커밋: $l"
   say "정리는 기본 체크아웃에서 $RD task list 를 실행할 때 합니다."
 }
@@ -560,8 +650,17 @@ cmd_upgrade() {
   [[ -n "$sfr" ]] || { usage >&2; exit 2; }
   need_default; current_stream; resolve_adopt "$adopt"
   case "$(row "$SLUG" state)" in
-    landing|landed) die "이미 기본 브랜치에 반영했거나 반영하는 중입니다. 반영한 커밋의 등급이 틀렸으면 WORKFLOW.md 의 「사후 발견」 절차를 따르십시오." ;;
+    pr) die "이미 PR 을 열었습니다: $(row "$SLUG" pr-url). 범위를 키우려면 PR 을 어떻게 할지 사용자에게 먼저 물으십시오." ;;
+    landing|landed) [[ "$TIER" == standard ]] && ! solo_landed || die "이미 기본 브랜치에 반영했거나 반영하는 중입니다. 반영한 커밋의 등급이 틀렸으면 WORKFLOW.md 의 「사후 발견」 절차를 따르십시오." ;;
   esac
+  if [[ "$KIND" == team ]]; then
+    say "팀 저장소 작업은 자동으로 올리지 않습니다. 바꾼 것은 없습니다."
+    say "기록: $WT/$SOLO_REC_REL / 팀 저장소 브랜치: $BR ($CODE)"
+    say "기본 체크아웃에서 새 작업으로 시작하고 이 브랜치의 커밋을 가져오십시오: cd $(printf '%q' "$MAIN_WT") && bash rd-workflow/scripts/lifecycle/promote.sh --short-title $SLUG-$to --size $size --source-fr $(printf '%q' "$sfr") --handoff $(printf '%q' "$WT/$SOLO_REC_REL")"
+    exit 1
+  fi
+  # 올린 뒤의 정리는 .lifecycle/light-review 를 옮기지 않으므로, 아무것도 바꾸기 전에 사본을 만든다.
+  if [[ "$TIER" == standard && "$BR" == light/* ]]; then solo_keep "$WT/$SOLO_REC_REL"; fi
   start="$(row "$SLUG" start-oid)"; tip="$(git rev-parse HEAD)"
   mb="$(git merge-base "$tip" "refs/heads/$DEFAULT_BRANCH")" || die "기본 브랜치와의 공통 조상을 찾지 못했습니다."
   cmd="$RD light upgrade --to $to --source-fr $(printf '%q' "$sfr")"
@@ -572,7 +671,11 @@ cmd_upgrade() {
       [[ -n "$UPSTREAM" ]] || die "기본 브랜치에 upstream 이 없어 상향하지 않았습니다."
       fetch_up || die "원격을 조회하지 못해 상향하지 않았습니다. 다시 실행하십시오: $cmd"
       n="$(git rev-list --count "$mb..$tip")"
-      if [[ "$n" == 1 ]] && ! is_anc "$tip" "$start"; then own="$tip"; fi
+      if [[ "$TIER" == standard ]]; then
+        # 줄기에 직접 쌓은 커밋: 시작 커밋부터 첫 부모만 따라간 것 가운데 다른 로컬 브랜치에 없는 것.
+        own="$(git rev-list --first-parent "$start..$tip" | while IFS= read -r v; do
+          [[ -n "$(git for-each-ref --contains "$v" --format='%(refname)' refs/heads | grep -vxF "refs/heads/$BR")" ]] || printf '%s ' "$v"; done)"
+      elif [[ "$n" == 1 ]] && ! is_anc "$tip" "$start"; then own="$tip"; fi
       blk="$(blockers "$tip" "$own" "$ADOPT")"
       if [[ -n "$blk" ]]; then show_blockers "$blk" "$cmd"; die "상향하지 않았습니다. 줄기는 그대로입니다."; fi
     fi
@@ -603,8 +706,8 @@ cmd_upgrade() {
   ( TASKS_INDEX_NAME=tasks.local; tasks_index_upsert "$SLUG" ${kv[@]+"${kv[@]}"} ) && tasks_index_remove "$SLUG" \
     || die "기동 정보를 작업 색인으로 옮기지 못했습니다. 같은 명령으로 이어 가십시오: $cmd"
   unlock
-  say "light → $to 상향. 이 worktree 와 탭에서 이어 갑니다(fr/$SLUG)."
-  say "최초 등급: light / baseline HEAD: $start / Source FR: $sfr"
+  say "$TIER → $to 상향. 이 worktree 와 탭에서 이어 갑니다(fr/$SLUG)."
+  say "최초 등급: $TIER / baseline HEAD: $start / Source FR: $sfr"
   if [[ "$to" == standard ]]; then
     say "다음: /small-task-implement 의 「light 줄기에서 상향한 작업」 이어받기"
   else
@@ -616,17 +719,25 @@ cmd_upgrade() {
 
 # 끝난 줄기 하나를 정리한다. 락을 쥔 채 부른다. 지우지 않으면 사유를 NOTE 에 둔다. rc 0 지움 / 1 남김
 sweep_one() {  # <slug> <탭을 닫을 작업|빈 값>
-  local s="$1" br wt c l orc why="" i rc=0 info
-  NOTE=""
+  local s="$1" br wt c l orc why="" i rc=0 info repo
+  NOTE=""; repo="$(row "$s" repo)"
   br="$(row "$s" fr-branch)"; wt="$(row "$s" worktree-path)"; c="$(row "$s" source-oid)"; l="$(row "$s" landed-oid)"
-  if ! git show-ref --verify --quiet "refs/heads/$br" && [[ ! -d "$wt" ]]; then tasks_index_remove "$s"; return $?; fi
+  if ! git -C "$MAIN_WT${repo:+/$repo}" show-ref --verify --quiet "refs/heads/$br" && [[ ! -d "$wt" ]]; then tasks_index_remove "$s"; return $?; fi
+  if [[ "$(row "$s" state)" == pr ]]; then
+    solo_sweep_ok "$s" || return 1
+  else
   [[ "$(row "$s" state)" == landed && -n "$c" && -n "$l" ]] || return 1
   [[ "$(git rev-parse -q --verify "refs/heads/$br")" == "$c" ]] || { NOTE="반영한 뒤 브랜치 $br 가 바뀌어 지우지 않음"; return 1; }
   is_anc "$l" "refs/heads/$DEFAULT_BRANCH" || { NOTE="기본 브랜치에 반영한 커밋이 없어 지우지 않음"; return 1; }
   if [[ "$REMOTE_MODE" == remote ]]; then [[ -n "$UPSTREAM" ]] && is_anc "$l" "$UPSTREAM" || return 1; fi
+  fi
+  if [[ -d "$wt" && "$(row "$s" tier)" == standard ]] && ! solo_kept "$wt" "$(solo_keep_dir "$s")"; then
+    NOTE="사본을 만든 뒤 바뀐 기록이나 리뷰 세션이 있어 지우지 않음. 사본을 맞춘 뒤 $RD task list 를 다시 실행: cp $(printf '%q' "$wt/$SOLO_REC_REL") $(printf '%q' "$(solo_keep_dir "$s")/handoff.md") && cp -R $(printf '%q' "$wt/$SOLO_REVIEW_REL/.") $(printf '%q' "$(solo_keep_dir "$s")/review/")"; return 1
+  fi
+  if [[ -d "$wt" ]]; then solo_heads_kept "$wt" "$repo" || return 1; fi
   if [[ -d "$wt" ]]; then
     if [[ -n "$(git -C "$wt" status --porcelain --ignore-submodules=all 2>/dev/null || echo x)" ]]; then NOTE="미커밋 변경이 있어 지우지 않음 ($wt)"; return 1; fi
-    if [[ -n "$(git -C "$wt" status --porcelain 2>/dev/null)" ]]; then
+    if [[ -z "$repo" && -n "$(git -C "$wt" status --porcelain 2>/dev/null)" ]]; then
       NOTE="submodule 체크아웃이 어긋나 지우지 않음. 실행: cd $(printf '%q' "$wt") && $RD light finish"; return 1
     fi
     orc=0; tasks_path_occupied "$wt" || orc=$?
@@ -640,16 +751,17 @@ sweep_one() {  # <slug> <탭을 닫을 작업|빈 값>
     fi
     if [[ "$orc" -eq 0 ]]; then NOTE="세션이 $wt 안에 있음. 닫은 뒤 $RD task list 를 다시 실행"; return 1; fi
     [[ "$orc" -eq 1 ]] || { NOTE="세션이 있는지 판정하지 못함(${TASKS_OCCUPIED_REASON:-알 수 없음})"; return 1; }
+    if [[ -n "$repo" ]]; then solo_sweep_team_wt "$s" "$wt" || return 1; fi
     rc=0; info="$(rd_worktree_remove_safe "$wt")" || rc=$?
     if [[ "$rc" -eq 1 ]]; then info="$(rd_worktree_hold_info "${info%%$'\t'*}" "${info#*$'\t'}" "$wt")"; NOTE="${info%%$'\t'*}. 확인: ${info#*$'\t'}"; return 1; fi
     [[ "$rc" -eq 0 ]] || { NOTE="worktree 제거 실패 (${info//$'\n'/ })"; return 1; }
   fi
-  git update-ref -d "refs/heads/$br" "$c" 2>/dev/null || { NOTE="브랜치 $br 를 지우지 못함"; return 1; }
+  git -C "$MAIN_WT${repo:+/$repo}" update-ref -d "refs/heads/$br" "$c" 2>/dev/null || { NOTE="브랜치 $br 를 지우지 못함"; return 1; }
   tasks_index_remove "$s"
 }
 
 cmd_list() {
-  local only="" s rows="" notes="" st push next here wt la
+  local only="" s rows="" notes="" st push next here wt la todo rv tip url
   [[ "${1:-}" != --close-tab-only ]] || only="${2:-}"
   [[ -f "$(tasks_index_path)" && -n "$(tasks_index_all_slugs)" ]] || return 0
   here="$(pwd -P)"
@@ -658,7 +770,8 @@ cmd_list() {
       [[ -n "$s" ]] || continue
       if ! tasks_lock_acquire rd-light-list "$s" 2>/dev/null; then notes="${notes}정리를 건너뜀: ${s} — 다른 명령이 작업 락을 쓰는 중"$'\n'; continue; fi
       _LOCKED=1
-      if sweep_one "$s" "$only"; then notes="${notes}정리됨: ${s} — light 줄기의 worktree·브랜치·기록 제거"$'\n'
+      todo=""; [[ "$(row "$s" kind)" != team ]] || todo="$(solo_fr_todo "$s")"
+      if sweep_one "$s" "$only"; then notes="$notes${todo:+$todo$'\n'}"; notes="${notes}정리됨: ${s} — light 줄기의 worktree·브랜치·기록 제거"$'\n'
       elif [[ -n "$NOTE" ]]; then notes="${notes}정리 보류: ${s} — ${NOTE}"$'\n'; fi
       unlock
     done < <(tasks_index_all_slugs)
@@ -673,7 +786,11 @@ cmd_list() {
           pending|held) next="$s 탭에서 $RD light finish" ;;
           *) next="기본 체크아웃에서 $RD task list" ;;
         esac ;;
-      *) st="진행 중"
+      *) st="진행 중"; rv="$(row "$s" reviewed-oid)"; tip="$(git -C "$wt/$(row "$s" repo)" rev-parse -q --verify HEAD 2>/dev/null)"; url="$(row "$s" pr-url)"
+        if [[ -n "$rv" && "$rv" == "$tip" ]]; then st="리뷰 끝"; next="$s 탭에서 $RD light finish"; fi
+        # PR 을 연 뒤 올리지 않은 새 커밋이 없을 때만 검토를 기다리는 것이다. 새 커밋이 있으면 위 상태에 PR 주소를 붙인다.
+        if [[ -n "$url" && "$(row "$s" source-oid)" == "$tip" ]]; then st="PR 검토 중"; next="$url — 병합되면 기본 체크아웃에서 $RD task list, 고칠 것이 있으면 $s 탭"
+        elif [[ -n "$url" ]]; then st="$st(수정)"; [[ "$next" == - ]] && next="$url" || next="$next — $url"; fi
         case "$la" in
           ok) ;;
           failed|none) next="$(session_launch_command "$wt" "$s" "" "" "$(row "$s" agent)")" ;;
@@ -694,8 +811,11 @@ case "${1:-}" in
   check) shift; cmd_check ;;
   start) shift; cmd_start "$@" ;;
   finish) shift; cmd_finish "$@" ;;
+  verify) shift; cmd_verify "$@" ;;
+  review) shift; cmd_review "$@" ;;
   upgrade) shift; cmd_upgrade "$@" ;;
   list) shift; cmd_list "$@" ;;
   -h|--help) usage ;;
   *) usage >&2; exit 2 ;;
 esac
+leave

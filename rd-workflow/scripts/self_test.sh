@@ -59,6 +59,25 @@ else
   export CODEX_HOME="/dev/null/codex" XDG_STATE_HOME="/dev/null/state"
   export RD_WATCHD_HOME="/dev/null/watchd"
 fi
+# 임시 저장소의 git 자동 유지보수를 끈다. commit·push 뒤 백그라운드로 남는 git maintenance 의 repack 이 저장소 복사·삭제와
+# 겹치면 시험이 거짓으로 실패한다(test_integration.sh 에서 재현). git init·clone 이 복사하는 저장소 틀에 설정을 넣어
+# 저장소마다 자기 config 로 갖게 한다. GIT_CONFIG_GLOBAL 은 스스로 /dev/null 로 바꾸는 시험이 많고, GIT_CONFIG_COUNT 는
+# 로컬 push 를 받는 bare 저장소에 전달되지 않는다. 틀의 나머지(hooks·info·description)는 git 기본 틀 그대로다.
+# gc.auto=0 은 gc --auto 를 직접 부르는 옛 git 용이다.
+_selftest_git_template() {
+  local base="${_SELFTEST_OWN_CXD}/git-template" x
+  [ -n "$_SELFTEST_OWN_CXD" ] && mkdir -p "$base/tpl" || return 1
+  # 호출자가 저장소를 지정하는 환경 변수(GIT_DIR·GIT_COMMON_DIR 등)를 두었으면 git init 이 그 저장소의 config 를 고쳐 쓰므로 모두 푼다.
+  ( vars="$(git rev-parse --local-env-vars)" && [ -n "$vars" ] || exit 1
+    unset $vars GIT_TEMPLATE_DIR
+    GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null git init -q --bare "$base/probe.git" ) 2>/dev/null || return 1
+  for x in hooks info description; do
+    [ ! -e "$base/probe.git/$x" ] || mv "$base/probe.git/$x" "$base/tpl/$x" || return 1
+  done
+  printf '[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n[receive]\n\tautogc = false\n' > "$base/tpl/config" || return 1
+  export GIT_TEMPLATE_DIR="$base/tpl"
+}
+_selftest_git_template || echo "[self_test] 경고: 임시 저장소의 git 자동 유지보수를 끄지 못했습니다. 시험이 가끔 거짓으로 실패할 수 있습니다." >&2
 # 감시 공유 데몬: 시험이 실제 사용자 데몬을 띄우거나 찌르지 않게 끈다. 데몬을 시험하는 watchd/test_watchd.sh 만
 # 자기 안에서 이 값을 풀고 자기 임시 홈을 쓴다.
 export RD_WATCHD_DISABLE=1
@@ -80,8 +99,13 @@ _SELFTEST_SIGNAL_STEPS="skill_reference_existence_check fr_related_files_existen
 _SELFTEST_RPID=""
 # 병렬 실행 중인 스텝 하위 셸(<큐 위치>:<PID>, 공백 구분).
 _SELFTEST_PAR_LIVE=""
+# macOS 기본 bash 3.2 는 set -e 와 EXIT trap 이 함께 있으면 미정의 변수로 죽을 때 종료 코드를 0 으로 둔다(trap 이 없으면 1).
+#   그래서 끝까지 갔다는 표시(_SELFTEST_DONE) 없이 0 으로 끝나면 실패로 바꾼다. trap 을 건 뒤 0 으로 끝내는 자리는 먼저 이 표시를 세운다.
+#   신호로 끝날 때도 trap 의 $? 가 0 일 수 있어 같은 안내가 나온다(신호의 종료 상태는 그대로다). 그래서 안내는 원인을 하나로 단정하지 않는다.
+#   스텝을 돌리는 하위 셸은 이 trap 을 물려받지 않는다. 결과를 남기지 않고 죽은 하위 셸은 _selftest_par_emit 이 FAIL 로 센다.
+_SELFTEST_DONE=0
 _selftest_on_exit() {
-  local _p
+  local rc=$? _p
   # 병렬 실행이 도중에 끝나면 아직 도는 스텝 하위 셸을 끝낸다(정상 종료 때는 모두 회수돼 비어 있다).
   for _p in ${_SELFTEST_PAR_LIVE:-}; do kill "${_p#*:}" 2>/dev/null || true; done
   [[ "${_SELFTEST_OWN_GBL:-}" == 1 ]] && rm -f "$RD_GUARD_BLOCK_LOG"
@@ -91,6 +115,7 @@ _selftest_on_exit() {
     wait "$_SELFTEST_RPID" 2>/dev/null || true
   fi
   [[ -n "${_SELFTEST_WDIR:-}" ]] && rm -rf "$_SELFTEST_WDIR"
+  if [[ "$rc" -eq 0 && "$_SELFTEST_DONE" -eq 0 ]]; then echo "[self_test] 중간에 멈췄습니다(위에 오류가 있으면 그 오류, 없으면 종료 신호 때문입니다). 시험을 통과한 것이 아닙니다." >&2; exit 1; fi
   return 0
 }
 trap _selftest_on_exit EXIT
@@ -2111,7 +2136,9 @@ if [[ -n "${RD_SELFTEST_CHECKER_ONLY:-}" ]]; then
   # 이 진입점도 같은 문맥으로 맞춘다.
   set +e
   "$RD_SELFTEST_CHECKER_ONLY"
-  exit $?
+  _checker_rc=$?
+  _SELFTEST_DONE=1
+  exit "$_checker_rc"
 fi
 
 # 등록부를 **실행하지 않고** 청중 분포를 셉니다. 배너와 정적 검사(청중 미선언 0건)가 함께
@@ -2186,6 +2213,7 @@ run_step review consumer "리뷰 발견 형식 검사 (test_review_findings_chec
 run_step review consumer "reasoning effort override (test_review_effort_override.sh)" bash "${SCRIPT_DIR}/test_review_effort_override.sh"
 run_step review consumer "리뷰 턴 계측 계약 (test_review_metrics.sh)" bash "${SCRIPT_DIR}/test_review_metrics.sh"
 run_step review consumer "리뷰 턴 신호·보존 안내 (test_review_turn_signal.sh)" bash "${SCRIPT_DIR}/test_review_turn_signal.sh"
+run_step review consumer "중간에 죽은 시험·리뷰 스크립트의 종료 코드 (test_exit_guard.sh)" bash "${SCRIPT_DIR}/test_exit_guard.sh"
 run_step review consumer "Author 턴 뒤 상태 자동 전환 (test_review_turn_handoff.sh)" bash "${SCRIPT_DIR}/test_review_turn_handoff.sh"
 run_step review consumer "리뷰 판정 턴 (test_review_judge_turn.sh)" bash "${SCRIPT_DIR}/test_review_judge_turn.sh"
 run_step review consumer "병렬 첫 리뷰 턴 (test_review_parallel_turn.sh)" bash "${SCRIPT_DIR}/test_review_parallel_turn.sh"
@@ -2249,6 +2277,7 @@ run_step lifecycle consumer "미병합 브랜치 backlog 대조 (test_fr_backlog
 run_step lifecycle consumer "인덱스 행 집합 병합 (test_merge_fr_index.sh)" bash "${SCRIPT_DIR}/lifecycle/test_merge_fr_index.sh"
 run_step lifecycle consumer "시작 계약 preflight (test_start_preflight.sh)" bash "${SCRIPT_DIR}/lifecycle/test_start_preflight.sh"
 run_step lifecycle consumer "light 줄기 시작·마감·상향·정리 (test_light_stream.sh)" bash "${SCRIPT_DIR}/lifecycle/test_light_stream.sh"
+run_step lifecycle consumer "standard 줄기 기록·리뷰 대조·마감·PR (test_light_solo.sh)" bash "${SCRIPT_DIR}/lifecycle/test_light_solo.sh"
 run_step lifecycle consumer "lifecycle 통합 테스트 (test_integration.sh 1/3)" bash "${SCRIPT_DIR}/lifecycle/test_integration.sh" --part 1
 run_step lifecycle consumer "lifecycle 통합 테스트 (test_integration.sh 2/3)" bash "${SCRIPT_DIR}/lifecycle/test_integration.sh" --part 2
 run_step lifecycle consumer "lifecycle 통합 테스트 (test_integration.sh 3/3)" bash "${SCRIPT_DIR}/lifecycle/test_integration.sh" --part 3
@@ -2257,7 +2286,6 @@ run_step review consumer "watchdog 계약·이식성 probe (test_watchdog_portab
 run_step skills consumer "ralph_drain supervisor 테스트 (test_ralph_drain.sh)" bash "${SCRIPT_DIR}/test_ralph_drain.sh"
 run_step skills consumer "/fr do 줄기 고르기 테스트 (fr_do/test_pick.sh)" bash "${SCRIPT_DIR}/fr_do/test_pick.sh"
 run_step skills consumer "/fr do 지휘 스크립트 테스트 (fr_do/test_stream_ops.sh)" bash "${SCRIPT_DIR}/fr_do/test_stream_ops.sh"
-run_step skills consumer "/fr batch 별칭 이관 안내 테스트 (fr_do/test_batch_legacy.sh)" bash "${SCRIPT_DIR}/fr_do/test_batch_legacy.sh"
 run_step skills consumer "경쟁·수렴 도우미 테스트 (compete/test_compete.sh)" bash "${SCRIPT_DIR}/compete/test_compete.sh"
 run_step skills consumer "blocked status 어휘 일관성 (test_fr_blocked_status.sh)" bash "${SCRIPT_DIR}/test_fr_blocked_status.sh"
 run_step skills consumer "autopilot blocked 계약 회귀 (test_autopilot_blocked_contract.sh)" bash "${SCRIPT_DIR}/test_autopilot_blocked_contract.sh"
@@ -2478,6 +2506,7 @@ if [[ -n "${RD_SELFTEST_DRYRUN:-}" ]]; then
   echo "== 실행 예정 스텝 (${#STEP_NAMES[@]}개) =="
   if (( ${#STEP_NAMES[@]} > 0 )); then printf '  - %s\n' "${STEP_NAMES[@]}"; fi
   [[ "$FAIL" -eq 0 ]] || exit 1
+  _SELFTEST_DONE=1
   exit 0
 fi
 
@@ -2507,6 +2536,7 @@ echo "전체 소요: $((SECONDS - _SELFTEST_T0))초 (동시 실행 ${_SELFTEST_J
 [[ -z "$_SELFTEST_LOG" ]] || echo "스텝 출력 전문: ${_SELFTEST_LOG}"
 if [[ "$FAIL" -eq 0 ]]; then
   echo "== self_test 결과: PASS =="
+  _SELFTEST_DONE=1
   exit 0
 else
   echo "== self_test 결과: FAIL ==" >&2

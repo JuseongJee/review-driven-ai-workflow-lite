@@ -55,7 +55,8 @@ _archive_push_default() {
 #   fetch 시점 값으로 세지 않으므로 그 사이 다른 체크아웃이 올린 커밋을 이번 push 로 세지 않는다.
 _archive_push_result_line() {
   local out="$1" br="$2" line flag from summary old new n
-  line="$(printf '%s\n' "$out" | awk -F'\t' -v r=":refs/heads/${br}" 'index($2, r) && substr($2, length($2)-length(r)+1)==r {print; exit}')"
+  # LC_ALL=C: macOS awk 는 en_US.UTF-8 에서 이름의 한글만 다른 브랜치·경로를 == 로 같다고 한다(이 파일에서 브랜치·경로를 비교하는 다른 awk 도 같다).
+  line="$(printf '%s\n' "$out" | LC_ALL=C awk -F'\t' -v r=":refs/heads/${br}" 'index($2, r) && substr($2, length($2)-length(r)+1)==r {print; exit}')"
   [[ -n "$line" ]] || return 0
   flag="${line%%$'\t'*}"
   from="$(printf '%s' "$line" | awk -F'\t' '{print $2}')"; from="${from%%:*}"
@@ -500,7 +501,7 @@ else
     [[ -z "$_arc_I" || -z "$_arc_L" || "$_arc_I" == "$_arc_L" ]] || _arc_goal_stop "대상 브랜치 기록이 서로 다릅니다" "$_arc_show"
     [[ -n "$_arc_T" ]] || _arc_goal_stop "작업 브랜치(${FR_BRANCH})의 task-state 에 대상 기록(target-branch)이 없습니다" "$_arc_show" "이 작업은 저장소 기본 브랜치를 기준으로 리뷰·검증됐을 수 있어 발행하지 않습니다."
     if [[ "$_ARC_GOAL_BRANCH" != "$_arc_T" ]]; then
-      _arc_lwt="$(git worktree list --porcelain 2>/dev/null | awk -v ref="branch refs/heads/$_arc_T" '/^worktree /{p=$0; sub(/^worktree /,"",p); next} $0==ref{print p; exit}')"
+      _arc_lwt="$(git worktree list --porcelain 2>/dev/null | LC_ALL=C awk -v ref="branch refs/heads/$_arc_T" '/^worktree /{p=$0; sub(/^worktree /,"",p); next} $0==ref{print p; exit}')"
       _arc_goal_stop "이 작업(${FR_BRANCH})의 대상 브랜치는 ${_arc_T} 인데 발행 위치(${PUBLISH_WT})의 기준 브랜치는 ${_ARC_GOAL_BRANCH:-저장소 기본 브랜치} 입니다" \
         "루프 체크아웃(${_arc_lwt:-찾지 못함})이나 그 작업 worktree 에서 실행하십시오."
     fi
@@ -626,11 +627,18 @@ fi
 # 막히면 사용자가 진단 자체를 못 하기 때문이다(기존 dry-run 우회 주석과 같은 취지).
 # 읽기 경로(`tasks_index_get` 등)는 원래 락을 잡지 않으므로 조회에는 영향이 없다.
 ARCHIVE_LOCK_HELD=0
+# macOS 기본 bash 3.2 는 set -e 와 EXIT trap 이 함께 있으면 미정의 변수로 죽을 때 종료 코드를 0 으로 둔다(trap 이 없으면 1).
+#   그래서 끝까지 갔다는 표시(_DONE) 없이 0 으로 끝나면 실패로 바꾼다. trap 을 건 뒤의 정상 종료는 exit 0 대신 leave 로 한다.
+#   TERM 같은 신호로 끝날 때도 trap 의 $? 가 0 일 수 있어 같은 안내가 나온다(TERM 의 종료 상태는 그대로다). 그래서 안내는 원인을 하나로 단정하지 않는다.
+_DONE=0
+leave() { _DONE=1; exit 0; }
 _archive_on_exit() {
+  local rc=$?
   if [[ "${ARCHIVE_LOCK_HELD:-0}" -eq 1 ]]; then
     tasks_lock_release || true
     ARCHIVE_LOCK_HELD=0
   fi
+  if [[ "$rc" -eq 0 && "$_DONE" -eq 0 ]]; then echo "archive: 명령이 중간에 멈췄습니다(위에 오류가 있으면 그 오류, 없으면 종료 신호 때문입니다). 끝나지 않은 것으로 보십시오." >&2; exit 1; fi
   return 0
 }
 trap '_archive_on_exit' EXIT
@@ -642,7 +650,7 @@ if [[ "$DRY_RUN" -eq 0 ]]; then
     _archive_lock_rc=$?
     # 점유자(cmd·slug·started-at)는 `tasks_lock_acquire` 가 이미 stderr 로 냈다.
     if [[ "$_archive_lock_rc" -eq 2 ]]; then
-      printf 'archive: 락 상태가 불확실합니다 — 위 stderr 안내(rm -rf 명령)로 다른 프로세스가 없음을 검증한 뒤 회수하고 재시도하십시오 (상태 변경 없음).\n' >&2
+      printf 'archive: 락 상태가 불확실합니다 — 위 stderr 의 회수 안내대로 다른 프로세스가 없음을 확인한 뒤 회수하고 재시도하십시오 (상태 변경 없음).\n' >&2
     else
       printf 'archive: 다른 lifecycle 명령이 실행 중입니다 — 위 점유자 정보를 확인하고 끝난 뒤 재시도하십시오 (상태 변경 없음).\n' >&2
       printf 'archive:   재시도: 같은 명령을 그대로 다시 실행하십시오. 취소하려면 아무것도 하지 않아도 됩니다(이 호출은 아무 변경도 남기지 않았습니다).\n' >&2
@@ -710,7 +718,7 @@ if [[ "$_ARCHIVE_DPR_MODE" == "pr" ]]; then
   dpr_preflight "$BRANCH_MODE" "$REMOTE_MODE" || exit 1
   dpr_rerun_hint "$SLUG" "$FR_BRANCH" || exit 1
   if [[ "$DRY_RUN" -eq 1 ]]; then
-    printf 'would open PR: branch=%s base=%s\n' "$FR_BRANCH" "$(get_default_branch)"; exit 0
+    printf 'would open PR: branch=%s base=%s\n' "$FR_BRANCH" "$(get_default_branch)"; leave
   fi
 fi
 
@@ -754,7 +762,7 @@ if [[ "$BRANCH_MODE" == "fr" ]]; then
     EXISTING_TAG="$(git tag --list "fr/*/$SLUG" 2>/dev/null | head -1)"
     if [[ -n "$EXISTING_TAG" ]]; then
       printf 'archive: 이미 archive 완료 — nothing to do (tag=%s)\n' "$EXISTING_TAG"
-      exit 0
+      leave
     fi
     printf 'archive: branch %s 미존재\n' "$FR_BRANCH" >&2; exit 1
   fi
@@ -763,9 +771,9 @@ fi
 if [[ "$DRY_RUN" -eq 1 ]]; then
   if [[ "$BRANCH_MODE" == "no-fr" ]]; then
     printf 'would archive: no-fr 모드, 브랜치=%s slug=%s (tag는 cleanup commit 부착 후 결정)\n' \
-      "$NOFR_CURRENT_BRANCH" "$SLUG"; exit 0
+      "$NOFR_CURRENT_BRANCH" "$SLUG"; leave
   fi
-  printf 'would archive: branch=%s (tag는 cleanup commit 부착 후 결정)\n' "$FR_BRANCH"; exit 0
+  printf 'would archive: branch=%s (tag는 cleanup commit 부착 후 결정)\n' "$FR_BRANCH"; leave
 fi
 
 # review 종결성 자체 검증 (dry-run exit 이후 = 실제 archive 경로에만 실행, dry-run 비파괴성 보존).
@@ -824,7 +832,8 @@ _archive_tpg_tree_unreadable() {
   [[ "$brc" -ne 0 ]] || return 0
   [[ "$brc" -eq 2 ]] || return 1
   printf 'archive: 팀 저장소 반영 대상을 판정할 수 없습니다(발행 대상 %s 의 트리를 읽지 못함) — 발행하지 않습니다.\n' "$1" >&2
-  printf 'archive:   이번 작업만 반영하지 않으려면 --allow-unpublished-submodule "<사유>" 로 이 검사만 건너뛰십시오 (audit 기록).\n' >&2
+  printf 'archive:   다음 행동: git ls-tree %s 로 원인을 확인해 고친 뒤 다시 실행하십시오.\n' "$1" >&2
+  printf 'archive:   이번 작업만 반영하지 않고 발행할지는 사람이 정합니다: --allow-unpublished-submodule "<사유>" 로 이 검사만 건너뜁니다 (audit 기록).\n' >&2
   return 1
 }
 
@@ -907,9 +916,10 @@ EOF_TPG_GL
         printf 'archive:   기준점 정하기: bash rd-workflow/scripts/rd task set-base <리뷰한 diff 의 기준 커밋> 으로 기준점을 정하고 task-state 를 커밋한 뒤 다시 실행하십시오(게이트는 커밋된 task-state 만 읽습니다).\n' >&2
       else
         printf 'archive: 팀 저장소 반영 대상을 판정할 수 없습니다(기록된 리뷰 기준점을 쓸 수 없음) — 발행하지 않습니다.\n' >&2
+        printf 'archive:   다음 행동: 위에 나온 원인을 고친 뒤 다시 실행하십시오.\n' >&2
       fi
       _archive_nofr_name_hint || true
-      printf 'archive:   이번 작업만 반영하지 않으려면 --allow-unpublished-submodule "<사유>" 로 이 검사만 건너뛰십시오 (audit 기록).\n' >&2
+      printf 'archive:   이번 작업만 반영하지 않고 발행할지는 사람이 정합니다: --allow-unpublished-submodule "<사유>" 로 이 검사만 건너뜁니다 (audit 기록).\n' >&2
     else
       cat "$berr" >&2
     fi
@@ -929,7 +939,8 @@ EOF_TPG_GL
     [[ "$brc" -ne 0 ]] || return 0
     [[ "$brc" -eq 2 ]] || return 1
     printf 'archive: 팀 저장소 반영 대상을 판정할 수 없습니다(gitlink 비교 실패) — 발행하지 않습니다.\n' >&2
-    printf 'archive:   이번 작업만 반영하지 않으려면 --allow-unpublished-submodule "<사유>" 로 이 검사만 건너뛰십시오 (audit 기록).\n' >&2
+    printf 'archive:   다음 행동: 위에 나온 원인을 고친 뒤 다시 실행하십시오.\n' >&2
+    printf 'archive:   이번 작업만 반영하지 않고 발행할지는 사람이 정합니다: --allow-unpublished-submodule "<사유>" 로 이 검사만 건너뜁니다 (audit 기록).\n' >&2
     return 1
   fi
   [[ -n "$targets" ]] || return 0
@@ -1009,7 +1020,7 @@ EOF_TPG
     printf 'archive:   팀 원격 조회 실패: %s\n' "$retry_line" >&2
   fi
   printf 'archive:   다음 행동: bash rd-workflow/scripts/rd pr open 으로 PR 을 올리거나, PR 이 merge 됐다면 bash rd-workflow/scripts/rd pr check --apply 를 실행하십시오.\n' >&2
-  printf 'archive:   이번 작업만 반영하지 않으려면 --allow-unpublished-submodule "<사유>" 로 이 검사만 건너뛰십시오 (audit 기록).\n' >&2
+  printf 'archive:   이번 작업만 반영하지 않고 발행할지는 사람이 정합니다: --allow-unpublished-submodule "<사유>" 로 이 검사만 건너뜁니다 (audit 기록).\n' >&2
   printf 'archive:   다음 작업부터 반영하지 않으려면 기본 브랜치에서 rd-workflow/config/workflow.json 의 team_publish.mode 를 manual 로 바꿔 커밋하십시오(submodule 별은 team_publish.submodules.<경로>.mode).\n' >&2
   if [[ "$BRANCH_MODE" == "no-fr" ]]; then
     printf 'archive:   이번 작업(기본 브랜치)에서 설정을 바꾸려면 bash rd-workflow/scripts/rd task set-status "구현 중" → 설정 커밋 → final diff review 재종결 → rd review seal 순서로 하십시오(seal 이 설정을 보호합니다).\n' >&2
@@ -1323,7 +1334,7 @@ ARCHIVE_DUP_EOF
       printf 'archive:   다음 행동: 이 작업을 버릴지 정하십시오. 버리면 기본 체크아웃에서 bash rd-workflow/scripts/lifecycle/promote_rollback.sh --task %q 를 실행합니다.\n' "$SLUG"
     fi
     [[ -n "$cl" ]] && printf 'archive:   같은 이름의 원격 브랜치가 다른 이력입니다 — 확인: git ls-remote origin %q\n' "refs/heads/fr/$SLUG"
-    printf 'archive:   두 구현을 모두 발행해야 하면 --allow-duplicate-publish "<사유>" 로 이 검사만 건너뛰십시오 (audit 기록).\n'
+    printf 'archive:   두 구현을 모두 발행할지는 사람이 정합니다: --allow-duplicate-publish "<사유>" 로 이 검사만 건너뜁니다 (audit 기록).\n'
   } >&2
   return 1
 }
@@ -1376,63 +1387,24 @@ fi
 # 기록 커밋은 REQUEST.md 를 보관본(request-archive/*.md)으로 복사한 뒤 빈 템플릿으로 되돌립니다. 되돌리기는 세션이
 # 손으로 하므로 엉뚱한 값이 그대로 쓰인 적이 있습니다 — 빈 출력(0바이트, e7e760f1d), 도구가 낸 안내문(8e61bd19c).
 # 그대로 발행하면 다음 작업이 그 REQUEST 로 시작하므로 병합 전에 멈춥니다(상태 변경 없음).
-#   - 이번 발행이 REQUEST.md 를 바꾸지 않았으면(기준 커밋과 같은 blob) 보지 않습니다. 기본 브랜치에 이미 있던 상태는
-#     이 작업이 만든 것이 아니고, 프로젝트가 고친 템플릿을 그대로 되돌린 경우도 여기서 통과합니다.
-#   - 비어 있으면(공백뿐 포함) 멈춥니다.
-#   - 이번 발행 구간에 보관본 추가가 있는데(기록 커밋을 했는데) 보존할 내용이 남아 있으면 멈춥니다. 판정은
-#     _task_request_is_empty_template(_task_common.sh)이 합니다. 판정하지 못하면 경고하고 계속합니다.
+# 판정과 안내는 _lifecycle_common.sh 의 rd_request_reset_* 가 합니다(rd publish request·fr_do/grant_check.sh 와 같은 판정).
+# 판정하지 못하면 경고하고 계속합니다.
 #   기준 커밋: fr 모드는 기본 브랜치와의 병합 기준(Step 2 의 _cd_base), no-fr 모드는 발행 대상 커밋의 부모입니다
 #   (no-fr 은 Step 2 휴리스틱처럼 마지막 커밋만 봅니다).
-# _archive_request_verdict <blob> — REQUEST.md 내용 판정을 stdout 으로: blank(공백뿐) / empty(빈 템플릿) / content(보존할 내용) / unknown.
-#   판정 함수는 _task_common.sh 에 있고, 재실행 자식 프로세스는 그 파일을 source 하지 않았으므로 하위 셸에서 읽습니다(부작용 격리).
-_archive_request_verdict() {
-  local body v
-  body="$(git cat-file blob "$1" 2>/dev/null)" || { echo unknown; return 0; }
-  [[ "$body" =~ [^[:space:]] ]] || { echo blank; return 0; }
-  v="$( project_root="$CURRENT_WT"; source "$SCRIPT_DIR/../_task_common.sh" >/dev/null 2>&1 || exit 0
-        declare -F _task_request_is_empty_template >/dev/null || exit 0
-        if _task_request_is_empty_template <(printf '%s\n' "$body"); then echo empty; else echo content; fi )" || v=""
-  echo "${v:-unknown}"
-}
 _archive_request_reset_gate() {  # <발행 대상 커밋> <기준 커밋(없으면 빈 값)> — rc 0 계속 / 1 멈춤(안내는 stderr)
-  local tip="$1" base="$2" tip_oid base_oid="" added="" verdict label where
-  tip_oid="$(git rev-parse -q --verify "${tip}:REQUEST.md" 2>/dev/null)" || return 0
-  if [[ -n "$base" ]]; then
-    base_oid="$(git rev-parse -q --verify "${base}:REQUEST.md" 2>/dev/null)" || base_oid=""
-  fi
-  [[ "$tip_oid" != "$base_oid" ]] || return 0
-  if [[ -n "$base" ]]; then
-    added="$(git diff --name-only --diff-filter=A "$base" "$tip" -- 'rd-workflow-workspace/backlog/request-archive/' 2>/dev/null \
-      | grep -E '^rd-workflow-workspace/backlog/request-archive/[^/]+\.md$' | grep -v '/README\.md$' || true)"
-  fi
-  verdict="$(_archive_request_verdict "$tip_oid")"
-  case "$verdict" in
-    blank) ;;
-    content) [[ -n "$added" ]] || return 0 ;;
-    empty) return 0 ;;
+  local tip="$1" base="$2" v label where
+  v="$(rd_request_reset_check "$PWD" "$tip" "$base")"
+  case "$v" in
+    pass) return 0 ;;
+    blank|content) ;;
     *)
       printf 'archive: WARNING — 발행 대상의 REQUEST.md 가 빈 템플릿인지 판정하지 못했습니다 — 확인 없이 계속합니다.\n' >&2
       return 0 ;;
   esac
-  if [[ "$BRANCH_MODE" == "fr" ]]; then label="$FR_BRANCH"; else label="$(git rev-parse --short "$tip" 2>/dev/null || printf '%s' "$tip")"; fi
-  if [[ "$verdict" == blank ]]; then
-    printf 'archive: 발행하지 않습니다 — %s 의 REQUEST.md 가 비어 있습니다 (상태 변경 없음).\n' "$label" >&2
-  else
-    printf 'archive: 발행하지 않습니다 — %s 의 REQUEST.md 가 빈 템플릿이 아닙니다. 기록 커밋으로 보관본을 만들었는데 내용이 남아 있습니다 (상태 변경 없음).\n' "$label" >&2
-  fi
-  printf 'archive:   기록 커밋은 REQUEST.md 를 보관본으로 복사한 뒤 빈 템플릿으로 되돌립니다. 되돌린 결과가 빈 템플릿이 아닙니다.\n' >&2
-  if [[ -n "$added" ]]; then
-    printf 'archive:   이번 발행의 보관본:\n' >&2
-    _archive_note_lines <<<"$added" >&2
-  fi
-  # 되돌릴 원본은 기준 커밋의 REQUEST.md 가 빈 템플릿일 때만 안내합니다. checkout 은 원본을 읽지 못하면 파일을 바꾸지 않습니다
-  # (`git show … > REQUEST.md` 는 실패해도 파일을 먼저 비웁니다).
-  if [[ -n "$base_oid" && "$(_archive_request_verdict "$base_oid")" == empty ]]; then
-    if [[ "$BRANCH_MODE" == "fr" ]]; then where="작업 worktree(${label} 체크아웃)"; else where="기본 체크아웃"; fi
-    printf 'archive:   고치는 법: %s 에서 git checkout %s -- REQUEST.md 로 착수 때의 빈 템플릿을 되돌리고, git commit -m "fix: 기록 커밋의 REQUEST.md 를 빈 템플릿으로 되돌림" -- REQUEST.md 로 커밋한 뒤 다시 발행하십시오.\n' "$where" "$(git rev-parse --short "$base" 2>/dev/null || printf '%s' "$base")" >&2
-  else
-    printf 'archive:   고치는 법: REQUEST.md 를 rd-workflow 배포본의 빈 템플릿으로 되돌려 커밋한 뒤 다시 발행하십시오 (기준 커밋의 REQUEST.md 도 빈 템플릿이 아니어서 되돌릴 커밋을 안내하지 않습니다).\n' >&2
-  fi
+  if [[ "$BRANCH_MODE" == "fr" ]]; then label="$FR_BRANCH"; where="작업 worktree(${label} 체크아웃)"
+  else label="$(git rev-parse --short "$tip" 2>/dev/null || printf '%s' "$tip")"; where="기본 체크아웃"; fi
+  printf 'archive: 발행하지 않습니다 — %s 의 %s (상태 변경 없음).\n' "$label" "$(rd_request_reset_reason "$v")" >&2
+  rd_request_reset_guide 'archive:' "$PWD" "$tip" "$base" "$where" '다시 발행하십시오' >&2
   return 1
 }
 if [[ "$BRANCH_MODE" == "fr" ]]; then
@@ -1462,7 +1434,7 @@ archive_conflict_precheck() {
   esac
   # 작업 worktree 경로: fr 브랜치가 체크아웃된 worktree. 못 찾으면 호출자 worktree, 그것도 없으면 자리표시.
   local fr_wt
-  fr_wt="$(git worktree list --porcelain 2>/dev/null | awk -v b="refs/heads/$fr" '
+  fr_wt="$(git worktree list --porcelain 2>/dev/null | LC_ALL=C awk -v b="refs/heads/$fr" '
     /^worktree /{p=$0; sub(/^worktree /,"",p); next}
     $0 == "branch " b {print p; exit}')" || fr_wt=""
   [[ -n "$fr_wt" ]] || fr_wt="${wt:-<작업 worktree>}"
@@ -1734,7 +1706,8 @@ archive_merge_commit_check() {
         fi
       fi
       bad="${bad}${p}"$'\n'
-    done < <(printf '%s\n' "$out" | sed 1d | sort -u)
+      # LC_ALL=C: macOS sort -u 도 en_US.UTF-8 에서 이름의 한글만 다른 경로를 하나로 합친다.
+    done < <(printf '%s\n' "$out" | sed 1d | LC_ALL=C sort -u)
     if [[ -n "$bad" ]]; then printf '%s' "$bad"; return 1; fi
   fi
   # NUL 구분 출력은 tr 로 줄바꿈으로 바꿔 받는다(pipefail 이 git 실패를 전달한다). 줄바꿈을 품은 경로는 조각이 기록 경로가
@@ -1745,7 +1718,7 @@ archive_merge_commit_check() {
     [[ -n "$p" ]] || continue
     rd_path_is_record "$p" && continue
     # gitlink 예외 경로: M 의 gitlink 가 기대 OID(자손)와 같으면 차이로 세지 않는다.
-    if [[ -n "$exp" ]] && gb="$(printf '%s' "$exp" | awk -F'\t' -v k="$p" '$1 == k { print $2; f = 1; exit } END { exit f ? 0 : 1 }')"; then
+    if [[ -n "$exp" ]] && gb="$(printf '%s' "$exp" | LC_ALL=C awk -F'\t' -v k="$p" '$1 == k { print $2; f = 1; exit } END { exit f ? 0 : 1 }')"; then
       gm="$(_rd_merge_gl_entry "$PWD" "$m" "$p")" || gm=""
       [[ -n "$gm" && "$gm" == "$gb" ]] && continue
     fi
@@ -1886,7 +1859,7 @@ archive_gitlink_gate() {
   [[ "$rc" -ne 0 ]] || return 0
   [[ "$_ARCHIVE_GL_BYPASSED" -eq 0 ]] || return 0
   if [[ "$ALLOW_GITLINK" -ne 1 ]]; then
-    printf 'archive:   submodule 저장소가 squash·rebase 로 병합해 내용이 이미 기본 브랜치에 들어 있다면, 확인한 뒤 --allow-gitlink-drop "<사유>" 로 이 검사만 건너뛸 수 있습니다 (audit 기록).\n' >&2
+    printf 'archive:   submodule 저장소가 squash·rebase 로 병합해 내용이 이미 기본 브랜치에 들어 있는지 확인하십시오. 들어 있을 때 이 검사를 건너뛸지는 사람이 정합니다: --allow-gitlink-drop "<사유>" (audit 기록).\n' >&2
     return 1
   fi
   if [[ -z "$GITLINK_REASON" ]]; then
@@ -2079,6 +2052,7 @@ if [[ "$_ARCHIVE_DPR_MODE" == "pr" ]]; then
   # --auto-publish 면 PR 후보의 시작점을 자격을 확인한 fr 끝으로 묶는다(P1 이 대조).
   [[ "$AUTO_PUBLISH" -eq 1 ]] && DPR_EXPECT_TIP="$AUTO_PIN_FR"
   dpr_publish "$SLUG" "$FR_BRANCH" "$(get_default_branch)" || _dpr_rc=$?
+  [[ "$_dpr_rc" -ne 0 ]] || leave
   exit "$_dpr_rc"
 fi
 
@@ -2127,7 +2101,7 @@ else
     _conf="$(git diff --name-only --diff-filter=U 2>/dev/null)"
     if [[ "$_glr_rc" -eq 0 && -z "$_conf" && "$ARCHIVE_GL_RESOLVED" -ge 1 ]]; then
       _nv=""; if lifecycle_needs_hook_bypass; then _nv="--no-verify"; fi
-      RD_LIFECYCLE_BYPASS_REASON=lifecycle git commit ${_nv:+"$_nv"} --no-edit -m "merge: $SLUG (archive)" >/dev/null || {
+      git commit ${_nv:+"$_nv"} --no-edit -m "merge: $SLUG (archive)" >/dev/null || {
         printf 'archive: submodule 충돌은 해결했으나 merge 커밋이 실패했습니다. git status 로 확인한 뒤 git commit --no-edit 으로 merge 를 마치고 archive.sh 를 재실행하거나, git merge --abort 로 되돌리십시오\n' >&2
         _merge_dump; exit 1; }
       [[ -n "$_nv" ]] && lifecycle_notify_hook_bypass archive
@@ -2196,10 +2170,10 @@ else
       done
       _nv=""; if lifecycle_needs_hook_bypass; then _nv="--no-verify"; fi
       if (( _only_idx )); then
-        RD_LIFECYCLE_BYPASS_REASON=lifecycle git commit ${_nv:+"$_nv"} --no-edit -m "merge: $SLUG (archive)" >/dev/null \
+        git commit ${_nv:+"$_nv"} --no-edit -m "merge: $SLUG (archive)" >/dev/null \
           || { rm -f "$_rb" "$_ro" "$_rt" ${_rf[@]+"${_rf[@]}"}; printf 'archive: 인덱스 충돌은 해결했으나 merge 커밋이 실패했습니다. git status 로 확인한 뒤 git commit --no-edit 으로 merge 를 마치고 archive.sh 를 재실행하거나, git merge --abort 로 되돌리십시오\n' >&2; _merge_dump; exit 1; }
       else
-        RD_LIFECYCLE_BYPASS_REASON=lifecycle git commit ${_nv:+"$_nv"} --no-edit -m "merge: $SLUG (archive)" >/dev/null \
+        git commit ${_nv:+"$_nv"} --no-edit -m "merge: $SLUG (archive)" >/dev/null \
           || _sm_stop "충돌은 해결했으나 merge 커밋이 실패했습니다. git status 로 확인한 뒤 git commit --no-edit 으로 merge 를 마치고 archive.sh 를 재실행하거나, git merge --abort 로 되돌리십시오"
       fi
       [[ -n "$_nv" ]] && lifecycle_notify_hook_bypass archive
@@ -2486,12 +2460,10 @@ EOF
   # 판정을 경로로 좁힌다 — index 전체를 보면 사용자의 무관한 staged 변경만으로도
   # 커밋이 진행되어 lifecycle 커밋에 제품 코드가 담긴다
   if ! git diff --cached --quiet -- "${_lc_paths[@]}" 2>/dev/null; then
-    # --no-verify + RD_LIFECYCLE_BYPASS_REASON 병기 (서로 다른 hook 계층).
-    # --no-verify 는 hook 이 실제로 차단하는 브랜치(main|master)에서만 붙인다 —
-    # RD_LIFECYCLE_BYPASS_REASON 은 별개 계층이라 브랜치와 무관하게 항상 유지한다.
+    # --no-verify 는 hook 이 실제로 차단하는 브랜치(main|master)에서만 붙인다.
     _nv=""
     if lifecycle_needs_hook_bypass; then _nv="--no-verify"; fi
-    RD_LIFECYCLE_BYPASS_REASON=lifecycle git commit ${_nv:+"$_nv"} \
+    git commit ${_nv:+"$_nv"} \
       -m "chore(lifecycle): archive $SLUG metadata 정리" -- "${_lc_paths[@]}"
     if [[ -n "$_nv" ]]; then lifecycle_notify_hook_bypass archive; fi
     printf 'archive: metadata cleanup commit 완료\n'
@@ -2936,7 +2908,7 @@ elif [[ "$WT_COUNT_BEFORE" -gt 0 ]]; then
   wt_user_locked() {
     local out
     out="$(git worktree list --porcelain 2>/dev/null)" || return 2
-    printf '%s\n' "$out" | ARCHIVE_LOCK_WANT="worktree $1" awk -v ours="locked ${RD_TURNS_LOCK_REASON}:" -v oursq="locked \"${RD_TURNS_LOCK_REASON}:" '
+    printf '%s\n' "$out" | ARCHIVE_LOCK_WANT="worktree $1" LC_ALL=C awk -v ours="locked ${RD_TURNS_LOCK_REASON}:" -v oursq="locked \"${RD_TURNS_LOCK_REASON}:" '
       BEGIN { RS = ""; FS = "\n"; hit = 0; want = ENVIRON["ARCHIVE_LOCK_WANT"] }
       $1 == want { for (i = 2; i <= NF; i++)
         if (($i == "locked" || $i ~ /^locked /) && index($i, ours) != 1 && index($i, oursq) != 1) hit = 1 }
@@ -2966,7 +2938,7 @@ elif [[ "$WT_COUNT_BEFORE" -gt 0 ]]; then
   # break 를 두지 않아 대상이 여럿이면 모두 시도한다.
   # git worktree add --force 로 동일 브랜치를 여러 worktree 에서 체크아웃할 수 있으므로(실측)
   # 이 루프는 실제로 다중 대상에 도달한다.
-  WT_TARGETS="$(git worktree list --porcelain 2>/dev/null | awk -v b="$FR_BRANCH" '
+  WT_TARGETS="$(git worktree list --porcelain 2>/dev/null | LC_ALL=C awk -v b="$FR_BRANCH" '
     /^worktree /{p=$0; sub(/^worktree /,"",p); next}
     $0=="branch refs/heads/"b{print p}
   ')" || WT_TARGETS=""
@@ -3089,8 +3061,8 @@ else
   # 정확 일치 "행 수" 와 "OID 값" 을 분리해 보존한다.
   # 둘을 합치면 (정확 행 1건 + OID 필드 누락) 이 빈 문자열이 되어 "정상 부재" 로 오분류되고,
   # fail-closed 계약이 깨진 채 원격 삭제까지 진행된다.
-  LOCAL_REF_LINES="$(printf '%s\n' "$LOCAL_REF_RAW" | awk -v r="refs/heads/$FR_BRANCH" '$1==r{c++} END{print c+0}')"
-  LOCAL_REF_OUT="$(printf '%s\n' "$LOCAL_REF_RAW" | awk -v r="refs/heads/$FR_BRANCH" '$1==r{print $2}' | head -1)"
+  LOCAL_REF_LINES="$(printf '%s\n' "$LOCAL_REF_RAW" | LC_ALL=C awk -v r="refs/heads/$FR_BRANCH" '$1==r{c++} END{print c+0}')"
+  LOCAL_REF_OUT="$(printf '%s\n' "$LOCAL_REF_RAW" | LC_ALL=C awk -v r="refs/heads/$FR_BRANCH" '$1==r{print $2}' | head -1)"
 
   FRQ="$(printf '%q' "$FR_BRANCH")"   # 복구 명령 조립용 shell-quoted 브랜치명
   if [[ "$LOCAL_REF_RC" -ne 0 ]]; then
@@ -3321,4 +3293,4 @@ fi
 if [[ "$RECORD_FAILED" -eq 1 ]]; then
   exit 1
 fi
-exit 0
+leave

@@ -277,8 +277,8 @@ tasks_lock_acquire() {
   if [[ -z "$owner_pid" && ! -f "$ownerfile" ]]; then
     {
       printf '락 디렉터리는 있지만 점유자 정보(owner)가 없습니다 — 불확실한 상태입니다.\n'
-      printf '이전 실행이 mkdir 직후 중단됐을 수 있습니다. 다른 프로세스가 작업 중이 아님을 직접 확인한 뒤 회수하십시오:\n'
-      printf '  rm -rf %q\n' "$lockdir"
+      printf '이전 실행이 mkdir 직후 중단됐을 수 있습니다. 다른 rd 명령이 실행 중이 아님을 확인한 뒤 락 폴더를 휴지통으로 옮겨 회수하십시오(trash 가 없으면 사람이 지웁니다):\n'
+      printf '  trash %q\n' "$lockdir"
     } >&2
     return 2
   fi
@@ -297,8 +297,8 @@ tasks_lock_acquire() {
   {
     printf '락 점유자(pid=%s cmd=%s slug=%s started-at=%s)가 살아 있지 않아 불확실합니다.\n' \
       "$owner_pid" "$owner_cmd" "$owner_slug" "$owner_started"
-    printf '자동 회수하지 않습니다 (경합 시 서로의 새 락을 지울 수 있습니다). 다른 프로세스가 없음을 직접 확인한 뒤 회수하십시오:\n'
-    printf '  rm -rf %q\n' "$lockdir"
+    printf '자동 회수하지 않습니다 (경합 시 서로의 새 락을 지울 수 있습니다). 다른 rd 명령이 실행 중이 아님을 확인한 뒤 락 폴더를 휴지통으로 옮겨 회수하십시오(trash 가 없으면 사람이 지웁니다):\n'
+    printf '  trash %q\n' "$lockdir"
   } >&2
   return 2
 }
@@ -407,9 +407,9 @@ tasks_lock_release() {
 _tasks_remote_tag_is() {
   local tag="$1" tag_oid="$2" ls remote_oid
   ls="$(git ls-remote --tags origin "refs/tags/${tag}" "refs/tags/${tag}^{}" 2>/dev/null)" || ls=""
-  remote_oid="$(printf '%s\n' "$ls" | awk -v t="refs/tags/${tag}^{}" '$2==t{print $1; exit}')"
+  remote_oid="$(printf '%s\n' "$ls" | LC_ALL=C awk -v t="refs/tags/${tag}^{}" '$2==t{print $1; exit}')"
   if [[ -z "$remote_oid" ]]; then
-    remote_oid="$(printf '%s\n' "$ls" | awk -v t="refs/tags/${tag}" '$2==t{print $1; exit}')"
+    remote_oid="$(printf '%s\n' "$ls" | LC_ALL=C awk -v t="refs/tags/${tag}" '$2==t{print $1; exit}')"
   fi
   [[ -n "$remote_oid" && "$remote_oid" == "$tag_oid" ]]
 }

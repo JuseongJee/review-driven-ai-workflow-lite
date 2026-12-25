@@ -347,7 +347,8 @@ fr_register_run() { # <slug> → exit 0 (committed|already) / 3 (skipped)
   #    noclobber 생성이 거부해 write-failed 로 드러나며, 기존 것은 그대로 남는다.
   _frr_paths=("$FR_IDX_PATH" "$detail"); [[ -z "$cap" ]] || _frr_paths+=("$cap")
   wt_list="$(git worktree list --porcelain 2>/dev/null)" || { _frr_skip "$slug" "$default" git-error "git worktree list 실패"; _frr_restore_traps; return 3; }
-  wt="$(printf '%s\n' "$wt_list" | awk -v ref="branch $ref" '/^worktree /{ p = substr($0, 10); next } $0 == ref { print p; exit }')"
+  # LC_ALL=C: macOS awk 는 en_US.UTF-8 에서 한글만 다른 브랜치 이름을 == 로 같다고 한다.
+  wt="$(printf '%s\n' "$wt_list" | LC_ALL=C awk -v ref="branch $ref" '/^worktree /{ p = substr($0, 10); next } $0 == ref { print p; exit }')"
   cur="$(pwd -P)"
   if [[ -n "$wt" ]]; then
     if [[ "$(cd "$wt" 2>/dev/null && pwd -P)" == "$cur" ]]; then
