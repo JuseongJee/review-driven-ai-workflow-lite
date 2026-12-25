@@ -4,7 +4,7 @@ use crate::load::Source;
 
 pub type B = Vec<u8>;
 
-pub const ACTIVE: [&str; 4] = ["idea", "validated", "ready-for-request", "blocked"];
+pub const ACTIVE: [&str; 5] = ["idea", "validated", "ready-for-request", "blocked", "awaiting-merge"];
 pub const INACTIVE: [&str; 4] = ["done", "dropped", "parked", "handed-off"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]

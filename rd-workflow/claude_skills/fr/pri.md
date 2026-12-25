@@ -4,7 +4,7 @@
 
 ### 절차
 
-1. 평가할 자료를 받습니다. 활성 항목(idea / validated / ready-for-request — `blocked` 은 set-aside 상태로 제외)마다 현재 우선순위·상태·착수 판정과 상세 파일의 `summary`·`why`·`related context` 가 나옵니다. 상세 파일이 없는 항목은 `상세 파일 없음(건너뜀)` 으로 표시됩니다. `검토할 활성 항목이 없습니다` 가 나오면 그대로 보이고 끝냅니다.
+1. 평가할 자료를 받습니다. 활성 항목(idea / validated / ready-for-request — `blocked` 은 set-aside 상태로, `awaiting-merge` 는 구현이 끝나 제외)마다 현재 우선순위·상태·착수 판정과 상세 파일의 `summary`·`why`·`related context` 가 나옵니다. 상세 파일이 없는 항목은 `상세 파일 없음(건너뜀)` 으로 표시됩니다. `검토할 활성 항목이 없습니다` 가 나오면 그대로 보이고 끝냅니다.
 
    ```bash
    bash rd-workflow/scripts/fr_cmd.sh pri collect

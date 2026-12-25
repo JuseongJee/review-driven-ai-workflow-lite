@@ -4,6 +4,7 @@
 # 하위 명령: repos has-team-queue list claim link release forget release-fr stale close-fr issue-refs commit-url produce
 # close-fr 는 `--skip-closed` 를 주면 닫힌 Issue 에 댓글·닫기를 하지 않고, stdout 에
 #   Issue 마다 `closed <Issue URL>` 또는 `skipped-closed <Issue URL>` 한 줄을 낸다(연결 없으면 출력 없음).
+#   FR 의 status 가 awaiting-merge(PR 머지 대기)면 Issue 를 건드리지 않고 `awaiting-merge <참조>` 줄만 낸다.
 #   호스트가 적힌 참조로 닫았는데 같은 번호의 호스트 없는 선점 행이 남으면 `kept-row <repo> <n>` 줄을 더한다.
 #   html_url 키의 행이 다른 FR 에 연결돼 남으면 `kept-other-fr <키> <번호> <FR>` 줄을 낸다.
 #   원격 처리 뒤 장부 정리만 실패한 Issue 는 `ledger-left <repo> <n>` 줄을 낸다(복구는 forget). 이 줄들은 rc 와
@@ -12,6 +13,7 @@
 #   상세의 github-issue 는 `[host/]owner/repo#N`·Issue URL 을 쉼표로 이은 목록이다. 형식이 어긋나면 rc 2.
 # issue-refs <detail> 은 같은 검사로 `[host/]owner/repo#N` 을 줄마다 낸다. `--closes` 를 주면 같은 순서로 PR 본문
 #   Closes 줄에 쓸 참조를 낸다(URL 은 적힌 그대로, 호스트 붙은 축약은 https Issue URL, 나머지는 그대로).
+#   `--closes` 는 awaiting-merge FR 에 아무것도 내지 않는다 — 기록 PR 의 merge 가 Issue 를 먼저 닫지 않게 한다.
 # gh 는 RD_GH(기본 gh)로 바꿀 수 있다(테스트용 가짜 주입).
 # 호스트 없는 저장소(`owner/repo`)는 github.com 이다 — 셸의 GH_HOST 가 다른 호스트여도 github.com 으로 부른다(gh_api·gh_repo).
 # 장부: RD_ISSUE_LEDGER 또는 $(git rev-parse --git-common-dir)/rd-issue-claims.tsv
@@ -839,6 +841,13 @@ parse_issue_refs() {
   return 0
 }
 
+# fr_awaiting_merge <detail> — 상세의 status 가 awaiting-merge 면 0. 판정 규칙은 _fr_status.sh 다.
+fr_awaiting_merge() {
+  # shellcheck disable=SC1090
+  [ -r "$SELF_DIR/_fr_status.sh" ] && source "$SELF_DIR/_fr_status.sh" || return 1
+  [ "$(fr_value_of "$1")" = awaiting-merge ]
+}
+
 # issue-refs <detail> — 상세의 github-issue 를 parse_issue_refs 로 검사해 `[host/]owner/repo#N` 을 줄마다 낸다.
 #   값이 없거나 `-` 면 출력 없이 rc 0, 형식이 어긋나면 출력 없이 rc 2(stderr 마지막 줄이 틀린 조각).
 cmd_issue_refs() {
@@ -847,12 +856,14 @@ cmd_issue_refs() {
   gi="$(read_issue_value "$1")" || { die "FR 상세를 읽을 수 없습니다: $1"; return 2; }
   if [ -z "$gi" ] || [ "$gi" = "-" ]; then return 0; fi
   parse_issue_refs "$gi" || return 2
+  if [ "${2:-}" = --closes ] && fr_awaiting_merge "$1"; then return 0; fi
   if [ "${2:-}" = --closes ]; then printf '%s\n' "$ISSUE_CLOSES"; else printf '%s\n' "$ISSUE_REFS"; fi
 }
 
 # close-fr <detail> — `- github-issue:` 값은 parse_issue_refs 형식의 목록이다(중복 보고 포함).
 #   gh 를 부르기 전에 모든 조각을 검사해, 어긋난 조각이 있으면 아무것도 건드리지 않고 rc 2.
 #   한 Issue 가 실패해도 나머지를 처리하고 처음 실패한 rc 를 돌려준다.
+#   FR 이 awaiting-merge(PR 머지 대기)면 gh 를 부르지 않고 `awaiting-merge <참조>` 줄만 낸 뒤 rc 0.
 cmd_close_fr() {
   local detail="$1" url="" skip=0 gi tok list="" r rc=0 remote_rc=0 total=0 failed="" closed_list="" skipped_list="" reason hs
   shift
@@ -874,6 +885,13 @@ cmd_close_fr() {
   if [ -z "$gi" ] || [ "$gi" = "-" ]; then return 0; fi
   parse_issue_refs "$gi" || return 2
   list="$ISSUE_REFS"
+  # PR 머지를 기다리는 FR 의 Issue 는 닫지 않는다. 선점 장부도 그대로 둔다.
+  if fr_awaiting_merge "$detail"; then
+    while IFS= read -r tok; do printf 'awaiting-merge %s\n' "$tok"; done <<EOF
+$list
+EOF
+    return 0
+  fi
   mk_tmp
   while IFS= read -r tok; do
     total=$((total+1))

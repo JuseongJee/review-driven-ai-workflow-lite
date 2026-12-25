@@ -545,13 +545,23 @@ t_run_limited_watchdog_reaped() {
 t_run_limited_watchdog_reaped
 
 # 시간 초과: 부모는 TERM 으로 끝나고 자식만 TERM 을 무시해도 그룹 KILL 로 상한 + 4초 안에 rc 124 로 돌아오고 둘 다 남지 않습니다.
+#   상한 시계(`sleep 1`)는 가짜 명령이 pid 두 개를 남긴 뒤에 시작하게 하고, 경과도 그때부터 잽니다. 부하가 크면 가짜 명령이
+#   뜨기 전에 상한이 먼저 끝나 pid 가 비기 때문입니다. 기다리는 횟수는 끝이 있어, 명령이 끝내 뜨지 않으면 pid 단언이 실패합니다.
 #   호출부 stderr 는 비어 있어야 합니다(옛 rd_run_limited 의 `wait 2>/dev/null` 을 합치며 들였습니다).
 #   (옛 test_publish_queue.sh G4b(2). _merge_precheck.sh 의 실행기를 _rd_run_limited 로 합치며 옮겼습니다.)
 t_run_limited_timeout() {
-  local pp="$TMP/rlto.ppid" cp="$TMP/rlto.cpid" ef="$TMP/rlto.err" res
-  res="$(bash -c 'source "$1"; s=$SECONDS; rc=0
+  local pp="$TMP/rlto.ppid" cp="$TMP/rlto.cpid" ef="$TMP/rlto.err" sf="$TMP/rlto.start" res
+  res="$(bash -c 'source "$1"; cp="$3" sf="$4"; rc=0
+    sleep() {
+      local i=0
+      if [[ "$1" == 1 ]]; then
+        while [[ ! -s "$cp" && "$i" -lt 1200 ]]; do command sleep 0.1; i=$((i + 1)); done
+        date +%s > "$sf"
+      fi
+      command sleep "$@"
+    }
     _rd_run_limited 1 /dev/null bash -c '"'"'echo $$ > "$1"; (trap "" TERM; exec sleep 30) & echo $! > "$2"; wait'"'"' _ "$2" "$3" >/dev/null || rc=$?
-    printf "rc=%s el=%s\n" "$rc" "$((SECONDS - s))"' _ "$SCRIPT_DIR/../_submodule_common.sh" "$pp" "$cp" 2>"$ef")"
+    printf "rc=%s el=%s\n" "$rc" "$(($(date +%s) - $(cat "$sf")))"' _ "$SCRIPT_DIR/../_submodule_common.sh" "$pp" "$cp" "$sf" 2>"$ef")"
   eq "_rd_run_limited TERM 무시 자식 → rc 124, 5초 안" "$([[ "$res" == "rc=124 el="[0-5] ]] && echo yes || echo "no $res")" "yes"
   eq "_rd_run_limited 시간 초과 뒤 부모·자식 모두 종료" \
     "$([[ -s "$pp" && -s "$cp" ]] && ! kill -0 "$(cat "$pp")" 2>/dev/null && ! kill -0 "$(cat "$cp")" 2>/dev/null && echo yes || echo "no parent=$(cat "$pp" 2>/dev/null) child=$(cat "$cp" 2>/dev/null)")" "yes"

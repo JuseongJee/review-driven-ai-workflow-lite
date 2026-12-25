@@ -33,6 +33,8 @@
    ```
    인자 없이 부르면 task-state 의 `source-fr` 집합 전부가 대상입니다. **`fr-done` 은 묶은 FR 전부의 `items/` status 와 인덱스 행 status 를 함께 `done` 으로 바꿉니다** — 인덱스 행의 **삭제**는 여전히 `/fr archive` 몫이며, `/fr archive` 는 그 status 를 보고 삭제 대상을 고릅니다. 즉 `fr-done` 이 status 를 두 자리 모두 바꾸지 않으면(예: items 만 바꾸면) `/fr archive` 는 인덱스가 여전히 활성이라 0건으로 끝나고 FR 이 활성으로 남습니다 — 이 연결이 끊기지 않게 항상 `fr-done` 을 먼저 호출합니다.
 
+   **PR 머지를 기다리는 FR**: 코드를 담은 PR 이 아직 머지되지 않았으면 `fr-done` 전에 `/fr status <slug> awaiting-merge --note "<PR 주소 또는 사유>"` 로 둡니다(`fr/status.md` 규칙). `fr-done` 은 이 상태를 바꾸지 않고 「머지 대기 유지」 로 보고하며, 인덱스 행도 남습니다.
+
    **폐기로 닫는 FR**: 실측 결과 등으로 FR 을 폐기하면 `fr-done` 전에 `/fr status <slug> dropped` 로 닫고 상세에 세 가지(`fr/status.md` 규칙)를 남깁니다. `fr-done` 은 이미 `dropped` 인 상세와 인덱스 행을 덮지 않으므로 그 FR 은 「건너뜀」 또는 인덱스 「행 부재」 로 보고됩니다.
 
    **실패해도 발행을 계속합니다.** `fr-done` 이 exit 1(실패 1건 이상)이어도 이 기록 커밋과 이어지는 4번 발행을 중단하지 않습니다. 대신:

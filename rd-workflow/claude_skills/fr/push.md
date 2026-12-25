@@ -12,8 +12,8 @@
 
 1. 백엔드 전제조건 검증을 실행합니다 (`fr/github.md` 「백엔드 결정」 4항). `--repo` 가 있으면 대상 저장소 결정 검사는 건너뜁니다 — 자동 탐색이 실패하는 저장소에서 명시한 대상으로 넘기는 경로입니다.
 2. 대상을 수집합니다.
-   - **인자 있음**: 인덱스에서 해당 short-title 의 GitHub 칸을 확인합니다. 이미 연결되어 있으면 "이미 GitHub Issue 에 연결되어 있습니다: {값}" 을 출력하고 종료합니다.
-   - **인자 없음**: GitHub 칸이 `-` 인 활성(idea·validated·ready-for-request) FR 목록을 표시하고 사용자 선택을 기다립니다. `blocked` 는 제외합니다.
+   - **인자 있음**: 인덱스에서 해당 short-title 의 GitHub 칸을 확인합니다. 이미 연결되어 있으면 "이미 GitHub Issue 에 연결되어 있습니다: {값}" 을 출력하고 종료합니다. 상태가 `awaiting-merge` 면 "구현을 마치고 PR 머지를 기다리는 FR 이라 넘기지 않습니다. 더 할 일이 남아 넘기려면 먼저 `/fr status <short-title> validated` 로 바꾸십시오" 를 출력하고 종료합니다.
+   - **인자 없음**: GitHub 칸이 `-` 인 활성(idea·validated·ready-for-request) FR 목록을 표시하고 사용자 선택을 기다립니다. `blocked`·`awaiting-merge` 는 제외합니다.
 3. 대상 저장소를 정합니다.
    - `--repo` 가 있으면 그 값을 씁니다.
    - 없으면 `bash rd-workflow/scripts/issue_queue.sh repos --with-path` 를 실행합니다. 저장소가 하나면 그것입니다. 여럿(overlay)이면 FR 의 `related files` 경로 앞부분과 submodule 경로를 맞춰 하나로 정해지면 그것을 쓰고, 정해지지 않으면 후보 목록을 보이고 묻습니다. rc 3(대상 없음)이면 "대상 저장소를 정하지 못했습니다 — `--repo` 를 지정하거나 `issue_queue_repos` 를 설정하십시오" 를 알리고 종료합니다.
@@ -44,7 +44,7 @@
 
 ### 규칙
 
-- GitHub 칸이 `-` 가 아닌 항목은 대상에서 제외합니다.
+- GitHub 칸이 `-` 가 아닌 항목과 상태가 `awaiting-merge` 인 항목은 제목을 지정해도 대상에서 제외합니다.
 - 대상이 0건이면 "넘길 미연결 활성 항목이 없습니다" 를 출력하고 종료합니다.
 - 한 항목이 실패해도 다른 항목의 처리는 계속합니다.
 

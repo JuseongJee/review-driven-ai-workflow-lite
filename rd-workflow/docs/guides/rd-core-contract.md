@@ -341,7 +341,7 @@ FR 상세 파일과 인덱스를 읽어 FR 사이의 관계(선행 FR 의 완료
 | `active.tsv`(`--active` 또는 `<main_checkout>/rd-workflow-workspace/.lifecycle/fr-do/active.tsv`) | `pick` |
 | `<root>/rd-workflow/config/workflow.json` (`fr_do_max_streams`) | `pick`, `max_streams` 가 null 일 때만 |
 
-FR 의 status 규칙(어떤 status 가 활성·완료·선행으로 쓸 수 있는 상태인지)은 두 곳에 있습니다. 셸의 `scripts/_fr_status.sh` 와 Rust 의 `rd-core/fr-index/src/items.rs` 입니다. status 규칙을 바꾸는 작업은 두 곳을 함께 고칩니다. `related files` 에서 경로를 읽는 규칙도 셸의 `scripts/_fr_related_files.sh` 와 `items.rs` 두 곳에 있고 함께 고칩니다.
+FR 의 status 규칙(어떤 status 가 활성·완료·선행으로 쓸 수 있는 상태인지)은 두 곳에 있습니다. 셸의 `scripts/_fr_status.sh` 와 Rust 의 `rd-core/fr-index/src/items.rs` 입니다. status 규칙을 바꾸는 작업은 두 곳을 함께 고칩니다. 활성 status 는 `idea`·`validated`·`ready-for-request`·`blocked`·`awaiting-merge` 이고, 이 가운데 `blocked` 와 `awaiting-merge`(구현을 마치고 PR 머지 대기)는 `pick`·`auto-pick` 이 고르지 않으며 선행으로 두면 `waiting` 입니다. 새 status 를 모르는 옛 바이너리는 그 FR 을 고르지는 않지만 `readiness`·`validate` 에서 `error:parse:status` 와 status 값 오류로 냅니다. `related files` 에서 경로를 읽는 규칙도 셸의 `scripts/_fr_related_files.sh` 와 `items.rs` 두 곳에 있고 함께 고칩니다.
 
 종료 코드는 이 바이너리의 의미를 따로 갖습니다.
 

@@ -4286,6 +4286,13 @@ git -C "$DG_D/b" push -q origin main
 dg_promote "$DG_D/a" --short-title dg-d --size small --source-fr "$DG_FR"
 [[ "$RC" -eq 1 && "$OUT" == *"done"* ]] && pass "T3a 원격에서 done 인 FR → RC=1" || fail "T3a RC=$RC: $OUT"
 
+# T3a2 — 원격 기본 브랜치에서 FR 이 PR 머지 대기(구현은 끝남)
+sed -i.bak 's/^- status:.*/- status: awaiting-merge/' "$DG_D/b/$DG_FR" && rm -f "$DG_D/b/$DG_FR.bak"
+git -C "$DG_D/b" add -A && git -C "$DG_D/b" commit -q -m "chore: FR 머지 대기"
+git -C "$DG_D/b" push -q origin main
+dg_promote "$DG_D/a" --short-title dg-d --size small --source-fr "$DG_FR"
+[[ "$RC" -eq 1 && "$OUT" == *"awaiting-merge(PR 머지 대기)"* ]] && pass "T3a2 원격에서 awaiting-merge 인 FR → RC=1" || fail "T3a2 RC=$RC: $OUT"
+
 # T3b — 이 작업에 없는 커밋을 가리키는 같은 이름의 원격 발행 태그
 dg_new
 printf 'x\n' > "$DG_D/b/dg-pub.txt"

@@ -1153,6 +1153,15 @@ fdho_row="$(grep '| hoff |' "$FDHO_IDX")"
   && echo "ok: fr-done: handed-off 인덱스 상태 칸 유지" \
   || { echo "FAIL: fr-done: handed-off 인덱스 상태 칸 유지 (row='$fdho_row')"; FAIL=1; }
 
+# awaiting-merge: 마감의 fr-done 이 머지를 기다리는 FR 을 done 으로 닫지 않는다. 인덱스가 어긋나 있어도 done 으로 바꾸지 않는다
+printf '%s\n' "# fr item" "- status: awaiting-merge" > "$FDHO_F"
+sed 's/| handed-off |/| validated |/' "$FDHO_IDX" > "$FDHO_IDX.new" && cat "$FDHO_IDX.new" > "$FDHO_IDX" && rm -f "$FDHO_IDX.new"
+fdho_sum="$(cat "$FDHO_F" "$FDHO_IDX" | cksum)"
+fdho_out="$(env project_root="$FDHO" bash "$RD" task fr-done rd-workflow-workspace/backlog/items/2026-06-01-hoff.md 2>&1)"; fdho_rc=$?
+[[ "$fdho_rc" == "0" && "$fdho_out" == *"머지 대기 유지"*"/fr status hoff done"* && "$fdho_out" == *"처리 0 / 건너뜀 1 / 실패 0"* && "$(cat "$FDHO_F" "$FDHO_IDX" | cksum)" == "$fdho_sum" ]] \
+  && echo "ok: fr-done: awaiting-merge 상세·인덱스 불변" \
+  || { echo "FAIL: fr-done: awaiting-merge 상세·인덱스 불변 (rc=$fdho_rc out='$fdho_out')"; FAIL=1; }
+
 # fr-done <path>... 인자 지정 — task-state 없이도 동작 (발행 후 재시도 경로, §2.5.4)
 FD_ROOT2="$(new_tmp)" || { echo "test_task_cli.sh: 임시 디렉터리 생성 실패 (mktemp rc≠0, TMPDIR='${TMPDIR:-}')" >&2; exit 1; }
 [[ -n "$FD_ROOT2" && -d "$FD_ROOT2" ]] || { echo "test_task_cli.sh: 임시 디렉터리 경로 검증 실패 (TMPDIR='${TMPDIR:-}')" >&2; exit 1; }

@@ -372,18 +372,22 @@ $tags
 EOF
     fi
   fi
-  # (가) 원격 기본 브랜치에서 FR 이 done 이다. 자기 발행 태그의 커밋에서 이미 done 이면 이 작업이 닫은 것이다.
+  # (가) 원격 기본 브랜치에서 FR 이 done 이거나 awaiting-merge(구현을 마치고 PR 머지 대기)다.
+  #   자기 발행 태그의 커밋에서 이미 둘 중 하나면 이 작업이 마감한 것이다.
   if [[ "$def_known" -eq 1 ]]; then
     while IFS= read -r stem; do
       [[ -n "$stem" ]] || continue
       st="$(_dup_fr_status "$root" "$def_oid" "$stem")"
-      if [[ "$st" == "done" && -n "$own_pub_tgt" && "$(_dup_fr_status "$root" "$own_pub_tgt" "$stem")" == "done" ]]; then
-        continue
+      case "$st" in done|awaiting-merge) ;; *) continue ;; esac
+      if [[ -n "$own_pub_tgt" ]]; then
+        case "$(_dup_fr_status "$root" "$own_pub_tgt" "$stem")" in done|awaiting-merge) continue ;; esac
       fi
       if [[ "$st" == "done" ]]; then
         printf 'published\t다른 곳에서 발행했습니다: 원격 %s 에서 FR %s 이 done 입니다\n' "$def" "$stem"
-        found=1
+      else
+        printf 'published\t다른 곳에서 구현했습니다: 원격 %s 에서 FR %s 이 awaiting-merge(PR 머지 대기) 입니다 — 더 할 일이 있으면 validated 로 되돌린 커밋을 먼저 push 하십시오\n' "$def" "$stem"
       fi
+      found=1
     done <<EOF
 $stems
 EOF

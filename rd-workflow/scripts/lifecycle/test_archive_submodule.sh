@@ -1543,6 +1543,8 @@ ok_if "AC6: fr 문구 없음" out_lacks "이번 fr 브랜치에서"
 
 # ac11_run <name> — AC6 fixture 의 libs/prod 원격 조회를 늦추고 RD_MERGE_FETCH_TIMEOUT=1 로 archive 를 백그라운드에서 돌린다.
 #   원격 조회가 시작되면(표식) 그 순간 출력에 시작 줄이 있는지 AC11_EARLY 에 남긴다.
+#   상한 시계(_rd_run_limited 의 `sleep 1`)는 표식이 생긴 뒤에 시작하게 한다. 부하가 크면 git 이 늦춘 원격을 띄우기 전에
+#   상한이 먼저 끝나 표식이 남지 않는다. 표식을 기다리는 횟수는 끝이 있다 — 원격이 끝내 뜨지 않으면 AC11_EARLY 단언이 실패한다.
 #   늦춘 원격은 지연(sleep 60)을 마치면 완료 표식을 남긴다. archive 가 돌아온 순간 그 표식이 있으면 상한이 듣지 않고
 #   원격을 끝까지 기다린 것이므로 AC11_LATE=1 이다. 경과 시간(AC11_EL)은 표시용이다 — archive 의 원격 조회 밖 단계도
 #   들어가 부하에서 늘어나므로 판정에 쓰지 않는다. 전역 ARCH_OUT ARCH_RC AC11_EL AC11_EARLY AC11_LATE
@@ -1553,10 +1555,19 @@ ac11_run() {
   t0=$SECONDS
   # 백그라운드 서브셸은 스위트의 EXIT·ERR trap 과 set -e 를 물려받는다 — 풀어 두어야 archive 실패 뒤에도 rc 를 남긴다.
   ( trap - EXIT ERR; set +e; cd "$CASE_REPO" || exit 1
+    export AC11_MARK="$mark"
+    sleep() {
+      local i=0
+      if [[ "$1" == 1 ]]; then
+        while [[ ! -s "$AC11_MARK" && "$i" -lt 1200 ]]; do command sleep 0.1; i=$((i + 1)); done
+      fi
+      command sleep "$@"
+    }
+    export -f sleep
     RD_MERGE_FETCH_TIMEOUT=1 bash rd-workflow/scripts/lifecycle/archive.sh --no-remote \
       --force-skip-review-check 테스트 --allow-status-mismatch 테스트 >"$outf" 2>&1; echo $? >"$rcf" ) &
   pid=$!
-  while [[ ! -e "$mark" && "$i" -lt 600 ]] && kill -0 "$pid" 2>/dev/null; do sleep 0.1; i=$((i + 1)); done
+  while [[ ! -e "$mark" && "$i" -lt 1200 ]] && kill -0 "$pid" 2>/dev/null; do sleep 0.1; i=$((i + 1)); done
   AC11_EARLY=0; [[ -e "$mark" ]] && grep -qF "$want" "$outf" && AC11_EARLY=1
   wait "$pid" || true
   AC11_LATE=0; [[ -e "$done_mark" ]] && AC11_LATE=1

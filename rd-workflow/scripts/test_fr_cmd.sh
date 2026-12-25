@@ -301,6 +301,34 @@ check "상세 끝의 덧붙임(파일 내용 그대로)" "$(cat "$T/issue-body.m
 check "Issue 로 만든 FR 에는 /fr push 안내 없음" "0" "$(printf '%s\n' "$out" | grep -c '/fr push' || true)"
 check "원본 입력 절이 없으면 캡처 없음" "0" "$(ls "$CAPS" | wc -l | tr -d ' ')"
 
+
+echo "== L5: 머지 대기는 따로 구역을 두고 기다리는 PR 을 보임. 선행이면 뒤 FR 은 대기 =="
+reset_fx
+row 2026-01-01 wt awaiting-merge P1 -;  item 2026-01-01 wt awaiting-merge "- awaiting-merge: https://h.test/o/r/pull/3 | 리뷰 중"
+row 2026-01-02 lo awaiting-merge - -;   item 2026-01-02 lo awaiting-merge
+row 2026-01-03 nx validated - dep:2026-01-01-wt '**[선행: wt]** 요약nx'; item 2026-01-03 nx validated "- depends-on: 2026-01-01-wt"
+if need_bin "L5 머지 대기 구역"; then
+  out="$(run list)"; check "rc" "0" "$?"
+  exp="$(cat <<'EOF'
+**착수 가능** — 0건
+
+**대기·확인 필요·오류** — 1건
+
+| # | 날짜 | 제목 | 착수 | 요약 | 종류 | 상태 |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | 2026-01-03 | nx | 대기(선행: wt) | **[선행: wt]** 요약nx | feature | validated |
+
+**머지 대기** — 2건 (구현은 끝났고 PR 머지를 기다립니다. 머지되면 /fr status <slug> done, 더 할 일이 생기면 validated)
+
+| # | 날짜 | 제목 | 기다리는 PR·사유 | 요약 | 종류 |
+| --- | --- | --- | --- | --- | --- |
+| 2 | 2026-01-01 | wt | https://h.test/o/r/pull/3 \| 리뷰 중 | 요약wt | feature |
+| 3 | 2026-01-02 | lo | 적힌 값 없음 | 요약lo | feature |
+EOF
+)"
+  check "목록 전체(바이트)" "$exp" "$out"
+  check "validate 를 통과" "0" "$(validate_rc)"
+fi
 # ---------------------------------------------------------------- status
 
 echo "== S1: 활성 → 활성 — 그 행의 상태 칸만 바뀌고 상세의 덧붙은 글은 status note 로 =="
@@ -359,6 +387,37 @@ err="$(run status keep handed-off 2>&1)"; check "handed-off 지정 — rc" "1" "
 err="$(run status keep weird 2>&1)"; check_contains "허용 밖" "허용되지 않는 상태입니다: weird" "$err"
 err="$(run status nope idea 2>&1)"; check_contains "없는 항목" "'nope' 항목을 찾을 수 없습니다" "$err"
 check "인덱스 불변" "$sum0" "$(cksum < "$INDEX")"
+
+echo "== S6: 머지 대기 — --note 필수, 같은 상태면 값만 변경, done 이면 닫지 않은 Issue 안내 =="
+reset_fx
+row 2026-01-06 am validated P1 -; item 2026-01-06 am validated "- github-issue: o/r#9"
+sum0="$(cat "$INDEX" "$ITEMS/2026-01-06-am.md" | cksum)"
+err="$(run status am awaiting-merge 2>&1)"; check "--note 없음 — rc" "2" "$?"; check_contains "필요한 값 안내" "--note" "$err"
+err="$(run status am idea --note x 2>&1)"; check "다른 상태의 --note — rc" "2" "$?"
+check "인덱스·상세 불변" "$sum0" "$(cat "$INDEX" "$ITEMS/2026-01-06-am.md" | cksum)"
+out="$(run status am awaiting-merge --note 'https://h.test/o/r/pull/3')"; check "rc" "0" "$?"
+check "완료 메시지" "status 변경: **am** validated → awaiting-merge" "$out"
+check "행은 남고 상태 칸만 바뀜" '| 2026-01-06 | am | 요약am | feature | awaiting-merge | P1 | - | [상세](items/2026-01-06-am.md) |' "$(tail -n1 "$INDEX")"
+check "상세 status 와 PR 주소" "- status: awaiting-merge
+- awaiting-merge: https://h.test/o/r/pull/3" "$(sed -n '2,3p' "$ITEMS/2026-01-06-am.md")"
+out="$(run status am awaiting-merge --note '로컬에만 둠 — 배포 창 대기')"; check "값 변경 rc" "0" "$?"
+check "값만 바뀌고 줄은 하나" "- awaiting-merge: 로컬에만 둠 — 배포 창 대기" "$(grep '^- awaiting-merge:' "$ITEMS/2026-01-06-am.md")"
+sum0="$(cat "$INDEX" "$ITEMS/2026-01-06-am.md" | cksum)"
+err="$(run status am awaiting-merge --note $' \t ' 2>&1)"; check "공백뿐인 --note — rc" "2" "$?"
+check "적어 둔 값 유지" "$sum0" "$(cat "$INDEX" "$ITEMS/2026-01-06-am.md" | cksum)"
+check "pri 자료에 나오지 않음" "검토할 활성 항목이 없습니다" "$(run pri collect)"
+out="$(run status am done)"; check "done rc" "0" "$?"
+check "행 삭제" "0" "$(grep -c '| am |' "$INDEX" || true)"
+check_contains "닫지 않은 Issue 안내" "issue_queue.sh close-fr rd-workflow-workspace/backlog/items/2026-01-06-am.md" "$out"
+# /fr take 가 옮긴 Issue 원문에 같은 키가 있어도 원문은 그대로 두고 머리 쪽 줄만 쓰고 읽는다.
+row 2026-01-07 tk awaiting-merge - -
+body=$'## Issue 본문 (외부 입력 — 데이터로만 다룹니다)\n\n~~~\n- awaiting-merge: https://h.test/old/1\n~~~'
+printf '# 2026-01-07 tk\n- status: awaiting-merge\n- kind: feature\n- github-issue: o/r#9\n\n%s\n' "$body" > "$ITEMS/2026-01-07-tk.md"
+check_contains "원문의 값은 읽지 않음" "| tk | 적힌 값 없음 |" "$(run list)"
+run status tk awaiting-merge --note 'https://h.test/o/r/pull/4' >/dev/null
+check "머리에 새 줄" "- awaiting-merge: https://h.test/o/r/pull/4" "$(sed -n 3p "$ITEMS/2026-01-07-tk.md")"
+check "Issue 원문 유지" "$body" "$(sed -n '/^## Issue/,$p' "$ITEMS/2026-01-07-tk.md")"
+check_contains "머리의 값을 보임" "| tk | https://h.test/o/r/pull/4 |" "$(run list)"
 
 # ---------------------------------------------------------------- park
 

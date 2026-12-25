@@ -280,7 +280,7 @@ fn cmd_validate(src: &Source) -> Output {
                 stem,
                 "\tstatus 값 오류 (값: ".as_bytes(),
                 sht,
-                ") — 허용값: idea validated ready-for-request blocked done dropped parked handed-off\n".as_bytes(),
+                ") — 허용값: idea validated ready-for-request blocked awaiting-merge done dropped parked handed-off\n".as_bytes(),
             ]));
             viol = true;
         }

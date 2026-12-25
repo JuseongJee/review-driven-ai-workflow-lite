@@ -84,7 +84,7 @@
    | `stream<TAB><번호><TAB><stem,stem><TAB><소유 경로;…>` | 함께 띄울 줄기. 같은 파일을 고치는 FR 을 최대 3건 묶음 |
    | `hold<TAB><stem><TAB><사유>` | 이번에는 띄우지 않음. 사유는 `실행 중 줄기 <slug> 의 FR`·`겹침 보류 — <FR> 와 같은 파일, 줄기당 3건 상한`·`실행 중 줄기 <slug> 와 겹침`·`동시 줄기 상한 <N>` |
    | `unread<TAB><stem><TAB><사유>` | 대화형 전용. `related files` 에 값이 있지만 경로를 읽지 못해 겹침을 판정하지 못한 FR. 이 FR 은 `stream` 이나 `hold` 줄에도 나옵니다 |
-   | `skip<TAB><stem><TAB><사유>` | 대상이 아님. 사유는 `상태 <status>`, readiness 판정(선행 FR 미완 등), `이번 회차 중복 착수`(`--exclude` 로 뺌). `--slugs` 로 지정한 FR 이 이미 `done` 이면 `상태 done` 으로 나옵니다 |
+   | `skip<TAB><stem><TAB><사유>` | 대상이 아님. 사유는 `상태 <status>`, readiness 판정(선행 FR 미완 등), `이번 회차 중복 착수`(`--exclude` 로 뺌). `--slugs` 로 지정한 FR 이 이미 `done` 이면 `상태 done` 으로 나옵니다. `상태 awaiting-merge` 는 구현을 마치고 PR 머지를 기다리는 FR 입니다. `--slugs` 로 지정해도 띄우지 않으며, 「뺀 FR」 표 이유에 `머지 대기 — <상세의 awaiting-merge 값>` 으로 적습니다 |
    | `stale<TAB><slug><TAB>로컬 브랜치 fr/<slug> 없음` | 대화형 전용. `active.tsv` 에 남은 끝난 줄기의 낡은 줄. 이 줄의 FR·소유 경로는 보류에 쓰지 않았고 동시 상한에도 세지 않았습니다 |
    | `order<TAB><stem><TAB><readiness>` | 무인 전용. 우선순위 순 실행 후보 |
 
@@ -342,6 +342,7 @@ MSG
    - 마지막 줄이 `NOT-CLOSED <s> (worktree 또는 로컬 브랜치 fr/<s> 가 남음)` 이면 함께 나온 `rd task list` 줄(예: 「정리 보류 — 점유」)이 정리 보류 사유입니다. 사유를 없앤 뒤 `close.sh <s>` 를 다시 부릅니다.
    - 마지막 줄이 `NOT-CLOSED <s> (git pull --ff-only 실패)` 면 기본 체크아웃 갱신이 실패한 것입니다. `git status` 로 원인(미커밋 변경, 갈라진 이력)을 확인해 없앤 뒤 다시 부릅니다.
    - 사유를 없앨 수 없으면 사용자에게 사유와 남은 worktree 경로·브랜치 `fr/<s>` 를 알립니다. `active.tsv` 의 줄은 남아 있으므로 로컬 브랜치 `fr/<s>` 가 있는 동안 그 줄기의 소유 파일은 재선정에서 계속 보류됩니다.
+   - 그 줄기의 FR 상태를 확인합니다. 마감 보고에 머지되지 않은 코드 PR(또는 로컬에만 둔 사유)이 있는데 FR 이 `done`·`validated` 면 `bash rd-workflow/scripts/fr_cmd.sh status <slug> awaiting-merge --note "<PR 주소 또는 사유>"` 로 고치고 커밋합니다. 그래야 재선정이 끝난 FR 을 다시 고르지 않고 남은 머지가 `/fr list` 에 보입니다. 이 FR 은 `--exclude` 에 넣지 않습니다(`pick.sh` 가 상태로 뺍니다). 다음 상태는 `fr/status.md` 의 `awaiting-merge` 규칙을 따릅니다.
 3. 보고의 「호출 세션」 담당 행동을 처리합니다. 흔한 것은 테스트 등록(줄기가 테스트 목록 파일을 소유하지 않아 마감 보고로 넘긴 것)과 문서 한 줄 보완입니다. 테스트 등록·검증은 프로젝트 규칙의 검증·테스트 등록 절차를 따릅니다. 등급은 프로젝트 규칙의 등급 판정을 따르고, 고친 영역의 검증을 돌려 통과를 확인합니다.
 4. FR 후보: `rd-workflow/config/workflow.json` 의 `fr_do_auto_register` 가 `true` 가 아니면(파일·키가 없거나 다른 값 — 기본) 마감 보고의 FR 후보 전부(리뷰 `범위 밖:` 줄과 발견한 징후)를 후보마다 근거와 등록 추천·이유를 붙여 사용자에게 보이고, 둘을 가르지 않고 선택 창으로 등록할 것을 한 번에 묻습니다. 추천은 줄기 마감 보고의 추천을 바탕으로 하고 아래 2항의 기준을 참고합니다. 줄기가 이미 발행했으므로 이 질문은 병합·발행을 막지 않습니다. 사용자가 고른 것만 `/fr add` 절차로 등록하고, 답이 없으면 등록하지 않습니다.
 

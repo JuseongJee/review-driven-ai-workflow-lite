@@ -677,6 +677,10 @@ JSON
   # 인계 파일 첫 줄 모양이 바뀌면 세션 인계 문구의 `작업: <제목>` 줄이 조용히 빠집니다.
   [ "$(bash -c "source '$r/rd-workflow/scripts/lifecycle/session_launch.sh'; _session_handoff_title '$h'")" = t ] \
     && P "$n 인계 문구가 제목을 읽음" || F "$n" "인계 파일 제목을 읽지 못함: $(head -1 "$h")"
+  # 기동 문구는 인계 파일의 절을 이름으로 가리킵니다. 그 이름의 절이 없으면 줄기가 작업 범위를 짐작합니다.
+  local sec
+  sec="$(bash -c "source '$r/rd-workflow/scripts/lifecycle/session_launch.sh'; session_handoff_text s1 REQUEST.md '$r' '$h'" | sed -n "s/^확정 결정: .*그 파일의 '\\(.*\\)' 밖의 행동은.*/\\1/p")"
+  [ -n "$sec" ] && grep -qxF "## $sec" "$h" && P "$n 기동 문구가 가리키는 절이 있음" || F "$n" "기동 문구가 가리키는 절 없음: '${sec}'"
 }
 
 handoff_design_qa() {
@@ -1036,9 +1040,11 @@ sc_box() { printf '%s\n❯\xc2\xa0%s\n%s\n' "$SC_BD" "$1" "$SC_BD"; }   # <입�
 SC_GHOST=$'\e[2m줄기 끝나면 전수 돌리고 publish 해\e[0m'          # 흐린 추천 입력어
 SCR_OK="$(sc_box '')"$'\n87% 174k/200k'
 # sc_run <이름> <대기초> [회차] — SC_OUT(마지막 줄) 과 prompt 횟수 SC_N 을 정합니다. 호출 전에 $T/$name.fake 에 상태·화면을 둡니다.
+#   화면 읽기 한 번의 상한(RD_LAUNCH_TIMEOUT, 기본 5초)은 풀어 둡니다. 가짜 herdr 는 늘 끝나는데, 부하로 늦으면 읽기가 끊겨
+#   「화면에서 가려짐」 으로 실패합니다. 대기 상한(<대기초>)은 그대로이며, 반복마다 판독을 마친 뒤에 봅니다.
 sc_run() {
   local d="$T/$1.fake"
-  FAKE_DIR="$d" HERDR_PANE_ID=p1 RD_FR_DO_COMPACT_POLL=1 bash "$SRC/fr_do/self_compact.sh" 80 "$2" ${3:+"$3"} > "$T/$1.out" 2>&1
+  FAKE_DIR="$d" HERDR_PANE_ID=p1 RD_LAUNCH_TIMEOUT=600 RD_FR_DO_COMPACT_POLL=1 bash "$SRC/fr_do/self_compact.sh" 80 "$2" ${3:+"$3"} > "$T/$1.out" 2>&1
   SC_OUT="$(tail -1 "$T/$1.out")"; SC_N="$(grep -c . "$d/prompt.log" 2>/dev/null || true)"; SC_N="${SC_N:-0}"
 }
 sc_case() { mkdir -p "$T/$1.fake"; echo "$2" > "$T/$1.fake/status.p1"; }

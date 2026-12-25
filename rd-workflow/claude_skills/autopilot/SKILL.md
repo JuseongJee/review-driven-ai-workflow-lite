@@ -373,6 +373,8 @@ compact 후에도 한계에 가까워지면:
      ```
      인자 없이 부르면 task-state 의 `source-fr` 집합 전부가 대상이다. `fr-done` 이 묶은 FR 전부의 `items/` status 와 인덱스 행 status 를 함께 `done` 으로 바꾸고, **인덱스 행 삭제는 `/fr archive`(아래 6단계)가 그 status 를 보고 수행한다** — `fr-done` 이 status 를 바꾸지 않으면 `/fr archive` 가 0건으로 끝나 FR 이 활성으로 남는다.
 
+     코드를 담은 팀 PR 이 아직 머지되지 않았으면 `fr-done` 전에 `bash rd-workflow/scripts/fr_cmd.sh status <slug> awaiting-merge --note "<PR 주소 또는 사유>"` 로 둔다(`fr/status.md` 규칙). `fr-done` 은 이 상태를 유지하고 auto-pick 은 이 FR 을 고르지 않는다.
+
      **실패해도 다음 단계(발행)를 멈추지 않는다.** exit 1(실패 1건 이상)이면 `fr-done` 출력을 최종 보고서의 「FR 정리 결과」 절에 그대로 옮기고(`auto_completion_report` 가 꺼진 프로젝트는 아카이브된 REQUEST 사본 말미에), §7 최종 보고에서 **발행 결과와 FR 정리 결과를 두 줄로 분리**해 보고한다. 재시도 대상 목록은 발행 후 task-state 가 초기화되므로 아카이브된 REQUEST 사본의 `## Source FR` 과 보고서의 「FR 정리 결과」 절에서 회수해 `bash rd-workflow/scripts/rd task fr-done <path>...` 로 다시 부른다. 상세는 `fr/archive.md` 참조.
 
   5. **REQUEST.md 비우기**: `REQUEST.md`를 초기 템플릿 상태로 되돌린다. `CURRENT_TASK.md`의 `## Short Title`은 건드리지 않는다 — 발행 때 `archive.sh` 가 비우고, fr 브랜치가 활성인 동안 `rd task set-title -` 는 거부된다.

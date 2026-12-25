@@ -217,7 +217,7 @@ pending_out_of_scope_guidance() {
 
 # --- Source FR 전부의 status 확인 (AC C-16) ---
 # 실존은 source_fr_resolve_list 가 이미 보장하므로 여기서 다시 확인하지 않는다.
-# done/dropped 가 아닌 FR 이 하나라도 있으면 첫 건에서 멈추지 않고 전부 모은다 —
+# done/dropped/awaiting-merge(PR 머지 대기 — 구현은 끝났고 작업 기록은 마감한다) 가 아닌 FR 이 하나라도 있으면 첫 건에서 멈추지 않고 전부 모은다 —
 # 사람이 REQUEST 아카이브 전에 한 번에 고칠 수 있어야 한다.
 # 판정 규칙은 공용 `_fr_status.sh` 가 소유한다 (값 = 첫 `- status:` 줄의 첫 토큰, 없으면
 # `- 상태:` 보충). 이 로드를 위쪽 조기 통과 경로보다 앞에 두지 않는 것이 계약이다 — 앞에
@@ -249,7 +249,7 @@ while IFS= read -r fr; do
     ' "$fr_file")"; then
     frs_v="${frs_out%%$'\034'*}"
     frs_raw="${frs_out#*$'\034'}"
-    if [[ "$frs_v" == "done" || "$frs_v" == "dropped" ]]; then
+    if [[ "$frs_v" == "done" || "$frs_v" == "dropped" || "$frs_v" == "awaiting-merge" ]]; then
       continue
     fi
     if [[ -z "$frs_v" ]]; then
@@ -281,7 +281,7 @@ fi
 echo "[guard] diff review가 통과했지만 REQUEST 아카이브가 완료되지 않았습니다." >&2
 while IFS=$'\t' read -r fr fr_status; do
   [[ -z "$fr" ]] && continue
-  echo "[guard] Source FR '${fr}'의 status가 ${fr_status}입니다 (done/dropped 필요)." >&2
+  echo "[guard] Source FR '${fr}'의 status가 ${fr_status}입니다 (done/dropped 필요, PR 머지를 기다리면 awaiting-merge)." >&2
 done <<< "$incomplete"
 if [[ "$pending_block" == "1" ]]; then
   # 아카이브 보류 + 기록 경로 밖 변경: 지금 아카이브하라는 안내는 틀린 다음 행동이다 (외부 검증이
@@ -315,7 +315,7 @@ else
 fi
 chained_command_notice
 gate_root_notice --cd-hint
-# reason: diff review는 통과했지만 Source FR 중 done/dropped가 아닌 항목이 남은 분기.
+# reason: diff review는 통과했지만 Source FR 중 done/dropped/awaiting-merge 가 아닌 항목이 남은 분기.
 guard_deny "pre_commit_archive_gate.incomplete-source-fr"
 }
 

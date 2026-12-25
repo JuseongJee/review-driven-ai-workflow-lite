@@ -93,6 +93,14 @@ cmp -s "$T/unres.exp" "$T/pick_slugs_unresolved.err" && P "pick_slugs_unresolved
 [ ! -s "$T/pick_slugs_unresolved.out" ] && P "pick_slugs_unresolved: stdout 빔" || F pick_slugs_unresolved "stdout 있음"
 fi
 
+# PR 머지를 기다리는 FR 은 --slugs 로 지정해도 띄우지 않고, 그 FR 을 선행으로 둔 FR 은 대기입니다.
+fx awaiting
+item w awaiting-merge P1 '`a/1`'; item n validated P2 '`b/1`' "${ST}w"
+if need_bin pick_awaiting; then
+pick pick_awaiting --mode interactive --slugs "w n"
+line pick_awaiting "skip	${ST}w	상태 awaiting-merge"; line pick_awaiting "skip	${ST}n	waiting:${ST}w"; count pick_awaiting stream 0; rc0 pick_awaiting
+fi
+
 # 감시 목록 줄은 로컬 브랜치 fr/<slug> 가 있을 때만 실행 중입니다. 없는 줄(gone)은 stale 로 냅니다(fr_branches 사실).
 fx stale
 git -C "$D" init -q && git -C "$D" -c user.name=t -c user.email=t@t commit -q --allow-empty -m i && git -C "$D" branch fr/live

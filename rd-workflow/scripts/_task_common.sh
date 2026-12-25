@@ -1477,7 +1477,7 @@ _fr_done_restore() {
 # _fr_done_items_step <canonical-path> — items/<file>.md 의 status 를 done 으로.
 # 현재 값은 공용 판정 규칙(_fr_status.sh)으로 읽는다. `- status:` 줄이 하나라도 있으면 그 첫
 # 줄을, 없으면 값이 있는 첫 `- 상태:` 줄을 `- status: done` 으로 바꾼다(change spec 3.3).
-# stdout: 사람이 보는 한 줄 보고 ("  items: ..."). return: 0=변경함 / 1=실패 / 2=건너뜀(이미 종료 상태)
+# stdout: 사람이 보는 한 줄 보고 ("  items: ..."). return: 0=변경함 / 1=실패 / 2=건너뜀(이미 종료 상태) / 4=머지 대기 유지
 _fr_done_items_step() {
   local rel="${1-}" abs rd_out tmp bak tok cls tgt srcl raw rest line want chk prev_raw prev_line body wrc tidy=0
   abs="${project_root}/${rel}"
@@ -1495,6 +1495,11 @@ _fr_done_items_step() {
   if [[ -z "$raw" || "$tgt" == "0" ]]; then
     printf "  items: 실패 — '- status:'·'- 상태:' 필드를 찾을 수 없습니다 (%s)\n" "$rel"
     return 1
+  fi
+  # awaiting-merge 는 PR 머지를 기다리는 FR 이다. 마감의 fr-done 이 done 으로 닫지 않는다 — 머지를 확인한 뒤 /fr status 로 닫는다.
+  if [[ "$tok" == "awaiting-merge" ]]; then
+    printf '  items: 건너뜀 (머지 대기 유지 — 머지를 확인하면 /fr status %s done)\n' "$(_task_source_fr_slug_from_path "$rel")"
+    return 4
   fi
   line="$(sed -n "${tgt}p" "$abs")"
   prev_raw="$raw"; prev_line="$line"
@@ -1603,7 +1608,7 @@ _fr_done_index_step() {
     function col(p, extra) { return (sum_idx > 0 && extra > 0 && p > sum_idx) ? p + extra : p }
     BEGIN {
       title_idx = 0; status_idx = 0; sum_idx = 0; pri_idx = 0; hn = 0; found = 0; changed = 0; bad = 0
-      nst = split("idea validated ready-for-request blocked done dropped parked handed-off", stl, " ")
+      nst = split("idea validated ready-for-request blocked awaiting-merge done dropped parked handed-off", stl, " ")
       for (i = 1; i <= nst; i++) okst[stl[i]] = 1
     }
     {
@@ -1783,6 +1788,11 @@ task_fr_done() {
     slug="$(_task_source_fr_slug_from_path "$target")"
     items_out="$(_fr_done_items_step "$target")"; items_rc=$?
     printf '%s\n' "$items_out"
+    if [[ "$items_rc" -eq 4 ]]; then
+      printf '  인덱스: 건너뜀 (머지 대기 유지)\n'
+      skipped=$((skipped + 1))
+      continue
+    fi
     index_out="$(_fr_done_index_step "$slug")"; index_rc=$?
     printf '%s\n' "$index_out"
 

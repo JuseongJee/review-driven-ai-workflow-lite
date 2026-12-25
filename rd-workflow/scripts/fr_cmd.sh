@@ -188,34 +188,35 @@ frc_detail_write() {
   fi
 }
 
-# frc_detail_set_status <파일> <새 status> [<revisit when 값>] — status 줄을 "- status: <값>" 으로 바꾼다.
+# frc_detail_set_status <파일> <새 status> [<키> <값>] — status 줄을 "- status: <값>" 으로 바꾼다.
 #   대상 줄은 rd task fr-done 과 같다: 첫 "- status:" 줄, 없으면 값을 준 "- 상태:" 줄. 값 뒤에 덧붙은 글은 "- status note:" 줄로 옮긴다.
-#   셋째 인자가 있으면 "- revisit when:" 줄도 바꾼다(없으면 status 줄 아래에 넣는다). 대상 줄이 없으면 rc 1.
+#   키를 주면 "- <키>:" 줄도 바꾼다(없으면 status 줄 아래에 넣는다). 대상 줄이 없으면 rc 1.
+#   awaiting-merge 줄은 첫 "## " 제목 앞에서만 찾는다 — 그 뒤에는 /fr take 가 옮긴 Issue 원문이 있을 수 있다.
 frc_detail_set_status() {
   local f="$1" want="$2" out has=0
-  [ "$#" -ge 3 ] && has=1
+  [ "$#" -ge 4 ] && has=1
   frc_tmpdir
   out="${FRC_TMP}/detail.new"
   fr_status_awk_vars
-  FRC_WANT="$want" FRC_REVISIT="${3-}" FRC_HAS_REVISIT="$has" \
+  FRC_WANT="$want" FRC_KEY="${3-}" FRC_VAL="${4-}" FRC_HAS_KEY="$has" \
   awk "${FR_STATUS_AWK_ARGS[@]}" "$FR_STATUS_AWK"'
-    BEGIN { frs_init(); frs_reset() }
-    { L[NR] = $0; frs_feed($0, NR); if (!rv && index($0, "- revisit when:") == 1) rv = NR }
+    BEGIN { frs_init(); frs_reset(); has = ENVIRON["FRC_HAS_KEY"] + 0; key = "- " ENVIRON["FRC_KEY"] ":"; head = (ENVIRON["FRC_KEY"] == "awaiting-merge") }
+    /^## / { body = 1 }
+    { L[NR] = $0; frs_feed($0, NR); if (has && !kl && !(head && body) && index($0, key) == 1) kl = NR }
     END {
       tgt = frs_status_line(); if (tgt == 0) tgt = frs_src_line()
       if (tgt == 0) exit 1
       raw = frs_src_raw(); tok = frs_value()
       note = ""
       if (frs_src_line() == tgt && raw != tok) { note = substr(raw, length(tok) + 1); sub(/^[ \t]+/, "", note) }
-      has = ENVIRON["FRC_HAS_REVISIT"] + 0
       for (i = 1; i <= NR; i++) {
         if (i == tgt) {
           print "- status: " ENVIRON["FRC_WANT"]
           if (note != "") print "- status note: " note
-          if (has && !rv) print "- revisit when: " ENVIRON["FRC_REVISIT"]
+          if (has && !kl) print key " " ENVIRON["FRC_VAL"]
           continue
         }
-        if (has && i == rv) { print "- revisit when: " ENVIRON["FRC_REVISIT"]; continue }
+        if (has && i == kl) { print key " " ENVIRON["FRC_VAL"]; continue }
         print L[i]
       }
     }' "$f" > "$out" || return 1
@@ -504,6 +505,18 @@ function emit(r,   t, pri, kind, gh, line) {
   print line " |"
 }
 function footer(s) { print ""; print s }
+# 머지 대기 행의 상세 파일에서 "- awaiting-merge:" 값을 읽는다(첫 "## " 제목 앞까지 — 뒤는 옮겨 온 Issue 원문일 수 있다). 상세의 status 도 awaiting-merge 면 SHOWN 에 넣는다 —
+# 이 값을 모르는 옛 rd-fr-index 가 판정 오류를 내도 「status 를 읽지 못한 FR」 로 겹쳐 내지 않는다.
+function wait_note(r,   f, x, v) {
+  f = ENVIRON["FRC_ITEMS_DIR"] "/" STEM[r] ".md"; v = ""
+  while ((getline x < f) > 0) {
+    if (x ~ /^## /) break
+    if (v == "" && index(x, "- awaiting-merge:") == 1) { v = substr(x, 18); sub(/\r$/, "", v); v = trim(v) }
+    if (x ~ /^- status:[ \t]*awaiting-merge([ \t\r]|$)/) SHOWN[STEM[r]] = 1
+  }
+  close(f)
+  return (v == "") ? "적힌 값 없음" : esc(v)
+}
 END {
   if (!HL || !("제목" in H) || !("상태" in H)) {
     print "fr_cmd.sh list: 인덱스 표(## 인덱스 아래 머리행의 제목·상태 칸)를 찾지 못했습니다." > "/dev/stderr"
@@ -522,6 +535,7 @@ END {
   for (r = 1; r <= nr; r++) {
     st = col(r, "상태")
     if (st == "blocked") nblocked++
+    if (st == "awaiting-merge") { STEM[r] = stem_of(r); PR[r] = prank(col(r, "우선순위")); DT[r] = col(r, "날짜"); ZW[++nw] = r; continue }
     if (st != "idea" && st != "validated" && st != "ready-for-request") continue
     STEM[r] = stem_of(r); PR[r] = prank(col(r, "우선순위")); DT[r] = col(r, "날짜")
     v = col(r, "우선순위"); if (v != "" && v != "-") HP = 1
@@ -538,7 +552,7 @@ END {
     if (VER[r] == "ready") Z1[++n1] = r; else Z2[++n2] = r
   }
 
-  if (na == 0) print "활성 항목이 없습니다"
+  if (na == 0) { if (nw == 0) print "활성 항목이 없습니다" }
   else if (!rd_ok) {
     sort_rows(Z0, n0); table_head()
     for (i = 1; i <= n0; i++) emit(Z0[i])
@@ -571,16 +585,28 @@ END {
     }
   }
 
+  if (nw > 0) {
+    sort_rows(ZW, nw)
+    if (na > 0) print ""
+    printf "**머지 대기** — %d건 (구현은 끝났고 PR 머지를 기다립니다. 머지되면 /fr status <slug> done, 더 할 일이 생기면 validated)\n\n", nw
+    print "| # | 날짜 | 제목 | 기다리는 PR·사유 | 요약 | 종류 |"; print "| --- | --- | --- | --- | --- | --- |"
+    for (i = 1; i <= nw; i++) {
+      r = ZW[i]; kind = col(r, "종류"); if (kind == "") kind = "-"
+      print "| " (++num) " | " col(r, "날짜") " | " col(r, "제목") " | " wait_note(r) " | " cut(col(r, "요약"), SUMMARY_MAX) " | " kind " |"
+    }
+  }
+
   if (nerr > 0) footer("관계 데이터 오류 " nerr "건 — bash rd-workflow/scripts/fr_relations.sh validate --root . 로 확인")
   if (nblocked > 0) footer("set-aside(blocked): " nblocked "건 — 복원은 /fr status <slug> validated")
   for (k = 1; k <= nv; k++) if (V[VO[k]] == "error:parse:status" && !(VO[k] in SHOWN)) { nun++; un = un (nun > 1 ? ", " : "") substr(VO[k], 12) }
-  if (nun > 0) footer("status 를 읽지 못한 FR " nun "건: " un " — 상세 파일의 \"- status:\" 를 허용값(idea validated ready-for-request blocked done dropped parked handed-off) 하나로 고치십시오. 확인: bash rd-workflow/scripts/fr_relations.sh validate --root .")
+  if (nun > 0) footer("status 를 읽지 못한 FR " nun "건: " un " — 상세 파일의 \"- status:\" 를 허용값(idea validated ready-for-request blocked awaiting-merge done dropped parked handed-off) 하나로 고치십시오. 확인: bash rd-workflow/scripts/fr_relations.sh validate --root .")
   if (!rd_ok) footer("관계 판정 불가 — 의존 상태를 표시하지 않습니다 — " ENVIRON["FRC_RD_WHY"])
   if (!ip_ok) footer("진행 중 판정 불가 — 진행 중 표시를 하지 않습니다")
 }'
 
 # list — 활성 FR(idea·validated·ready-for-request)을 표로 낸다. 읽기 전용.
 #   판정(fr_relations.sh readiness)이 되면 두 구역(착수 가능 / 대기·확인 필요·오류), 안 되면(rc 2) 구역 없이 표 하나와 경고 줄.
+#   머지 대기(awaiting-merge) FR 은 끝에 따로 구역을 두고 상세의 "- awaiting-merge:" 값(PR 주소나 사유)을 보인다.
 #   진행 중(fr_relations.sh in-progress)인 FR 은 착수 칸만 "진행 중(<단계>)" 으로 바꾼다. 번호(#)는 두 구역에 걸쳐 이어진다.
 cmd_list() {
   local rd_ok=1 ip_ok=1 rd_why=""
@@ -592,7 +618,7 @@ cmd_list() {
     : > "${FRC_TMP}/rd.out"
   fi
   bash "${SCRIPT_DIR}/fr_relations.sh" in-progress --root "$ROOT" > "${FRC_TMP}/ip.out" 2>/dev/null || { ip_ok=0; : > "${FRC_TMP}/ip.out"; }
-  FRC_RD="${FRC_TMP}/rd.out" FRC_IP="${FRC_TMP}/ip.out" FRC_RD_OK="$rd_ok" FRC_IP_OK="$ip_ok" FRC_RD_WHY="$rd_why" \
+  FRC_RD="${FRC_TMP}/rd.out" FRC_IP="${FRC_TMP}/ip.out" FRC_RD_OK="$rd_ok" FRC_IP_OK="$ip_ok" FRC_RD_WHY="$rd_why" FRC_ITEMS_DIR="$FRC_ITEMS" \
     frc_awk "$FRC_INDEX" "$FRC_LIST_PROG"
 }
 
@@ -836,19 +862,39 @@ frc_restore_row() {
     cmd_index_row )
 }
 
-# status <short-title> <new-status>
+# status <short-title> <new-status> [--note <PR 주소 또는 사유>]
+#   --note 는 awaiting-merge(구현을 마치고 PR 머지 대기)에만 쓰고 그때는 필수다. 상세의 "- awaiting-merge:" 줄에 적는다.
+#     이미 awaiting-merge 면 그 줄만 바꾼다.
 #   찾는 순서: 활성 인덱스 → PARKED 인덱스 → items/ 상세 파일. 전이:
-#     인덱스 행 있음 → 활성(idea·validated·ready-for-request·blocked): 상태 칸 변경 / → done·dropped: 행 삭제 + fr 캡처 이동
+#     인덱스 행 있음 → 활성(idea·validated·ready-for-request·blocked·awaiting-merge): 상태 칸 변경 / → done·dropped: 행 삭제 + fr 캡처 이동
 #     PARKED 행 있음 → 활성: 활성 인덱스에 행 복원 + PARKED 행 삭제 / → done·dropped: PARKED 행 삭제 + fr 캡처 이동
 #     상세만 있음   → 활성: 활성 인덱스에 행 복원 / done ↔ dropped: 상세만
 #   모든 전이에서 상세 파일의 status 줄을 바꾼다. dropped 면 선점한 Issue 를 푼다(issue_queue.sh release-fr).
 cmd_status() {
-  local title="${1-}" new="${2-}" loc="" cur="" stem="" sum="" date="" dcell="" info cnt detail tclass f n=0 rc=0 gh
-  if [ -z "$title" ] || [ -z "$new" ] || [ "$#" -gt 2 ]; then
-    echo "사용법: /fr status <short-title> <new-status>" >&2; return 2
+  local title="" new="" note="" has_note=0 loc="" cur="" stem="" sum="" date="" dcell="" info cnt detail tclass f n=0 rc=0 gh
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --note)
+        [ "$#" -ge 2 ] || { echo "fr_cmd.sh status: --note 에 값이 없습니다." >&2; return 2; }
+        note="$2"; has_note=1; shift 2 ;;
+      *)
+        if [ -z "$title" ]; then title="$1"; elif [ -z "$new" ]; then new="$1"; else title=""; break; fi
+        shift ;;
+    esac
+  done
+  if [ -z "$title" ] || [ -z "$new" ]; then
+    echo '사용법: /fr status <short-title> <new-status> (awaiting-merge 는 --note "<PR 주소 또는 사유>" 필요)' >&2; return 2
+  fi
+  if [ "$new" = "awaiting-merge" ]; then
+    [ -n "${note//[[:space:]]/}" ] || note=""
+    case "$note" in
+      ""|*$'\n'*) echo '기다리는 PR 주소나 PR 을 올리지 않은 사유를 한 줄로 주십시오: --note "<PR 주소 또는 사유>". 아무것도 바꾸지 않았습니다.' >&2; return 2 ;;
+    esac
+  elif [ "$has_note" -eq 1 ]; then
+    echo "--note 는 awaiting-merge 에만 씁니다. 아무것도 바꾸지 않았습니다." >&2; return 2
   fi
   case "$new" in
-    idea|validated|ready-for-request|blocked) tclass="active" ;;
+    idea|validated|ready-for-request|blocked|awaiting-merge) tclass="active" ;;
     done|dropped) tclass="terminal" ;;
     handed-off) echo 'handed-off 는 `/fr push` 로만 만들어집니다' >&2; return 1 ;;
     parked) printf 'parked 로 바꾸려면 `/fr park %s` 를 쓰십시오(재평가 조건 입력 필요).\n' "$title" >&2; return 1 ;;
@@ -888,6 +934,13 @@ EOF
     printf 'handed-off 는 팀 Issue 로 넘긴 항목입니다. 다시 맡으려면 그 Issue 를 `/fr take` 로 집으십시오: %s\n' "${gh:--}" >&2
     return 1
   fi
+  if [ "$new" = "awaiting-merge" ]; then
+    [ -f "$detail" ] || { echo "상세 파일이 없어 기다리는 PR 을 적을 수 없습니다: ${detail}. 아무것도 바꾸지 않았습니다." >&2; return 1; }
+    if [ "$cur" = "$new" ]; then
+      frc_detail_set_status "$detail" "$new" "$new" "$note" || { echo "상세 파일을 바꾸지 못했습니다: ${detail}" >&2; return 1; }
+      printf '머지 대기 값 변경: **%s** — %s\n' "$title" "$note"; return 0
+    fi
+  fi
   if [ "$cur" = "$new" ]; then echo "이미 ${new} 상태입니다"; return 0; fi
 
   case "${loc}:${tclass}" in
@@ -912,7 +965,8 @@ EOF
   esac
 
   if [ -f "$detail" ]; then
-    frc_detail_set_status "$detail" "$new" \
+    if [ "$has_note" -eq 1 ]; then set -- "$new" "$note"; else set --; fi
+    frc_detail_set_status "$detail" "$new" "$@" \
       || echo "경고: 상세 파일의 status 줄을 바꾸지 못했습니다(- status: 줄 없음): ${detail} — 직접 \"- status: ${new}\" 로 고치십시오." >&2
   else
     echo "경고: 상세 파일이 없어 status 를 바꾸지 못했습니다: ${detail}" >&2
@@ -922,6 +976,13 @@ EOF
   if [ "$tclass" = "terminal" ] && [ "$loc" != "detail" ]; then
     if frc_move_captures "$title"; then printf 'raw capture 이동: %d건\n' "$FRC_MOVED"
     else echo "raw capture 이동 실패 — 재실행: bash rd-workflow/scripts/rd task archive-captures --stages fr --title ${title}"; fi
+  fi
+  if [ "$cur" = "awaiting-merge" ] && [ "$new" = "done" ] && [ -f "$detail" ]; then
+    gh="$(frc_detail_field "$detail" github-issue)"
+    case "$gh" in
+      ""|-) ;;
+      *) printf '남은 일: 머지를 기다리느라 닫지 않은 Issue(%s)를 닫으십시오: bash rd-workflow/scripts/issue_queue.sh close-fr %q --skip-closed --commit-url <머지된 PR 주소>\n' "$gh" "${detail#"$ROOT"/}" ;;
+    esac
   fi
   if [ "$new" = "dropped" ]; then
     if [ -f "${SCRIPT_DIR}/issue_queue.sh" ]; then
@@ -997,7 +1058,7 @@ EOF
     || { echo "PARKED 인덱스에는 추가했지만 활성 인덱스의 행을 지우지 못했습니다 — ${FRC_INDEX} 에서 '${title}' 행을 지우고 상세의 status 를 parked 로 고치십시오." >&2; return 1; }
   detail="${FRC_ITEMS}/${stem}.md"
   if [ -f "$detail" ]; then
-    frc_detail_set_status "$detail" parked "$revisit" \
+    frc_detail_set_status "$detail" parked "revisit when" "$revisit" \
       || echo "경고: 상세 파일의 status 줄을 바꾸지 못했습니다(- status: 줄 없음): ${detail} — 직접 고치십시오." >&2
   else
     echo "경고: 상세 파일이 없습니다: ${detail} — 인덱스만 옮겼습니다." >&2
@@ -1135,7 +1196,7 @@ cmd_usage() {
 - `/fr groom [--ask] [<제목들>]` — idea FR 을 조사해 권장 판정(validated·parked·dropped)대로 자동 정리하고, 판단이 필요한 것만 질문 (`--ask` 면 반영 전에 권장표 전체를 확인받음, 제목 없으면 idea 전부, `fr-groom` skill 호출. 모델까지 올리려면 `/fr-groom` 직접 입력)
 - `/fr archive` — done 항목 인덱스에서 일괄 삭제
 - `/fr park <제목>` — 항목을 parked로 이동
-- `/fr status <제목> <상태>` — 항목 상태 변경
+- `/fr status <제목> <상태>` — 항목 상태 변경 (PR 머지 대기는 `awaiting-merge --note "<PR 주소 또는 사유>"`)
 - `/fr take` — 팀 GitHub Issue 하나를 골라 선점하고 FR 을 만들어 착수
 - `/fr push [제목]` — 내 FR 을 팀 GitHub Issue 로 넘김 (FR 은 handed-off 로 닫힘)
 - `/fr do [--model <값>] [--effort <값>] [<slug들>]` — 여러 FR 을 줄기로 묶어 병렬로 띄우고 감시·발행 허가·마감까지 처리 (터미널 herdr)

@@ -159,7 +159,7 @@ created-at=2026-07-05-1030
   - `rd task guard --mode promote`: `--source-fr <path> ...` 인자값(반복 가능), 인자 없으면 **`-` 리셋** (이전 작업 stale 값 차단). guard 시점의 REQUEST.md는 작성 전이므로 추론하지 않는다.
   - `lifecycle/promote.sh`: `--source-fr` 인자(반복 가능) > `REQUEST.md ## Source FR` 해석(모든 유효 행) > `-`. 명시 인자가 있으면 REQUEST 를 읽지도 해석하지도 않는다. 미러 쓰기·검증·rerun 비교는 목록 전체를 대상으로 하고(줄 단위 목록 교체 + 정규화된 집합 비교), 복구 안내 명령 문자열도 목록 전체로 만든다 — 전체가 계약을 통과할 때만 제시하고, 하나라도 통과하지 못하면 부분 목록을 제시하지 않고 「사람이 확인」으로 넘긴다.
 - **리셋 시점**: `metadata_clear` (`lifecycle/archive.sh`·`lifecycle/promote_rollback.sh`) 가 `-`로 복원. `rd task set-title -` (아래 'Short Title reset' 참조) 도 허용 조건을 만족하면 `short-title` 과 함께 `-`로 되돌린다.
-- **done 처리**: `rd task fr-done` 이 묶은 FR 전부의 `items/` status 와 `FUTURE_REQUESTS.md` 인덱스 행 status 를 함께 `done` 으로 바꾼다(각각 독립 판정 — 한쪽만 종료 상태여도 다른 쪽을 마저 갱신). **인덱스 행 삭제는 여전히 `/fr archive` 몫**이고 **발행(merge·tag·push)은 `archive.sh` 몫**이다(둘 다 변경 없음). 실패해도 발행은 막지 않는다 — 결과는 completion report 의 「FR 정리 결과」 절로 옮겨 발행 결과와 분리 보고하고, 재시도 대상은 아카이브된 REQUEST 사본의 `## Source FR` 과 그 보고서 절에서 회수한다.
+- **done 처리**: `rd task fr-done` 이 묶은 FR 전부의 `items/` status 와 `FUTURE_REQUESTS.md` 인덱스 행 status 를 함께 `done` 으로 바꾼다(각각 독립 판정 — 한쪽만 종료 상태여도 다른 쪽을 마저 갱신). **인덱스 행 삭제는 여전히 `/fr archive` 몫**이고 **발행(merge·tag·push)은 `archive.sh` 몫**이다(둘 다 변경 없음). `dropped`·`handed-off`·`awaiting-merge`(PR 머지 대기) FR 은 바꾸지 않는다. 실패해도 발행은 막지 않는다 — 결과는 completion report 의 「FR 정리 결과」 절로 옮겨 발행 결과와 분리 보고하고, 재시도 대상은 아카이브된 REQUEST 사본의 `## Source FR` 과 그 보고서 절에서 회수한다.
 - **정정 CLI**: `bash rd-workflow/scripts/rd task source-fr` (조회, 줄 단위 목록 출력), `bash rd-workflow/scripts/rd task set-source-fr <값>...` (검증 후 설정 — 직접 파일 편집 금지), `bash rd-workflow/scripts/rd task fr-done [<값>...]` (done 처리).
 
 ### guard 판정 (`task_guard_decide`, 6순위)

@@ -532,6 +532,20 @@ run close-fr "$R/detail.md" --commit-url "$CURL"
 check close_fr_noop.rc "$RC" 0
 check close_fr_noop.nogh "$(glog)" ""
 
+# PR 머지를 기다리는 FR 의 Issue 는 닫지 않고, 기록 PR 본문에 Closes 참조도 내지 않는다. 선점 행은 남긴다.
+newcase close_fr_awaiting_merge
+printf '# t\n- status: awaiting-merge\n- github-issue: a/b#7\n' > "$R/detail.md"
+row a/b 7 x > "$RD_ISSUE_LEDGER"
+run close-fr "$R/detail.md" --skip-closed --commit-url "$CURL"
+check close_fr_awaiting_merge.rc "$RC" 0
+check close_fr_awaiting_merge.out "$OUT" "awaiting-merge a/b#7"
+check close_fr_awaiting_merge.nogh "$(glog)" ""
+has   close_fr_awaiting_merge.row "$(ledger)" "a/b${TAB}7${TAB}"
+run issue-refs "$R/detail.md" --closes
+check close_fr_awaiting_merge.closes "$OUT" ""
+run issue-refs "$R/detail.md"
+check close_fr_awaiting_merge.refs "$OUT" "a/b#7"
+
 newcase close_fr_empty_url
 detail 'a/b#7'; resp api_repos_a_b_issues_7 "$(ij open me)"
 row a/b 7 x > "$RD_ISSUE_LEDGER"

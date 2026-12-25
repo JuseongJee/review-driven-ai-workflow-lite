@@ -168,7 +168,7 @@ test_status_nonstandard() {
   _write_index "$fx" '| 2026-02-02 | c | 요약 | bug | obsolete | - | [상세](items/2026-02-02-c.md) |'
   _run_check "$fx"
   if [[ "$RC" -eq 0 ]] \
-     && printf '%s' "$ERR" | grep -qF "items/2026-02-02-c.md: 비표준 status (값: obsolete) — 허용값: idea validated ready-for-request blocked done dropped parked" \
+     && printf '%s' "$ERR" | grep -qF "items/2026-02-02-c.md: 비표준 status (값: obsolete) — 허용값: idea validated ready-for-request blocked awaiting-merge done dropped parked" \
      && ! printf '%s' "$ERR" | grep -q "비활성" \
      && printf '%s' "$OUT" | grep -q "불일치 0건, 비표준 status 1건"; then
     pass "5b(c): 비표준 값은 별도 유형 1줄, ② 비활성 줄 없음, 요약에 비표준 건수"

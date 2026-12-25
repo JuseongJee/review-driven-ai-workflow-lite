@@ -10,9 +10,10 @@ bash rd-workflow/scripts/fr_cmd.sh list
 
 표는 스크립트가 만듭니다. 아래는 그 출력이 뜻하는 것입니다.
 
-- **대상**: 인덱스(`FUTURE_REQUESTS.md`)의 상태가 `idea`·`validated`·`ready-for-request` 인 행. `blocked` 은 set-aside 상태라 행으로 내지 않고, 표 아래 `set-aside(blocked): N건 — 복원은 /fr status <slug> validated` 한 줄로만 냅니다. `handed-off` 를 비롯한 종료 상태는 나오지 않습니다.
+- **대상**: 인덱스(`FUTURE_REQUESTS.md`)의 상태가 `idea`·`validated`·`ready-for-request` 인 행. `awaiting-merge` 는 아래 「머지 대기」 구역에 따로 냅니다. `blocked` 은 set-aside 상태라 행으로 내지 않고, 표 아래 `set-aside(blocked): N건 — 복원은 /fr status <slug> validated` 한 줄로만 냅니다. `handed-off` 를 비롯한 종료 상태는 나오지 않습니다.
 - **구역 둘**: 「착수 가능」(판정이 `ready`) 과 「대기·확인 필요·오류」(나머지). 번호(`#`)는 두 구역에 걸쳐 이어집니다. "N번 검토해줘" 의 N 이 이 번호입니다.
 - **정렬**: 우선순위(P1 → P2 → P3 → `-`), 같으면 날짜 오름차순. 아래 구역에서 같은 시리즈는 `N` 오름차순으로 붙여 한 블록으로 내고, 블록은 그 안 최소 `N` 구성원의 우선순위 자리에 놓습니다. 시리즈 구성원은 제목 뒤에 `[<name> N/M]` 이 붙습니다(인덱스 `관계` 칸의 `series:<name>#N/M`). 시리즈 전체가 대기이면 그 블록은 위 구역에 한 행도 올라가지 않습니다.
+- **머지 대기**: `awaiting-merge` FR 이 있을 때만 두 구역 뒤에 나옵니다. 구현은 끝났고 PR 머지를 기다리는 FR 이라 착수 대상이 아닙니다. 칸은 `# | 날짜 | 제목 | 기다리는 PR·사유 | 요약 | 종류` 이고, `기다리는 PR·사유` 는 상세의 `- awaiting-merge:` 값을 자르지 않고 옮긴 것입니다(없으면 `적힌 값 없음`). 번호는 앞 구역에서 이어집니다. 다음 상태는 `fr/status.md` 의 `awaiting-merge` 규칙을 따릅니다.
 - **칸**: `# | 우선순위 | 날짜 | 제목 | 착수 | 요약 | 종류 | 상태 | GitHub`. `종류`·`GitHub` 는 인덱스 칸을 그대로 옮기고, 칸이 없거나 비면 `-` 입니다. 이 값은 상세 파일에서 읽지 않습니다. `우선순위`·`GitHub` 는 표에 나오는 활성 행이 모두 `-` 이면 칸째로 빠집니다(두 구역의 칸 구성은 같습니다).
 - **요약 칸**: 60자(문자 단위)까지만 내고, 잘렸으면 끝에 `…` 를 붙입니다. 전문은 `/fr inspect <short-title>` 로 봅니다.
 - **착수 칸**: `fr_relations.sh readiness` 의 판정을 옮긴 것입니다 — `착수 가능` / `대기(선행: <short-title>, …)` / `확인 필요(선행 dropped: <short-title>)` / `오류(<사유>)`. 진행 중인 FR(`fr_relations.sh in-progress` — task-state 의 Status 또는 `/fr do 줄기 <slug>`)은 구역과 순서는 그대로 두고 이 칸만 `진행 중(<단계>)` 으로 바뀝니다. 다시 착수하지 말라는 표시입니다.
@@ -22,4 +23,4 @@ bash rd-workflow/scripts/fr_cmd.sh list
   - `status 를 읽지 못한 FR N건: <short-title>, … — …` — 상세 파일의 status 를 읽지 못해 표에 나오지 않은 FR 입니다.
   - `관계 판정 불가 — 의존 상태를 표시하지 않습니다 — <사유>` — 판정을 할 수 없을 때입니다. 이때는 구역 없이 표 하나로 내고 착수 칸은 `-` 입니다.
   - `진행 중 판정 불가 — 진행 중 표시를 하지 않습니다`
-- 활성 항목이 0개이면 `활성 항목이 없습니다` 를 냅니다(set-aside 줄과 status 판독 불가 줄은 이때도 냅니다).
+- 활성 항목과 머지 대기가 모두 0개이면 `활성 항목이 없습니다` 를 냅니다(set-aside 줄과 status 판독 불가 줄은 이때도 냅니다).

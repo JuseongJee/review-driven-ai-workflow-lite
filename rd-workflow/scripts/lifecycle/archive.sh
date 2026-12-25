@@ -2001,6 +2001,7 @@ archive_close_issues() {
     while IFS= read -r line; do
       case "$line" in
         "closed "*) printf 'archive: Issue 를 닫았습니다: %s\n' "${line#closed }" ;;
+        "awaiting-merge "*) printf 'archive: FR 이 머지 대기(awaiting-merge)라 Issue 를 닫지 않았습니다: %s — 머지를 확인하고 /fr status <제목> done 으로 바꾸면 닫는 명령을 안내합니다\n' "${line#awaiting-merge }" ;;
         "skipped-closed "*) printf 'archive: Issue 가 이미 닫혀 있어 건너뜁니다: %s\n' "${line#skipped-closed }" ;;
         # 호스트 없는 선점 행은 어느 호스트인지 확정할 수 없어 지우지 않았다 — 남은 사실과 원격을 건드리지 않는 정리 명령을 보인다.
         "kept-row "*) kr="${line#kept-row }"

@@ -272,6 +272,8 @@ run_scenario P5 "같은 fixture 의 ls -la → 통과" \
 # 로드를 조기 통과 경로보다 앞당겨 iteration commit 을 막는 것.
 run_scenario S1 "status 'done (설명)' → 통과" \
   '`'"$ITEM"'`' "$ITEM" "done (설명)" 0 "-"
+run_scenario S1b "status 'awaiting-merge'(PR 머지 대기) → 통과" \
+  '`'"$ITEM"'`' "$ITEM" "awaiting-merge" 0 "-"
 run_scenario S2 "status 'idea (메모)' → 차단·원문 표시" \
   '`'"$ITEM"'`' "$ITEM" "idea (메모)" 2 "'idea' (원문: 'idea (메모)')"
 

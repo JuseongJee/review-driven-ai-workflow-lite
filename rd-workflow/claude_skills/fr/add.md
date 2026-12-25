@@ -69,5 +69,5 @@
 - 이 subcommand는 FR 등록만 합니다. REQUEST.md 작성이나 구현은 하지 않습니다.
 - 등록 대상이 rd-workflow 인프라 자체의 결함이면(소비 프로젝트 한정) FR로 등록하지 않고 `rd-workflow/docs/guides/workflow-defect-reporting.md` 규약(보고 파일 생성)을 따릅니다.
 - `/fr add` 는 `fr_github` 값과 상관없이 GitHub Issue 를 만들지 않습니다. `fr_github` 와 기존 `github-issue` 값은 `/fr list` 의 GitHub 칸 표시에만 남습니다. 팀 대기열로 넘기는 것은 `/fr push` 입니다.
-- 상태 허용값은 `idea`·`validated`·`ready-for-request`·`blocked`·`done`·`dropped`·`parked`·`handed-off` 입니다. 등록은 `idea` 로 시작합니다. `handed-off` 는 `/fr push` 로만 만들어집니다.
+- 상태 허용값은 `idea`·`validated`·`ready-for-request`·`blocked`·`awaiting-merge`·`done`·`dropped`·`parked`·`handed-off` 입니다. 등록은 `idea` 로 시작합니다. `handed-off` 는 `/fr push` 로만 만들어집니다.
 - `priority` 는 인덱스에서만 관리하고 상세 파일에는 넣지 않습니다(허용 값 `P1`·`P2`·`P3`·`-`, 바꾸는 것은 `/fr pri`).
