@@ -38,7 +38,7 @@ EOF
 chmod +x "$T/bin/"*
 export PATH="$T/bin:$PATH" RD_LAUNCH_STUB="$T/bin/launch"
 source "$SCRIPT_DIR/_test_fake_ps.sh"
-if rd_test_ps_unavailable; then rd_test_write_fake_ps "$T/bin" || exit 1; fi
+rd_test_write_own_ps "$T/bin" || exit 1   # 점유 판정이 바깥 프로세스를 대조하지 않게 한다
 printf '{"default_priority":["codex"],"tools":{"codex":{"bin":"bash"}}}' > "$T/tools.json"; echo '{}' > "$T/models.json"
 export REVIEW_TOOLS_CONFIG="$T/tools.json" RD_MODELS_CONFIG="$T/models.json"
 

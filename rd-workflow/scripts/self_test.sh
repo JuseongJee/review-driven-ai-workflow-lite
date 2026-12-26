@@ -1240,7 +1240,7 @@ _skill_frontmatter_ok() {  # $1=SKILL.md 경로
 }
 
 # 한 트리의 판정표 정합. 토폴로지 판정을 하지 않는다 — 불변 대상만 무조건 검사하고,
-# 배치가 갈리는 tpl·ship·publish 는 "있으면 플래그가 있어야 한다" 로 조건부 검사한다.
+# 배치가 갈리는 tpl·publish·fr-do-all 은 "있으면 플래그가 있어야 한다" 로 조건부 검사한다.
 # 미러 일치는 build_template.sh verify 소유이므로 여기서 비교하지 않는다.
 _skill_flag_scan() {  # $1=SKILL.md → "<frontmatter 안 키 개수>\t<값들을 | 로 이은 문자열>" (frontmatter 없으면 -1)
   # 값 하나만 보면 "빈 키 + true 중복" 처럼 키가 여러 개인 위반을 통과시킨다. 개수도 함께 돌려준다.
@@ -1287,7 +1287,7 @@ _skill_authority_tree() {  # $1=트리 경로
   local -a must_absent=(request-to-reviewed-plan final-diff-review small-task-implement fr fr-groom \
                         autopilot workflow-router brainstorming)
   local -a keep_always=()
-  local -a keep_if_present=(tpl ship publish)
+  local -a keep_if_present=(tpl publish fr-do-all)
   [[ -d "$tree" ]] || { echo "  $tree: 필수 디렉터리 부재" >&2; return 1; }
   for name in "${must_absent[@]}"; do
     f="$tree/$name/SKILL.md"

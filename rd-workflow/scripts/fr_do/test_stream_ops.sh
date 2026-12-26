@@ -81,6 +81,9 @@ chmod +x "$FB/hc"
 export PATH="$FB:$PATH"
 [ "$(command -v herdr)" = "$FB/herdr" ] && [ "$(command -v hc)" = "$FB/hc" ] || { echo "가짜 herdr·hc 가 PATH 맨 앞이 아님"; exit 1; }
 unset HERDR_ENV HERDR_PANE_ID HC_TERMINAL_ID ORCA_AGENT_SESSION_ID ORCA_TERMINAL_HANDLE
+# 제품의 짧은 호출 상한(기본 5초)은 풀어 둡니다. 가짜 herdr·hc 는 늘 바로 끝나는데, 부하로 늦으면 제품이 조회·화면 읽기를 끊어
+# 「화면에서 가려짐」·「조회 실패」 같은 다른 판정이 나옵니다. 이 파일에는 그 상한을 보는 사례가 없습니다.
+export RD_LAUNCH_TIMEOUT=600
 
 # --- 단언 ----------------------------------------------------------------
 P() { echo "PASS $1"; }
@@ -191,30 +194,35 @@ watch_stop() { kill "$WPID" 2>/dev/null; wait "$WPID" 2>/dev/null; }
 #   상태와 변화 표지처럼 두 파일을 바꿀 때는 변화 표지를 먼저 바꿉니다. 그 사이에 훑기가 끼어도 새 상태를 옛 표지로 보지 않습니다.
 fset() { printf '%s\n' "$2" > "$1.tmp" && mv -f "$1.tmp" "$1"; }
 
-# 대기 상한은 결함 판정 기준이 아니라 멈춤 방지 장치입니다. 기다리는 신호는 정상이면 반드시 오므로 상한은 결함일 때만 닿습니다.
-# 병렬 self_test 부하에서 watch 기동이 10초를 넘겨 대기가 먼저 끝나고 뒤 단언이 FAIL 했으므로 60초로 둡니다.
-# 상한에 닿으면 그 사실을 PASS 가 아닌 줄로 남기고 watch 를 멈춘 뒤 그 케이스를 끝냅니다(케이스는 서브셸에서 돕니다).
-# 뒤 대기를 이어 가면 대기마다 상한을 다 써서 실패 보고가 몇 분씩 늦어집니다.
-WAIT_CAP=60
-# wait_for <파일> <문자열> [횟수=1] — 문자열이 횟수만큼 나올 때까지 0.2초마다 봅니다(부하가 큰 병렬 실행에서 고정 sleep 을 피함).
+# 대기는 지난 시간이 아니라 감시의 진행(가짜 herdr·hc 의 상태 조회 수)으로 끝냅니다. 부하가 크면 훑기 한 번이 십수 초로 늘어
+# 정상으로 돌던 감시가 고정 상한에 걸렸습니다(2026-12-26 — 세 번 훑는 데 60초 초과). 아래 셋이면 그 사실을 PASS 가 아닌 줄로 남기고
+# 감시를 멈춘 뒤 그 케이스를 끝냅니다(케이스는 서브셸에서 돕니다). 뒤 대기를 이어 가면 실패 보고가 몇 분씩 늦어집니다.
+#   감시가 이미 끝났음 / 조회가 WAIT_CAP 초 동안 하나도 늘지 않음(멈춤) / 기다리는 것 없이 조회가 WAIT_SCANS 번 늘어남(내지 않는 결함)
+WAIT_CAP=120
+WAIT_SCANS=40
+calls_now() { local c; c="$(wc -l 2>/dev/null < "$WD/calls" | tr -d ' ')"; echo "${c:-0}"; }
+# 멈춘 감시는 자식 명령이 끝나야 TERM 을 처리하므로 KILL 로 끝냅니다(watch_stop 은 함께 멈춥니다).
+wait_fail() { echo "WAIT-TIMEOUT $1"; kill -9 "$WPID" 2>/dev/null; wait "$WPID" 2>/dev/null; exit 1; }
+# wait_until <설명> <조건 명령...> — 조건이 참이 될 때까지 0.2초마다 봅니다.
+wait_until() {
+  local what="$1" c0 last c idle=0; shift
+  c0="$(calls_now)"; last="$c0"
+  while ! "$@"; do
+    kill -0 "$WPID" 2>/dev/null || wait_fail "$what (감시가 끝나 있음)"
+    c="$(calls_now)"
+    if [ "$c" != "$last" ]; then last="$c"; idle=0; else idle=$((idle + 1)); fi
+    [ "$idle" -lt $(( WAIT_CAP * 5 )) ] || wait_fail "$what (${WAIT_CAP}초 동안 훑기 진행 없음)"
+    [ $(( c - c0 )) -lt "$WAIT_SCANS" ] || wait_fail "$what (조회 ${WAIT_SCANS}번 동안 나오지 않음)"
+    sleep 0.2
+  done
+}
 # watch_run 의 출력 파일은 백그라운드 자식이 열므로 첫 대기 때 아직 없을 수 있습니다. 그때 grep -c 는 아무것도 내지 않으므로 0 으로 셉니다.
-wait_for() {
-  local i=0 max=$(( WAIT_CAP * 5 )) c
-  while [ "$i" -lt "$max" ]; do
-    c="$(grep -cF -- "$2" "$1" 2>/dev/null)"; [ "${c:-0}" -ge "${3:-1}" ] && return 0
-    sleep 0.2; i=$((i + 1))
-  done
-  echo "WAIT-TIMEOUT wait_for '$2' x${3:-1} (${WAIT_CAP}초)"; watch_stop; exit 1
-}
+seen_times() { local c; c="$(grep -cF -- "$2" "$1" 2>/dev/null)"; [ "${c:-0}" -ge "$3" ]; }
+calls_reached() { [ "$(calls_now)" -ge "$1" ]; }
+# wait_for <파일> <문자열> [횟수=1] — 문자열이 횟수만큼 나올 때까지 기다립니다.
+wait_for() { wait_until "wait_for '$2' x${3:-1}" seen_times "$1" "$2" "${3:-1}"; }
 # settle <N> — watch 가 감시 반복을 N번 더 돌 때까지 기다립니다(가짜 herdr 의 agent get 호출 수 기준. 부하와 무관한 「그 사이 반복이 있었다」 보장).
-settle() {
-  local c0 c i=0; c0="$(wc -l 2>/dev/null < "$WD/calls" | tr -d ' ')"; c0="${c0:-0}"
-  while [ "$i" -lt $(( WAIT_CAP * 5 )) ]; do
-    c="$(wc -l 2>/dev/null < "$WD/calls" | tr -d ' ')"; [ "${c:-0}" -ge $(( c0 + $1 )) ] && return 0
-    sleep 0.2; i=$((i + 1))
-  done
-  echo "WAIT-TIMEOUT settle $1 (${WAIT_CAP}초)"; watch_stop; exit 1
-}
+settle() { wait_until "settle $1" calls_reached $(( $(calls_now) + $1 )); }
 watch_blocked_once() {
   local n=watch_blocked_once; local o="$T/$n.out"; watch_start $n
   printf 's1\t\n' > "$WS/active.tsv"; echo idle > "$WD/status.s1"
@@ -372,12 +380,10 @@ watch_queue_ignores_action_path() {
 
 # 감시가 도는 동안 발행 큐에 생존 표시(who=fr-do)를 남깁니다(작업 세션의 감시 없음 경고 근거).
 watch_beats_queue() {
-  local n=watch_beats_queue; local o="$T/$n.out" w i=0; watch_start $n
+  local n=watch_beats_queue; local o="$T/$n.out" w; watch_start $n
   w="$WR/.git/rd-workflow/publish-queue/WATCH"
   watch_run "$o"
-  while [ "$i" -lt $(( WAIT_CAP * 5 )) ] && ! grep -q '^who=fr-do$' "$w" 2>/dev/null; do sleep 0.2; i=$((i + 1)); done
-  watch_stop
-  [ "$i" -lt $(( WAIT_CAP * 5 )) ] || { echo "WAIT-TIMEOUT 생존 표시 who=fr-do (${WAIT_CAP}초)"; return; }
+  wait_for "$w" "who=fr-do"; watch_stop
   grep -q '^who=fr-do$' "$w" 2>/dev/null && grep -q '^at=[0-9]*$' "$w" && P "$n (생존 표시 who=fr-do)" || F "$n" "생존 표시 없음 — $(cat "$w" 2>&1 | tr '\n' '|')"
 }
 
@@ -1040,11 +1046,10 @@ sc_box() { printf '%s\n❯\xc2\xa0%s\n%s\n' "$SC_BD" "$1" "$SC_BD"; }   # <입�
 SC_GHOST=$'\e[2m줄기 끝나면 전수 돌리고 publish 해\e[0m'          # 흐린 추천 입력어
 SCR_OK="$(sc_box '')"$'\n87% 174k/200k'
 # sc_run <이름> <대기초> [회차] — SC_OUT(마지막 줄) 과 prompt 횟수 SC_N 을 정합니다. 호출 전에 $T/$name.fake 에 상태·화면을 둡니다.
-#   화면 읽기 한 번의 상한(RD_LAUNCH_TIMEOUT, 기본 5초)은 풀어 둡니다. 가짜 herdr 는 늘 끝나는데, 부하로 늦으면 읽기가 끊겨
-#   「화면에서 가려짐」 으로 실패합니다. 대기 상한(<대기초>)은 그대로이며, 반복마다 판독을 마친 뒤에 봅니다.
+#   대기 상한(<대기초>)은 반복마다 판독을 마친 뒤에 보므로 부하로 늦어도 첫 판독의 결과가 먼저입니다.
 sc_run() {
   local d="$T/$1.fake"
-  FAKE_DIR="$d" HERDR_PANE_ID=p1 RD_LAUNCH_TIMEOUT=600 RD_FR_DO_COMPACT_POLL=1 bash "$SRC/fr_do/self_compact.sh" 80 "$2" ${3:+"$3"} > "$T/$1.out" 2>&1
+  FAKE_DIR="$d" HERDR_PANE_ID=p1 RD_FR_DO_COMPACT_POLL=1 bash "$SRC/fr_do/self_compact.sh" 80 "$2" ${3:+"$3"} > "$T/$1.out" 2>&1
   SC_OUT="$(tail -1 "$T/$1.out")"; SC_N="$(grep -c . "$d/prompt.log" 2>/dev/null || true)"; SC_N="${SC_N:-0}"
 }
 sc_case() { mkdir -p "$T/$1.fake"; echo "$2" > "$T/$1.fake/status.p1"; }
@@ -1199,10 +1204,10 @@ close_hc_waits_then_lists() {
   local n=close_hc_waits_then_lists r o; close_case $n s1 working
   hc_row "$r" s1; rm -f "$FAKE_DIR/status.s1"; echo working > "$FAKE_DIR/hcstatus.s1"; : > "$FAKE_DIR/hcwait.timeout"
   # 호출 세션이 herdr app 터미널 안이어도 HC_TERMINAL_ID 없이 기다립니다(남아 있으면 호출 세션에 온 글이 기다림을 끝냄).
-  HC_TERMINAL_ID=t-me RD_FR_DO_CLOSE_WAIT=5 bash "$r/rd-workflow/scripts/fr_do/close.sh" s1 > "$o" 2>&1
-  [ "$(cat "$FAKE_DIR/hcwait.log" 2>/dev/null)" = "wait s1 --timeout 5 --json id=none" ] && [ ! -e "$FAKE_DIR/wait.log" ] \
+  HC_TERMINAL_ID=t-me RD_FR_DO_CLOSE_WAIT=90 bash "$r/rd-workflow/scripts/fr_do/close.sh" s1 > "$o" 2>&1
+  [ "$(cat "$FAKE_DIR/hcwait.log" 2>/dev/null)" = "wait s1 --timeout 90 --json id=none" ] && [ ! -e "$FAKE_DIR/wait.log" ] \
     && P "$n hc wait 한 번" || F "$n" "hcwait.log: $(cat "$FAKE_DIR/hcwait.log" 2>/dev/null) / wait.log: $(cat "$FAKE_DIR/wait.log" 2>/dev/null)"
-  has "$n" "$o" "세션을 더 기다리지 않음: s1 — hc wait 종료 코드 1 (최대 5초)"
+  has "$n" "$o" "세션을 더 기다리지 않음: s1 — hc wait 종료 코드 1 (최대 90초)"
   [ "$(cat "$FAKE_DIR/rd.log" 2>/dev/null)" = "task list --close-tab-only s1 waited=0" ] && P "$n 대기 뒤 목록 정리" || F "$n" "rd.log: $(cat "$FAKE_DIR/rd.log" 2>/dev/null)"
   close_closed_tail $n s1
 }
@@ -1262,8 +1267,14 @@ close_not_closed_keeps_row close_closed_removes_row close_numeric_slug_string_co
 relaunch_ok relaunch_refused relaunch_retry relaunch_failed
 compact_sent compact_status_below_input compact_no_status_after_input compact_below_limit compact_typing_waits compact_ghost_suggestion compact_working compact_unreadable compact_typing_from_start compact_no_input_line_from_start compact_blocked_from_start compact_recheck_typing compact_missing_input_line compact_recheck_read_fail compact_recheck_status_gone compact_recheck_below_limit compact_recheck_line_gone
 watch_hc_stream once_index_streams close_hc_waits_then_lists compact_hc_sent stream_backend stream_send_blocked"
-# 환경변수(FAKE_DIR 등)가 섞이지 않게 케이스마다 서브셸로 병렬 실행합니다.
-for c in $CASES; do ( "$c" ) > "$T/log.$c" 2>&1 & PIDS="$PIDS $!"; done
+# 환경변수(FAKE_DIR 등)가 섞이지 않게 케이스마다 서브셸로 돌리고, 한 번에 CASE_JOBS 개까지만 함께 돌립니다.
+# 84개를 한꺼번에 띄우면 이 파일 혼자 돌 때도 프로세스 기동이 밀려 감시의 세 번째 훑기까지 41~55초가 걸렸습니다(2026-12-26 실측).
+CASE_JOBS=12
+for c in $CASES; do
+  while PIDS="$(jobs -rp)"; [ "$(printf '%s\n' "$PIDS" | grep -c .)" -ge "$CASE_JOBS" ]; do sleep 0.2; done
+  ( "$c" ) > "$T/log.$c" 2>&1 &
+done
+PIDS="$(jobs -rp)"
 wait
 PIDS=""   # 모두 거뒀다. 끝난 PID 는 재사용될 수 있어 cleanup 이 다시 신호를 보내지 않게 비운다(2026-12-25)
 fail=0

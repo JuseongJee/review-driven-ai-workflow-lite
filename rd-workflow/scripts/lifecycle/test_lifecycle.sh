@@ -67,6 +67,14 @@ export RD_CHILD_SESSION=1
 # 부모 세션 상속(모델·effort)이 실제 transcript 를 읽지 않게 파일 전역에서 비운다.
 export CLAUDE_CODE_SESSION_ID=
 
+# 점유 판정이 시험 셸과 점유 대역만 대조하게 하는 대역 ps 를 PATH 앞에 둔다(_test_fake_ps.sh).
+# 대역 디렉터리는 fixture 저장소 밖에 둔다(기본 체크아웃 미커밋 판정에 섞이지 않게).
+source "$SCRIPT_DIR/_test_fake_ps.sh"
+PS_STUB_DIR="$(mktemp -d)" || { echo "$(basename "$0"): 대역 ps 디렉터리 생성 실패 (TMPDIR='${TMPDIR:-}')" >&2; exit 1; }
+_ast_cleanup+=("$PS_STUB_DIR")
+rd_test_write_own_ps "$PS_STUB_DIR" || exit 1
+export PATH="$PS_STUB_DIR:$PATH"
+
 PASS=0; FAIL=0
 assert_eq() {
   local got="$1" want="$2" desc="$3"
@@ -74,7 +82,7 @@ assert_eq() {
   else FAIL=$((FAIL+1)); echo "  FAIL: $desc — got=[$got] want=[$want]" >&2; fi
 }
 # 지연 정리가 「점유 판정불가」 로 보류됐을 때 그 보류가 환경 탓인지 제품과 별개로 확인한다.
-# 내 계정(유효 uid 도 나)의 살아 있는 프로세스를 ps 로 보고, lsof 로 그 CWD 를 모두 읽을 수 있으면 0(판정 가능한 환경)이다.
+# 대역 ps 가 낸 프로세스(시험 셸과 점유 대역)의 CWD 를 lsof 로 모두 읽을 수 있으면 0(판정 가능한 환경)이다.
 # 0 이면 제품의 판정불가는 회귀이므로 env-skip 으로 세지 않고 FAIL 한다.
 occ_env_judgeable() {
   local u ps_live cwd_seen

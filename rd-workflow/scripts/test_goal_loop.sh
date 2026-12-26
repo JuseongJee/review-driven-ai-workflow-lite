@@ -30,17 +30,15 @@ export RD_GH=/usr/bin/false
 export CLAUDE_CODE_SESSION_ID=
 unset project_root TASK_STATE_PATH RD_AGENT RD_GOAL_JUDGE_CMD RD_GOAL_JUDGE_PRIORITY
 
-# 실제 ps 를 쓸 수 없는 환경에서만 대역 ps 를 둔다(지연 정리의 점유 판정용 — _test_fake_ps.sh).
+# 점유 판정이 시험 셸만 대조하게 하는 대역 ps 를 PATH 앞에 둔다(지연 정리용 — _test_fake_ps.sh).
 source "$SCRIPT_DIR/lifecycle/_test_fake_ps.sh"
-if rd_test_ps_unavailable; then
-  PS_STUB_DIR="$(mktemp -d)" || { echo "test_goal_loop.sh: 대역 ps 디렉터리 생성 실패" >&2; exit 1; }
-  _gt_cleanup+=("$PS_STUB_DIR")
-  rd_test_write_fake_ps "$PS_STUB_DIR" --pin-lsof || exit 1
-  export PATH="$PS_STUB_DIR:$PATH"
-fi
+PS_STUB_DIR="$(mktemp -d)" || { echo "test_goal_loop.sh: 대역 ps 디렉터리 생성 실패" >&2; exit 1; }
+_gt_cleanup+=("$PS_STUB_DIR")
+rd_test_write_own_ps "$PS_STUB_DIR" || exit 1
+export PATH="$PS_STUB_DIR:$PATH"
 
 # 지연 정리가 「점유 판정불가」 로 보류됐을 때 그 보류가 환경 탓인지 확인한다(test_archive_worktree.sh 의 같은 이름 함수와 같은 판정).
-#   내 계정의 살아 있는 프로세스의 CWD 를 lsof 로 모두 읽을 수 있으면 0(판정 가능한 환경) — 그때의 판정불가는 FAIL 이다.
+#   대역 ps 가 낸 프로세스(시험 셸)의 CWD 를 lsof 로 모두 읽을 수 있으면 0(판정 가능한 환경) — 그때의 판정불가는 FAIL 이다.
 occ_env_judgeable() {
   local u ps_live cwd_seen
   u="$(id -u)"

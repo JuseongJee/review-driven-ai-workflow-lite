@@ -48,16 +48,12 @@ trap 'rm -rf "${TMP:?}"' EXIT
 cd "$TMP"
 export GIT_CEILING_DIRECTORIES="$(dirname "$TMP")"
 
-# 실제 ps 를 쓸 수 없는 환경에서만 lsof 기반 대역 ps 를 PATH 앞에 둔다(_test_fake_ps.sh). 그러지 않으면
-# rd task list 의 점유 판정이 늘 판정불가로 보류돼 정리 흐름(t_evidence_*_cleanup)을 검증할 수 없다.
-# 대역 디렉터리는 fixture 저장소($W) 밖에 둔다. 병렬 묶음은 이 PATH 를 물려받아 대역을 다시 만들지 않는다.
+# 점유 판정(rd task list 의 정리, t_evidence_*_cleanup)이 시험 셸만 대조하게 하는 대역 ps 를 PATH 앞에 둔다(_test_fake_ps.sh).
+# 대역 디렉터리는 fixture 저장소($W) 밖에 둔다. 병렬 묶음은 저마다 자기 셸을 내는 대역을 만든다.
 source "$SCRIPT_DIR/_test_fake_ps.sh"
-if rd_test_ps_unavailable; then
-  mkdir "$TMP/ps-stub" || exit 1
-  rd_test_write_fake_ps "$TMP/ps-stub" || exit 1
-  export PATH="$TMP/ps-stub:$PATH"
-  echo "  NOTE: 실제 ps 를 쓸 수 없는 환경 — lsof 기반 대역 ps 로 정상 정리 흐름을 검증합니다"
-fi
+mkdir "$TMP/ps-stub" || exit 1
+rd_test_write_own_ps "$TMP/ps-stub" || exit 1
+export PATH="$TMP/ps-stub:$PATH"
 
 # 공용 함수를 source 합니다. team_publish.sh 는 project_root 에 rd-workflow-workspace/ 가 있어야 source 됩니다.
 mkdir -p "$TMP/pr0/rd-workflow-workspace"
@@ -978,7 +974,7 @@ want t_apply_tag_push_fail_retry && t_apply_tag_push_fail_retry
 pq_in_wt() { ( cd "$WT" && project_root="$WT" bash "$WT/rd-workflow/scripts/lifecycle/publish_queue.sh" "$@" ) 2>&1; }
 # run 은 발행 진입 때 ps 로 프로세스 그룹을 기록하고, ps 가 실패하면 진입을 거부합니다(제품의 안전한 쪽 동작).
 # ps 를 쓸 수 없는 환경(샌드박스 등)에서는 아래 세 사례가 검증하려는 결과에 닿지 못하고, 일부 단언은 거부 때문에 우연히 통과합니다.
-# 그래서 사례 전체를 건너뛰고 표식을 냅니다(test_publish_queue 의 PQ_NEEDS_PS 와 같은 시험). 위 대역 ps 는 이 형식에 답하지 않습니다.
+# 그래서 사례 전체를 건너뛰고 표식을 냅니다(test_publish_queue 의 PQ_NEEDS_PS 와 같은 시험). 위 대역 ps 는 이 형식을 원래 ps 에 넘깁니다.
 pq_env_skip() {
   ps -o pgid= -p $$ >/dev/null 2>&1 && return 1
   printf 'env-skip: test_direct_pr %s — ps 를 쓸 수 없는 환경(프로세스 그룹 확인 불가)\n' "$1" >&2

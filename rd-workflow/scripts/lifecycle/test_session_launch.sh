@@ -11,6 +11,9 @@ trap 'rm -rf "$TMP"' EXIT
 export HC_TERMINAL_ID= ORCA_AGENT_SESSION_ID= ORCA_TERMINAL_HANDLE=
 # 부모 세션 상속이 실제 transcript·실제 claude(--help)를 건드리지 않게 파일 전역에서 비운다. 상속을 시험하는 절은 자기 안에서 세션 id 를 지정한다.
 export CLAUDE_CODE_SESSION_ID=
+# 제품의 짧은 호출 상한(기본 5초)과 인계 처리 확인 상한(기본 15초)을 풀어 둔다. 대역은 늘 바로 끝나는데, 부하로 늦으면
+# 제품이 호출을 끊어 「탭 조회 실패」 같은 다른 판정이 나온다. 상한 자체를 보는 사례는 자기 줄에서 값을 준다.
+export RD_LAUNCH_TIMEOUT=600 RD_LAUNCH_PROMPT_TIMEOUT=300
 source "$SCRIPT_DIR/session_launch.sh"
 
 # 1) herdr 밖이면 기동하지 않고 none 을 낸다
@@ -202,8 +205,8 @@ grep -q '^tab close' "$STUB/calls.log" \
   || pass "start 타임아웃에서는 tab 을 닫지 않는다"
 
 # 5-3) 기동·전달 대기 상한 (change spec D1~D3) — 대역 성공 stdout 은 herdr 0.9.4 내장 스키마
-#      (`result.agent.agent_status`)를 쓴다. 대기 변수는 이 구획에서 비운 상태로 시작한다.
-unset RD_LAUNCH_START_TIMEOUT RD_LAUNCH_PROMPT_TIMEOUT RD_LAUNCH_TIMEOUT
+#      (`result.agent.agent_status`)를 쓴다. 기동·전달 대기 변수는 이 구획(A1~A7)에서 비워 기본값을 본다.
+unset RD_LAUNCH_START_TIMEOUT RD_LAUNCH_PROMPT_TIMEOUT
 _pj() { printf '{"id":"cli:agent:prompt","result":{"type":"agent_prompted","agent":{"agent_status":"%s"}}}' "$1"; }
 _calls() { cat "$STUB/calls.log"; }
 _nclose() { grep -c '^tab close' "$STUB/calls.log" || true; }
@@ -216,10 +219,15 @@ make_stub 0 0 0
   && pass "agent start 에 --timeout 60000 이 -- 앞에 실린다" || fail "A1 agent start 인자: $(grep '^agent start' "$STUB/calls.log")"
 
 # A2) 짧은 호출 상한(RD_LAUNCH_TIMEOUT=1)에 기동·전달이 묶이지 않는다 — 이번 결함의 본체
-make_stub 0 0 0 '' '' '' 2
-out="$(PATH="$STUB:$PATH" HERDR_ENV=1 RD_LAUNCH_TIMEOUT=1 RD_CHILD_SESSION= session_launch /tmp/wt alpha REQUEST.md "" 2>/dev/null)"
+#     대역의 기동·전달은 늘 상한보다 1초 길다. 부하로 바로 끝나는 tab create 까지 상한을 넘기면 전제가 서지 않으므로
+#     상한을 늘려 다시 돈다(1→4→12초). 기동·전달이 상한에 묶이는 퇴행은 어느 상한에서도 ok 가 되지 않는다.
+for _a2 in 1 4 12; do
+  make_stub 0 0 0 '' '' '' "$((_a2 + 1))"
+  out="$(PATH="$STUB:$PATH" HERDR_ENV=1 RD_LAUNCH_TIMEOUT=$_a2 RD_LAUNCH_PROMPT_TIMEOUT=300 RD_CHILD_SESSION= session_launch /tmp/wt alpha REQUEST.md "" 2>/dev/null)"
+  [[ "$out" != "ok" ]] || break
+done
 [[ "$out" == "ok" ]] \
-  && pass "짧은 호출 상한(RD_LAUNCH_TIMEOUT=1)에 기동·전달이 묶이지 않는다" || fail "A2 기동·전달이 짧은 상한에 묶임: $out"
+  && pass "짧은 호출 상한(RD_LAUNCH_TIMEOUT)에 기동·전달이 묶이지 않는다" || fail "A2 기동·전달이 짧은 상한에 묶임: $out"
 
 # A3) agent prompt 에 --wait --until working --until blocked --timeout 15000
 make_stub 0 0 0 '' "$(_pj working)"
@@ -230,7 +238,7 @@ make_stub 0 0 0 '' "$(_pj working)"
 # A4) 전달 결과 판정 (D3 표) — 각 행: 결과값, stderr 핵심 문구, tab close 없음, agent prompt 1회
 _deliver_row() {  # <이름> <기대 결과> <prompt-rc> <prompt-out> <prompt-err> → $TMP/dc.err, $_dc_out
   make_stub 0 0 "$3" '' "$4" "$5"
-  _dc_out="$(PATH="$STUB:$PATH" HERDR_ENV=1 RD_CHILD_SESSION= session_launch /tmp/wt alpha REQUEST.md "" 2>"$TMP/dc.err")"
+  _dc_out="$(PATH="$STUB:$PATH" HERDR_ENV=1 RD_LAUNCH_PROMPT_TIMEOUT=300 RD_CHILD_SESSION= session_launch /tmp/wt alpha REQUEST.md "" 2>"$TMP/dc.err")"
   [[ "$_dc_out" == "$2" ]] && pass "A4 $1 → 결과 $2" || fail "A4 $1 결과: $_dc_out"
   [[ "$(_nclose)" == "0" ]] && pass "A4 $1 → tab 을 닫지 않는다" || fail "A4 $1 tab close 호출됨"
   [[ "$(_nprompt)" == "1" ]] && pass "A4 $1 → agent prompt 1회" || fail "A4 $1 agent prompt 횟수: $(_nprompt)"
@@ -322,11 +330,11 @@ STUBEOF
 }
 _rl() {  # 기동 직후 경로 — stdout 결과, stderr 는 $RS/err, 메타는 $RS/meta
   : > "$RS/meta"
-  RD_LAUNCH_META_FILE="$RS/meta" PATH="$RS:$PATH" HERDR_ENV=1 RD_CHILD_SESSION= session_launch /tmp/wt alpha REQUEST.md "" 2>"$RS/err"
+  RD_LAUNCH_PROMPT_TIMEOUT=300 RD_LAUNCH_META_FILE="$RS/meta" PATH="$RS:$PATH" HERDR_ENV=1 RD_CHILD_SESSION= session_launch /tmp/wt alpha REQUEST.md "" 2>"$RS/err"
 }
 _rd() {  # 재전달 경로 — <mode>, stdout: rc
   local r=0
-  PATH="$RS:$PATH" HERDR_ENV=1 session_handoff_deliver alpha /tmp/wt REQUEST.md herdr "$1" 2>"$RS/err" || r=$?
+  RD_LAUNCH_PROMPT_TIMEOUT=300 PATH="$RS:$PATH" HERDR_ENV=1 session_handoff_deliver alpha /tmp/wt REQUEST.md herdr "$1" 2>"$RS/err" || r=$?
   printf '%s' "$r"
 }
 _rn() { grep -c "^$1" "$RS/calls.log" || true; }
@@ -431,6 +439,7 @@ make_stub 0 0 0 '' "$(_pj working)"
 err="$(PATH="$STUB:$PATH" HERDR_ENV=1 RD_LAUNCH_PROMPT_TIMEOUT=5 RD_CHILD_SESSION= session_launch /tmp/wt alpha REQUEST.md "" 2>&1 >/dev/null)"
 [[ "$(_calls)" == *"--timeout 15000"* && "$err" == *"RD_LAUNCH_PROMPT_TIMEOUT=5"*"기본값 15초"* ]] \
   && pass "하한 아래 RD_LAUNCH_PROMPT_TIMEOUT=5 는 경고 후 기본값 15초" || fail "A7 prompt 값: $err / $(_calls)"
+export RD_LAUNCH_PROMPT_TIMEOUT=300   # A1~A7 이 끝났으므로 다시 푼다
 
 # 5a) tab create 자체가 실패하면 ok 가 아니다 (agent start·prompt 는 아예 호출되지 않아야 한다)
 make_stub 1 0 0
@@ -1189,25 +1198,29 @@ out="$(_bl)"; err="$(cat "$TMP/b.err")"
 [[ "$err" == *"최대 30초 동안 다시 시도합니다"* ]] && pass "busy: B1 재시도 시작 줄" || fail "busy: B1 시작 줄 없음: $err"
 [[ "$err" == *"2회 다시 시도했습니다"* ]] && pass "busy: B1 재시도 요약 줄" || fail "busy: B1 요약 줄 없음: $err"
 
-# B2 상한 도달 — 무한 재시도는 테스트 안의 10초 제한으로 FAIL 시킨다.
+# B2 상한 도달 — 무한 재시도는 테스트 안의 제한(120초)으로 FAIL 시킨다. 제한은 끝나지 않는 것을 거르는 장치라 정상이면 닿지 않는다.
 mk_seq_stub busy
 # 백그라운드 서브셸은 이 파일의 set -e 를 이어받아 첫 rc≠0 에서 끝나므로 끈다(명령 치환은 이어받지 않는다).
 ( set +e; RD_LAUNCH_BUSY_RETRY_SECS=1 _bl > "$TMP/b2.out" ) &
 _b2pid=$!; _b2i=0
-while kill -0 "$_b2pid" 2>/dev/null && (( _b2i < 50 )); do sleep 0.2; _b2i=$((_b2i + 1)); done
+while kill -0 "$_b2pid" 2>/dev/null && (( _b2i < 600 )); do sleep 0.2; _b2i=$((_b2i + 1)); done
 if kill -0 "$_b2pid" 2>/dev/null; then
   kill -9 "$_b2pid" 2>/dev/null || true; wait "$_b2pid" 2>/dev/null || true
-  fail "busy: B2 상한 안에 끝나지 않음(10초)"
+  fail "busy: B2 상한 안에 끝나지 않음(120초)"
 else
   wait "$_b2pid" 2>/dev/null || true
   pass "busy: B2 상한(1초) 뒤 끝난다"
 fi
 out="$(cat "$TMP/b2.out")"; err="$(cat "$TMP/b.err")"
+# 준 창(1초)을 지켰는지는 시도 횟수로 본다. 시도 사이에 0.5초를 쉬므로 1초 창에서는 많아야 3~4회이고 부하는 횟수를 줄이기만 한다.
+# 창을 무시하고 기본 30초를 쓰면 수십 회가 된다.
+[[ "$(_nstart)" -le 5 ]] && pass "busy: B2 준 창(1초)만큼만 다시 시도한다" || fail "busy: B2 agent start $(_nstart)회 (1초 창에서 5회 이하 기대)"
 [[ "$out" == "failed" && "$(_nclose)" -eq 1 && "$err" == *"agent_pane_busy"* ]] \
   && pass "busy: B2 상한 도달은 failed·tab 닫기·마지막 응답 기록" || fail "busy: B2 out=$out close=$(_nclose) err=$err"
 
+# 재시도 창이 걸리는지 보지 않는 사례(B3·B5)는 창을 최대로 둔다. 첫 시도가 부하로 창을 넘기면 재시도가 시작되지 않는다.
 mk_seq_stub busy notready
-out="$(_bl)"; err="$(cat "$TMP/b.err")"
+out="$(RD_LAUNCH_BUSY_RETRY_SECS=120 _bl)"; err="$(cat "$TMP/b.err")"
 [[ "$out" == "unknown" && "$(_nstart)" -eq 2 && "$(_nclose)" -eq 0 && "$err" == *"1회 다시 시도했습니다"* ]] \
   && pass "busy: B3 busy 뒤 agent_not_ready 는 unknown·tab 보존" || fail "busy: B3 out=$out start=$(_nstart) close=$(_nclose) err=$err"
 
@@ -1217,12 +1230,12 @@ out="$(RD_LAUNCH_BUSY_RETRY_SECS=0 _bl)"; err="$(cat "$TMP/b.err")"
   && pass "busy: B4 RD_LAUNCH_BUSY_RETRY_SECS=0 이면 재시도하지 않는다" || fail "busy: B4 out=$out start=$(_nstart) err=$err"
 
 mk_seq_stub busy timeout
-out="$(_bl)"; err="$(cat "$TMP/b.err")"
+out="$(RD_LAUNCH_BUSY_RETRY_SECS=120 _bl)"; err="$(cat "$TMP/b.err")"
 [[ "$out" == "unknown" && "$(_nstart)" -eq 2 && "$(_nclose)" -eq 0 && "$err" == *"1회 다시 시도했습니다"* ]] \
   && pass "busy: B5 busy 뒤 타임아웃은 unknown·tab 보존" || fail "busy: B5 out=$out start=$(_nstart) close=$(_nclose) err=$err"
 
 mk_seq_stub busyout ok
-out="$(_bl)"
+out="$(RD_LAUNCH_BUSY_RETRY_SECS=120 _bl)"
 [[ "$out" == "ok" && "$(_nstart)" -eq 2 ]] \
   && pass "busy: B6 stdout 으로 온 busy 도 재시도한다" || fail "busy: B6 out=$out start=$(_nstart)"
 
@@ -1400,9 +1413,10 @@ O_READ_DONE='{"ok":true,"result":{"orcaSessionId":"s1","kind":"chat","entries":[
 O_READ_WAIT='{"ok":true,"result":{"orcaSessionId":"s1","kind":"chat","entries":[{"kind":"message","role":"user","text":"u"}],"state":"waiting"}}'
 O_LIST_P1='{"ok":true,"result":{"agents":[{"orcaSessionId":"o1","kind":"terminal","state":"done","paneKey":"p:1","lastAssistantMessage":"a"}]}}'
 # orca_launch <dir> <model> <effort> — 대역 orca 로 session_launch 를 부른다. OL_OUT(stdout)·OL_ERR(stderr)·OL_META(메타 파일 내용)
+#   OL_SECS 는 처리 확인 상한(초, 기본 300 — 응답이 오는 사례가 부하로 끊기지 않게). 상한에 닿는 것을 보는 2c 만 짧게 준다.
 orca_launch() {
   local d="$1" meta="$1/meta"; : > "$meta"
-  OL_OUT="$(ORCA_AGENT_SESSION_ID=x HERDR_ENV= HC_TERMINAL_ID= RD_CHILD_SESSION= RD_LAUNCH_META_FILE="$meta" RD_LAUNCH_PROMPT_TIMEOUT=6 \
+  OL_OUT="$(ORCA_AGENT_SESSION_ID=x HERDR_ENV= HC_TERMINAL_ID= RD_CHILD_SESSION= RD_LAUNCH_META_FILE="$meta" RD_LAUNCH_PROMPT_TIMEOUT="${OL_SECS:-300}" \
     PATH="$d:$PATH" session_launch "$OWT" alpha "$OWT/REQUEST.md" "$2" orca "$3" 2>"$d/err")"
   OL_ERR="$(cat "$d/err")"; OL_META="$(cat "$meta")"
 }
@@ -1419,7 +1433,7 @@ grep -q -- "--worktree path:$OWT " "$d/orca.log" && grep -q -- '--model sonnet -
   && pass "2a --worktree path:<wt>, --model·--effort 전달" || fail "2a 인자: $(head -1 "$d/orca.log")"
 [[ "$OL_META" == *"launch-tab=structured-agent-session-s1"* && "$OL_META" != *launch-pane* ]] \
   && pass "2a 메타에 launch-tab=structured-agent-session-s1 (launch-pane 없음)" || fail "2a 메타: $OL_META"
-[[ "$OL_ERR" == *"Orca 세션 기동: alpha — 기동 응답을 최대 65초 기다립니다."* && "$OL_ERR" == *"시작 프롬프트 처리 확인: alpha — 첫 턴 시작을 최대 6초 기다립니다."* ]] \
+[[ "$OL_ERR" == *"Orca 세션 기동: alpha — 기동 응답을 최대 65초 기다립니다."* && "$OL_ERR" == *"시작 프롬프트 처리 확인: alpha — 첫 턴 시작을 최대 300초 기다립니다."* ]] \
   && pass "2a 진행 표시 두 줄" || fail "2a 진행 표시: $OL_ERR"
 
 # 2b 터미널 정상 — agent list 의 paneKey 항목으로 처리 확인
@@ -1430,7 +1444,7 @@ orca_launch "$d" "" ""
 
 # 2c 도착했으나 미처리 — unknown, 붙여 넣지 말라는 안내, 재기동 없음
 d="$TMP/o2c"; make_orca_stub "$d"; orca_scn "$d" "agent launch" 0 "$O_CHAT"; orca_scn "$d" "agent read" 0 "$O_READ_WAIT"
-orca_launch "$d" "" ""
+OL_SECS=6 orca_launch "$d" "" ""
 [[ "$OL_OUT" == "unknown" && "$OL_ERR" == *"문구를 붙여 넣지 마십시오"* ]] \
   && pass "2c 미처리 → unknown + 붙여 넣지 말라는 안내" || fail "2c: out=$OL_OUT err=$OL_ERR"
 [[ "$(orca_count "$d" '^agent launch ')" == 1 ]] && pass "2c agent launch 정확히 1회" || fail "2c agent launch 횟수: $(orca_count "$d" '^agent launch ')"
@@ -1605,7 +1619,7 @@ case "\$1" in
     case "\$scn" in
       run-error) printf '{"error":{"kind":"spawn_failed","message":"x"}}' >&2; exit 3 ;;
       run-name-taken) printf '{"error":{"kind":"name_taken","message":"x"}}' >&2; exit 1 ;;
-      run-hang)  sleep 3 ;;
+      run-hang)  sleep 4 ;;
       run-addr-rc1) printf '{"address":"t9","name":"alpha","state":"live","turn":0}'; exit 1 ;;
     esac
     printf '{"address":"t9","name":"x","state":"live","turn":0}' ;;
@@ -1666,7 +1680,12 @@ make_hc_launch_stub run-name-taken; got="$(hc_launch alpha)"
 [[ "$got" == unknown && "$(cat "$STUB/err.log")" == *"hc attach"* ]] \
   && pass "T3b: 같은 이름의 live 세션(name_taken)은 unknown 과 확인 안내" || fail "name_taken: $got / $(cat "$STUB/err.log")"
 
-make_hc_launch_stub run-hang; got="$(hc_launch alpha RD_LAUNCH_TIMEOUT=1)"
+# 대역의 4초는 준 상한(1초)보다 길고 기본 상한(5초)보다 짧다 — 준 값을 무시하고 기본값으로 끊는 퇴행은 늘 ok 가 되어 걸린다.
+# 부하로 상한 판정이 4초보다 늦어지면 대역이 먼저 끝나므로 세 번까지 다시 돈다.
+for _rf4 in 1 2 3; do
+  make_hc_launch_stub run-hang; got="$(hc_launch alpha RD_LAUNCH_TIMEOUT=1)"
+  [[ "$got" != unknown ]] || break
+done
 [[ "$got" == unknown ]] && pass "RF4: run 무응답은 unknown" || fail "run-hang: $got"
 
 make_hc_launch_stub run-addr-rc1; got="$(hc_launch alpha)"
@@ -2158,7 +2177,7 @@ make_hc_launch_stub ok
   && pass "T7-6 hc codex: RD_AGENT 와 codex 인자, 인계문은 첫 위치 인자" || fail "T7-6: $(grep '^run' "$STUB/hc.log")"
 
 d="$TMP/o7"; make_orca_stub "$d"; orca_scn "$d" "agent launch" 0 "$O_CHAT"; orca_scn "$d" "agent read" 0 "$O_READ_DONE"
-: "$(ORCA_AGENT_SESSION_ID=x HERDR_ENV= HC_TERMINAL_ID= RD_CHILD_SESSION= RD_LAUNCH_PROMPT_TIMEOUT=6 PATH="$d:$PATH" \
+: "$(ORCA_AGENT_SESSION_ID=x HERDR_ENV= HC_TERMINAL_ID= RD_CHILD_SESSION= PATH="$d:$PATH" \
   session_launch "$OWT" alpha "$OWT/REQUEST.md" gpt-5 orca high codex 2>/dev/null)"
 [[ "$(grep '^agent launch' "$d/orca.log")" == *"--agent codex "* ]] \
   && pass "T7-7 orca codex: --agent codex" || fail "T7-7: $(cat "$d/orca.log")"

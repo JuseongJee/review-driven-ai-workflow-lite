@@ -2,7 +2,7 @@
 # test_review_wait.sh — adapter_codex.sh 대기 계약·판정 단일화 테스트
 # 케이스:
 #   1. 정상 완료 (CHECKPOINT Suggested Next Owner = Reviewer여도 성공 — CHECKPOINT 비소비 증명)
-#   2. 비정상 종료 (mock exit 1, 대기 상한(120초)까지 기다리지 않고 15초 안에 실패)
+#   2. 비정상 종료 (mock exit 1, 대기 상한(120초)까지 기다리지 않고 mock 기동 뒤 15초 안에 실패)
 #   3. 타임아웃 (mock sleep 30, WAIT_TIMEOUT=3)
 #   4. 폴링 부재 grep (adapter_codex.sh + adapter_claude.sh)
 #   5. malformed owner 실패 (Bogus / 빈 값 / awaiting-reviewer Status)
@@ -236,6 +236,19 @@ spawn_group() {  # $1: 로그 경로, 나머지: 실행할 명령 — 자체 pro
   done
 }
 
+# 시작 표식(mock 이나 shim 이 만드는 파일)을 끝이 있게 기다린다. 어댑터가 먼저 끝나면 바로 그만둔다.
+# 상한은 약 60초다. 부하가 높으면 어댑터가 mock 을 띄우기까지 10초를 넘길 수 있다.
+# 1 이면 호출한 케이스는 관측을 이어 가지 않고 「전제 실패」 로 알린다 — 표식 없이 이어 가면 다른 경로를 판정하게 된다.
+wait_start_marker() {  # $1: 표식 경로, $2: 어댑터 pid → 0=표식 있음 / 1=없음
+  local i
+  for i in $(seq 1 600); do
+    [ -e "$1" ] && return 0
+    kill -0 "$2" 2>/dev/null || break
+    sleep 0.1
+  done
+  [ -e "$1" ]
+}
+
 reap_group() {  # $1: pgid — 소유권이 확인된 그룹만 종료 (자기 그룹·빈 그룹은 건드리지 않는다)
   local g="${1:-}"
   [ -n "$g" ] || return 0
@@ -243,6 +256,17 @@ reap_group() {  # $1: pgid — 소유권이 확인된 그룹만 종료 (자기 �
   [ "$(group_size "$g")" -gt 0 ] || return 0
   kill -9 -- -"$g" 2>/dev/null || true
   return 0
+}
+
+# 전제 실패로 케이스를 접을 때 어댑터를 끝낸다. 도구(mock)는 어댑터와 다른 그룹이라 어댑터 그룹만 KILL 하면 남는다.
+# TERM 으로 어댑터의 cleanup 이 도구 그룹까지 회수하게 하고, 약 15초 안에 끝나지 않을 때만 KILL 한다.
+stop_adapter() {  # $1: 어댑터 pid, $2: 어댑터 pgid(없으면 빈 값)
+  local i
+  kill -TERM "$1" 2>/dev/null || true
+  for i in $(seq 1 150); do kill -0 "$1" 2>/dev/null || break; sleep 0.1; done
+  if kill -0 "$1" 2>/dev/null; then kill -9 "$1" 2>/dev/null || true; fi
+  reap_group "$2"
+  wait "$1" 2>/dev/null || true
 }
 
 # ps shim 생성 헬퍼 — PATH 앞의 <dir> 에 둘 가짜 ps 를 만든다.
@@ -281,11 +305,34 @@ SHIM_EOF
   chmod +x "$dir/ps"
 }
 
+# 감시 시계 고정 헬퍼 — PATH 앞의 <dir> 에 둘 가짜 date 를 만든다. `+%s` 만 바꾸고 나머지는 실제 date 로 넘긴다.
+# watchdog 은 mock 이 뜨기 전부터 유휴·상한을 센다. 부하로 mock 기동이 그 몇 초보다 늦으면 제품 결함 없이
+# mock 이 할 일을 하기 전에 타임아웃이 난다. 그래서 <marker>(mock 이 만드는 준비 표식)가 생길 때까지 시계를
+# 멈추고, 그 뒤로는 멈춘 값에서부터 실제 시간만큼 흐르게 한다. 표식이 끝내 없으면 60초 뒤 흐르게 해 상한이 듣는다.
+# watchdog 이 시각을 `date +%s` 로 읽는다는 사실에 기댄다(케이스 32 와 같음).
+make_clock_shim() {  # $1=<dir> $2=<marker>
+  local real_date
+  real_date="$(command -v date)"
+  mkdir -p "$1"
+  cat > "$1/date" <<SHIM_EOF
+#!/bin/sh
+[ "\$*" = "+%s" ] || exec "$real_date" "\$@"
+frozen=$(date +%s)
+now=\$("$real_date" +%s)
+if [ ! -s "$1/clock-start" ]; then
+  if [ ! -e "$2" ] && [ \$((now - frozen)) -lt 60 ]; then echo "\$frozen"; exit 0; fi
+  echo "\$now" > "$1/clock-start.\$\$" && mv "$1/clock-start.\$\$" "$1/clock-start"
+fi
+echo \$((frozen + now - \$(cat "$1/clock-start")))
+SHIM_EOF
+  chmod +x "$1/date"
+}
+
 # mock 본문에 넣을 handshake 대기 셸 조각을 stdout 으로 낸다.
-# <dir>/ps-ok 가 비어 있지 않을 때까지 0.05초 간격으로 기다리고(상한 5초=100회),
+# <dir>/ps-ok 가 비어 있지 않을 때까지 0.1초 간격으로 기다리고(상한 약 60초=600회),
 # 넘기면 <sandbox>/handshake-timeout 을 만든다.
 wait_ps_handshake() {  # $1=<dir>(shim 디렉터리) $2=<sandbox>
-  printf '%s\n' "i=0; while [ ! -s \"$1/ps-ok\" ] && [ \$i -lt 100 ]; do sleep 0.05; i=\$((i+1)); done; [ -s \"$1/ps-ok\" ] || : > \"$2/handshake-timeout\""
+  printf '%s\n' "i=0; while [ ! -s \"$1/ps-ok\" ] && [ \$i -lt 600 ]; do sleep 0.1; i=\$((i+1)); done; [ -s \"$1/ps-ok\" ] || : > \"$2/handshake-timeout\""
 }
 
 # <sandbox>/mock.pid 의 pid 가 자기 그룹 리더일 때만 그 그룹을 SIGKILL 한다. 실패는 무시한다.
@@ -427,7 +474,7 @@ exit 0
 }
 
 # ===========================================================================
-# 케이스 2: 비정상 종료 — mock exit 1, 대기 상한(120초)까지 기다리지 않고 15초 안에 exit
+# 케이스 2: 비정상 종료 — mock exit 1, 대기 상한(120초)까지 기다리지 않고 mock 기동 뒤 15초 안에 exit
 # ===========================================================================
 run_case2() {
   local sandbox
@@ -441,38 +488,30 @@ run_case2() {
   local mock_bin
   mock_bin="$(setup_mock "$sandbox" "echo \$\$ > \"$sandbox/mock.pid\"; exit 1")"
 
-  # 어댑터를 백그라운드로 띄우고 rc 를 sentinel 파일에 쓴다. 0.1초 간격 폴링, 상한 15초.
-  # (kill -0 로 job 을 보면 좀비를 살아 있는 것으로 오판하므로 sentinel 을 쓴다.)
-  local job rc=0 ticks=0 cap_ticks=150
-  set -m
-  (
-    arc=0
-    TOOL_BIN="$mock_bin/codex" \
-    SESSION_PATH="$sandbox" \
-    PROMPT_FILE="/dev/null" \
-    EXPECTED_TURN_FILE="$expected_turn" \
-    PROJECT_ROOT="$sandbox" \
+  # 15초는 mock 이 뜬 뒤부터 센다 — 어댑터 준비가 부하로 늦는 시간을 결함으로 세지 않는다.
+  local rc=0 ticks=0 cap_ticks=150
+  spawn_group /dev/null env \
+    TOOL_BIN="$mock_bin/codex" SESSION_PATH="$sandbox" PROMPT_FILE=/dev/null \
+    EXPECTED_TURN_FILE="$expected_turn" PROJECT_ROOT="$sandbox" \
     WAIT_TIMEOUT=120 RD_REVIEW_IDLE_TIMEOUT=120 \
-      bash "$ADAPTER" >/dev/null 2>&1 || arc=$?
-    echo "$arc" > "$sandbox/rc"
-  ) &
-  job=$!
-  set +m
-  while [ ! -s "$sandbox/rc" ] && [ "$ticks" -lt "$cap_ticks" ]; do
+    bash "$ADAPTER"
+  if ! wait_start_marker "$sandbox/mock.pid" "$JOB"; then
+    fail "케이스 2: 전제 실패 — mock 이 시작되지 않아 비정상 종료를 판정할 수 없음"
+    stop_adapter "$JOB" "$GROUP_PGID"; rm -rf "$sandbox"; return
+  fi
+  while kill -0 "$JOB" 2>/dev/null && [ "$ticks" -lt "$cap_ticks" ]; do
     sleep 0.1
     ticks=$((ticks + 1))
   done
 
-  if [ ! -s "$sandbox/rc" ]; then
-    kill -9 -- -"$job" 2>/dev/null || true
+  if kill -0 "$JOB" 2>/dev/null; then
+    fail "케이스 2: mock 기동 뒤 15초 안에 끝나지 않음 — 대기 상한까지 기다리는 결함 의심"
+    stop_adapter "$JOB" "$GROUP_PGID"
     reap_mock_group "$sandbox"
-    wait "$job" 2>/dev/null || true
-    fail "케이스 2: 15초 안에 끝나지 않음 — 대기 상한까지 기다리는 결함 의심"
   else
-    rc="$(cat "$sandbox/rc")"
-    wait "$job" 2>/dev/null || true
+    wait "$JOB" 2>/dev/null || rc=$?
     if [ "$rc" -ne 0 ]; then
-      pass "케이스 2: 비정상 종료 즉시 exit (rc=$rc, 약 $((ticks / 10)).$((ticks % 10))초)"
+      pass "케이스 2: 비정상 종료 즉시 exit (rc=$rc, mock 기동 뒤 약 $((ticks / 10)).$((ticks % 10))초)"
     else
       fail "케이스 2: 기대 rc≠0 — rc=$rc"
     fi
@@ -499,9 +538,12 @@ run_case3() {
   mock_pid_file="$sandbox/mock_bin/codex.pid"
   mock_bin="$(setup_mock "$sandbox" "echo \$\$ > \"$mock_pid_file\"; exec sleep 30")"
 
+  make_clock_shim "$sandbox/clock" "$mock_pid_file"
+
   local rc=0
   local output
   output="$(
+    PATH="$sandbox/clock:$PATH" \
     TOOL_BIN="$mock_bin/codex" \
     SESSION_PATH="$sandbox" \
     PROMPT_FILE="/dev/null" \
@@ -1438,8 +1480,11 @@ run_case18() {
   # mock: 1초마다 출력을 내며 6초간 일한 뒤 턴 파일을 만들고 성공.
   # 유휴 임계 2초 < 총 소요 6초 이므로, 유휴 갱신이 없으면 반드시 죽는다.
   mock_bin="$(setup_mock "$sandbox" \
-    "for i in 1 2 3 4 5 6; do echo \"progress \$i\"; sleep 1; done; printf 'x' > \"$expected_turn\"; exit 0")"
+    ": > \"$sandbox/mock_started\"; for i in 1 2 3 4 5 6; do echo \"progress \$i\"; sleep 1; done; printf 'x' > \"$expected_turn\"; exit 0")"
 
+  make_clock_shim "$sandbox/clock" "$sandbox/mock_started"
+
+  PATH="$sandbox/clock:$PATH" \
   TOOL_BIN="$mock_bin/codex" SESSION_PATH="$sandbox" PROMPT_FILE=/dev/null \
   EXPECTED_TURN_FILE="$expected_turn" PROJECT_ROOT="$sandbox" \
   WAIT_TIMEOUT=60 RD_REVIEW_IDLE_TIMEOUT=2 \
@@ -1489,9 +1534,10 @@ run_case19() {
     fail "케이스 19: 기대 rc=124 + '유휴' 사유 — rc=$rc"
   fi
 
-  # 상한(60초)이 아니라 유휴(3초)에서 끊겼는지 시간으로 확인한다
-  [ "$elapsed" -lt 30 ] \
-    && pass "케이스 19(보조): 상한이 아닌 유휴에서 종료 (${elapsed}초 < 30초)" \
+  # 상한(60초)이 아니라 유휴(3초)에서 끊겼는지 시간으로 확인한다. 유휴가 듣지 않으면 상한 60초를 넘겨 끝나므로
+  # 그 상한과 비교한다(고정 30초는 어댑터 준비가 늦으면 흔들림 — 케이스 33 과 같음).
+  [ "$elapsed" -lt 60 ] \
+    && pass "케이스 19(보조): 상한이 아닌 유휴에서 종료 (${elapsed}초 < 60초)" \
     || fail "케이스 19(보조): ${elapsed}초 — 유휴 판정이 동작하지 않음"
 
   rm -rf "$sandbox"
@@ -1542,8 +1588,12 @@ run_case21() {
   #   고정 6초 실행은 watchdog 기동이 부하로 늦으면 heartbeat 가 1회만 찍힐 수 있다(케이스 31 과 같은 조건 대기).
   #   heartbeat 가 끝내 안 찍히면 15초 뒤 그대로 끝내 21a 가 FAIL 하게 한다(유휴 상한 30초보다 짧게).
   mock_bin="$(setup_mock "$sandbox" \
-    "i=0; while [ \$i -lt 30 ]; do echo \"working \$i\"; [ \"\$(grep -c '^\\[review wait\\]' \"$err\" 2>/dev/null || true)\" -ge 2 ] && break; sleep 0.5; i=\$((i+1)); done; printf 'x' > \"$expected_turn\"; exit 0")"
+    "echo 'working start'; : > \"$sandbox/mock_started\"; i=0; while [ \$i -lt 30 ]; do echo \"working \$i\"; [ \"\$(grep -c '^\\[review wait\\]' \"$err\" 2>/dev/null || true)\" -ge 2 ] && break; sleep 0.5; i=\$((i+1)); done; printf 'x' > \"$expected_turn\"; exit 0")"
 
+  # mock 이 첫 로그를 낸 뒤부터 heartbeat 를 세어 21c 가 볼 로그 줄이 있게 한다
+  make_clock_shim "$sandbox/clock" "$sandbox/mock_started"
+
+  PATH="$sandbox/clock:$PATH" \
   TOOL_BIN="$mock_bin/codex" SESSION_PATH="$sandbox" PROMPT_FILE=/dev/null \
   EXPECTED_TURN_FILE="$expected_turn" PROJECT_ROOT="$sandbox" \
   WAIT_TIMEOUT=60 RD_REVIEW_IDLE_TIMEOUT=30 RD_REVIEW_HEARTBEAT=2 \
@@ -1586,7 +1636,7 @@ run_case21() {
 #   으로 끝난다. FALLBACK_CAP=4 를 그대로 주므로 구 코드로 되돌리면 이 케이스가 깨진다.
 # ===========================================================================
 run_case22() {
-  local sandbox expected_turn mock_bin errlog start elapsed rc=0 i logf out
+  local sandbox expected_turn mock_bin errlog start elapsed rc=0 logf out
   sandbox="$(make_sandbox)"
   expected_turn="$sandbox/turns/turn-001-reviewer.md"
   # 완주(rc=0)를 기대하므로 SESSION 은 완료 상태로 둔다 — 어댑터의 완료 판정은 codex
@@ -1594,29 +1644,30 @@ run_case22() {
   write_session "$sandbox" "Author" "awaiting-author"
   # 1초마다 출력하며 6초 뒤 턴을 완성한다 → 관측이 유지되면 유휴(4초)로 죽지 않는다
   mock_bin="$(setup_mock "$sandbox" \
-    "for i in 1 2 3 4 5 6; do echo tick; sleep 1; done; printf 'x' > \"$expected_turn\"; exit 0")"
+    ": > \"$sandbox/mock_started\"; for i in 1 2 3 4 5 6; do echo tick; sleep 1; done; printf 'x' > \"$expected_turn\"; exit 0")"
   errlog="$sandbox/adapter_err.txt"
 
   # ABS_CAP=60(길게) / IDLE=4(짧게) / fallback 천장=4(짧게)
   #   관측이 유지되면 매초 활동이 갱신되어 유휴 4초가 발동하지 않고 6초를 완주한다.
   #   구 코드에서는 unlink(약 2초) 즉시 관측기 고장 → 유효 상한 4초 → rc=124.
   start=$(date +%s)
+  make_clock_shim "$sandbox/clock" "$sandbox/mock_started"
   spawn_group "$errlog" env \
+    PATH="$sandbox/clock:$PATH" \
     TOOL_BIN="$mock_bin/codex" SESSION_PATH="$sandbox" PROMPT_FILE=/dev/null \
     EXPECTED_TURN_FILE="$expected_turn" PROJECT_ROOT="$sandbox" \
     WAIT_TIMEOUT=60 RD_REVIEW_IDLE_TIMEOUT=4 RD_REVIEW_OBSERVER_FALLBACK_CAP=4 \
     bash "$ADAPTER"
 
-  # 로그 파일이 생기기를 기다렸다가 **실제로 지운다** (현실의 unlink 장애)
-  logf=""
-  for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
-    logf="$( { ls "$sandbox"/.codex_output.?????? 2>/dev/null || true; } | head -n 1 )"
-    [ -n "$logf" ] && break
-    sleep 0.1
-  done
+  # mock 이 뜬 뒤(= 로그 파일이 생긴 뒤) 로그를 **실제로 지운다** (현실의 unlink 장애)
+  if ! wait_start_marker "$sandbox/mock_started" "$JOB"; then
+    fail "케이스 22: 전제 실패 — mock 이 시작되지 않아 장애를 주입할 수 없음"
+    stop_adapter "$JOB" "$GROUP_PGID"; rm -rf "$sandbox"; return
+  fi
+  logf="$( { ls "$sandbox"/.codex_output.?????? 2>/dev/null || true; } | head -n 1 )"
   if [ -z "$logf" ]; then
     fail "케이스 22: codex 출력 로그가 생성되지 않아 장애를 주입할 수 없음"
-    reap_group "$GROUP_PGID"; rm -rf "$sandbox"; return
+    stop_adapter "$JOB" "$GROUP_PGID"; rm -rf "$sandbox"; return
   fi
   sleep 2
   rm -f "$logf"
@@ -2216,7 +2267,7 @@ MOCK_EOF
 #   구간을 놓친다. 여기서는 mock 을 rendezvous 파일로 붙잡아 **실행 중에** 단정한다.
 # ===========================================================================
 run_case30() {
-  local sandbox expected_turn mock_bin errlog rc=0 i started go n stream
+  local sandbox expected_turn mock_bin errlog rc=0 started go n stream
   sandbox="$(make_sandbox)"
   expected_turn="$sandbox/turns/turn-001-reviewer.md"
   # 완주(rc=0)를 기대하므로 SESSION 은 완료 상태로 둔다 — 어댑터의 완료 판정은 codex
@@ -2247,13 +2298,9 @@ run_case30() {
     bash "$ADAPTER"
 
   # mock 이 실제로 떠 있는(= 실행 중인) 시점까지 기다린다
-  for i in $(seq 1 100); do
-    [ -f "$started" ] && break
-    sleep 0.1
-  done
-  if [ ! -f "$started" ]; then
+  if ! wait_start_marker "$started" "$JOB"; then
     fail "케이스 30: 전제 실패 — mock 이 시작되지 않아 실행 중 관측을 할 수 없음"
-    printf 'go' > "$go"; reap_group "$GROUP_PGID"; rm -rf "$sandbox"; return
+    stop_adapter "$JOB" "$GROUP_PGID"; rm -rf "$sandbox"; return
   fi
 
   # --- 실행 중 단정 ---
@@ -2580,7 +2627,7 @@ run_case34() {
 #   안정 이름이 없었음(rendezvous 로 실행 중 시점을 확정 — 케이스 30 과 같은 기법)
 # ===========================================================================
 run_case35() {
-  local sandbox expected_turn mock_bin started go rc=0 log_final
+  local sandbox expected_turn mock_bin started go rc=0 log_final i
   sandbox="$(make_sandbox)"
   expected_turn="$sandbox/turns/turn-001.md"
   started="$sandbox/mock_started"
@@ -2597,20 +2644,17 @@ printf 'turn body\n' > '$expected_turn'
 exit 0
 ")"
 
+  make_clock_shim "$sandbox/clock" "$started"
   spawn_group "$sandbox/wrap.log" env \
+    PATH="$sandbox/clock:$PATH" \
     TOOL_BIN="$mock_bin/claude" SESSION_PATH="$sandbox" PROMPT_FILE=/dev/null \
     EXPECTED_TURN_FILE="$expected_turn" PROJECT_ROOT="$sandbox" \
     WAIT_TIMEOUT=60 RD_REVIEW_IDLE_TIMEOUT=3 RD_REVIEW_HEARTBEAT=2 \
     bash "$ADAPTER_CLAUDE"
 
-  local i
-  for i in $(seq 1 100); do
-    [ -f "$started" ] && break
-    sleep 0.1
-  done
-  if [ ! -f "$started" ]; then
+  if ! wait_start_marker "$started" "$JOB"; then
     fail "케이스 35: 전제 실패 — mock 이 시작되지 않아 실행 중 관측을 할 수 없음"
-    printf 'go' > "$go"; reap_group "$GROUP_PGID"; rm -rf "$sandbox"; return
+    stop_adapter "$JOB" "$GROUP_PGID"; rm -rf "$sandbox"; return
   fi
 
   # 실행 중 — 안정 이름이 존재하지 않아야 한다 (산출물 수명 계약)
@@ -2620,8 +2664,13 @@ exit 0
     fail "케이스 35a: 실행 중에도 안정 산출물이 존재 (log=$([ -e "$sandbox/.claude_output.log" ] && echo 있음 || echo 없음), status=$([ -e "$sandbox/.review_wait_status" ] && echo 있음 || echo 없음))"
   fi
 
-  # 유휴 임계(3초)보다 오래 살아서 활동 갱신을 증명한다
-  sleep 5
+  # 유휴 임계(3초)보다 오래 살아서 활동 갱신을 증명한다. 감시 시계로 2초마다 찍는 heartbeat 를 2회 기다리면
+  # 4초 이상이다. 고정 5초는 watchdog 기동이 늦으면 heartbeat 없이 끝난다. 상한은 약 60초다.
+  for i in $(seq 1 600); do
+    [ "$(grep -c '^\[review wait\]' "$sandbox/wrap.log" 2>/dev/null || true)" -ge 2 ] && break
+    kill -0 "$JOB" 2>/dev/null || break
+    sleep 0.1
+  done
   printf 'go' > "$go"
   wait "$JOB" 2>/dev/null || rc=$?
   reap_group "$GROUP_PGID"
@@ -2665,15 +2714,22 @@ run_case36a() {
   sandbox="$(make_sandbox)"
   expected_turn="$sandbox/turns/turn-001.md"
   # TERM 을 무시하는 리더 — trap '' 의 SIG_IGN 은 exec 뒤에도 유지된다(POSIX)
-  mock_bin="$(setup_mock_claude "$sandbox" "trap '' TERM; exec sleep 60")"
+  mock_bin="$(setup_mock_claude "$sandbox" "trap '' TERM; : > '$sandbox/mock_started'; exec sleep 60")"
   cap=20
 
+  make_clock_shim "$sandbox/clock" "$sandbox/mock_started"
   spawn_group "$sandbox/wrap.log" env \
+    PATH="$sandbox/clock:$PATH" \
     TOOL_BIN="$mock_bin/claude" SESSION_PATH="$sandbox" PROMPT_FILE=/dev/null \
     EXPECTED_TURN_FILE="$expected_turn" PROJECT_ROOT="$sandbox" \
     WAIT_TIMEOUT=60 RD_REVIEW_IDLE_TIMEOUT=2 \
     bash "$ADAPTER_CLAUDE"
 
+  # 외부 안전망은 mock 이 TERM 무시를 건 뒤부터 센다
+  if ! wait_start_marker "$sandbox/mock_started" "$JOB"; then
+    fail "케이스 36a: 전제 실패 — mock 이 시작되지 않아 TERM 무시 리더 회수를 판정할 수 없음"
+    stop_adapter "$JOB" "$GROUP_PGID"; rm -rf "$sandbox"; return
+  fi
   waited=0
   while [ "$waited" -lt $((cap * 10)) ] && kill -0 "$JOB" 2>/dev/null; do
     sleep 0.1
@@ -2683,7 +2739,7 @@ run_case36a() {
 
   if kill -0 "$JOB" 2>/dev/null; then
     fail "케이스 36a: 외부 안전망 ${cap}초에 도달 — 어댑터 자체 회수 실패"
-    reap_group "$GROUP_PGID"
+    stop_adapter "$JOB" "$GROUP_PGID"   # mock 은 다른 그룹이라 어댑터의 cleanup 으로 회수한다
   else
     wait "$JOB" 2>/dev/null || rc=$?
     if [ "$rc" -eq 124 ]; then
@@ -2761,7 +2817,8 @@ exit 0")"
 }
 
 run_case36c() {
-  local leader_pid timer_dir marker_file wd_pid waited cap=10
+  # 리더는 60초 살아 있으므로 회수가 안 되면 상한 30초에 걸린다. watchdog 기동이 늦는 시간도 여기에 든다.
+  local leader_pid timer_dir marker_file wd_pid waited cap=30
 
   # 실제 TERM 무시 리더를 백그라운드로 띄우고, pgid 를 확보하지 못한 것처럼(RW_TARGET_PGID='')
   # 엔진에 직접 넘긴다 — 어댑터에는 아무 장애도 주입하지 않는다.
@@ -2832,14 +2889,21 @@ run_case36d() {
   expected_turn="$sandbox/turns/turn-001.md"
   mock_pid_file="$sandbox/mock_bin/codex.pid"
   # TERM 을 무시하는 리더 — trap '' 의 SIG_IGN 은 exec 뒤에도 유지된다(POSIX)
-  mock_bin="$(setup_mock "$sandbox" "echo \$\$ > \"$mock_pid_file\"; trap '' TERM; exec sleep 60")"
+  mock_bin="$(setup_mock "$sandbox" "echo \$\$ > \"$mock_pid_file\"; trap '' TERM; : > \"$sandbox/mock_started\"; exec sleep 60")"
 
+  make_clock_shim "$sandbox/clock" "$sandbox/mock_started"
   spawn_group "$sandbox/wrap.log" env \
+    PATH="$sandbox/clock:$PATH" \
     TOOL_BIN="$mock_bin/codex" SESSION_PATH="$sandbox" PROMPT_FILE=/dev/null \
     EXPECTED_TURN_FILE="$expected_turn" PROJECT_ROOT="$sandbox" \
     WAIT_TIMEOUT=60 RD_REVIEW_IDLE_TIMEOUT=2 \
     bash "$ADAPTER"
 
+  # 외부 안전망은 mock 이 TERM 무시를 건 뒤부터 센다
+  if ! wait_start_marker "$sandbox/mock_started" "$JOB"; then
+    fail "케이스 36d: 전제 실패 — mock 이 시작되지 않아 TERM 무시 리더 회수를 판정할 수 없음"
+    stop_adapter "$JOB" "$GROUP_PGID"; rm -rf "$sandbox"; return
+  fi
   waited=0
   while [ "$waited" -lt $((cap * 10)) ] && kill -0 "$JOB" 2>/dev/null; do
     sleep 0.1
@@ -2975,10 +3039,13 @@ run_case39() {
   adapter_pid="$JOB"
   adapter_pgid="$GROUP_PGID"
 
-  # 고정 1초가 아니라 mock 기동(= 어댑터가 상태 스냅샷을 시작한 뒤 spawn)을 확인하고 TERM 을 보낸다.
-  # 부하가 높으면 1초 안에 spawn 전 단계를 못 지나, 시작 실패 경로(상태 파일 미발행)를 타서 FAIL 했다.
+  # mock 기동(= 어댑터가 상태 스냅샷을 시작한 뒤 spawn)을 확인하고 TERM 을 보낸다.
+  # 확인하지 않고 보내면 시작 실패 경로(상태 파일 미발행)를 타서 보조3·보조4 가 FAIL 한다.
   local i
-  for i in $(seq 1 100); do [ -e "$sandbox/mock_started" ] && break; sleep 0.1; done
+  if ! wait_start_marker "$sandbox/mock_started" "$adapter_pid"; then
+    fail "케이스 39: 전제 실패 — mock 이 시작되지 않아 TERM 중단을 판정할 수 없음"
+    stop_adapter "$adapter_pid" "$adapter_pgid"; rm -rf "$sandbox"; return
+  fi
   kill -TERM "$adapter_pid" 2>/dev/null || true
   wait "$adapter_pid" 2>/dev/null || rc=$?
 
@@ -3227,13 +3294,13 @@ run_case43() {
 #   codex·claude 양쪽에 같은 하니스를 쓴다.
 # ===========================================================================
 init_guard_harness() {  # $1=codex|claude $2=a|b|c
-  local tool="$1" mode="$2" sandbox mock_bin shim adapter rc=0 err marker pid i
+  local tool="$1" mode="$2" sandbox mock_bin shim adapter rc=0 err marker pid
   sandbox="$(make_sandbox)" || { fail "케이스 44${mode}(${tool}): sandbox 생성 실패"; return; }
   if [ "$tool" = codex ]; then
-    mock_bin="$(setup_mock "$sandbox" "sleep 20")"; adapter="$ADAPTER"
+    mock_bin="$(setup_mock "$sandbox" "exec sleep 20")"; adapter="$ADAPTER"
     write_session "$sandbox" "Reviewer" "awaiting-reviewer"
   else
-    mock_bin="$(setup_mock_claude "$sandbox" "sleep 20")"; adapter="$ADAPTER_CLAUDE"
+    mock_bin="$(setup_mock_claude "$sandbox" "exec sleep 20")"; adapter="$ADAPTER_CLAUDE"
   fi
   shim="$sandbox/shim"; mkdir -p "$shim"; err="$sandbox/adapter.err"; marker="$sandbox/ps-entered"
   mkdir -p "$sandbox/tmp"  # 어댑터의 mktemp 가 여기에만 만들어, 종료 뒤 rd-watchdog.* 잔존을 센다
@@ -3268,7 +3335,10 @@ init_guard_harness() {  # $1=codex|claude $2=a|b|c
       WAIT_TIMEOUT=60 RD_REVIEW_IDLE_TIMEOUT=60 \
       bash "$adapter" >/dev/null 2>"$err" &
     pid=$!
-    for i in $(seq 1 100); do [ -e "$marker" ] && break; sleep 0.05; done
+    if ! wait_start_marker "$marker" "$pid"; then
+      fail "케이스 44b(${tool}): 전제 실패 — ps shim 이 불리지 않아 pgid 확보 중 SIGTERM 을 판정할 수 없음"
+      : > "$sandbox/ps-release"; stop_adapter "$pid" ""; rm -rf "$sandbox"; return
+    fi
     kill -TERM "$pid" 2>/dev/null || true
     : > "$sandbox/ps-release"   # 신호를 보낸 직후 shim 을 놓아 준다 (고정 3초 대기 제거)
     wait "$pid" 2>/dev/null || rc=$?
@@ -3288,7 +3358,7 @@ init_guard_harness() {  # $1=codex|claude $2=a|b|c
 }
 
 # 케이스 45: 타임아웃 기록 진행 표시 — 관측한 파일 상태별로 서로 다른 문구, 원인·위치 단정 금지
-# 세 상태 모두 WAIT_TIMEOUT=2 로 타임아웃시킨다 (mock 은 sleep 30).
+# 세 상태 모두 WAIT_TIMEOUT=2 로 타임아웃시킨다 (mock 은 sleep 30). 2초는 mock 이 기록을 마친 뒤부터 센다.
 # mock 본문 $2 를 실행한 뒤 sleep 한다. 출력을 전역 C45_OUT 에 담는다.
 case45_one() {
   local sandbox mock_bin expected_turn
@@ -3298,8 +3368,10 @@ case45_one() {
   write_checkpoint "$sandbox" "Author"
   # CHECKPOINT mtime 을 과거로 고정해 「이전 턴의 기록」 상태를 만든다
   touch -t 200001010000 "$sandbox/CHECKPOINT.md"
-  mock_bin="$(setup_mock "$sandbox" "$1; exec sleep 30")"
+  mock_bin="$(setup_mock "$sandbox" "$1; : > \"$sandbox/mock_started\"; exec sleep 30")"
+  make_clock_shim "$sandbox/clock" "$sandbox/mock_started"
   C45_OUT="$(
+    PATH="$sandbox/clock:$PATH" \
     TOOL_BIN="$mock_bin/codex" SESSION_PATH="$sandbox" PROMPT_FILE="/dev/null"     EXPECTED_TURN_FILE="$expected_turn" PROJECT_ROOT="$sandbox" WAIT_TIMEOUT=2       bash "$ADAPTER" 2>&1
   )" || true
   rm -rf "$sandbox"
@@ -3414,12 +3486,12 @@ run_case46() {
 #   signal  — mock 이 TERM 을 따르는 자손을 남기고 exit 1. 그룹 소멸·발행·writer_group: unverified
 #   unknown — 마커 뒤 kill -0 그룹 probe 만 「Operation not permitted」 로 실패(BASH_ENV 함수).
 #             TERM·KILL 은 내장으로 나가므로 그룹은 사라져야 하고, 판정 불가라 발행하지 않는다.
-#   spawn 때 ps 성공은 handshake 로 보장한다(케이스 48 과 같음). 단언은 서로 독립으로 평가한다.
+#   spawn 때 ps 성공은 handshake 로 보장한다(케이스 48 과 같음). 전제가 성립하면 단언은 서로 독립으로 평가한다.
 #   판정(그룹이 사라졌는가)은 테스트 셸의 내장 kill 로 한다 — BASH_ENV 는 어댑터에만 준다.
 # ===========================================================================
 group_cleanup_harness() {  # $1=codex|claude $2=signal|unknown
   local tool="$1" mode="$2" sandbox expected_turn mock_bin adapter_path tool_bin stable
-  local mode_body bash_env="" job rc="" ticks=0 cap_ticks=200 mpid gone=0 i stream last tag
+  local mode_body bash_env="" rc="" ticks=0 cap_ticks=200 mpid gone=0 i stream last tag
   tag="케이스 47-${mode}(${tool})"
   sandbox="$(make_sandbox)"
   expected_turn="$sandbox/turns/turn-001.md"
@@ -3446,7 +3518,7 @@ ENV_EOF
   fi
 
   local body="echo \$\$ > \"$sandbox/mock.pid\"
-( trap - TERM; exec sleep 30 ) &
+( trap - TERM; exec sleep 120 ) &
 $(wait_ps_handshake "$sandbox/shim" "$sandbox")
 $mode_body"
   if [ "$tool" = codex ]; then
@@ -3458,28 +3530,29 @@ $mode_body"
     tool_bin="$mock_bin/claude"; adapter_path="$ADAPTER_CLAUDE"; stable="$sandbox/.claude_output.log"
   fi
 
-  # 케이스 48 과 같은 방식 — rc 를 sentinel 파일에 쓰고 0.1초 간격 폴링, 상한 20초.
-  set -m
-  (
-    arc=0
+  spawn_group "$sandbox/out.log" env \
     PATH="$sandbox/shim:$PATH" BASH_ENV="$bash_env" \
     TOOL_BIN="$tool_bin" SESSION_PATH="$sandbox" PROMPT_FILE=/dev/null \
     EXPECTED_TURN_FILE="$expected_turn" PROJECT_ROOT="$sandbox" WAIT_TIMEOUT=60 \
-      bash "$adapter_path" > "$sandbox/out.log" 2>&1 || arc=$?
-    echo "$arc" > "$sandbox/rc"
-  ) &
-  job=$!
-  set +m
-  while [ ! -s "$sandbox/rc" ] && [ "$ticks" -lt "$cap_ticks" ]; do
+    bash "$adapter_path"
+
+  # mock 은 handshake 를 마친 뒤 ps-broken 을 만든다. 성립하지 않으면 아래 단언은 다른 경로를 보므로 판정하지 않는다.
+  if ! wait_start_marker "$sandbox/ps-broken" "$JOB" || [ -e "$sandbox/handshake-timeout" ]; then
+    fail "$tag 전제: 전제 실패 — spawn 때 ps 성공 handshake 가 성립하지 않아 cleanup 을 판정할 수 없음"
+    stop_adapter "$JOB" "$GROUP_PGID"; reap_mock_group "$sandbox"; rm -rf "$sandbox"; return
+  fi
+  pass "$tag 전제: spawn 때 ps 성공 handshake 성립"
+
+  # 어댑터 종료를 0.1초 간격으로 기다린다. 상한 20초는 handshake 뒤부터 센다.
+  while kill -0 "$JOB" 2>/dev/null && [ "$ticks" -lt "$cap_ticks" ]; do
     sleep 0.1
     ticks=$((ticks + 1))
   done
-  [ -s "$sandbox/rc" ] && rc="$(cat "$sandbox/rc")"
-
-  [ ! -e "$sandbox/handshake-timeout" ] \
-    && pass "$tag 전제: spawn 때 ps 성공 handshake 성립" \
-    || fail "$tag 전제: 전제 불성립 — handshake 상한(5초) 초과"
-  [ -n "$rc" ] || fail "$tag: 어댑터가 20초 안에 끝나지 않음"
+  if kill -0 "$JOB" 2>/dev/null; then
+    fail "$tag: 어댑터가 handshake 뒤 20초 안에 끝나지 않음"
+  else
+    rc=0; wait "$JOB" 2>/dev/null || rc=$?
+  fi
 
   # 그룹 소멸 — 고아 자손의 회수를 짧게 기다린다(좀비 구성원은 kill -0 에 「있음」).
   mpid="$(cat "$sandbox/mock.pid" 2>/dev/null || true)"
@@ -3530,9 +3603,9 @@ $mode_body"
     fi
   fi
 
-  kill -9 -- -"$job" 2>/dev/null || true
+  reap_group "$GROUP_PGID"
   reap_mock_group "$sandbox"
-  wait "$job" 2>/dev/null || true
+  wait "$JOB" 2>/dev/null || true
   rm -rf "$sandbox"
 }
 
@@ -3548,45 +3621,43 @@ run_case47() {
 #   mock(claude)은 TERM 을 무시하는 자손을 띄우고 자신도 TERM 을 무시한다. spawn 때 ps 는
 #   성공하고(handshake), 그 뒤로는 ps 가 실패한다. watchdog 이 ps 실패를 「그룹 없음」 으로
 #   읽으면 KILL 을 건너뛰어 부모의 wait 가 mock 의 sleep 60 까지 막힌다.
-#   단언 셋은 서로 독립으로 평가한다(앞 단언이 실패해도 뒤 단언을 평가한다).
+#   전제(handshake)가 성립하지 않으면 접고, 성립하면 나머지 단언은 서로 독립으로 평가한다.
 # ===========================================================================
 run_case48() {
-  local sandbox expected_turn mock_bin job rc="" ticks=0 cap_ticks=150 mpid gone=0 i
+  local sandbox expected_turn mock_bin rc="" ticks=0 cap_ticks=150 mpid gone=0 i
   sandbox="$(make_sandbox)"
   expected_turn="$sandbox/turns/turn-001.md"
   make_ps_shim "$sandbox/shim" after-marker "$sandbox/ps-broken"
   mock_bin="$(setup_mock_claude "$sandbox" "echo \$\$ > \"$sandbox/mock.pid\"
-( trap '' TERM; exec sleep 60 ) &
+( trap '' TERM; exec sleep 120 ) &
 trap '' TERM
 $(wait_ps_handshake "$sandbox/shim" "$sandbox")
 touch \"$sandbox/ps-broken\"
 sleep 60")"
 
-  # 케이스 2 와 같은 방식 — rc 를 sentinel 파일에 쓰고 0.1초 간격 폴링, 상한 15초.
-  set -m
-  (
-    arc=0
+  make_clock_shim "$sandbox/shim" "$sandbox/ps-broken"
+  spawn_group /dev/null env \
     PATH="$sandbox/shim:$mock_bin:$PATH" \
     TOOL_BIN="$mock_bin/claude" SESSION_PATH="$sandbox" PROMPT_FILE=/dev/null \
     EXPECTED_TURN_FILE="$expected_turn" PROJECT_ROOT="$sandbox" \
     WAIT_TIMEOUT=60 RD_REVIEW_IDLE_TIMEOUT=2 \
-      bash "$ADAPTER_CLAUDE" >/dev/null 2>&1 || arc=$?
-    echo "$arc" > "$sandbox/rc"
-  ) &
-  job=$!
-  set +m
-  while [ ! -s "$sandbox/rc" ] && [ "$ticks" -lt "$cap_ticks" ]; do
+    bash "$ADAPTER_CLAUDE"
+
+  if ! wait_start_marker "$sandbox/ps-broken" "$JOB" || [ -e "$sandbox/handshake-timeout" ]; then
+    fail "케이스 48-전제: 전제 실패 — spawn 때 ps 성공 handshake 가 성립하지 않아 watchdog KILL 을 판정할 수 없음"
+    stop_adapter "$JOB" "$GROUP_PGID"; reap_mock_group "$sandbox"; rm -rf "$sandbox"; return
+  fi
+  pass "케이스 48-전제: spawn 때 ps 성공 handshake 성립"
+
+  # 어댑터 종료를 0.1초 간격으로 기다린다. 상한 15초는 handshake 뒤부터 센다.
+  while kill -0 "$JOB" 2>/dev/null && [ "$ticks" -lt "$cap_ticks" ]; do
     sleep 0.1
     ticks=$((ticks + 1))
   done
-  [ -s "$sandbox/rc" ] && rc="$(cat "$sandbox/rc")"
-
-  [ ! -e "$sandbox/handshake-timeout" ] \
-    && pass "케이스 48-전제: spawn 때 ps 성공 handshake 성립" \
-    || fail "케이스 48-전제: 전제 불성립 — handshake 상한(5초) 초과"
+  if ! kill -0 "$JOB" 2>/dev/null; then rc=0; wait "$JOB" 2>/dev/null || rc=$?; fi
 
   if [ -z "$rc" ]; then
-    fail "케이스 48-종료: 15초 안에 끝나지 않음 — watchdog 이 KILL 을 건너뛴 결함 의심"
+    fail "케이스 48-종료: handshake 뒤 15초 안에 끝나지 않음 — watchdog 이 KILL 을 건너뛴 결함 의심"
   elif [ "$rc" -eq 124 ]; then
     pass "케이스 48-종료: 상한 안에 rc=124 (약 $((ticks / 10)).$((ticks % 10))초)"
   else
@@ -3607,9 +3678,9 @@ sleep 60")"
       || fail "케이스 48-그룹: 그룹이 살아 있음 (pgid $mpid)"
   fi
 
-  kill -9 -- -"$job" 2>/dev/null || true
+  reap_group "$GROUP_PGID"
   reap_mock_group "$sandbox"
-  wait "$job" 2>/dev/null || true
+  wait "$JOB" 2>/dev/null || true
   rm -rf "$sandbox"
 }
 

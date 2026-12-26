@@ -26,15 +26,16 @@ PS_STUB_DIR=""
 # 먼저 끝나 점유가 저절로 풀렸다(2026-12-20 병렬 전수 — 「최대 재확인 보류」 사례가 정리됨으로 끝남). 중단 때도 남지 않게 여기서 끝낸다.
 # 끝낸 대역은 _hold_stop 이 목록에서 뺀다. macOS 는 PID 를 99999 까지 차례로 쓰고 되돌아가므로(시험을 겹쳐 돌리면 몇 분이면 한 바퀴),
 #   끝난 PID 를 목록에 두면 종료 때의 TERM 이 그 번호를 새로 받은 다른 시험의 프로세스(archive.sh 등)를 끊는다(2026-12-25).
-_HOLD_PIDS=""
+# 대조용 대역 ps 가 이 목록을 읽으므로 환경변수로 내보낸다.
+export RD_TEST_HOLD_PIDS=""
 _hold_stop() {  # <PID> — 대역을 끝내고 목록에서 뺀다. 빈 값이면 아무것도 하지 않는다(kill 0 은 프로세스 그룹 전체를 끊는다).
   local p keep=""
   [[ -n "${1:-}" ]] || return 0
   kill "$1" 2>/dev/null || true; wait "$1" 2>/dev/null || true
-  for p in $_HOLD_PIDS; do [[ "$p" == "$1" ]] || keep="$keep $p"; done
-  _HOLD_PIDS="$keep"
+  for p in $RD_TEST_HOLD_PIDS; do [[ "$p" == "$1" ]] || keep="$keep $p"; done
+  RD_TEST_HOLD_PIDS="$keep"
 }
-trap 'for _p in $_HOLD_PIDS; do kill "$_p" 2>/dev/null || true; done; rm -rf "$TMP" ${PS_STUB_DIR:+"$PS_STUB_DIR"}' EXIT
+trap 'for _p in $RD_TEST_HOLD_PIDS; do kill "$_p" 2>/dev/null || true; done; rm -rf "$TMP" ${PS_STUB_DIR:+"$PS_STUB_DIR"}' EXIT
 # macOS: /var → /private/var 심링크. git worktree 경로 표현을 일치시키기 위해 정규화한다.
 TMP="$(cd "$TMP" && pwd -P)"
 
@@ -73,15 +74,12 @@ TMP="$(cd "$TMP" && pwd -P)"
 cd "$TMP"
 source "$SCRIPT_DIR/_tasks_index.sh"
 
-# 실제 ps 를 쓸 수 없는 환경에서만 lsof 기반 대역 ps 를 PATH 앞에 둔다(_test_fake_ps.sh).
+# 점유 판정이 시험 셸과 점유 대역만 대조하게 하는 대역 ps 를 PATH 앞에 둔다(_test_fake_ps.sh).
 # 대역 디렉터리는 fixture 저장소 밖에 둔다(기본 체크아웃 미커밋 판정에 섞이지 않게).
 source "$SCRIPT_DIR/_test_fake_ps.sh"
-if rd_test_ps_unavailable; then
-  PS_STUB_DIR="$(mktemp -d)" || { echo "test_tasks_list.sh: 대역 ps 디렉터리 생성 실패 (TMPDIR='${TMPDIR:-}')" >&2; exit 1; }
-  rd_test_write_fake_ps "$PS_STUB_DIR" || exit 1
-  export PATH="$PS_STUB_DIR:$PATH"
-  echo "  NOTE: 실제 ps 를 쓸 수 없는 환경 — lsof 기반 대역 ps 로 정상 정리 흐름을 검증합니다(읽지 못한 프로세스 대조는 S7 스텁 단언이 검증)"
-fi
+PS_STUB_DIR="$(mktemp -d)" || { echo "test_tasks_list.sh: 대역 ps 디렉터리 생성 실패 (TMPDIR='${TMPDIR:-}')" >&2; exit 1; }
+rd_test_write_own_ps "$PS_STUB_DIR" || exit 1
+export PATH="$PS_STUB_DIR:$PATH"
 
 # 1) 진행 중 작업이 없으면 그 사실을 알린다 (아직 fr 작업이 없다)
 out="$(bash "$SCRIPT_DIR/tasks_list.sh" 2>&1)"
@@ -645,7 +643,7 @@ fi
 
 # S2 점유 — worktree 안에서 sleep 이 CWD 를 잡고 있으면 보존한다
 _sw_mk s2
-( cd "$TMP/.worktrees/s2" && exec sleep 86400 ) & _sw_pid=$!; _HOLD_PIDS="$_HOLD_PIDS $_sw_pid"
+( cd "$TMP/.worktrees/s2" && exec sleep 86400 ) & _sw_pid=$!; RD_TEST_HOLD_PIDS="$RD_TEST_HOLD_PIDS $_sw_pid"
 _cwd_wait "$_sw_pid" "$TMP/.worktrees/s2" || fail "S2 준비: 대역 프로세스의 CWD 가 20초 안에 worktree 로 잡히지 않음"
 out="$(_sw_run)"
 _hold_stop "$_sw_pid"
@@ -1224,8 +1222,7 @@ esac
 TBEOF
   chmod +x "$TB/bin/herdr"
   # lsof 대역: 점유 확인(tasks_path_occupied)의 `-Fpn` 질의마다 한 줄 남기고 실제 lsof 를 부른다.
-  #   가짜 tab close 가 남긴 CLOSE 뒤 줄 수가 탭을 닫은 뒤의 재확인 횟수다. 실제 ps 를 못 쓰는 환경의 대역 ps 가
-  #   부르는 `-Fp` 질의는 세지 않는다(점유 확인 한 번에 두 번 불리므로).
+  #   가짜 tab close 가 남긴 CLOSE 뒤 줄 수가 탭을 닫은 뒤의 재확인 횟수다.
   cat > "$TB/bin/lsof" <<TBEOF
 #!/usr/bin/env bash
 [[ " \$* " == *" -Fpn "* ]] && echo call >> "$TB/lsof.log"
@@ -1244,7 +1241,7 @@ TBEOF
 }
 tb_rechecks() { awk '/^CLOSE$/ { f = 1; next } f && /^call$/ { n++ } END { print n + 0 }' "$TB/lsof.log"; }
 tb_holder() {  # <slug> — worktree 를 cwd 로 잡는 대역 프로세스(탭 셸 흉내)
-  ( cd "$TMP/.worktrees/$1" && exec sleep 86400 ) & TB_PID=$!; disown "$TB_PID" 2>/dev/null || true; _HOLD_PIDS="$_HOLD_PIDS $TB_PID"
+  ( cd "$TMP/.worktrees/$1" && exec sleep 86400 ) & TB_PID=$!; disown "$TB_PID" 2>/dev/null || true; RD_TEST_HOLD_PIDS="$RD_TEST_HOLD_PIDS $TB_PID"
   echo "$TB_PID" > "$TB/holder.pid"
   _cwd_wait "$TB_PID" "$TMP/.worktrees/$1" || fail "tb_holder 준비($1): 대역 프로세스의 CWD 가 20초 안에 worktree 로 잡히지 않음"
 }
@@ -1285,10 +1282,12 @@ _sw_mk tb3
 tasks_index_upsert tb3 launch-backend=herdr launch-tab=wX:t9
 tb_stub "" tb3
 out="$(tb_run)"
-if _sw_all_gone tb3 && [[ ! -s "$TB/calls.log" ]]; then
-  pass "비점유 worktree 는 herdr 를 호출하지 않고 정리한다"
-else
+if [[ -s "$TB/calls.log" ]]; then
   fail "비점유인데 herdr 호출: $(cat "$TB/calls.log") / $out"
+elif ! _sw_all_gone tb3; then
+  fail "비점유 worktree 정리 실패 (herdr 호출은 없음): $out"
+else
+  pass "비점유 worktree 는 herdr 를 호출하지 않고 정리한다"
 fi
 _sw_cleanup tb3
 
@@ -1331,7 +1330,7 @@ tasks_index_upsert tc1 launch-backend=herdr launch-tab=wX:t9
 tasks_index_upsert tc2 launch-backend=herdr launch-tab=wX:t8
 tasks_index_upsert tc3 launch-backend=herdr launch-tab=wX:t7
 tb_stub "$tb_idle_agent" tc1; tb_holder tc1
-( cd "$TMP/.worktrees/tc2" && exec sleep 86400 ) & tc2_pid=$!; disown "$tc2_pid" 2>/dev/null || true; _HOLD_PIDS="$_HOLD_PIDS $tc2_pid"
+( cd "$TMP/.worktrees/tc2" && exec sleep 86400 ) & tc2_pid=$!; disown "$tc2_pid" 2>/dev/null || true; RD_TEST_HOLD_PIDS="$RD_TEST_HOLD_PIDS $tc2_pid"
 _cwd_wait "$tc2_pid" "$TMP/.worktrees/tc2" || fail "tc2 준비: 대역 프로세스의 CWD 가 20초 안에 worktree 로 잡히지 않음"
 out="$(PATH="$TB/bin:$PATH" bash "$SCRIPT_DIR/tasks_list.sh" --close-tab-only tc1 2>&1 || true)"
 tb_holder_stop; _hold_stop "$tc2_pid"

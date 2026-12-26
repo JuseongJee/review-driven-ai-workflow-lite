@@ -21,17 +21,13 @@ export ORCA_AGENT_SESSION_ID= ORCA_TERMINAL_HANDLE=
 export RD_CHILD_SESSION=1
 unset project_root TASK_STATE_PATH
 
-# 실제 ps 를 쓸 수 없는 환경에서만 lsof 기반 대역 ps 를 PATH 앞에 둔다(_test_fake_ps.sh).
+# 점유 판정이 시험 셸과 점유 대역만 대조하게 하는 대역 ps 를 PATH 앞에 둔다(_test_fake_ps.sh).
 # 대역 디렉터리는 fixture 저장소 밖에 둔다(기본 체크아웃 미커밋 판정에 섞이지 않게).
-# --pin-lsof: 대역 ps 는 준비 시점의 실제 lsof 를 쓴다 — 케이스가 PATH 에 넣는 실패용 lsof(O2)가 프로세스 열거까지 망가뜨리지 않게.
 source "$SCRIPT_DIR/_test_fake_ps.sh"
-if rd_test_ps_unavailable; then
-  PS_STUB_DIR="$(mktemp -d)" || { echo "$(basename "$0"): 대역 ps 디렉터리 생성 실패 (TMPDIR='${TMPDIR:-}')" >&2; exit 1; }
-  _cleanup+=("$PS_STUB_DIR")
-  rd_test_write_fake_ps "$PS_STUB_DIR" --pin-lsof || exit 1
-  export PATH="$PS_STUB_DIR:$PATH"
-  echo "  NOTE: 실제 ps 를 쓸 수 없는 환경 — lsof 기반 대역 ps 로 정상 정리 흐름을 검증합니다"
-fi
+PS_STUB_DIR="$(mktemp -d)" || { echo "$(basename "$0"): 대역 ps 디렉터리 생성 실패 (TMPDIR='${TMPDIR:-}')" >&2; exit 1; }
+_cleanup+=("$PS_STUB_DIR")
+rd_test_write_own_ps "$PS_STUB_DIR" || exit 1
+export PATH="$PS_STUB_DIR:$PATH"
 # 로컬 file 프로토콜 submodule 을 하위 프로세스(promote·archive 포함)까지 허용한다.
 export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=protocol.file.allow GIT_CONFIG_VALUE_0=always
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
@@ -41,7 +37,7 @@ pass() { PASS=$((PASS+1)); echo "  PASS: $1"; }
 fail() { FAIL=$((FAIL+1)); echo "  FAIL: $1" >&2; }
 
 # 지연 정리가 「점유 판정불가」 로 보류됐을 때 그 보류가 환경 탓인지 제품과 별개로 확인한다.
-# 내 계정(유효 uid 도 나)의 살아 있는 프로세스를 ps 로 보고, lsof 로 그 CWD 를 모두 읽을 수 있으면 0(판정 가능한 환경)이다.
+# 대역 ps 가 낸 프로세스(시험 셸과 점유 대역)의 CWD 를 lsof 로 모두 읽을 수 있으면 0(판정 가능한 환경)이다.
 # 0 이면 제품의 판정불가는 회귀이므로 env-skip 으로 세지 않고 FAIL 한다.
 occ_env_judgeable() {
   local u ps_live cwd_seen
@@ -856,9 +852,21 @@ printf '#!/bin/sh\ncase "$PWD" in */libs/prod) sleep 3;; esac\n' > "$TMP/p3/hook
 printf '#!/bin/sh\necho $$ >> "%s"\nsleep 60 && echo x >> "%s"\n' "$TMP/p3/ssh-pids" "$TMP/p3/ssh-done" > "$TMP/p3/ssh-hang.sh"; chmod +x "$TMP/p3/ssh-hang.sh"
 git -C "$CASE_REPO" config submodule.libs/v2.url "ssh://h/v2.git"
 git -C "$CASE_REPO" config submodule.libs/v3.url "ssh://h/v3.git"
+# 상한 시계(_rd_run_limited 의 `sleep 2`)는 늦춘 원격이 PID 를 남긴 뒤에 시작하게 한다(ac11_run 과 같은 방식). 부하가 크면
+# git 이 늦춘 원격을 띄우기 전에 상한이 먼저 끝나 PID 기록이 남지 않는다. 기다리는 횟수는 끝이 있다 — 원격이 끝내 뜨지 않으면
+# 아래 ssh 잔존 단언이 「pid 기록 없음」 으로 실패한다.
+sleep() {
+  local i=0
+  if [[ "$1" == 2 ]]; then
+    while [[ ! -s "$P3_MARK" && "$i" -lt 1200 ]]; do command sleep 0.1; i=$((i + 1)); done
+  fi
+  command sleep "$@"
+}
+export P3_MARK="$TMP/p3/ssh-pids"; export -f sleep
 p3_t0=$SECONDS
 GIT_SSH_COMMAND="$TMP/p3/ssh-hang.sh" GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_1=core.hooksPath GIT_CONFIG_VALUE_1="$TMP/p3/hooks" \
   RD_SUBMODULE_REMOTE_TIMEOUT=2 run_promote p3
+unset -f sleep; unset P3_MARK
 p3_late=0; [[ ! -e "$TMP/p3/ssh-done" ]] || p3_late=1
 p3_el=$((SECONDS - p3_t0))
 # 반환 판정은 고정 경과 문턱이 아니라 늦춘 원격의 완료 표식으로 한다. 상한이 듣지 않으면 원격이 60초 sleep 을 마치고

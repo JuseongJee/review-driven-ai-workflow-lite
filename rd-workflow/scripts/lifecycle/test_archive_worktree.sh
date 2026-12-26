@@ -33,17 +33,13 @@ export RD_CHILD_SESSION=1
 # 고친다(2026-10-29 실제 저장소에 fr/alpha·fr/beta·fr/delta 가 생긴 사고).
 unset project_root TASK_STATE_PATH
 
-# 실제 ps 를 쓸 수 없는 환경에서만 lsof 기반 대역 ps 를 PATH 앞에 둔다(_test_fake_ps.sh).
+# 점유 판정이 시험 셸과 점유 대역만 대조하게 하는 대역 ps 를 PATH 앞에 둔다(_test_fake_ps.sh).
 # 대역 디렉터리는 fixture 저장소 밖에 둔다(기본 체크아웃 미커밋 판정에 섞이지 않게).
-# --pin-lsof: 대역 ps 는 준비 시점의 실제 lsof 를 쓴다 — 케이스가 PATH 에 넣는 실패용 lsof(O2)가 프로세스 열거까지 망가뜨리지 않게.
 source "$SCRIPT_DIR/_test_fake_ps.sh"
-if rd_test_ps_unavailable; then
-  PS_STUB_DIR="$(mktemp -d)" || { echo "$(basename "$0"): 대역 ps 디렉터리 생성 실패 (TMPDIR='${TMPDIR:-}')" >&2; exit 1; }
-  _ast_cleanup+=("$PS_STUB_DIR")
-  rd_test_write_fake_ps "$PS_STUB_DIR" --pin-lsof || exit 1
-  export PATH="$PS_STUB_DIR:$PATH"
-  echo "  NOTE: 실제 ps 를 쓸 수 없는 환경 — lsof 기반 대역 ps 로 정상 정리 흐름을 검증합니다"
-fi
+PS_STUB_DIR="$(mktemp -d)" || { echo "$(basename "$0"): 대역 ps 디렉터리 생성 실패 (TMPDIR='${TMPDIR:-}')" >&2; exit 1; }
+_ast_cleanup+=("$PS_STUB_DIR")
+rd_test_write_own_ps "$PS_STUB_DIR" || exit 1
+export PATH="$PS_STUB_DIR:$PATH"
 
 # **실제 gh 호출 차단 (파일 전체 적용).** archive.sh 는 원격 발행 뒤 Source FR 에 연결된 Issue 를 issue_queue.sh 로
 # 닫는다. issue_queue.sh 는 gh 를 RD_GH 로 정하므로, 첫 사례보다 앞에서 가짜 gh 를 export 한다(실제 GitHub 에 쓰지 않는다).
@@ -93,7 +89,7 @@ fail() { FAIL=$((FAIL+1)); echo "  FAIL: $1" >&2; }
 sed_inplace() { sed -e "$1" "$2" > "$2.sedtmp" && mv "$2.sedtmp" "$2"; }
 
 # 지연 정리가 「점유 판정불가」 로 보류됐을 때 그 보류가 환경 탓인지 제품과 별개로 확인한다.
-# 내 계정(유효 uid 도 나)의 살아 있는 프로세스를 ps 로 보고, lsof 로 그 CWD 를 모두 읽을 수 있으면 0(판정 가능한 환경)이다.
+# 대역 ps 가 낸 프로세스(시험 셸과 점유 대역)의 CWD 를 lsof 로 모두 읽을 수 있으면 0(판정 가능한 환경)이다.
 # 0 이면 제품의 판정불가는 회귀이므로 env-skip 으로 세지 않고 FAIL 한다.
 occ_env_judgeable() {
   local u ps_live cwd_seen
@@ -419,10 +415,11 @@ o_prepare() {  # o_prepare <slug> [worktree 경로 — 없으면 promote 기본 
 # O1 — worktree 안에 CWD 를 둔 프로세스(세션 대역)가 살아 있으면 archive 가 지우지 않는다.
 o_prepare occ
 OCC_PID=""
-_occ_kill() { [[ -z "$OCC_PID" ]] || { kill "$OCC_PID" 2>/dev/null || true; wait "$OCC_PID" 2>/dev/null || true; OCC_PID=""; }; }
+_occ_kill() { [[ -z "$OCC_PID" ]] || { kill "$OCC_PID" 2>/dev/null || true; wait "$OCC_PID" 2>/dev/null || true; OCC_PID=""; RD_TEST_HOLD_PIDS=""; }; }
 trap '_occ_kill; _suite_on_exit' EXIT
 ( cd "$REPO/.worktrees/occ" && exec sleep 300 ) &
 OCC_PID=$!
+export RD_TEST_HOLD_PIDS="$OCC_PID"   # 대역 ps 의 대조 목록
 sleep 0.5
 o1_tip="$(git -C "$REPO" rev-parse fr/occ)"
 o1_rc=0; o1_out="$( cd "$REPO" && bash "$ARCHIVE_SH" --task occ --force-skip-review-check "테스트" --allow-status-mismatch "테스트" 2>&1 )" || o1_rc=$?

@@ -28,13 +28,9 @@ printf '#!/usr/bin/env bash\nexit 1\n' > "$T/bin/herdr"
 printf '#!/usr/bin/env bash\nprintf "launch-tab=wX:t9\\n" >> "$RD_LAUNCH_META_FILE"; echo ok\n' > "$T/bin/launch"
 chmod +x "$T/bin/herdr" "$T/bin/launch"
 export PATH="$T/bin:$PATH" RD_LAUNCH_STUB="$T/bin/launch"
-# 실제 ps 를 쓸 수 없는 환경에서만 lsof 기반 대역 ps 를 둔다(_test_fake_ps.sh). 그러지 않으면 점유 판정이 늘
-# 판정불가로 보류돼 rd task list 의 정리 흐름을 검증할 수 없다. $T/bin 은 이미 PATH 앞에 있다.
+# 점유 판정이 시험 셸과 점유 대역(hold)만 대조하게 하는 대역 ps 를 둔다(_test_fake_ps.sh). $T/bin 은 이미 PATH 앞에 있다.
 source "$SCRIPT_DIR/_test_fake_ps.sh"
-if rd_test_ps_unavailable; then
-  rd_test_write_fake_ps "$T/bin" || exit 1
-  echo "  NOTE: 실제 ps 를 쓸 수 없는 환경 — lsof 기반 대역 ps 로 정리 흐름을 검증합니다"
-fi
+rd_test_write_own_ps "$T/bin" || exit 1
 S="$T/seed"
 # 정리 함수가 워크플로 파일(인계 파일 등)과 사용자 무시 파일을 가르는 기준. 배포본은 fixtures 사본, 정본 트리는 _ROOT_FILES/.gitignore 다.
 IGN="$SCRIPTS/fixtures/template.gitignore"; [[ -f "$IGN" ]] || IGN="$SCRIPTS/../../.gitignore"
@@ -303,7 +299,7 @@ rm "$D2/lib/conf"; rd "$D2" light finish; rd "$R" task list; ok "파일을 치�
 
 echo "== 탭 정리"
 mk tab local
-hold() { ( cd "$1" && exec sleep 60 ) & HOLD=$!; sleep 0.3; }
+hold() { ( cd "$1" && exec sleep 60 ) & HOLD=$!; export RD_TEST_HOLD_PIDS="$HOLD"; sleep 0.3; }
 tabs() {  # <slug> — 입력 대기 세션 하나가 있는 탭을 흉내낸다. 닫으면 점유 프로세스를 끝낸다.
   cat > "$T/bin/herdr" <<EOF
 #!/usr/bin/env bash
@@ -318,13 +314,13 @@ EOF
 }
 start t1; work "$W" a.txt t1; rd "$W" light finish; hold "$W"; tabs t1
 rd "$R" task list; t() { [[ -s "$T/closed" ]] && gone "$W" light/t1; }; ok "herdr: 입력 대기 탭을 닫고 정리한다" t
-HOLD=""
+HOLD=""; RD_TEST_HOLD_PIDS=""
 printf '#!/usr/bin/env bash\nexit 1\n' > "$T/bin/hc"; chmod +x "$T/bin/hc"
 for b in hc orca; do
   start "t-$b"; work "$W" a.txt "$b"; rd "$W" light finish; sed -i.bak "s/launch-backend=herdr/launch-backend=$b/" "$R/.git/rd-workflow/light.local"; hold "$W"
   rd "$R" task list; t() { [[ -d "$W" && "$OUT" == *"정리 보류: t-$b — 세션이 열려 있음"* ]] && { [[ "$b" != orca ]] || [[ "$OUT" == *"light/t-orca"* ]]; } && { [[ "$b" != hc ]] || [[ "$OUT" == *"hc attach t-hc"* ]]; }; }
   ok "$b: 세션이 있는 동안 남기고 직접 닫으라고 알린다" t
-  kill "$HOLD"; wait "$HOLD" 2>/dev/null; HOLD=""
+  kill "$HOLD"; wait "$HOLD" 2>/dev/null; HOLD=""; RD_TEST_HOLD_PIDS=""
   rd "$R" task list; ok "$b: 닫은 뒤 정리한다" gone "$W" "light/t-$b"
 done
 printf '#!/usr/bin/env bash\nexit 1\n' > "$T/bin/herdr"

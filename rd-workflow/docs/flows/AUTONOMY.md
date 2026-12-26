@@ -61,7 +61,7 @@ seal 뒤 발행(merge·tag·push)의 승인 주체와 순서는 [`rd-workflow/do
 |---|---|---|---|---|
 | 단계 전환 | `request-to-reviewed-plan` `planning-design-intake` `implement-reviewed-plan` `final-diff-review` `small-task-implement` `gap-check` | 모델 호출 가능하나 **사용자의 단계 진입 지시 없이 시작하지 않는다** | 자율 진입 | 자율 진입 |
 | 기록·설정 | `fr` `review-config` | 자율 (`fr` 은 아래 서브커맨드 경계를 따른다) | 자율 (같음) | 자율 (같음) |
-| 파괴적·고비용 | `comprehensive-audit` `tpl` (개발 저장소에서는 `rd-ship` `publish` 포함) | 사람만 | 사람만 | 사람만 |
+| 파괴적·고비용 | `comprehensive-audit` `tpl` (개발 저장소에서는 `publish` `fr-do-all` 포함) | 사람만 | 사람만 | 사람만 |
 
 `fr` 서브커맨드 경계 — 모델이 사용자의 명시 요청 없이 스스로 호출한 경우 `list`·`pri`·`inspect` 와 **로컬 전용 `add`** 만 수행한다. 자기호출 `add` 는 `fr_github` 가 활성이어도 `gh issue create` 로 넘어가지 않고 로컬 등록에서 멈추며, 발행이 필요하면 사용자에게 요청을 안내한다 — **외부 발행은 파괴적·비가역 행위이므로 backend 설정이 승인을 대신하지 않는다.** `push`(외부 저장소 Issue 발행)·`take`(팀 Issue 선점)·`do`(여러 FR 처리)·`groom`·`archive`·`park`·`status` 는 사용자의 명시 요청을 요구한다. 플래그가 skill 단위여서 부분 개방이 불가하므로 이 경계는 문서 계약이며 harness 강제가 아니다.
 
