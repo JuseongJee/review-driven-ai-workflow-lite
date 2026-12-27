@@ -162,6 +162,16 @@ Future Request를 관리합니다.
 "/fr archive 2026-04-01-report-template"
 ```
 
+### fr-do-all
+
+활성 FR 을 모두 `/fr do` 로 처리하고, 도중에 나온 FR 후보까지 이어서 처리한 뒤 보고합니다.
+시작할 때 후보를 자동 등록할지 한 번 묻고 그 뒤에는 묻지 않습니다. 한도는 `workflow.json` 의 `fr_do_max_added_rounds`(기본 10회차)와 `fr_do_time_limit_hours`(기본 8시간)입니다.
+직접 입력할 때만 실행됩니다. 터미널 herdr 나 herdr app 이 필요합니다.
+
+```
+"/fr-do-all"
+```
+
 ### autopilot
 
 FUTURE_REQUESTS에서 작업을 선택하고 전체 파이프라인(리뷰 포함)을 자율 실행합니다.
@@ -298,6 +308,7 @@ effort 값은 `low`·`medium`·`high`·`xhigh`·`max`·`ultra` 입니다. 모델
     │   ├── small-task-implement/
     │   ├── final-diff-review/
     │   ├── fr/
+    │   ├── fr-do-all/
     │   └── autopilot/
     ├── scripts/
     │   ├── test.sh

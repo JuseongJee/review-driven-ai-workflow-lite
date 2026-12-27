@@ -68,4 +68,5 @@
 | small-task-implement | `standard` 등급 바로 실행 |
 | final-diff-review | 최종 diff 리뷰 |
 | fr | Future Request 관리 |
+| fr-do-all | 활성 FR 을 끝까지 처리하고 보고 (사용자가 직접 입력) |
 | autopilot | 자율 파이프라인 실행 |
