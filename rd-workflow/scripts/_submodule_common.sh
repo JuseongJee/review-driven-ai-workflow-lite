@@ -244,7 +244,11 @@ _rd_sub_run() {
   {
     rm -f "$errf"
     if [[ -n "$lim" ]]; then _rd_run_limited "$lim" "&4" "$@" >&2 || rc=$?
-    else "$@" >&2 2>&4 4>&- 5<&- || rc=$?; fi
+    else
+      "$@" >&2 2>&4 4>&- 5<&- || rd_int_rc $? || rc=$?
+      # Ctrl-C 면 원격 받기로 넘어가지 않습니다. 명령 치환 안에서 부른 경우이고, 스크립트 본체면 rd_int_rc 가 이미 끝냈습니다.
+      [[ "$rc" -ne 130 ]] || exit 130
+    fi
     # 끝 표지를 붙여 받고 떼어 냅니다(명령 치환이 끝 개행을 지우지 않게).
     _RD_SUB_ERR="$(cat <&5; printf x)"; _RD_SUB_ERR="${_RD_SUB_ERR%x}"
     :
@@ -445,6 +449,18 @@ _rd_child_running() {
   return 1
 }
 
+# rd_int_rc <종료 코드> — 앞 명령이 INT 로 죽었으면(130) 이 스크립트에 INT 를 다시 보내 지금 걸린 trap 을 돌리고, 받은 종료 코드를 돌려줍니다.
+#   trap 만으로는 모자랍니다. bash 3.2 는 앞에서 돌던 명령이 INT 로 죽을 때 자기가 받은 INT 를 잃거나 다음 명령을 돌린 뒤에야 처리합니다.
+#   그러면 Ctrl-C 를 그 명령의 실패로 보고 다음 push 로 넘어갑니다. 원격을 읽거나 바꾸는 명령과 gh 호출은 이 함수를 거칩니다.
+#   뒤에 띄워 wait 로 기다리면 잃지 않지만 명령과 그 자손(훅·ssh)이 INT 를 무시한 채 남습니다.
+#   명령을 감싸지 않고 `명령 >… 2>… || rd_int_rc $?` 로 부릅니다. 감싸면 함수에 건 리다이렉션이 trap 의 안내까지 버립니다.
+#   종료 코드를 받을 때는 `명령 || rd_int_rc $? || rc=$?` 입니다. 명령 치환 안에서 불러도 INT 는 스크립트 본체($$)로 갑니다.
+rd_int_rc() {
+  [[ "$1" -ne 130 ]] || kill -INT $$
+  :   # 밀린 trap 은 다음 단순 명령 앞에서 돕니다
+  return "$1"
+}
+
 # _rd_lim_target <명령 PID> — _rd_run_limited 의 감시가 신호를 보내기 직전에 그 그룹이 아직 우리 명령의 것인지 봅니다. 맞으면 0.
 #   부른 셸이 중단되면 감시만 시한까지 남습니다. 그사이 끝난 명령의 번호는 다른 프로그램이 새로 받을 수 있는데, 감시는 명령의 부모가
 #   아니라 작업표로 가릴 수 없습니다. 명령은 감시보다 먼저 떴으므로, 감시보다 나중에 뜬 프로세스면 남의 것입니다(표시 오차 1초는 봐줍니다).
@@ -609,7 +625,7 @@ _rd_unpushed_commits() {
     # 임시 파일은 열자마자 지우고 fd 로만 씁니다 — 조회 도중 신호로 끝나도 남지 않습니다(_rd_run_limited 의 설명).
     {
       [[ "$err" == /dev/null ]] || rm -f "$err"
-      refs="$(_rd_run_limited "$lim" "&4" env GIT_TERMINAL_PROMPT=0 git -C "$repo" ls-remote --tags "$remote")" || rc=$?
+      refs="$(trap 'exit 130' INT; _rd_run_limited "$lim" "&4" env GIT_TERMINAL_PROMPT=0 git -C "$repo" ls-remote --tags "$remote")" || rd_int_rc $? || rc=$?
       [[ "$rc" == 0 ]] || why="$(head -1 <&5)"
       :
     } 4>"$err" 5<"$err" || { [[ "$err" == /dev/null ]] || rm -f "$err"; rc=1; }
@@ -1138,7 +1154,7 @@ EOF2
         reason="submodule ${disp} 판정 실패 (${upd})"
         cmd="git -C ${qwt} submodule status --recursive -- ${qpath}" ;;
       *)
-        if upd="$(git -C "$wt" submodule update --init --recursive --checkout -- "$path" 2>&1)"; then
+        if upd="$(git -C "$wt" submodule update --init --recursive --checkout -- "$path" 2>&1)" || rd_int_rc $?; then
           # update=none·merge·rebase 설정이면 성공해도 체크아웃이 안 맞을 수 있다 — 다시 본다.
           if meta="$(git -C "$wt" submodule status --recursive -- "$path" 2>/dev/null)" && [[ "$meta" != *$'\n+'* && "${meta:0:1}" != "+" ]]; then
             printf 'ok\0%s\0\0\0' "$path"

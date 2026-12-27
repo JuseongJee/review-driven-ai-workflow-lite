@@ -9,6 +9,7 @@
 # launch=ok 작업은 herdr·프로세스 관측(session_launch.sh 의 판정 함수)으로 세션 종료를 읽기 전용 판정한다.
 #   색인의 launch-backend 가 hc 면 이름 조회를 hc get 으로 한다:
 #   ended 면 후보, alive 면 제외, unknown 이면 제외(수동 확정 안내). 색인·저장소에는 쓰지 않는다.
+# launch=none·failed 작업은 손으로 연 세션이 있을 수 있어 같은 관측을 하되, alive 일 때만 제외한다.
 # bash 3.2 호환: 연관배열 미사용.
 set -uo pipefail
 
@@ -61,7 +62,7 @@ state_val() { sed -n "s/^$2=//p" "$1" 2>/dev/null | head -1; }
 
 while IFS= read -r line || [ -n "$line" ]; do
   case "$line" in slug=*) ;; *) continue ;; esac
-  slug=""; wt=""; launch=""; state=""; backend=""
+  slug=""; wt=""; launch=""; state=""; backend=""; cut=0
   IFS=$'\t' read -r -a fields <<< "$line"
   for f in "${fields[@]}"; do
     case "$f" in
@@ -69,6 +70,7 @@ while IFS= read -r line || [ -n "$line" ]; do
       worktree-path=*) wt="${f#worktree-path=}" ;;
       launch=*) launch="${f#launch=}" ;;
       launch-backend=*) backend="${f#launch-backend=}" ;;
+      "launch-reason=${TASKS_CUT_REASON:-정의 없음}") cut=1 ;;
       state=*) state="${f#state=}" ;;
     esac
   done
@@ -121,8 +123,14 @@ while IFS= read -r line || [ -n "$line" ]; do
     blocked_n=$((blocked_n+1))
   done
   [ "$blocked_n" -gt 0 ] && continue
-  # 4. launch=ok 는 대화형 세션이 맡는다 — 세션 종료를 관측으로 판정한다
-  if [ "$launch" = "ok" ]; then
+  # 4. launch=ok 는 대화형 세션이 맡는다 — 세션 종료를 관측으로 판정한다. 자동으로 띄우지 못한 작업(none·failed)은 손으로 연 세션이 보일 때만 뺀다.
+  #    --no-worktree 작업은 이 명령을 부른 세션과 작업 폴더가 같아 가릴 수 없으므로 보지 않는다. 착수 표시를 올리다 끊긴 작업(cut)은 그래도 본다.
+  probe=0
+  case "$launch" in
+    ok) probe=1 ;;
+    none|failed) if [ "$cut" -eq 1 ] || ! [ "$wt" -ef . ]; then probe=1; fi ;;
+  esac
+  if [ "$probe" -eq 1 ]; then
     verdict="unknown${TAB}판정 함수 없음"
     if [ "$rc_judge_ok" -eq 1 ]; then
       rc_observe_once
@@ -136,7 +144,8 @@ while IFS= read -r line || [ -n "$line" ]; do
       alive"$TAB"*)
         add_skip "$slug" "대화형 세션 살아 있음(${verdict#alive"$TAB"})" "세션이 끝나면 다음 회차에 자동으로 재개 후보가 됩니다"; continue ;;
       *)
-        add_skip "$slug" "대화형 세션 기동 이력(launch=ok) — 종료 판정 불가: ${verdict#unknown"$TAB"}" "세션이 끝났으면 rd task resolve-launch ${slug} --assume-ended"; continue ;;
+        [ "$launch" != "ok" ] ||
+        { add_skip "$slug" "대화형 세션 기동 이력(launch=ok) — 종료 판정 불가: ${verdict#unknown"$TAB"}" "세션이 끝났으면 rd task resolve-launch ${slug} --assume-ended"; continue; } ;;
     esac
   fi
   # 5/6. launch 판정

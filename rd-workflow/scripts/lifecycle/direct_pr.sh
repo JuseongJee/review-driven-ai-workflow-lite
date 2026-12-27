@@ -89,7 +89,7 @@ _dp_pr_view() {
   errf="$(mktemp "${TMPDIR:-/tmp}/rd-dpv.XXXXXX")" || { printf '임시 파일을 만들 수 없습니다\n'; return 1; }
   {
     rm -f "$errf"
-    out="$(tp_gh "$lim" pr view "$url" --json state,mergeCommit,headRefOid,baseRefName,mergeable,reviewDecision,url 2>&7)" || rc=$?
+    out="$(tp_gh "$lim" pr view "$url" --json state,mergeCommit,headRefOid,baseRefName,mergeable,reviewDecision,url 2>&7)" || rd_int_rc $? || rc=$?
     [[ "$rc" == 0 ]] || msg="$(head -1 <&8 | tr '\t\r' '  ')"
     :
   } 7>"$errf" 8<"$errf" || { rm -f "$errf"; printf '임시 파일을 열 수 없습니다\n'; return 1; }
@@ -260,7 +260,7 @@ dp_check() {
   fi
   command -v gh >/dev/null 2>&1 || { _dp_fail 1 "rd pr check: gh(GitHub CLI)를 찾을 수 없습니다"; return $?; }
   def="$(get_default_branch 2>/dev/null)" || { _dp_fail 2 "rd pr check: 기본 브랜치를 정할 수 없습니다 — rd-workflow/config/workflow.json 에 default_branch 를 설정하십시오"; return $?; }
-  rc=0; line="$(_dp_pr_view "$url")" || rc=$?
+  rc=0; line="$(_dp_pr_view "$url")" || rd_int_rc $? || rc=$?
   if [[ "$rc" != 0 ]]; then
     _dp_fail 1 "PR 상태 조회 실패: $line" "  다시 실행: bash rd-workflow/scripts/rd pr check --task $SLUG"; return $?
   fi
@@ -283,7 +283,7 @@ _dp_apply() {
   local prhead tip orepo prepo tag tag_oid tag_commit ts msg out rc rl peeled err
 
   # 최신 원격 기본 브랜치 — sync·check 와 같이 --no-tags 명시 refspec 으로만 가져옵니다(change spec 2026-11-19-1430 D5 3단계).
-  if ! err="$(_dp_fetch_branches "$def")"; then
+  if ! { err="$(_dp_fetch_branches "$def")" || rd_int_rc $?; }; then
     _dp_fail 1 "origin/$def 를 가져오지 못했습니다: $err" "  재시도: $_DP_RETRY_CHECK"; return $?
   fi
 
@@ -350,11 +350,12 @@ _dp_apply() {
 
   # 태그 OID 를 push 하고 원격에서 확인 — 확인되기 전에는 색인을 바꾸지 않습니다
   # push.followTags 설정이 있어도 다른 로컬 태그를 함께 보내지 않습니다(발행 태그 하나만).
-  rc=0; out="$(git -C "$ROOT" push --no-follow-tags origin "${tag_oid}:refs/tags/${tag}" 2>&1)" || rc=$?
+  _TP_INT_NOTE="rd pr check: 중간에 멈췄습니다 — 원격에는 이미 반영됐을 수 있습니다. 다시 실행하면 이어 갑니다: $_DP_RETRY_CHECK"
+  rc=0; out="$(git -C "$ROOT" push --no-follow-tags origin "${tag_oid}:refs/tags/${tag}" 2>&1)" || rd_int_rc $? || rc=$?
   if [[ "$rc" != 0 ]]; then
     _dp_fail 1 "태그 push 실패 — 색인은 바꾸지 않았습니다." "$(printf '%s\n' "$out" | head -6 | sed 's/^/  git: /')" "  재시도: $_DP_RETRY_CHECK (로컬 태그를 재사용합니다)"; return $?
   fi
-  rl="$(git -C "$ROOT" ls-remote origin "refs/tags/${tag}" "refs/tags/${tag}^{}" 2>/dev/null)" || rl=""
+  rl="$(git -C "$ROOT" ls-remote origin "refs/tags/${tag}" "refs/tags/${tag}^{}" 2>/dev/null)" || rd_int_rc $? || rl=""
   peeled="$(printf '%s\n' "$rl" | LC_ALL=C awk -v t="refs/tags/${tag}^{}" '$2==t{print $1; exit}')"
   [[ -n "$peeled" ]] || peeled="$(printf '%s\n' "$rl" | LC_ALL=C awk -v t="refs/tags/${tag}" '$2==t{print $1; exit}')"
   if [[ "$peeled" != "$mo" ]]; then
@@ -368,14 +369,14 @@ _dp_apply() {
   fi
 
   # 원격 fr 브랜치 삭제 — merge 된 head 일 때만(lease). 이미 없으면 건너뜁니다. 다른 값이면 지우지 않습니다. 실패해도 완료에는 영향 없습니다.
-  rl="$(git -C "$ROOT" ls-remote origin "refs/heads/${FR}" 2>/dev/null)" || rl=""
+  rl="$(git -C "$ROOT" ls-remote origin "refs/heads/${FR}" 2>/dev/null)" || rd_int_rc $? || rl=""
   rl="${rl%%[[:space:]]*}"
   if [[ -n "$rl" && "$rl" != "$head" ]]; then
     printf '원격 fr 브랜치가 merge 된 head 와 달라 지우지 않았습니다 (원격: %s, merge 된 head: %s). 확인:\n' "$rl" "$head"
     printf '  git fetch --no-tags origin +refs/heads/%s:refs/remotes/origin/%s && git log %s..origin/%s\n' "$FR" "$FR" "$head" "$FR"
   elif [[ -n "$rl" ]]; then
     # 삭제 push 에도 설정이 태그를 얹으므로 같은 옵션을 씁니다(위 태그 push 주석).
-    rc=0; out="$(git -C "$ROOT" push --no-follow-tags "--force-with-lease=refs/heads/${FR}:${head}" origin ":refs/heads/${FR}" 2>&1)" || rc=$?
+    rc=0; out="$(git -C "$ROOT" push --no-follow-tags "--force-with-lease=refs/heads/${FR}:${head}" origin ":refs/heads/${FR}" 2>&1)" || rd_int_rc $? || rc=$?
     if [[ "$rc" != 0 ]]; then
       printf 'WARNING — 원격 fr 브랜치 %s 를 지우지 못했습니다(완료에는 영향 없음). 직접 지우려면:\n' "$FR"
       printf '  git push --no-follow-tags --force-with-lease=refs/heads/%s:%s origin :refs/heads/%s\n' "$FR" "$head" "$FR"
@@ -418,7 +419,7 @@ dp_reopen() {
     _dp_fail 2 "PR 이 기록되지 않았습니다 — 먼저 PR 을 올립니다:" "  bash rd-workflow/scripts/rd pr open --task $SLUG"; return $?
   fi
   command -v gh >/dev/null 2>&1 || { _dp_fail 1 "rd pr reopen: gh(GitHub CLI)를 찾을 수 없습니다"; return $?; }
-  rc=0; line="$(_dp_pr_view "$url")" || rc=$?
+  rc=0; line="$(_dp_pr_view "$url")" || rd_int_rc $? || rc=$?
   if [[ "$rc" != 0 ]]; then
     _dp_fail 1 "rd pr reopen: PR 상태 조회 실패로 멈춥니다: $line" "  다시 실행: bash rd-workflow/scripts/rd pr reopen --task $SLUG"; return $?
   fi
@@ -482,7 +483,7 @@ EOF_DPR
 _dp_fetch_branches() {
   local b err
   for b in "$@"; do
-    err="$(git -C "$ROOT" fetch -q --no-tags --refmap= --no-recurse-submodules origin "+refs/heads/${b}:refs/remotes/origin/${b}" 2>&1)" || {
+    err="$(git -C "$ROOT" fetch -q --no-tags --refmap= --no-recurse-submodules origin "+refs/heads/${b}:refs/remotes/origin/${b}" 2>&1)" || rd_int_rc $? || {
       printf '%s\n' "${err%%$'\n'*}"; return 1; }
   done
 }
@@ -514,7 +515,7 @@ _dp_sync_ctx() {
 # _dp_sync_remote_head — 원격 fr 끝(O)을 ls-remote 한 번으로 읽습니다. 없으면 빈 값. 조회 실패 rc 2. 4·7·8단계가 함께 씁니다.
 _dp_sync_remote_head() {
   local out
-  out="$(git -C "$ROOT" ls-remote origin "refs/heads/${FR}" 2>/dev/null)" || return 2
+  out="$(git -C "$ROOT" ls-remote origin "refs/heads/${FR}" 2>/dev/null)" || rd_int_rc $? || return 2
   printf '%s\n' "${out%%[[:space:]]*}"
 }
 
@@ -561,7 +562,7 @@ _dp_sync_reconcile() {
   if [[ "$l" != "$o" || "$h" != "$o" ]]; then
     # 이어 가기 후보: O ∈ V ∪ {H}. 원격 fr 객체가 없으면 가져옵니다.
     if { [[ "$o" == "$h" ]] || dpr_verified_has "$SLUG" "$o"; } && ! git -C "$ROOT" cat-file -e "${o}^{commit}" 2>/dev/null; then
-      err="$(_dp_fetch_branches "$FR")" || { _dp_fail 1 "rd pr sync: 원격 fr 브랜치를 가져오지 못했습니다: $err" "  재시도: $_DPS_RETRY"; return 1; }
+      err="$(_dp_fetch_branches "$FR")" || rd_int_rc $? || { _dp_fail 1 "rd pr sync: 원격 fr 브랜치를 가져오지 못했습니다: $err" "  재시도: $_DPS_RETRY"; return 1; }
     fi
     if { [[ "$o" == "$h" ]] || dpr_verified_has "$SLUG" "$o"; } \
        && dpr_published_head "$ROOT" "$o" "$SLUG" "refs/remotes/origin/${_DPS_DEF}" >/dev/null 2>&1 \
@@ -592,7 +593,8 @@ _dp_sync_reconcile() {
 _DPS_PUSH_ERR=""
 _dp_sync_push() {
   local cand="$1" h="$2" out rc=0
-  out="$(git -C "$ROOT" push --no-follow-tags --recurse-submodules=no "--force-with-lease=refs/heads/${FR}:${h}" origin "${cand}:refs/heads/${FR}" 2>&1)" || rc=$?
+  _TP_INT_NOTE="rd pr sync: 중간에 멈췄습니다 — 원격에는 이미 반영됐을 수 있습니다. 다시 실행하면 원격과 대조해 이어 갑니다: $_DPS_RETRY"
+  out="$(git -C "$ROOT" push --no-follow-tags --recurse-submodules=no "--force-with-lease=refs/heads/${FR}:${h}" origin "${cand}:refs/heads/${FR}" 2>&1)" || rd_int_rc $? || rc=$?
   _DPS_PUSH_ERR="$(printf '%s\n' "$out" | grep -v '^[[:space:]]*$' | grep -v '^To ' | head -1)"
   return "$rc"
 }
@@ -601,7 +603,7 @@ _dp_sync_push() {
 #   rc 0 원격이 후보(8단계로) / rc 1 멈춤.
 _dp_sync_after_push_fail() {
   local cand="$1" h="$2" o rc=0 line state rest
-  o="$(_dp_sync_remote_head)" || rc=$?
+  o="$(_dp_sync_remote_head)" || rd_int_rc $? || rc=$?
   if [[ "$rc" != 0 ]]; then
     _dp_fail 1 "rd pr sync: push 결과를 확인하지 못했습니다 — 같은 명령을 다시 실행하면 원격과 대조합니다" "  재시도: $_DPS_RETRY"; return $?
   fi
@@ -614,7 +616,7 @@ _dp_sync_after_push_fail() {
       "  git: ${_DPS_PUSH_ERR:-알 수 없음}" "  재시도: $_DPS_RETRY"; return $?
   fi
   if [[ -z "$o" ]]; then
-    rc=0; line="$(_dp_pr_view "$_DPS_URL")" || rc=$?
+    rc=0; line="$(_dp_pr_view "$_DPS_URL")" || rd_int_rc $? || rc=$?
     state="${line%%|*}"
     if [[ "$rc" == 0 && "$state" == MERGED ]]; then
       _dp_fail 1 "rd pr sync: PR 이 이미 merge 됐습니다 ($_DPS_URL) — 마감하려면:" "  bash rd-workflow/scripts/rd pr check --task $SLUG --apply"; return $?
@@ -648,7 +650,7 @@ _dp_sync_finish() {
   # 다시 확인
   st="$(tasks_index_get "$SLUG" state 2>/dev/null)" || st=""
   h="$(tasks_index_get "$SLUG" pr-head 2>/dev/null)" || h=""
-  rc=0; o="$(_dp_sync_remote_head)" || rc=$?
+  rc=0; o="$(_dp_sync_remote_head)" || rd_int_rc $? || rc=$?
   if [[ "$rc" != 0 ]]; then
     tasks_lock_release >/dev/null 2>&1 || true
     _dp_fail 1 "rd pr sync: 마무리 전 원격 fr 브랜치를 다시 조회하지 못했습니다 (git ls-remote origin 실패) — 색인·작업 worktree 는 바꾸지 않았습니다" \
@@ -803,7 +805,7 @@ _dp_sync_run() {
   # 2단계 — PR 조회(원격 fr 이 없어도 먼저 합니다)
   printf 'rd pr sync: PR 상태를 조회합니다 (%s)\n' "$url"
   command -v gh >/dev/null 2>&1 || { _dp_fail 1 "rd pr sync: gh(GitHub CLI)를 찾을 수 없습니다"; return $?; }
-  rc=0; line="$(_dp_pr_view "$url")" || rc=$?
+  rc=0; line="$(_dp_pr_view "$url")" || rd_int_rc $? || rc=$?
   if [[ "$rc" != 0 ]]; then
     _dp_fail 1 "rd pr sync: PR 상태 조회 실패: $line" "  다시 실행: $_DPS_RETRY"; return $?
   fi
@@ -825,8 +827,8 @@ EOF_DPS
   esac
   # 3단계 — 기본 브랜치를 가져오고 원격 fr 끝을 읽습니다
   printf 'rd pr sync: origin 에서 %s 를 가져오고 원격 %s 를 확인합니다\n' "$_DPS_DEF" "$FR"
-  err="$(_dp_fetch_branches "$_DPS_DEF")" || { _dp_fail 1 "rd pr sync: origin/$_DPS_DEF 를 가져오지 못했습니다: $err" "  재시도: $_DPS_RETRY"; return $?; }
-  rc=0; o="$(_dp_sync_remote_head)" || rc=$?
+  err="$(_dp_fetch_branches "$_DPS_DEF")" || rd_int_rc $? || { _dp_fail 1 "rd pr sync: origin/$_DPS_DEF 를 가져오지 못했습니다: $err" "  재시도: $_DPS_RETRY"; return $?; }
+  rc=0; o="$(_dp_sync_remote_head)" || rd_int_rc $? || rc=$?
   [[ "$rc" == 0 ]] || { _dp_fail 1 "rd pr sync: 원격 fr 브랜치를 조회하지 못했습니다 (git ls-remote origin 실패)" "  재시도: $_DPS_RETRY"; return $?; }
   # 4단계 — 시작점 판정
   _DPS_L="$l"; _DPS_H="$h"; _DPS_S="$(dpr_index_get "$SLUG" pr-sent 2>/dev/null)" || _DPS_S=""
@@ -933,8 +935,7 @@ _dp_on_exit() {
 }
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
-  # Ctrl-C 를 받으면 다음 단계로 가지 않고 INT 로 끝냅니다(이유는 archive.sh 의 같은 trap).
-  trap 'trap - INT; kill -INT $$' INT
+  trap '_tp_on_int' INT
   trap '_dp_on_exit' EXIT
   dp_main ${1+"$@"}
   exit $?

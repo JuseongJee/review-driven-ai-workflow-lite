@@ -66,6 +66,7 @@ dup_stems_from_source_fr() {
 
 # _dup_git <out|quiet> <시간 상한> <git 인자...> — 원격에 닿는 git 을 시간 상한 안에서 돌린다. rc 는 _rd_run_limited 와 같다(시간 초과 124).
 #   out 이면 stdout 을 _DUP_OUT 에 담고 quiet 이면 버린다. 실패하면 stderr 첫 줄을 _DUP_ERR 에 담는다. 결과가 전역이므로 같은 셸에서 부른다.
+#   하위 셸의 INT trap 은 tp_gh 와 같은 이유다 — 없으면 Ctrl-C 를 조회 실패로 보고 「확인 없이 계속」 한다.
 #   RD_GIT_NOPROMPT_ENV 가 설정돼 있어야 한다. 임시 파일은 열자마자 지우고 fd 로만 쓴다 — 원격을 기다리다 신호로 끝나도 남지 않는다(_rd_run_limited 의 설명).
 _DUP_OUT=""; _DUP_ERR=""
 _dup_git() {
@@ -76,7 +77,7 @@ _dup_git() {
   {
     rm -f "$errf"
     if [[ "$mode" == out ]]; then
-      _DUP_OUT="$(_rd_run_limited "$lim" "&4" "${RD_GIT_NOPROMPT_ENV[@]}" git "$@")" || rc=$?
+      _DUP_OUT="$(trap 'exit 130' INT; _rd_run_limited "$lim" "&4" "${RD_GIT_NOPROMPT_ENV[@]}" git "$@")" || rd_int_rc $? || rc=$?
     else
       _rd_run_limited "$lim" "&4" "${RD_GIT_NOPROMPT_ENV[@]}" git "$@" >/dev/null || rc=$?
     fi

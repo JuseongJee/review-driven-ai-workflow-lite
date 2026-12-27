@@ -599,6 +599,16 @@ has   close_fr_multi.close7 "$(glog)" "issue close 7 --repo a/b"
 has   close_fr_multi.comment9 "$(glog)" "issue comment 9 --repo a/b"
 has   close_fr_multi.close9 "$(glog)" "issue close 9 --repo a/b"
 
+# 댓글을 다는 도중의 Ctrl-C 를 셸이 잃어도 다음 Issue 로 가지 않는다.
+newcase close_fr_interrupt
+source "$SCRIPT_DIR/fixtures/int_lost.sh"
+mkdir -p "$T/ghbin" && cp "$T/fakegh" "$T/ghbin/gh"
+detail 'a/b#7, a/b#9'; resp api_repos_a_b_issues_7 "$(ij open me)"; resp api_repos_a_b_issues_9 "$(ij open)"
+TMP="$T" RD_GH=gh PATH="$T/ghbin:$PATH" project_root="$R" int_lost_run "gh issue comment 7" self bash "$TARGET" close-fr "$R/detail.md" --skip-closed --commit-url "$CURL"
+check close_fr_interrupt.rc "$IL_RC" 130
+check close_fr_interrupt.out "$IL_OUT" ""
+lacks close_fr_interrupt.no9 "$(glog)" "issue comment 9"
+
 newcase close_fr_multi_skip
 detail 'a/b#7,a/b#9'; resp api_repos_a_b_issues_7 "$(ij open me)"; resp api_repos_a_b_issues_9 "$(ij closed)"
 run close-fr "$R/detail.md" --skip-closed --commit-url "$CURL"

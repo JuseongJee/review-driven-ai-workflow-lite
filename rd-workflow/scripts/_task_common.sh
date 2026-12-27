@@ -703,7 +703,7 @@ task_resolve_launch() {
 #   cwd 가 worktree 안인 herdr 에이전트(agent list)나 claude 프로세스(ps·lsof)를 찾는다 — 이름이
 #   slug 가 아닌, 손으로 띄운 세션을 잡기 위해서다. 판정은 session_ended_judge 를 그대로 쓴다.
 #   이름 판정(session_probe)은 하지 않는다 — 호출부가 조합한다.
-#   rc 0: 살아 있음 확인, stdout 근거 한 줄(예: `claude 프로세스 cwd 일치`).
+#   rc 0: 살아 있음 확인, stdout 근거 한 줄(예: `claude·codex 프로세스 cwd 일치`).
 #   rc 1: 확인 못함, stdout 사유 한 줄(ended → `관측된 세션 없음`, unknown → judge 의 사유).
 #   같은 worktree 에서 도는 다른 claude 프로세스도 살아 있음으로 본다 — 오인은 「지우지 않음」 쪽으로 기운다.
 #   몸통이 하위 셸이라 관측 도중 끊겨도 임시 디렉터리가 남지 않습니다(session_launch.sh 의 _sl_tmp_guard).

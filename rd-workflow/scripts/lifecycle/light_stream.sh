@@ -6,7 +6,7 @@
 #   마감은 줄기 worktree 를 rebase 하지 않는다. 기본 브랜치 B 위에 올릴 커밋 L 을 merge-tree·commit-tree 로 따로 만든다.
 #   Spec: rd-workflow-workspace/specs/changes/2026-12-09-0815-light-ask-new-stream-change-spec.md
 #   standard 줄기(start --tier standard)의 기록·검증·리뷰·마감 확인·PR 은 _light_solo.sh 에 있다.
-#     더하는 칸: tier kind(merge|pr|team) repo base-ref keep verify-oid verify-cmd size-ok review-session reviewed-oid pr-branch pr-next pr-head pr-url issue approved(승인을 거친 landed-oid)
+#     더하는 칸: tier kind(merge|pr|team) repo base-ref keep verify-oid verify-cmd size-ok review-session reviewed-oid pr-branch pr-next pr-next-source pr-head pr-url issue approved(승인을 거친 landed-oid)
 # 종료 코드: 0 성공 / 1 멈춤(사유와 다음 행동은 stderr) / 2 사용법 / 4 새 줄기를 열 수 없는 환경(start) / 5 크기 기준 초과(review) / 10 사용자 승인 필요(finish)
 set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -516,7 +516,7 @@ publish() {  # <L>
   putl "$SLUG" push=pending
   r="$(git config "branch.${DEFAULT_BRANCH}.remote")" || r=origin
   ref="$(git config "branch.${DEFAULT_BRANCH}.merge")" || ref="refs/heads/$DEFAULT_BRANCH"
-  if ! out="$(git push -q --no-follow-tags --recurse-submodules=no "$r" "$1:$ref" 2>&1)"; then
+  if ! { out="$(git push -q --no-follow-tags --recurse-submodules=no "$r" "$1:$ref" 2>&1)" || rd_int_rc $?; }; then
     # 그 사이 다른 줄기의 push 가 이 커밋까지 올렸을 수 있다.
     if fetch_up && is_anc "$1" "$UPSTREAM"; then putl "$SLUG" push=done; say "push — 완료 (다른 작업이 함께 올렸습니다)"; return 0; fi
     err "push 하지 못했습니다. 기본 브랜치에는 반영됐습니다:"; printf '%s\n' "$out" >&2

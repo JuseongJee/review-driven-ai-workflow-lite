@@ -3993,7 +3993,7 @@ _ast_cleanup+=("$RBREPO")
 seed_repo "$RBREPO"
 rbl_setup
 
-# ① failed + 손 기동 세션 생존(herdr 밖 셸, claude 프로세스 cwd 일치) → 무변경 거부, --force 면 완주
+# ① failed + 손 기동 세션 생존(herdr 밖 셸, claude·codex 프로세스 cwd 일치) → 무변경 거부, --force 면 완주
 rbl_wt="$(rbl_mk rbflive)"
 rbl_procs $'4242 claude\n' "p4242"$'\n'"n$rbl_wt"$'\n'
 rbl_rc=0
@@ -4133,6 +4133,16 @@ git init -q --bare "$EGREPO/.git/eg-origin.git"
 git -C "$EGREPO" remote add origin "$EGREPO/.git/eg-origin.git"
 git -C "$EGREPO" push -q origin HEAD 2>/dev/null
 eg_int claim 안내 promote.sh --short-title eg-a --size large --source-fr -
+# 착수 표시를 올리거나 submodule 을 받는 도중의 Ctrl-C. 셸이 INT 를 잃어도 멈추는지 본다(fixtures/int_lost.sh). 없으면 새는 실수: 끊은 뒤에도 세션을 띄운다.
+source "$SCRIPT_DIR/../fixtures/int_lost.sh"
+eg_lost() {  # <이름> <조각> <land|wait|-> — 멈추고, 다음 단계(원격 받기·이관·기동)로 가지 않는지
+  cd "$EGREPO"; TMP="$EGREPO/.git" int_lost_run "$2" "$3" bash "$EGLC/promote.sh" --short-title "$1" --size large --source-fr -; cd - >/dev/null
+  assert_eq "$IL_RC|$([[ "$IL_OUT" == *"원격 접근이 필요합니다"* || "$IL_OUT" == *"문서 이관"* || "$IL_OUT" == *"완료 ("* ]] && echo 계속 || echo 멈춤)" "130|멈춤" "promote.sh($2): 도중의 Ctrl-C 를 셸이 잃어도 멈춤"
+}
+eg_lost eg-p "push -q --no-follow-tags" wait
+git init -q "$EGREPO/.git/eg-lib"; git -C "$EGREPO/.git/eg-lib" commit -q --allow-empty -m lib
+git -C "$EGREPO" -c protocol.file.allow=always submodule --quiet add "$EGREPO/.git/eg-lib" eg-lib; git -C "$EGREPO" commit -qm "exit-guard submodule"
+eg_lost eg-s "submodule update -- eg-lib" -
 git -C "$EGREPO" remote remove origin
 eg_die rollback promote_rollback.sh --task eg-a
 eg_int promote 안내 promote.sh --short-title eg-d --size large --source-fr -
@@ -4166,6 +4176,79 @@ done
 _blk_leave
 ) >"$_BLK_DIR/exit-guard.out" 2>"$_BLK_DIR/exit-guard.err" &
 _blk_started exit-guard
+fi
+
+# 블록 rerun1·rerun2 — 착수·되돌리기를 Ctrl-C 로 끊은 뒤 같은 명령을 다시 실행한다(promote-interrupted-resume).
+rr_setup() {  # 임시 저장소(RR)·bare 원격(RRO)·submodule rr-lib
+  RRTMP="$(mktemp -d)" || { echo "test_lifecycle.sh: 임시 디렉터리 생성 실패 (rerun 저장소)" >&2; exit 1; }
+  [[ -n "$RRTMP" && -d "$RRTMP" ]] || { echo "test_lifecycle.sh: 임시 디렉터리 경로 검증 실패 (rerun 저장소)" >&2; exit 1; }
+  RRTMP="$(cd "$RRTMP" && pwd -P)"
+  _ast_cleanup+=("$RRTMP")
+  RR="$RRTMP/repo"; RRO="$RRTMP/origin.git"; seed_repo "$RR"
+  git init -q "$RRTMP/lib"; git -C "$RRTMP/lib" commit -q --allow-empty -m lib
+  git -C "$RR" -c protocol.file.allow=always submodule --quiet add "$RRTMP/lib" rr-lib; git -C "$RR" commit -qm "rerun submodule"
+  git init -q --bare "$RRO"; git -C "$RR" remote add origin "$RRO"; git -C "$RR" push -q origin HEAD 2>/dev/null
+}
+source "$SCRIPT_DIR/../fixtures/int_lost.sh"
+rr() { local sh="$1"; shift; RR_OUT="$(cd "$RR" && bash "rd-workflow/scripts/lifecycle/$sh" "$@" 2>&1)" || true; }
+rr_cut() { local hit="$1" how="$2" sh="$3"; shift 3; cd "$RR"; TMP="$RRTMP" int_lost_run "$hit" "$how" bash "rd-workflow/scripts/lifecycle/$sh" "$@"; cd - >/dev/null; }
+if _blk_want rerun1; then
+(
+_blk_enter rerun1
+trap 'ec=$?; echo "  FAIL: 블록 ${_BLK_NAME} 이 line ${LINENO} 에서 rc=${ec} 로 중단됐습니다 (조용한 중단)" >&2' ERR
+echo "== 착수 표시를 올리다 끊은 뒤 다시 실행 =="
+rr_setup
+# 없으면 새는 실수: 세션이 뜬 적 없는데 「이미 진행 중」 으로 끝나 세션을 열 길이 없다. 한 번 이어 간 뒤에는 또 띄우지 않아야 한다.
+# 없으면 새는 실수: Ctrl-C 를 눌러도 시간 상한(여기 300초)까지 멈추지 않거나, 멈춘 뒤에 남은 push 가 원격 표시를 올린다.
+#   실제 git 의 pre-push 가 push 를 기다리는 하위 셸만 INT 로 끊는다(int_lost.sh 의 wait 와 같은 경우).
+printf '#!/bin/bash\necho $$ >"%s/hook.pid"\nkill -INT "$(ps -o ppid= -p "$PPID" | tr -d " ")"\nexec sleep 300\n' "$RRTMP" >"$RR/.git/hooks/pre-push"; chmod +x "$RR/.git/hooks/pre-push"
+rr_t0=$SECONDS; IL_RC=0
+( cd "$RR"; RD_DUP_CHECK_TIMEOUT=300 exec perl -e '$SIG{INT} = "DEFAULT"; exec @ARGV' bash rd-workflow/scripts/lifecycle/promote.sh --short-title rr-p --size large --source-fr - ) >"$RRTMP/cut.out" 2>&1 || IL_RC=$?
+rr_el=$((SECONDS - rr_t0)); rm -f "$RR/.git/hooks/pre-push"
+for _ in $(seq 1 50); do kill -0 "$(cat "$RRTMP/hook.pid")" 2>/dev/null || break; sleep 0.1; done
+assert_eq "$([[ "$rr_el" -lt 250 ]] && echo 바로 || echo "${rr_el}초")|$(kill -0 "$(cat "$RRTMP/hook.pid")" 2>/dev/null && echo push남음)" "바로|" \
+  "promote.sh: 착수 표시를 올리다 끊으면 바로 멈추고 push 도 남지 않음"
+# 없으면 새는 실수: 그사이 손으로 연 세션이 있는데 --handoff 를 붙인 같은 명령이 두 번째 세션을 띄운다.
+rbl_setup; rbl_procs $'4242 claude\n' "p4242"$'\n'"n$RR/.worktrees/rr-p"$'\n'; echo 결정 > "$RRTMP/handoff-in"
+HERDR_ENV= HC_TERMINAL_ID= PATH="$RBL_P:$PATH" rr promote.sh --short-title rr-p --size large --source-fr - --handoff "$RRTMP/handoff-in"
+assert_eq "$([[ "$RR_OUT" == *"세션이 보입니다"* ]] && echo 알림)|$([[ "$RR_OUT" == *"세션 기동 결과"* ]] && echo 기동)" "알림|" \
+  "promote.sh: 끊긴 작업에 이미 세션이 보이면 --handoff 로도 또 띄우지 않음"
+# 없으면 새는 실수: 손으로 연 세션이 일하는 worktree 와 브랜치를 되돌리기가 지운다.
+HERDR_ENV= HC_TERMINAL_ID= PATH="$RBL_P:$PATH" rr promote_rollback.sh --task rr-p
+assert_eq "$([[ "$RR_OUT" == *"세션이 살아 있습니다"* ]] && echo 거부)|$([[ -d "$RR/.worktrees/rr-p" ]] && echo 보존)" "거부|보존" \
+  "promote_rollback.sh: 끊긴 작업에 세션이 보이면 되돌리지 않음"
+rr promote.sh --short-title rr-p --size large --source-fr -; rr_o1="$RR_OUT"
+rr promote.sh --short-title rr-p --size large --source-fr -
+assert_eq "$IL_RC|$([[ "$rr_o1" == *"세션 기동 결과"* ]] && echo 기동)|$([[ "$RR_OUT" == *"이미 진행 중"* && "$RR_OUT" != *"세션 기동 결과"* ]] && echo 거부)" "130|기동|거부" \
+  "promote.sh: 착수 표시를 올리다 끊은 뒤 같은 명령이 한 번만 세션을 띄움"
+# 없으면 새는 실수: 자동으로 띄우지 못해(launch=none) 손으로 연 세션이 일하는 worktree 와 브랜치를 되돌리기가 지운다.
+HERDR_ENV= HC_TERMINAL_ID= PATH="$RBL_P:$PATH" rr promote_rollback.sh --task rr-p
+assert_eq "$([[ "$RR_OUT" == *"세션이 살아 있습니다(launch=none"* ]] && echo 거부)|$([[ -d "$RR/.worktrees/rr-p" ]] && echo 보존)" "거부|보존" \
+  "promote_rollback.sh: 자동으로 띄우지 못한 작업에 손으로 연 세션이 보이면 되돌리지 않음"
+_blk_leave
+) >"$_BLK_DIR/rerun1.out" 2>"$_BLK_DIR/rerun1.err" &
+_blk_started rerun1
+fi
+if _blk_want rerun2; then
+(
+_blk_enter rerun2
+trap 'ec=$?; echo "  FAIL: 블록 ${_BLK_NAME} 이 line ${LINENO} 에서 rc=${ec} 로 중단됐습니다 (조용한 중단)" >&2' ERR
+echo "== submodule 받기·되돌리기를 끊은 뒤 다시 실행 =="
+rr_setup
+# 없으면 새는 실수: 이어 간 세션이 빈 submodule 로 시작하는데 아무 안내도 없다.
+rr_cut "submodule update -- rr-lib" - promote.sh --short-title rr-s --size large --source-fr -
+rr promote.sh --short-title rr-s --size large --source-fr -
+assert_eq "$IL_RC|$([[ "$RR_OUT" == *"세션 기동 결과"* ]] && echo 기동)|$([[ -e "$RR/.worktrees/rr-s/rr-lib/.git" ]] && echo 받음 || echo 비어있음)" "130|기동|받음" \
+  "promote.sh: submodule 을 받다 끊은 뒤 다시 실행하면 submodule 을 받고 이어 감"
+# 없으면 새는 실수: 원격 브랜치가 남았는데 알리지 않고 완료라고 한다.
+rr_cut "push -q --no-follow-tags" wait promote_rollback.sh --task rr-s
+rr promote_rollback.sh --task rr-s
+rr_oid="$(git -C "$RRO" rev-parse --verify -q refs/heads/fr/rr-s || true)"
+assert_eq "$IL_RC|${rr_oid:+원격남음}|$([[ -n "$rr_oid" && "$RR_OUT" == *"--force-with-lease=refs/heads/fr/rr-s:${rr_oid} origin :refs/heads/fr/rr-s"* ]] && echo 알림 || echo 알림없음)" "130|원격남음|알림" \
+  "promote_rollback.sh: 원격 표시를 지우다 끊은 뒤 다시 실행하면 남은 원격 브랜치와 삭제 명령을 알림"
+_blk_leave
+) >"$_BLK_DIR/rerun2.out" 2>"$_BLK_DIR/rerun2.err" &
+_blk_started rerun2
 fi
 
 # 블록 rollback-orca — Orca 갈래 resolve-launch·rollback (새 저장소, 자기 stub 폴더).

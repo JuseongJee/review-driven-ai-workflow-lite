@@ -1333,7 +1333,7 @@ pq_cmd_request() {
   _pq_record_check "$slug" || return 1
   # 되돌린 REQUEST.md 확인 — 내용이 남았으면 archive.sh 가 멈추므로 허가 전에 알린다.
   _pq_request_reset_check "$slug" || return 1
-  mode="$(pq_approval_mode)"
+  mode="$(pq_approval_mode)" || rd_int_rc $?
   cid="$(tasks_index_get "$slug" caller-id 2>/dev/null || true)"
   launch="$(tasks_index_get "$slug" launch 2>/dev/null || true)"
   [[ -z "$cid" || "$launch" != ok ]] && nocaller=1
@@ -2083,7 +2083,8 @@ pq_cmd_wait() {
           autowhy=""
           # 판정 경고(원격에서 auto 를 끈 경우 등)는 사용자 승인으로 넘어갈 때 함께 보인다 — 승인이 필요한 사유다.
           #   경고 줄이 먼저, 판정 값이 마지막 줄로 나온다.
-          amode="$(pq_approval_mode 2>&1)"; awarn="${amode%"${amode##*$'\n'}"}"; amode="${amode##*$'\n'}"
+          amode="$(pq_approval_mode 2>&1)" || rd_int_rc $?
+          awarn="${amode%"${amode##*$'\n'}"}"; amode="${amode##*$'\n'}"
           if [[ "$amode" == auto && -z "$(pq_get "$slug" bypass-gitlink)$(pq_get "$slug" bypass-review)" ]]; then
             if [[ -n "$(git -C "${project_root:-$PWD}" status --porcelain 2>/dev/null)" ]]; then
               autowhy="작업 worktree 에 미커밋 변경이 있습니다"

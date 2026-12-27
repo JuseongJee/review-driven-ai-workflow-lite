@@ -30,6 +30,7 @@ RDW_SRC="$(cd "$SCRIPT_DIR/../.." && pwd)"
 source "$SCRIPT_DIR/../_template_gitignore.sh"
 TEMPLATE_GITIGNORE="$(rd_template_gitignore "$SCRIPT_DIR/..")" || TEMPLATE_GITIGNORE=""
 source "$RDW_SRC/scripts/fixtures/review_run_fixture.sh"
+source "$RDW_SRC/scripts/fixtures/int_lost.sh"
 
 PASS=0; FAIL=0
 pass() { PASS=$((PASS + 1)); printf '  PASS: %s\n' "$1"; }
@@ -347,7 +348,7 @@ if [[ -z "${TP_TEST_CASES:-}${TP_SKIP_CASES:-}${TP_SERIAL:-}" ]]; then
     "t_open_partial_then_merged_retry t_check_rows_cd t_check_states t_apply_partial t_apply_interrupted_waits_for_checks t_apply_interrupted_foreign_change_kept"
     "t_apply_resume_interrupted t_apply_rollback_on_second_checkout"
     "t_open_push_mode t_open_push_non_ff t_open_branch_equals_base"
-    "t_open_mixed_modes_table t_apply_mixed_modes t_open_manual_skip"
+    "t_open_mixed_modes_table t_open_ctrl_c t_apply_mixed_modes t_open_manual_skip"
     "t_target_base_main_merged t_target_merge_before_seal"
     "t_nofr_full_publish t_closed_choice_rollback t_apply_nofr_refused t_open_nofr_refusals t_nofr_with_index"
   )
@@ -930,6 +931,33 @@ t_open_mixed_modes_table() {
   [[ "$RC" == 0 ]] && _save_opened mixed   # t_apply_mixed_modes 의 mk_opened mixed 가 이어 씁니다
 }
 want t_open_mixed_modes_table && t_open_mixed_modes_table
+
+# 원격을 읽거나 push 하는 도중의 Ctrl-C (publish-push-ctrl-c-missed). libs/a 는 PR, libs/b 는 팀 main 에 바로 push 입니다.
+#   없으면 새는 실수: libs/a 에서 멈추려고 누른 Ctrl-C 를 실패로 적고 libs/b 의 팀 main 에 push 합니다. 끝난 push 도 「push 실패」 로 알립니다.
+t_open_ctrl_c() {
+  local c=t_open_ctrl_c hit land bm
+  mk_overlay_with_team mixed; setup_fake_gh; bm="$(team_ref b main)"
+  while IFS='|' read -r hit land; do
+    int_lost_run "$hit" "$land" bash "$WT/rd-workflow/scripts/rd" pr open --approved --approve-push
+    eq "$c($hit): INT 로 멈추고 libs/b 로 넘어가지 않음" "$IL_RC $(team_ref b main)" "130 $bm"
+    no "$c($hit): 실패로 적지 않음" "실패" "$IL_OUT"
+    ok "$c($hit): 이미 반영됐을 수 있음을 알림" "이미 반영된 것이 있을 수 있습니다" "$IL_OUT"
+  done <<'EOF_C'
+libs/a fetch|-
+gh pr list|-
+libs/a push|land
+gh pr create|land
+gh pr edit|-
+EOF_C
+  eq "$c: 끝난 push 는 원격에 있음" "$(team_ref a demo)" "$HEAD_A"
+  int_lost_run "libs/b push" land bash "$WT/rd-workflow/scripts/rd" pr open --approved --approve-push
+  eq "$c(libs/b push): INT 로 멈춤, push 는 원격에 있음" "$IL_RC $(team_ref b main)" "130 $HEAD_B"
+  no "$c(libs/b push): 실패로 적지 않음" "실패" "$IL_OUT"
+  ok "$c(libs/b push): 끝난 libs/a 의 결과를 보임" "libs/a: PR 갱신 https://github.com/o/team-a/pull/1" "$IL_OUT"
+  run_open --approved --approve-push
+  eq "$c: 다시 실행하면 이어서 끝남" "$RC|$(rec libs/a 7)|$(rec libs/b 7)|$(ghn 'pr create')|$(git -C "$WT" status --porcelain)" "0|open|pushed|1|"
+}
+want t_open_ctrl_c && t_open_ctrl_c
 
 echo "== light-check =="
 

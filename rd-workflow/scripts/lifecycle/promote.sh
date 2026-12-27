@@ -27,7 +27,8 @@ trap 'trap - INT; kill -INT $$' INT
 _promote_lock_on_exit() {
   local ec=$?
   tasks_lock_release || true
-  if [[ "$ec" -eq 0 ]]; then echo "promote: 명령이 중간에 멈췄습니다. 끝나지 않은 것으로 보고 같은 명령을 다시 실행하십시오." >&2; exit 1; fi
+  if [[ "$ec" -eq 0 || "$ec" -eq 130 ]]; then echo "promote: 명령이 중간에 멈췄습니다. 끝나지 않은 것으로 보고 같은 명령을 다시 실행하십시오." >&2; fi
+  if [[ "$ec" -eq 0 ]]; then exit 1; fi   # 130(Ctrl-C)은 INT 로 끝난 상태를 그대로 둔다
   return 0
 }
 
@@ -711,9 +712,18 @@ _promote_dup_own_line() {
     echo "promote: 착수 표시 — origin 의 fr/${SLUG} 에 이미 이 작업의 착수 표시가 있습니다(${DUP_REMOTE_SLUG_OID:0:7})."
   fi
 }
+# 착수 표시를 올리는 하위 셸이 Ctrl-C 를 받았을 때 — 자기 그룹에서 도는 push 와 시간 상한 감시를 끝내고 130 으로 끝난다.
+#   push 를 두면 promote 가 락을 풀고 끝난 뒤에 올라간다. 그사이 되돌린 작업의 원격 표시가 다시 생겨 같은 이름으로 착수할 수 없다.
+_promote_claim_int() {
+  local p i=0
+  for p in $(jobs -pr); do kill -TERM -- "-$p" 2>/dev/null || true; done
+  while [[ "$i" -lt 20 && -n "$(jobs -pr)" ]]; do sleep 0.1; i=$((i + 1)); done
+  for p in $(jobs -pr); do kill -KILL -- "-$p" 2>/dev/null || true; done   # TERM 을 무시하는 실행
+  exit 130
+}
 # _promote_claim_push — 착수 커밋을 원격 fr/<slug> 에 올리고 결과를 낸다. 반환 1 이면 호출부가 exit 1 한다.
 _promote_claim_push() {
-  local _start _repl="" _ahead="" _rc=0 _why=""
+  local _start _repl="" _ahead="" _rc=0 _why="" _e
   _start="$(dup_start_commit "$project_root" "$SLUG")" || {
     echo "promote: 중복 확인 경고 — 착수 표시를 원격에 올리지 못했습니다(착수 커밋을 찾지 못했습니다). 다른 clone 은 이 착수를 모릅니다. 같은 promote 명령을 다시 실행하면 다시 시도합니다." >&2
     return 0
@@ -724,8 +734,46 @@ _promote_claim_push() {
   else
     _ahead="all"
   fi
-  _why="$(dup_claim_push "$project_root" "$SLUG" "$_start" "$_repl" 2>&1 >/dev/null)" || _rc=$?
+  # 사유는 명령 치환이 아니라 임시 파일로 받는다. 끊긴 원격 조회의 시간 상한 감시는 상한까지 남아 치환의 파이프를 쥐므로, Ctrl-C 를 눌러도 그때까지 멈추지 않는다.
+  _e="$(mktemp "${TMPDIR:-/tmp}/rd-claim-err.XXXXXX")" || { _e=""; _rc=3; _why="임시 파일 생성 실패"; }
+  if [[ -n "$_e" ]]; then
+    {
+      rm -f "$_e"
+      ( trap _promote_claim_int INT; dup_claim_push "$project_root" "$SLUG" "$_start" "$_repl" ) >/dev/null 2>&8 || rd_int_rc $? || _rc=$?
+      _why="$(cat <&9)"
+    } 8>"$_e" 9<"$_e"
+  fi
   dup_claim_report "$_rc" "$SLUG" "$_start" "$_why" "$_repl" "$_ahead"
+}
+
+# 착수 표시를 올리다 끊긴 작업 — 세션을 띄운 적이 없다는 것을 아는 유일한 순간이라 색인 행에 적어 둔다.
+#   행이 없는 것만으로는 세션이 없다고 볼 수 없다(색인 유실).
+_promote_row_unlaunched() {  # [<사유>] — 세션을 띄우지 않은 작업의 색인 행을 남긴다. 키는 정상 착수의 색인 쓰기와 같다.
+  # 행이 이미 있으면 건드리지 않는다 — 기존 launch=unknown·launching 이 rollback 의 기동 상태 보호에 쓰인다.
+  local nw="" ag=""
+  if tasks_index_get "$SLUG" fr-branch >/dev/null 2>&1; then return 0; fi
+  if [[ "$NO_WORKTREE" -eq 1 ]]; then nw="yes"; fi
+  if [[ "$SESSION_AGENT" != claude ]]; then ag="$SESSION_AGENT"; fi
+  tasks_index_upsert "$SLUG" fr-branch="$TARGET_BRANCH" worktree-path="$TARGET_DIR" checkout=yes \
+    ${nw:+no-worktree="$nw"} ${ag:+agent="$ag"} launch=none ${1:+launch-reason="$1"} ${GOAL_TARGET:+target-branch="$GOAL_TARGET"} || true
+}
+_promote_sub_empty_notice() {  # <worktree> — 이어 가는 worktree 에 비어 있는 submodule 이 있으면 받는 명령을 알린다.
+  # 세션이 쓰고 있을 수 있는 worktree 라 스스로 받지 않는다.
+  # 받기(rd_submodule_fill)와 같이 중첩 submodule 과, 복제만 되고 체크아웃한 적 없는 것(index 없음)도 센다.
+  local e="" l s idx
+  [[ -f "$1/.gitmodules" ]] || return 0
+  while IFS= read -r l; do
+    s="${l#??* }"; s="${s% (*)}"
+    if [[ "$l" != -* ]]; then
+      idx="$(git -C "$1/$s" rev-parse --path-format=absolute --git-path index 2>/dev/null)" || continue
+      [[ ! -e "$idx" ]] || continue
+    fi
+    e="${e:+$e, }$s"
+  done < <(git -C "$1" submodule status --recursive 2>/dev/null)
+  if [[ -n "$e" ]]; then
+    echo "promote: 비어 있는 submodule 이 있습니다: ${e}" >&2
+    echo "  필요하면: cd $(printf '%q' "$1") && bash rd-workflow/scripts/rd submodule init" >&2
+  fi
 }
 
 # ---------------------------------------------------------------------------
@@ -928,11 +976,24 @@ case "$DECISION" in
     # `--no-worktree` 는 이 경로를 약속하지 않는다(D12) — TARGET_DIR 가 project_root 로
     # 정해져 다른 곳에 살아 있는 worktree 대신 기본 체크아웃에 기록·기동하게 된다.
     # 그 복구 수단은 D4 의 수동 cp 안내다.
-    if [[ -n "$HANDOFF_SRC" && "$NO_WORKTREE" -eq 0 ]]; then
+    if [[ -n "$WT_ALIVE_PATH" ]]; then _promote_sub_empty_notice "$WT_ALIVE_PATH"; fi
+    # 착수 표시를 올리다 끊긴 작업에 그사이 손으로 연 세션이 보이면 어느 갈래로도 띄우지 않고 아래에서 알리기만 한다.
+    # --no-worktree 는 부른 세션과 작업 세션의 폴더가 같아 가릴 수 없으므로 늘 여는 명령만 알린다.
+    _cut=0; _cut_hold=0; _cut_alive=""
+    if tasks_row_is_cut "$SLUG"; then
+      _cut=1
+      if [[ "$NO_WORKTREE" -eq 1 ]]; then _cut_hold=1
+      elif _cut_alive="$(_task_session_cwd_alive "$SLUG" "$WT_ALIVE_PATH")"; then _cut_hold=1
+      else _cut_alive=""; fi
+    fi
+    if [[ "$_cut_hold" -eq 0 && -n "$HANDOFF_SRC" && "$NO_WORKTREE" -eq 0 ]]; then
       DECISION=handoff_retry
-    elif [[ -n "$WT_ALIVE_PATH" ]] && _promote_carry_scan "$WT_ALIVE_PATH" && _carry_actionable; then
+    elif [[ "$_cut_hold" -eq 0 && -n "$WT_ALIVE_PATH" ]] && _promote_carry_scan "$WT_ALIVE_PATH" && _carry_actionable; then
       # 이관 중단 뒤 같은 명령 재실행(AC8) — 이관 가능한 문서가 남아 있으면 이어받는다.
       DECISION=carry_retry
+    elif [[ "$_cut" -eq 1 && "$_cut_hold" -eq 0 ]]; then
+      # 착수 표시를 올리다 끊긴 작업 — 같은 명령으로 세션을 띄운다.
+      DECISION=launch_retry
     else
       # 오프라인 착수 뒤 같은 명령으로 착수 표시를 복구하는 경로(spec D4 duplicate). 원격 모드에서만 한다.
       _dup_recovered=0
@@ -982,10 +1043,23 @@ case "$DECISION" in
       else
         echo "promote: '${SLUG}' 는 이미 진행 중입니다 (fr-branch=${TARGET_BRANCH}) — 아무것도 바꾸지 않습니다." >&2
       fi
+      if [[ "$_cut" -eq 1 ]]; then
+        echo "  착수 표시를 올리다 멈춰 이 작업의 세션을 띄우지 않았습니다${_cut_alive:+ (지금은 그 worktree 에 세션이 보입니다: ${_cut_alive})}. 열린 세션이 없으면 여십시오: $(_task_manual_launch_command "$SLUG" "$WT_ALIVE_PATH")" >&2
+        if [[ -n "$HANDOFF_SRC" ]]; then
+          echo "  이번 인계 파일은 전달하지 않았습니다. 세션을 열기 전에 복사하십시오(이미 열었으면 복사한 뒤 그 세션에 읽으라고 알리십시오): cp $(printf '%q' "$HANDOFF_SRC") $(printf '%q' "$(session_handoff_file_path "$WT_ALIVE_PATH")")" >&2
+        fi
+      elif ! tasks_index_get "$SLUG" fr-branch >/dev/null 2>&1; then
+        echo "  작업 목록에 이 작업의 기록이 없습니다. 아래 명령보다 먼저 목록을 다시 만드십시오: bash rd-workflow/scripts/rd task list --rebuild" >&2
+      fi
       echo "  다음 중 하나를 선택하세요:" >&2
       echo "    1) 그 작업을 계속 진행합니다: bash rd-workflow/scripts/rd task list" >&2
-      echo "    2) 세션 기동을 다시 확인합니다: bash rd-workflow/scripts/rd task resolve-launch ${SLUG}" >&2
-      echo "    3) 그 작업을 archive 한 뒤 다시 시작합니다." >&2
+      # resolve-launch 는 세션을 띄운 적 없는 행(launch=none)을 받지 않는다.
+      if [[ "$_cut" -eq 0 ]]; then
+        echo "    2) 세션 기동을 다시 확인합니다: bash rd-workflow/scripts/rd task resolve-launch ${SLUG}" >&2
+        echo "    3) 그 작업을 archive 한 뒤 다시 시작합니다." >&2
+      else
+        echo "    2) 그 작업을 archive 한 뒤 다시 시작합니다." >&2
+      fi
       exit 1
     fi
     ;;
@@ -1019,7 +1093,7 @@ case "$DECISION" in
   resume)          NEED_BRANCH=0; NEED_ATTACH=1; NEED_CONTENT=0 ;;
   # D12 — 브랜치·worktree·task-state 를 건드리지 않고 10단계(보호·기록·기동)로 간다.
   handoff_retry)   NEED_BRANCH=0; NEED_ATTACH=0; NEED_CONTENT=0 ;;
-  carry_retry)     NEED_BRANCH=0; NEED_ATTACH=0; NEED_CONTENT=0 ;;
+  carry_retry|launch_retry) NEED_BRANCH=0; NEED_ATTACH=0; NEED_CONTENT=0 ;;
 esac
 
 # I3 — 색인에 이미 등록된 worktree-path 를 우선한다. 인자 없이 재실행했는데 등록이
@@ -1096,7 +1170,7 @@ case "$DECISION" in
       fi
     fi
     ;;
-  resume|handoff_retry|carry_retry)
+  resume|handoff_retry|carry_retry|launch_retry)
     # 이어 가기 — 같은 slug 의 다른 이력(claimed)이면 멈추고, 그 밖의 흔적은 경고만 낸다. 로컬 진행 확인은 하지 않는다
     # (이 작업 자신이 진행 중으로 나온다). 표시가 없거나 발행 뒤 남은 브랜치면 푸시 지점에서 올린다(CLAIM_CONT).
     CLAIM_CONT=""
@@ -1167,6 +1241,15 @@ _promote_on_exit() {
     echo "  대상: fr-branch=${TARGET_BRANCH}, worktree=${TARGET_DIR}" >&2
     echo "  재개: 같은 명령을 다시 실행하십시오(다음 실행은 D11 판정 2·3 번으로 재개합니다)." >&2
   fi
+  if [[ "$ec" -ne 0 && -n "${_CLAIM_PUSHING:-}" ]]; then
+    _promote_row_unlaunched "$TASKS_CUT_REASON"
+    # 행이 이미 있던 이어 가기는 세션이 있을 수 있으므로 멈춘 사실만 알린다.
+    if tasks_row_is_cut "$SLUG"; then
+      echo "promote: 착수 표시를 올리다 멈췄습니다. 세션은 아직 띄우지 않았습니다. 이어 가려면 같은 명령을 다시 실행하십시오." >&2
+    else
+      echo "promote: 착수 표시를 올리다 멈췄습니다." >&2
+    fi
+  fi
   # **`[[ cond ]] && { ... }` 를 함수의 마지막 문장으로 두지 않는다.** cond 가 거짓이면
   # 이 짧은-회로 표현 전체의 종료 상태가 nonzero 가 되고, EXIT 트랩 함수의 마지막
   # 문장이 nonzero 로 끝나면 **원래 스크립트의 실제 종료 코드(ec, 이미 위에서 잡아
@@ -1188,7 +1271,7 @@ _promote_on_exit() {
   fi
   return 0
 }
-_HANDOFF_TMP=""; _TASK_TMP=""; _LAUNCH_META=""
+_HANDOFF_TMP=""; _TASK_TMP=""; _LAUNCH_META=""; _CLAIM_PUSHING=""
 trap '_promote_on_exit' EXIT
 
 # I7 — 구형 단일 작업 흡수(spec D12)는 메인 락 안쪽, 판정 이후(= mutating 경로에서만)
@@ -1349,31 +1432,33 @@ if [[ "$NEED_ATTACH" -eq 1 ]]; then
   else
     git worktree add "$TARGET_DIR" "$TARGET_BRANCH"
     echo "promote: worktree $TARGET_DIR 생성 ($TARGET_BRANCH)"
-    # 새 worktree 의 submodule 은 메인 체크아웃에서 초기화된 것만 메인을 원천으로 받는다. 나머지는 비워 둔다.
-    # 실패해도 착수는 계속한다 — submodule 없이 작업하는 사용자도 있고, 받기 실패가 작업 착수를 막을 이유는 아니다.
-    if [[ -f "${TARGET_DIR}/.gitmodules" ]]; then
-      echo "promote: submodule 을 메인 체크아웃에서 받습니다" >&2
-      _sub_rc=0
-      _sub_empty="$(RD_SUBMODULE_REMOTE_BUDGET="${RD_SUBMODULE_REMOTE_TIMEOUT:-120}" rd_submodule_fill "$TARGET_DIR" "$MAIN_WT_PATH" main-only)" || _sub_rc=$?
-      if [[ "$_sub_rc" == 0 ]]; then
-        echo "promote: submodule 준비 완료"
-      else
-        {
-          echo "promote: submodule 준비 실패 — 착수는 계속합니다"
-          echo "  복구: cd $(printf '%q' "$TARGET_DIR") && bash rd-workflow/scripts/rd submodule init"
-        } >&2
-      fi
-      # 일부 경로가 실패해도 나머지 경로는 처리하므로, 비워 둔 경로는 성공 여부와 상관없이 알린다.
-      if [[ -n "$_sub_empty" ]]; then
-        {
-          echo "promote: 메인 체크아웃에서 초기화하지 않은 submodule 은 비워 두었습니다: $(printf '%s\n' "$_sub_empty" | awk 'NR>1{printf ", "}{printf "%s",$0}')"
-          echo "  필요하면 worktree 에서: bash rd-workflow/scripts/rd submodule init [<경로>...]"
-        } >&2
-      fi
-      # 팀 원격 비교는 작업 락을 푼 뒤에 한다(11단계 뒤) — 느린 원격이 다른 작업의 착수·발행을 막지 않게 한다.
-      _PROMOTE_LAG_WT="$TARGET_DIR"
-    fi
   fi
+fi
+
+# 8b. submodule 받기 — 받다가 끊긴 착수를 이어 갈 때(reinit_noattach)도 한다. 이미 받은 것은 건너뛴다.
+# 새 worktree 의 submodule 은 메인 체크아웃에서 초기화된 것만 메인을 원천으로 받는다. 나머지는 비워 둔다.
+# 실패해도 착수는 계속한다 — submodule 없이 작업하는 사용자도 있고, 받기 실패가 작업 착수를 막을 이유는 아니다.
+if [[ "$NO_WORKTREE" -ne 1 && ( "$NEED_ATTACH" -eq 1 || "$NEED_CONTENT" -eq 1 ) && -f "${TARGET_DIR}/.gitmodules" ]]; then
+  echo "promote: submodule 을 메인 체크아웃에서 받습니다" >&2
+  _sub_rc=0
+  _sub_empty="$(trap 'exit 130' INT; RD_SUBMODULE_REMOTE_BUDGET="${RD_SUBMODULE_REMOTE_TIMEOUT:-120}" rd_submodule_fill "$TARGET_DIR" "$MAIN_WT_PATH" main-only)" || rd_int_rc $? || _sub_rc=$?
+  if [[ "$_sub_rc" == 0 ]]; then
+    echo "promote: submodule 준비 완료"
+  else
+    {
+      echo "promote: submodule 준비 실패 — 착수는 계속합니다"
+      echo "  복구: cd $(printf '%q' "$TARGET_DIR") && bash rd-workflow/scripts/rd submodule init"
+    } >&2
+  fi
+  # 일부 경로가 실패해도 나머지 경로는 처리하므로, 비워 둔 경로는 성공 여부와 상관없이 알린다.
+  if [[ -n "$_sub_empty" ]]; then
+    {
+      echo "promote: 메인 체크아웃에서 초기화하지 않은 submodule 은 비워 두었습니다: $(printf '%s\n' "$_sub_empty" | awk 'NR>1{printf ", "}{printf "%s",$0}')"
+      echo "  필요하면 worktree 에서: bash rd-workflow/scripts/rd submodule init [<경로>...]"
+    } >&2
+  fi
+  # 팀 원격 비교는 작업 락을 푼 뒤에 한다(11단계 뒤) — 느린 원격이 다른 작업의 착수·발행을 막지 않게 한다.
+  _PROMOTE_LAG_WT="$TARGET_DIR"
 fi
 
 # 9. 그 worktree 안에서 task-state + CURRENT_TASK.md 작성 → 커밋 (판정 1·2·3 에서만.
@@ -1480,18 +1565,14 @@ fi
 #   새 착수는 항상, 이어 가기는 표시가 없거나 발행 뒤 남은 브랜치일 때(CLAIM_CONT). 반환 1(동시 착수)이면 세션 없이 멈춘다.
 if [[ "$REMOTE_MODE" == "remote" && -z "$CLAIM_SKIP" ]] \
    && { [[ "$NEED_CONTENT" -eq 1 ]] || [[ "${CLAIM_CONT:-}" == 1 ]]; }; then
+  _CLAIM_PUSHING=1
   _promote_claim_push || {
     # 동시 착수로 밀렸다 — 안내하는 promote_rollback.sh --task 가 이 작업을 찾도록 색인 행을 남긴다.
-    # 세션을 띄우지 않았으므로 launch=none 이다. 키는 정상 착수의 색인 쓰기와 같다.
-    # 이어 가기처럼 행이 이미 있으면 건드리지 않는다 — 기존 launch=unknown·launching 이 rollback 의 기동 상태 보호에 쓰인다.
-    if ! tasks_index_get "$SLUG" fr-branch >/dev/null 2>&1; then
-      _claim_nw=""
-      [[ "$NO_WORKTREE" -eq 1 ]] && _claim_nw="yes"
-      tasks_index_upsert "$SLUG" fr-branch="$TARGET_BRANCH" worktree-path="$TARGET_DIR" checkout=yes \
-        ${_claim_nw:+no-worktree="$_claim_nw"} launch=none ${GOAL_TARGET:+target-branch="$GOAL_TARGET"} || true
-    fi
+    _CLAIM_PUSHING=""
+    _promote_row_unlaunched
     exit 1
   }
+  _CLAIM_PUSHING=""
 fi
 
 # 9.5 문서 이관 — 착수 커밋 직후, 색인·기동 판정 전. 실패하면 exit 4 로 기동 없이 멈춘다.
@@ -1621,6 +1702,8 @@ else
   # 실행 AI — claude 가 아니면 남기고, claude 인데 옛 행에 값이 남아 있으면 덮어쓴다(기본값이면 색인 모양이 그대로다).
   _AGENT_KV=()
   if [[ "$SESSION_AGENT" != claude || -n "$(tasks_index_get "$SLUG" agent 2>/dev/null || true)" ]]; then _AGENT_KV=(agent="$SESSION_AGENT"); fi
+  # 끊긴 표식은 기동을 예약할 때 지운다 — 남으면 기동 도중 끊긴 작업에 resolve-launch 가 「세션을 띄우지 않음」 으로 알린다.
+  if tasks_row_is_cut "$SLUG"; then _AGENT_KV+=(launch-reason=); fi
   tasks_index_upsert "$SLUG" fr-branch="$TARGET_BRANCH" worktree-path="$TARGET_DIR" checkout=yes \
     ${_NW_FLAG:+no-worktree="$_NW_FLAG"} launch=launching launch-token="$LAUNCH_TOKEN" launch-backend="$_LAUNCH_BACKEND" \
     ${_CALLER_KV[@]+"${_CALLER_KV[@]}"} ${_AGENT_KV[@]+"${_AGENT_KV[@]}"} ${GOAL_TARGET:+target-branch="$GOAL_TARGET"}

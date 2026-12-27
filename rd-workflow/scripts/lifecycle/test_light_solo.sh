@@ -207,6 +207,15 @@ rd "$W" light finish
 t() { [[ "$RC" == 0 && "$(git -C "$T/dp.git" rev-parse light/d1^)" == "$m0" && "$(oid main)" == "$m0" && "$(git -C "$T/dp.git" rev-parse main)" == "$m0" \
   && "$(git -C "$T/dp.git" diff --name-only main light/d1 | tr '\n' ' ')" == "a.txt $IDX $FR rd-workflow-workspace/records/$k.md " ]]; }
 ok "PR 커밋 하나에 코드·기록·FR 완료가 함께 있고 기본 브랜치는 그대로다" t
+# 원격을 읽거나 바꾸는 도중의 Ctrl-C. 셸이 INT 를 잃어도 멈추는지 본다(fixtures/int_lost.sh). 없으면 새는 실수: 끊은 뒤에도 push 로 가거나, 올라간 것을 「하지 못했습니다」 로 알린다.
+source "$SCRIPTS/fixtures/int_lost.sh"; rm -f "$GH_DIR/url"
+start ic -; commit "$W" b.txt b2 "fix: b"; verify; rd "$W" light review
+git -C "$R" config remote.origin.followRemoteHEAD never; git -C "$R" remote set-head origin -d   # fetch 가 origin/HEAD 를 만들지 않는 옛 git 과 같게 한다
+intr() { cd "$W"; TMP="$J" int_lost_run "$@" bash rd-workflow/scripts/rd light finish; RC=$IL_RC; OUT="$IL_OUT"; cd "$T"; }
+intr "remote set-head" -; t() { [[ "$RC" == 130 ]] && ! git -C "$T/dp.git" show-ref -q --verify refs/heads/light/ic; }; ok "원격 기본 브랜치를 묻다 끊으면 push 하지 않는다" t
+intr "push -q --no-follow-tags" land; t() { [[ "$RC" == 130 && "$OUT" != *"못했습니다"* ]] && git -C "$T/dp.git" show-ref -q --verify refs/heads/light/ic; }; ok "올라간 직후 끊으면 INT 로 멈추고 실패로 알리지 않는다" t
+intr "gh pr create" land; t() { [[ "$RC" == 130 && "$OUT" != *"못했습니다"* && -s "$GH_DIR/url" ]]; }; ok "PR 을 만든 직후 끊어도 같다" t
+n="$(grep -c '^pr create' "$GH_DIR/log")"; rd "$W" light finish; t() { [[ "$RC" == 0 && -n "$(lrow ic pr-url)" && "$(grep -c '^pr create' "$GH_DIR/log")" == "$n" && "$(git -C "$T/dp.git" rev-list --count main..light/ic)" == 1 ]]; }; ok "다시 실행하면 커밋을 더 올리지 않고 같은 PR 로 이어서 끝난다" t
 }
 
 JOBS="job_start job_merge job_team job_direct"

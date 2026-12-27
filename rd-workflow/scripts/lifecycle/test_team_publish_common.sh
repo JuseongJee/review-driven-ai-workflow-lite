@@ -422,6 +422,11 @@ t_approval_auto() {
   G "$TMP/root" remote add origin "$TMP/up.git"; G "$TMP/root" push -q origin main
   G "$TMP/root" fetch -q origin
   eq "원격 모드·origin/main 도 auto → 불필요" "$(ap pn)" "1"
+  # 원격 확인이 Ctrl-C 로 끊기면(130) 승인 요청으로 바꾸지 않고 멈춥니다.
+  local cut
+  for cut in "fetch -q origin main" "ls-remote origin"; do
+    eq "원격 확인($cut) 도중 Ctrl-C → 멈춤" "$( ( git() { [[ "$*" != *"$cut"* ]] || return 130; command git "$@"; }; rd_int_rc() { exit "$1"; }; ap pn ) )" ""
+  done
   # 작업이 default_branch 를 바꿔 auto 가 있는 다른 원격 브랜치를 승인 출처로 고르면 쓰지 않는다(spec D0·D1).
   G "$TMP/root" push -q origin main:main2
   cfg '{"publish_approval":"auto","default_branch":"main2"}'
@@ -565,7 +570,8 @@ t_run_limited_watchdog_reaped
 #   상한 시계(`sleep 1`)는 가짜 명령이 pid 두 개를 남긴 뒤에 시작하게 합니다. 부하가 크면 가짜 명령이
 #   뜨기 전에 상한이 먼저 끝나 pid 가 비기 때문입니다. 기다리는 횟수는 끝이 있어, 명령이 끝내 뜨지 않으면 pid 단언이 실패합니다.
 #   「상한 + 4초」 는 벽시계가 아니라 실행기가 요청한 sleep 의 합(상한 1 + 유예 2 + 0.1초씩 최대 20번)으로 봅니다. 벽시계는 120초를 사는
-#   자식이 스스로 끝나기를 기다리지 않았는지만 가립니다.
+#   자식이 스스로 끝나기를 기다리지 않았는지(60초 미만)와 유예 2초를 줬는지(상한 1 을 더해 3초 이상)만 가립니다. 합의 하한은 두지 않습니다 —
+#   부하가 크면 0.1초 잠이 길어져 20번을 채우기 전에 실행기가 벽시계로 유예를 끝내므로 합이 3 보다 작아집니다.
 #   호출부 stderr 는 비어 있어야 합니다(옛 rd_run_limited 의 `wait 2>/dev/null` 을 합치며 들였습니다).
 #   (옛 test_publish_queue.sh G4b(2). _merge_precheck.sh 의 실행기를 _rd_run_limited 로 합치며 옮겼습니다.)
 t_run_limited_timeout() {
@@ -582,8 +588,8 @@ t_run_limited_timeout() {
     }
     _rd_run_limited 1 /dev/null bash -c '"'"'echo $$ > "$1"; (trap "" TERM; exec sleep 120) & echo $! > "$2"; wait'"'"' _ "$2" "$3" >/dev/null || rc=$?
     printf "rc=%s el=%s\n" "$rc" "$(($(date +%s) - $(cat "$sf")))"' _ "$SCRIPT_DIR/../_submodule_common.sh" "$pp" "$cp" "$sf" "$sl" 2>"$ef")"
-  el="${res##*el=}"; req="$(awk '{t += $1} END {print (t >= 3 && t <= 5.01) ? "ok" : t}' "$sl")"
-  eq "_rd_run_limited TERM 무시 자식 → rc 124, 기다림 요청 5초 안" "$([[ "$res" == "rc=124 el="* && "$el" -lt 60 && "$req" == ok ]] && echo yes || echo "no $res sleep 합=$req")" "yes"
+  el="${res##*el=}"; req="$(awk '{t += $1} END {print (t <= 5.01) ? "ok" : t}' "$sl")"
+  eq "_rd_run_limited TERM 무시 자식 → rc 124, 유예 2초, 기다림 요청 5초 안" "$([[ "$res" == "rc=124 el="* && "$el" -ge 3 && "$el" -lt 60 && "$req" == ok ]] && echo yes || echo "no $res sleep 합=$req")" "yes"
   eq "_rd_run_limited 시간 초과 뒤 부모·자식 모두 종료" \
     "$([[ -s "$pp" && -s "$cp" ]] && pids_gone 30 "$(cat "$pp")" "$(cat "$cp")" && echo yes || echo "no parent=$(cat "$pp" 2>/dev/null) child=$(cat "$cp" 2>/dev/null)")" "yes"
   # 시간 초과 안내는 호출부가 냅니다. 셸의 작업 알림(「Terminated」·「Killed」)이 호출부 stderr 에 섞이지 않아야 합니다.
@@ -666,6 +672,11 @@ t_manual_lag() {
   rc=0; tp_manual_lag "$TMP/shallow" "$a" >/dev/null 2>&1 || rc=$?
   eq "얕은 복제에서 조상 아님 → 판정 불가 rc 1" "$rc" "1"
   eq "얕은 복제 원인 안내" "$([[ "$_TP_LAG_CAUSE" == *"얕은 복제라"*"fetch --unshallow origin"* ]] && echo yes || echo "no [$_TP_LAG_CAUSE]")" "yes"
+  # 조회가 Ctrl-C 로 끊기면(130) 비교하지 못했다고 하지 않고 멈춥니다.
+  for rc in "" main; do
+    eq "조회 도중 Ctrl-C(대상 브랜치 [$rc]) → 멈춤" \
+      "$( ( _tp_run_bounded() { return 130; }; rd_int_rc() { exit "$1"; }; tp_manual_lag "$TMP/root/sub" "$a" "$rc" >/dev/null; exit 7 ); echo $? )" "130"
+  done
   # 원격 조회 실패 → rc 1, 원인 있음, 출력 없음.
   #   원인은 git 의 오류 첫 줄입니다(명령 stderr 가 _tp_run_bounded 의 오류 파일로 감). 호출부 stderr 에는 아무것도 남지 않습니다.
   git -C "$TMP/root/sub" remote set-url origin "$TMP/missing.git"

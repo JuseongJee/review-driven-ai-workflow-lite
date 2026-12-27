@@ -118,6 +118,11 @@ _gl_check_trap() {
   local s
   for s in INT TERM HUP; do trap "_gl_check_abort $s" "$s"; done
 }
+_gl_check_untrap() { trap - TERM HUP; _gl_int_trap; }
+# Ctrl-C 를 받으면 다음 단계로 가지 않고 INT 로 끝냅니다. bash 는 앞에서 돌던 명령이 신호로 죽지 않고 끝나면 그사이 받은 INT 를 버려, trap 이
+#   없으면 finish 가 fetch 뒤의 push 로 넘어갑니다. exit 130 이 아니라 INT 로 다시 죽는 이유와 싣기 뒤에 거는 까닭은 archive.sh 의 같은 trap.
+#   trap 이 있으면 `명령 "$(치환)"` 의 치환이 끊겨도 그 내장·외부 명령 하나는 빈 값으로 돕니다. 기록·병합·push·삭제 명령은 치환을 변수에 먼저 받습니다.
+_gl_int_trap() { trap 'trap - INT; kill -INT $$' INT; }
 _gl_check_abort() {  # <신호>
   local p
   trap '' INT TERM HUP
@@ -132,13 +137,13 @@ _gl_check_abort() {  # <신호>
 _gl_check_clean() {
   local common g
   [[ -n "$_GL_TMP" ]] || return 0
-  git -C "$project_root" worktree remove -f -f "$_GL_TMP/co" >/dev/null 2>&1 || true
+  git -C "$project_root" worktree remove -f -f "$_GL_TMP/co" >/dev/null 2>&1 || rd_int_rc $? || true
   common="$(git -C "$project_root" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || common=""
   for g in "$common"/worktrees/*/gitdir; do
     [[ -n "$common" && -f "$g" && "$(cat "$g")" == "$_GL_TMP/co/.git" ]] || continue
     rm -rf "${g%/gitdir}"
   done
-  rm -rf "$_GL_TMP"
+  rm -rf "$_GL_TMP" || rd_int_rc $?
   _GL_TMP=""
 }
 # _gl_check_cmd <초> <명령> <로그> — 검사용 체크아웃에서 명령 하나를 돌리고 종료 코드를 돌려줍니다.
@@ -179,12 +184,12 @@ gl_run_checks() {
   local commit="$1" label="$2" tmp co setup setup_ok=1 id kind expect to cmd desc res detail crc log tag now re rows=""
   GL_MET=0; GL_TOTAL=0; GL_GPASS=0; GL_GTOTAL=0; GL_FAILED=""
   _gl_check_trap
-  _GL_TMP="$(mktemp -d "${TMPDIR:-/tmp}/rd-goal-check.XXXXXX")" || { _GL_TMP=""; trap - INT TERM HUP; echo "rd goal: 임시 디렉터리 생성 실패 (TMPDIR='${TMPDIR:-}')" >&2; return 2; }
+  _GL_TMP="$(mktemp -d "${TMPDIR:-/tmp}/rd-goal-check.XXXXXX")" || { _GL_TMP=""; _gl_check_untrap; echo "rd goal: 임시 디렉터리 생성 실패 (TMPDIR='${TMPDIR:-}')" >&2; return 2; }
   _GL_TMP="$(cd "$_GL_TMP" && pwd -P)"
   tmp="$_GL_TMP"; co="$tmp/co"
-  if ! git -C "$project_root" worktree add -q --detach "$co" "$commit" >/dev/null 2>"$tmp/wt.err"; then
+  if ! { git -C "$project_root" worktree add -q --detach "$co" "$commit" >/dev/null 2>"$tmp/wt.err" || rd_int_rc $?; }; then
     echo "rd goal: 검사용 체크아웃을 만들지 못했습니다 — $(head -1 "$tmp/wt.err")" >&2
-    _gl_check_clean; trap - INT TERM HUP; return 2
+    _gl_check_clean; _gl_check_untrap; return 2
   fi
   mkdir -p "$GL_D/logs"
   tag="${label:-adhoc}"; tag="${tag//[:\/ ]/-}"
@@ -220,8 +225,8 @@ gl_run_checks() {
     rows="${rows}${rows:+$'\n'}${now}"$'\t'"${label}"$'\t'"${commit}"$'\t'"${id}"$'\t'"${res}"$'\t'"${detail}"
   done <"$GL_D/criteria.tsv"
   _gl_check_clean
-  git -C "$project_root" worktree prune >/dev/null 2>&1 || true
-  trap - INT TERM HUP
+  git -C "$project_root" worktree prune >/dev/null 2>&1 || rd_int_rc $? || true
+  _gl_check_untrap
   [[ -z "$label" || -z "$rows" ]] || gl_append checks.tsv "$rows"
   if [[ "$GL_GTOTAL" -gt 0 ]]; then
     printf '기준 %d개 중 %d개 충족 (보호 검사 %d개 중 %d개 통과)\n' "$GL_TOTAL" "$GL_MET" "$GL_GTOTAL" "$GL_GPASS"
@@ -301,38 +306,66 @@ gl_cmd_start() {
   why="$(gl_criteria_check "$crit")" || gl_start_fail "완료 기준 파일 형식 오류:
 ${why}"
   start="$(git -C "$root" rev-parse --verify -q "refs/heads/$def^{commit}")" || gl_start_fail "기본 브랜치(${def}) 끝 커밋을 읽지 못했습니다"
-  mkdir -p "$(dirname "$wt")" || gl_start_fail "루프 체크아웃의 부모 폴더를 만들지 못했습니다"
-  if ! git -C "$root" worktree add -q -b "goal/$name" "$wt" "$start" >/dev/null 2>&1; then
-    git -C "$root" worktree remove --force "$wt" >/dev/null 2>&1 || true
-    git -C "$root" branch -D "goal/$name" >/dev/null 2>&1 || true
-    gl_start_fail "루프 브랜치·체크아웃을 만들지 못했습니다 (git worktree add)"
-  fi
-  # 여기부터 실패하면 만든 것을 되돌린다.
+  mkdir -p "$(dirname "$gd")" "$(dirname "$wt")" || gl_start_fail "루프 기록·체크아웃의 부모 폴더를 만들지 못했습니다"
+
+  # 여기부터 실패하거나 끊기면 이번 시작이 만든 것만 되돌린다. 기록과 브랜치는 이미 있으면 실패하는 명령(mkdir·git branch)으로 만들고 made_* 로 가린다.
+  #   신호를 무시하는 하위 셸에서 만들어 「만들어졌는데 표시가 없는」 틈을 없앤다. 체크아웃은 이번 시작만 아는 잠금 사유(tok)를 달아 만들고
+  #   지우기 직전에 그 사유로 가린다. 폴더나 브랜치로 가리면 그사이 같은 경로에 등록한 다른 worktree 를 지운다. 만들다 끊긴 폴더와 등록은 git 이 스스로 지운다.
+  # 신호는 적어만 두고 단계 사이의 gl_start_step 이 처리한다. 터미널의 Ctrl-C 는 돌던 git 에도 닿으므로 오래 걸리는 push 도 바로 끝난다.
+  local tok="rd goal start 진행 중 ($$-${RANDOM}${RANDOM}-$(date +%s))" made_gd=0 made_br=0 pushing=0 sig="" remote_line="원격: 없음(로컬 전용) — push 하지 않습니다"
   gl_start_undo() {
-    git -C "$root" worktree remove --force "$wt" >/dev/null 2>&1 || true
-    git -C "$root" branch -D "goal/$name" >/dev/null 2>&1 || true
-    [[ -z "$gd" || ! -d "$gd" ]] || rm -rf "$gd"
+    trap '' INT TERM HUP
+    [[ "$(cat "$(git -C "$wt" rev-parse --path-format=absolute --git-path locked 2>/dev/null)" 2>/dev/null)" != "$tok" ]] || git -C "$root" worktree remove -f -f "$wt" >/dev/null 2>&1
+    [[ ! -e "$wt" ]] || printf 'rd goal start: 체크아웃 경로에 이번 시작이 만든 것으로 확인되지 않는 폴더가 있어 지우지 않았습니다 — %s\n' "$wt" >&2
+    [[ "$made_br" -eq 0 ]] || git -C "$root" branch -D "goal/$name" >/dev/null 2>&1 || printf 'rd goal start: 루프 브랜치를 지우지 못했습니다 — git branch -D goal/%s\n' "$name" >&2
+    [[ "$made_gd" -eq 0 ]] || rm -rf "$gd"
   }
-  if ! { mkdir -p "$gd/logs" "$gd/judge" && cp "$crit" "$gd/criteria.tsv"; }; then gl_start_undo; gl_start_fail "루프 기록을 쓰지 못했습니다 (${gd})"; fi
-  if ! {
+  gl_start_step() {  # [<실패 사유>] — 끊겼으면 되돌리고 같은 신호로 끝낸다. 사유를 주면 되돌리고 실패로 끝낸다.
+    local rc=$?
+    [[ "$rc" -ne 130 ]] || sig="${sig:-INT}"   # 앞 명령이 INT 로 죽음 — 이 셸은 INT 를 잃었을 수 있다(rd_int_rc 주석)
+    :   # 밀린 trap 을 먼저 돌린다
+    if [[ -n "$sig" ]]; then
+      echo "rd goal start: 시작을 멈춥니다 — 이번 시작이 만든 루프 브랜치·체크아웃·기록을 되돌립니다." >&2
+      gl_start_undo
+      [[ "$pushing" -eq 0 ]] || printf '  원격 origin 에 goal/%s 가 올라갔을 수 있습니다. 원격 브랜치는 지우지 않았고, 남아 있어도 같은 이름으로 다시 시작할 수 있습니다.\n  확인: git ls-remote origin refs/heads/goal/%s\n' "$name" "$name" >&2
+      trap - "$sig"; kill "-$sig" $$
+    fi
+    [[ $# -gt 0 ]] || return 0
+    gl_start_undo; gl_start_fail "$1"
+  }
+  for v in INT TERM HUP; do trap "sig=$v" "$v"; done
+  ( trap '' INT TERM HUP; mkdir "$gd" ) 2>/dev/null && made_gd=1 || gl_start_step "루프 기록 폴더를 만들지 못했습니다 (${gd})"
+  gl_start_step
+  ( trap '' INT TERM HUP; git -C "$root" branch "goal/$name" "$start" ) >/dev/null 2>&1 && made_br=1 || gl_start_step "루프 브랜치 goal/${name} 를 만들지 못했습니다"
+  gl_start_step
+  v="$(git -C "$root" worktree add -q --lock --reason "$tok" "$wt" "goal/$name" 2>&1)" || gl_start_step "루프 체크아웃을 만들지 못했습니다. git worktree list 로 같은 경로의 등록을 확인하십시오.
+  git: ${v}"
+  gl_start_step
+  { mkdir -p "$gd/logs" "$gd/judge" && cp "$crit" "$gd/criteria.tsv"; } || gl_start_step "루프 기록을 쓰지 못했습니다 (${gd})"
+  {
     printf 'schema=1\nname=%s\nbranch=goal/%s\ncheckout=%s\ndefault-branch=%s\nstart-commit=%s\ncreated-at=%s\n' \
       "$name" "$name" "$wt" "$def" "$start" "$(gl_now)"
     printf 'topic=%s\ncriteria-sha=%s\nsetup-cmd=%s\nmax-rounds=%s\nmax-minutes=%s\nfr-retries=%s\n' \
       "$topic" "$(gl_sha "$gd/criteria.tsv")" "$setup" "$maxr" "$maxm" "$retries"
     printf 'round=0\nphase=started\nstall=0\nlast-met=\njudge-rejects=0\nstop-reason=\nfinished-at=\n'
-  } >"$gd/state"; then gl_start_undo; gl_start_fail "루프 기록을 쓰지 못했습니다 (${gd}/state)"; fi
+  } >"$gd/state" || gl_start_step "루프 기록을 쓰지 못했습니다 (${gd}/state)"
+  gl_start_step
+  cur="$(gl_short "$start")"
   if [[ "$(cd "$root" && detect_remote_mode)" == remote ]]; then
-    if ! v="$(git -C "$wt" push -u origin "goal/$name" 2>&1)"; then
-      gl_start_undo
+    gl_start_step
+    pushing=1
+    if ! v="$(git -C "$wt" push -u origin "goal/$name" 2>&1 || rd_int_rc $?)"; then
+      gl_start_step
       printf '%s\n' "$v" | sed 's/^/  git: /' >&2
-      gl_start_fail "루프 브랜치를 원격에 올리지 못했습니다 — 만든 브랜치·체크아웃·기록을 되돌렸습니다"
+      gl_start_step "루프 브랜치를 원격에 올리지 못했습니다 — 만든 브랜치·체크아웃·기록을 되돌렸습니다"
     fi
-    printf '원격: origin/goal/%s 를 만들었습니다 (시작 커밋 %s)\n' "$name" "$(gl_short "$start")"
-  else
-    printf '원격: 없음(로컬 전용) — push 하지 않습니다\n'
+    remote_line="원격: origin/goal/${name} 를 만들었습니다 (시작 커밋 ${cur})"
   fi
-  printf '목표 루프 %s 를 시작했습니다\n  루프 브랜치: goal/%s (시작 커밋 %s, 기준 %s)\n  루프 체크아웃: %s\n  루프 기록: %s\n  상한: 바퀴 %s회 · %s분 · FR 재시도 %s회\n' \
-    "$name" "$name" "$(gl_short "$start")" "$def" "$wt" "$gd" "$maxr" "$maxm" "$retries"
+  # 마지막 확인. 이 뒤에 온 신호는 이미 시작한 루프를 되돌리지 않는다 — 시작했다는 안내가 나왔으면 루프는 있다.
+  gl_start_step
+  git -C "$root" worktree unlock "$wt" || printf 'rd goal start: 루프 체크아웃의 잠금을 풀지 못했습니다 — git worktree unlock %s\n' "$wt" >&2
+  printf '%s\n목표 루프 %s 를 시작했습니다\n  루프 브랜치: goal/%s (시작 커밋 %s, 기준 %s)\n  루프 체크아웃: %s\n  루프 기록: %s\n  상한: 바퀴 %s회 · %s분 · FR 재시도 %s회\n' \
+    "$remote_line" "$name" "$name" "$cur" "$def" "$wt" "$gd" "$maxr" "$maxm" "$retries"
 }
 
 # ------------------------------------------------------------------ check · gate
@@ -553,10 +586,10 @@ gl_cmd_judge() {
   } >"$prompt"
   printf '판정 도구: %s (작업 도구 %s 와 다른 도구) — 지시문 %s\n' "$tool" "${RD_AGENT:-claude}" "$prompt"
   if [[ -n "${RD_GOAL_JUDGE_CMD:-}" ]]; then
-    "$RD_GOAL_JUDGE_CMD" "$prompt" "$verdict" >/dev/null 2>&1 || true
+    "$RD_GOAL_JUDGE_CMD" "$prompt" "$verdict" >/dev/null 2>&1 || rd_int_rc $? || true
   else
     env -u TOOL_MODEL -u TOOL_EFFORT -u EFFORT_SOURCE SESSION_PATH="$GL_D/judge" PROMPT_FILE="$prompt" EXPECTED_TURN_FILE="$verdict" \
-      TOOL_BIN="$tbin" PROJECT_ROOT="$wt" TOOL_ANSWER_ONLY=1 bash "$GL_DIR/adapter_${tool}.sh" >"$GL_D/judge/${n}-adapter.log" 2>&1 || true
+      TOOL_BIN="$tbin" PROJECT_ROOT="$wt" TOOL_ANSWER_ONLY=1 bash "$GL_DIR/adapter_${tool}.sh" >"$GL_D/judge/${n}-adapter.log" 2>&1 || rd_int_rc $? || true
   fi
   if [[ ! -s "$verdict" ]] || ! grep -Eq '^판정: (완료|미완료)[[:space:]]*$' "$verdict"; then
     printf '목표 완료 판정: 답을 읽지 못했습니다 (%s) — 단계는 그대로입니다. rd goal judge 를 다시 실행할 수 있습니다\n' "$verdict" >&2
@@ -617,10 +650,11 @@ gl_cmd_event() {
   gl_event "$slug" "$ev" "$detail"
 }
 gl_cmd_note() {
-  local text="${1:-}"
+  local text="${1:-}" at
   [[ -n "$text" ]] || gl_die '사용법: rd goal note "<결정 한 줄>"'
   gl_resolve "$GL_NAME_OPT"
-  printf -- '- %s %s\n' "$(date '+%Y-%m-%d %H:%M')" "${text//$'\n'/ }" >>"$GL_D/decisions.md"
+  at="$(date '+%Y-%m-%d %H:%M')"
+  printf -- '- %s %s\n' "$at" "${text//$'\n'/ }" >>"$GL_D/decisions.md"
   printf '결정 기록: %s\n' "$GL_D/decisions.md"
 }
 gl_last_check_line() {
@@ -702,11 +736,11 @@ gl_cmd_finish() {
   esac
   br="$(gl_get branch)"; wt="$(gl_get checkout)"; L="$(gl_tip)" || L=""
   if [[ -d "$wt" && -n "$L" && "$(cd "$wt" && detect_remote_mode)" == remote ]]; then
-    git -C "$wt" fetch -q origin "$br" >/dev/null 2>&1 || true
+    git -C "$wt" fetch -q origin "$br" >/dev/null 2>&1 || rd_int_rc $? || true
     ro="$(git -C "$wt" rev-parse -q --verify "refs/remotes/origin/$br" 2>/dev/null)" || ro=""
     if [[ "$ro" == "$L" ]]; then push_line="원격 origin/${br} 는 로컬과 같습니다 (${L:0:7})"
     elif [[ -n "$ro" ]] && git -C "$wt" merge-base --is-ancestor "$ro" "$L" 2>/dev/null; then
-      if v="$(git -C "$wt" push --no-follow-tags origin "${L}:refs/heads/${br}" 2>&1)"; then push_line="루프 브랜치 push 완료 — origin/${br} ${ro:0:7}..${L:0:7}"
+      if v="$(git -C "$wt" push --no-follow-tags origin "${L}:refs/heads/${br}" 2>&1 || rd_int_rc $?)"; then push_line="루프 브랜치 push 완료 — origin/${br} ${ro:0:7}..${L:0:7}"
       else push_line="루프 브랜치 push 실패(미push) — ${v%%$'\n'*}"; fi
     else push_line="루프 브랜치를 올리지 않았습니다(미push) — 원격 origin/${br}(${ro:-없음}) 가 로컬(${L:0:7})의 조상이 아닙니다. 강제 push 는 하지 않습니다"
     fi
@@ -834,6 +868,7 @@ gl_cmd_launch() {
 }
 
 # ------------------------------------------------------------------ main
+_gl_int_trap
 # --name <이름> 은 어느 자리에 와도 받는다.
 GL_ARGS=()
 while [[ $# -gt 0 ]]; do

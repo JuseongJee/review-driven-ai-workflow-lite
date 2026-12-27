@@ -174,7 +174,7 @@ dpr_is_published_cleanup() {
   fi
   _DPR_CHAIN_OID="$cl"
   # (라)
-  remote="$(git -C "$root" ls-remote origin "refs/heads/${fr}" 2>/dev/null)" || rc=$?
+  remote="$(git -C "$root" ls-remote origin "refs/heads/${fr}" 2>/dev/null)" || rd_int_rc $? || rc=$?
   [[ "$rc" == 0 ]] || return 2
   remote="${remote%%[[:space:]]*}"
   [[ -n "$remote" && "$remote" == "$tip" ]] || return 1
@@ -621,7 +621,7 @@ _dpr_closed_links() {
   host="${BASH_REMATCH[1]}"; owner="${BASH_REMATCH[3]}"; name="${BASH_REMATCH[4]}"; num="${BASH_REMATCH[5]}"
   out="$(tp_gh "$lim" api graphql --hostname "$host" -F owner="$owner" -F name="$name" -F number="$num" \
     -f query='query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){closingIssuesReferences(first:50,excludeUserLinked:true){nodes{url}}}}}' \
-    2>/dev/null)" || { printf '?\n'; return 0; }
+    2>/dev/null)" || rd_int_rc $? || { printf '?\n'; return 0; }
   printf '%s' "$out" | _dpr_links_parse
 }
 
@@ -652,7 +652,7 @@ _dpr_p2_lookup() {
   local slug="$1" fr="$2" def="$3" repo="$4" errf="$5" out st u b rcode=0
   local open_url="" open_base="" merged_url="" closed_url="" lim="${_TP_GH_LIMIT:-60}"
   _DPR_OPEN_URL=""
-  rcode=0; out="$(tp_gh "$lim" pr list --repo "$repo" --head "$fr" --state all --json url,state,baseRefName 2>"$errf")" || rcode=$?
+  rcode=0; out="$(tp_gh "$lim" pr list --repo "$repo" --head "$fr" --state all --json url,state,baseRefName 2>"$errf")" || rd_int_rc $? || rcode=$?
   if [[ "$rcode" != 0 ]]; then
     _dpr_fail "P2 기존 PR 조회" "gh pr list 실패: $(head -1 "$errf")" "$_DPR_PUBLISH_CMD"; return 1
   fi
@@ -693,11 +693,13 @@ EOF_DPR_L
 _dpr_pr_submit() {
   local slug="$1" fr="$2" def="$3" repo="$4" title="$5" body="$6" errf="$7" open_url="${8:-}" sent="${9:-}" url out rcode=0
   local lim="${_TP_GH_LIMIT:-60}"
+  # 여기서 끊기면 archive.sh·direct_pr.sh 의 INT trap 이 알립니다.
+  _TP_INT_NOTE="PR 발행: 중간에 멈췄습니다 — PR 에 이미 반영됐을 수 있습니다. 다시 실행하면 PR 을 조회해 이어 갑니다: bash rd-workflow/scripts/rd pr open --task $slug"
   if [[ -n "$open_url" ]]; then
-    rcode=0; tp_gh "$lim" pr edit "$open_url" --title "$title" --body-file "$body" >/dev/null 2>"$errf" || rcode=$?
+    rcode=0; out="$(tp_gh "$lim" pr edit "$open_url" --title "$title" --body-file "$body" 2>"$errf")" || rd_int_rc $? || rcode=$?
     url="$open_url"
   else
-    rcode=0; out="$(tp_gh "$lim" pr create --repo "$repo" --base "$def" --head "$fr" --title "$title" --body-file "$body" 2>"$errf")" || rcode=$?
+    rcode=0; out="$(tp_gh "$lim" pr create --repo "$repo" --base "$def" --head "$fr" --title "$title" --body-file "$body" 2>"$errf")" || rd_int_rc $? || rcode=$?
     url="$(printf '%s\n' "$out" | grep -Eo 'https?://[^[:space:]]+' | tail -1)"
     [[ "$rcode" != 0 || -n "$url" ]] || { rcode=1; printf 'PR 생성 결과(URL)를 받지 못했습니다\n' >"$errf"; }
   fi
@@ -1135,13 +1137,13 @@ _dpr_publish_run() {
   open_url="$_DPR_OPEN_URL"
 
   # P3 — 원격 fr 브랜치 확인 (force push 하지 않으므로 원격이 앞서 있으면 멈춥니다)
-  rcode=0; rline="$(git -C "$root" ls-remote origin "refs/heads/${fr}" 2>"$errf")" || rcode=$?
+  rcode=0; rline="$(git -C "$root" ls-remote origin "refs/heads/${fr}" 2>"$errf")" || rd_int_rc $? || rcode=$?
   if [[ "$rcode" != 0 ]]; then
     _dpr_fail "P3 원격 fr 브랜치 확인" "git ls-remote origin 실패: $(head -1 "$errf")" "$_DPR_PUBLISH_CMD"; return 1
   fi
   remote_oid="${rline%%[[:space:]]*}"
   if [[ -n "$remote_oid" ]]; then
-    if ! git -C "$root" fetch -q origin "+refs/heads/${fr}:refs/remotes/origin/${fr}" 2>"$errf"; then
+    if ! { git -C "$root" fetch -q origin "+refs/heads/${fr}:refs/remotes/origin/${fr}" 2>"$errf" || rd_int_rc $?; }; then
       _dpr_fail "P3 원격 fr 브랜치 확인" "원격 $fr 를 가져오지 못했습니다: $(head -1 "$errf")" "$_DPR_PUBLISH_CMD"; return 1
     fi
     # ls-remote 와 fetch 사이에 원격이 전진했을 수 있으므로, 판정은 fetch 가 가져온 끝으로 합니다.
@@ -1164,7 +1166,7 @@ _dpr_publish_run() {
   fi
 
   # P4 — 충돌 사전 감지 (기본 브랜치와 합칠 때 자동 해소 대상 다섯 경로 밖에서 충돌하면 멈춥니다)
-  if ! git -C "$root" fetch -q origin "+refs/heads/${def}:refs/remotes/origin/${def}" 2>"$errf"; then
+  if ! { git -C "$root" fetch -q origin "+refs/heads/${def}:refs/remotes/origin/${def}" 2>"$errf" || rd_int_rc $?; }; then
     _dpr_fail "P4 충돌 사전 감지" "origin/$def 를 가져오지 못했습니다: $(head -1 "$errf")" "$_DPR_PUBLISH_CMD"; return 1
   fi
   if [[ -z "$pushed" ]]; then
@@ -1233,7 +1235,7 @@ _dpr_publish_run() {
   # P8 — push (force 없음) 뒤 작업 브랜치를 발행 head 로 옮김
   if [[ -z "$pushed" ]]; then
     # push.followTags 설정이 있어도 로컬 태그를 함께 보내지 않습니다(원격에서 바뀌는 ref 는 fr 브랜치 하나).
-    rcode=0; out="$(git -C "$wt" push --no-follow-tags origin "${head}:refs/heads/${fr}" 2>&1)" || rcode=$?
+    rcode=0; out="$(git -C "$wt" push --no-follow-tags origin "${head}:refs/heads/${fr}" 2>&1)" || rd_int_rc $? || rcode=$?
     if [[ "$rcode" != 0 ]]; then
       dpr_index_set "$slug" "pr-head=" || true
       _dpr_fail "P8 push" "git push 실패 (작업 브랜치는 바꾸지 않았습니다)" "원인을 해소한 뒤 $_DPR_PUBLISH_CMD" \

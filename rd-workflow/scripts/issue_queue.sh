@@ -47,6 +47,9 @@ _cleanup() {
   if [ -n "$TMPD" ] && [ -d "$TMPD" ]; then rm -rf "$TMPD"; fi
 }
 trap _cleanup EXIT
+# Ctrl-C 를 받으면 다음 Issue 로 가지 않고 INT 로 끝낸다. gh 가 INT 로 죽을 때 셸이 INT 를 잃어도 멈추게 gh_api·gh_repo 가 rd_int_rc 를 거친다.
+source "$SELF_DIR/_submodule_common.sh" || exit 1
+trap 'trap - INT; kill -INT $$' INT
 
 die() { printf '%s\n' "$*" >&2; }
 
@@ -159,12 +162,12 @@ gm_load() { # 줄마다 repo<TAB>path (상대 URL 등 해석 불가는 경고 �
 #   그때는 GH_HOST=github.com 으로 고정한다. 호스트가 적힌 저장소는 그 호스트로 부른다.
 gh_api() { # <host> <gh api 인자...>
   local host="$1"; shift
-  if [ -n "$host" ]; then "$GH" api --hostname "$host" "$@"; else GH_HOST=github.com "$GH" api "$@"; fi
+  if [ -n "$host" ]; then "$GH" api --hostname "$host" "$@"; else GH_HOST=github.com "$GH" api "$@"; fi || rd_int_rc $?
 }
 
 gh_repo() { # <repo> <gh 인자...> — `--repo <repo>` 를 받는 gh 명령. 호스트 없는 저장소는 github.com 으로 부른다.
   local s="${1//[^\/]/}"; shift
-  if [ "${#s}" -ge 2 ]; then "$GH" "$@"; else GH_HOST=github.com "$GH" "$@"; fi
+  if [ "${#s}" -ge 2 ]; then "$GH" "$@"; else GH_HOST=github.com "$GH" "$@"; fi || rd_int_rc $?
 }
 
 view_issue() { # <repo> <n> → "state<TAB>html_url|-<TAB>담당자수<TAB>login,login"

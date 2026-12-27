@@ -79,7 +79,7 @@ solo_remote_default() {  # <저장소> → 팀 원격의 기본 브랜치
   local b
   b="$(git -C "$1" symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null)" || b=""
   if [[ -z "$b" ]]; then
-    git -C "$1" remote set-head origin --auto >/dev/null 2>&1 || true
+    git -C "$1" remote set-head origin --auto >/dev/null 2>&1 || rd_int_rc $? || true
     b="$(git -C "$1" symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null)" || b=""
   fi
   printf '%s' "${b#origin/}"
@@ -616,14 +616,14 @@ solo_finish_pr() {  # <승인 여부> <제목|"">
   b="$(cgit rev-parse "$BASEREF")"; old="$(row "$SLUG" pr-head)"; next="$(row "$SLUG" pr-next)"
   out="$(cgit ls-remote origin "refs/heads/$name" 2>/dev/null)" || die "원격의 작업 브랜치를 조회하지 못했습니다."
   tip="${out%%[[:space:]]*}"
-  # push 뒤 기록 전에 끊겼으면 올리려던 커밋이 원격 끝입니다. 이어 갑니다.
-  if [[ -n "$tip" && "$tip" == "$next" ]]; then old="$next"; fi
+  # push 뒤 기록 전에 끊겼으면 올리려던 커밋이 원격 끝입니다. 그 커밋을 만든 원본(prev)까지 되살려, 코드가 그대로면 다시 올리지 않고 이어 갑니다.
+  if [[ -n "$tip" && "$tip" == "$next" && "$old" != "$next" ]]; then old="$next"; prev="$(row "$SLUG" pr-next-source)"; fi
   [[ "$tip" == "$old" ]] || die "원격 브랜치 $name 의 끝($(short "${tip:-없음}"))이 이 작업이 올린 커밋이 아닙니다. 강제로 올리지 않습니다. 확인: git -C $(printf '%q' "$CODE") log --oneline -5 origin/$name"
   title="$(rec_title "$WT/$SOLO_REC_REL")"; title="${title:-$SLUG}"
   solo_approve "$1" "$name → $base PR 「${title}」"
   solo_pr_body; solo_merge_tree "$b" "$c"; solo_record_final
   tree="$MERGED"
-  prev="$(row "$SLUG" source-oid)"
+  prev="${prev:-$(row "$SLUG" source-oid)}"
   if [[ -n "$old" ]] && { [[ "$prev" == "$c" ]] && cgit merge-base --is-ancestor "$b" "$old" || [[ "$(solo_tree "$old")" == "$tree" ]]; }; then
     solo_keep "$_TMP/record-final.md"; new="$old"; putl "$SLUG" state=pr pr-head="$new" source-oid="$c"
     say "코드는 이미 올라가 있어 PR 본문만 맞춥니다."
@@ -634,8 +634,8 @@ solo_finish_pr() {  # <승인 여부> <제목|"">
     if [[ -z "$u" && -n "$prev" ]] && cgit merge-base --is-ancestor "$prev" "$c"; then u="$(solo_subject "$prev" "$c")"; fi
     solo_commit "$tree" "${u:-$(solo_subject "$SOLO_B1" "$c")}" "${parents[@]}"; new="$LAND_OID"
     solo_keep "$_TMP/record-final.md"
-    putl "$SLUG" pr-next="$new"
-    if ! out="$(cgit push -q --no-follow-tags --recurse-submodules=no origin "$new:refs/heads/$name" 2>&1)"; then
+    putl "$SLUG" pr-next="$new" pr-next-source="$c"
+    if ! { out="$(cgit push -q --no-follow-tags --recurse-submodules=no origin "$new:refs/heads/$name" 2>&1)" || rd_int_rc $?; }; then
       err "push 하지 못했습니다:"; printf '%s\n' "$out" >&2; die "원인을 해소한 뒤 다시 실행하십시오: $RD light finish"
     fi
     putl "$SLUG" state=pr pr-head="$new" source-oid="$c"
@@ -657,7 +657,7 @@ solo_finish_pr() {  # <승인 여부> <제목|"">
     tp_gh "$_TP_GH_LIMIT" pr edit "$url" --body-file "$_TMP/body" >/dev/null 2>"$_TMP/gh.err" || die "PR 본문을 고치지 못했습니다($url): $(head -n 1 "$_TMP/gh.err"). 다시 실행하십시오: $RD light finish"
     say "PR 갱신 — $url"
   else
-    out="$(tp_gh "$_TP_GH_LIMIT" pr create --repo "$tree" --base "$base" --head "$name" --title "$title" --body-file "$_TMP/body" 2>"$_TMP/gh.err")" \
+    { out="$(tp_gh "$_TP_GH_LIMIT" pr create --repo "$tree" --base "$base" --head "$name" --title "$title" --body-file "$_TMP/body" 2>"$_TMP/gh.err")" || rd_int_rc $?; } \
       && url="$(printf '%s\n' "$out" | grep -Eo 'https?://[^[:space:]]+' | tail -n 1)" && [[ -n "$url" ]] \
       || die "PR 을 만들지 못했습니다: $(head -n 1 "$_TMP/gh.err"). push 는 끝났습니다. 다시 실행하면 이어 갑니다: $RD light finish"
     say "PR 생성 — $url"

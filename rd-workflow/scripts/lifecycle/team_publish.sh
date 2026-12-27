@@ -374,14 +374,14 @@ _tp_do_pr() {
 
   errf="$(mktemp "${TMPDIR:-/tmp}/rd-tpo.XXXXXX")" || { T_RESULT[$i]="실패 — 임시 파일을 만들 수 없습니다"; return 1; }
   _TP_TMPS+=("$errf")
-  if ! git -C "$sub" fetch -q origin 2>"$errf"; then
+  if ! { git -C "$sub" fetch -q origin 2>"$errf" || rd_int_rc $?; }; then
     T_RESULT[$i]="실패 — git fetch origin 실패: $(head -1 "$errf")"; rm -f "$errf"; return 1
   fi
 
   # 1) 기존 PR 찾기 — 기록 URL 이 있으면 그 PR, 없으면 브랜치의 PR 전체(--state all).
   url="$(tp_record_get "$root" "$p" url 2>/dev/null)" || url=""
   if [[ -n "$url" && "$url" != "-" ]]; then
-    st="$(tp_pr_state "$url")"
+    st="$(tp_pr_state "$url")" || rd_int_rc $?
     verdict="${st%%$'\t'*}"
     case "$verdict" in
       MERGED) found=MERGED ;;
@@ -391,7 +391,7 @@ _tp_do_pr() {
     esac
     if [[ "$found" == OPEN ]]; then
       # 실제 대상 브랜치는 tp_pr_state 가 내지 않으므로(출력 형식 고정) 따로 조회합니다.
-      rc=0; out="$(tp_gh "$_TP_GH_LIMIT" pr view "$url" --json baseRefName 2>"$errf")" || rc=$?
+      rc=0; out="$(tp_gh "$_TP_GH_LIMIT" pr view "$url" --json baseRefName 2>"$errf")" || rd_int_rc $? || rc=$?
       if [[ "$rc" != 0 ]] || ! open_base="$(_tp_json_get "$out" 'd["baseRefName"]')" || [[ -z "$open_base" ]]; then
         line="$(head -1 "$errf")"
         T_RESULT[$i]="실패 — PR 의 대상 브랜치를 조회하지 못했습니다 (${url})${line:+: $line}"; rm -f "$errf"; return 1
@@ -399,7 +399,7 @@ _tp_do_pr() {
     fi
   else
     url=""
-    rc=0; out="$(tp_gh "$_TP_GH_LIMIT" pr list --repo "$repo" --head "$br" --state all --json url,state,baseRefName 2>"$errf")" || rc=$?
+    rc=0; out="$(tp_gh "$_TP_GH_LIMIT" pr list --repo "$repo" --head "$br" --state all --json url,state,baseRefName 2>"$errf")" || rd_int_rc $? || rc=$?
     if [[ "$rc" != 0 ]]; then
       T_RESULT[$i]="실패 — gh pr list 실패: $(head -1 "$errf")"; rm -f "$errf"; return 1
     fi
@@ -424,7 +424,7 @@ _tp_do_pr() {
       fi
     elif [[ -n "$merged_url" ]]; then
       # 같은 이름의 팀 브랜치로 전에 merge 된 다른 PR 일 수 있습니다 — 리뷰한 커밋을 head 로 가진 PR 만 이어 받습니다.
-      st="$(tp_pr_state "$merged_url")"
+      st="$(tp_pr_state "$merged_url")" || rd_int_rc $?
       mhead="$(printf '%s\n' "$st" | cut -f3)"
       if [[ "${st%%$'\t'*}" != MERGED || "$mhead" != "$head" ]]; then
         T_RESULT[$i]="멈춤 — 브랜치 ${br} 에 이전에 merge 된 다른 PR 이 있습니다 (${merged_url}, head=${mhead:-알 수 없음}, 리뷰한 커밋=${head}). team_publish.branch_prefix 를 바꿔 커밋하거나 그 PR 을 확인한 뒤 다시 실행하십시오"
@@ -480,7 +480,7 @@ _tp_do_pr() {
   fi
   if [[ "$remote_oid" != "$head" ]]; then
     # submodule 의 push.followTags 설정이 있어도 로컬 태그를 팀 저장소에 보내지 않습니다 (바뀌는 ref 는 팀 브랜치 하나).
-    if ! git -C "$sub" push -q --no-follow-tags origin "${head}:refs/heads/${br}" 2>"$errf"; then
+    if ! { git -C "$sub" push -q --no-follow-tags origin "${head}:refs/heads/${br}" 2>"$errf" || rd_int_rc $?; }; then
       T_RESULT[$i]="실패 — push 실패: $(head -1 "$errf") (재시도: 같은 명령을 다시 실행)"
       rm -f "$errf"; return 1
     fi
@@ -488,14 +488,14 @@ _tp_do_pr() {
 
   # 3) 생성 또는 본문 갱신
   if [[ "$found" == OPEN ]]; then
-    rc=0; tp_gh "$_TP_GH_LIMIT" pr edit "$url" --body-file "$bodyf" >/dev/null 2>"$errf" || rc=$?
+    rc=0; out="$(tp_gh "$_TP_GH_LIMIT" pr edit "$url" --body-file "$bodyf" 2>"$errf")" || rd_int_rc $? || rc=$?
     if [[ "$rc" != 0 ]]; then
       T_RESULT[$i]="실패 — gh pr edit 실패 (${url}): $(head -1 "$errf")"; rm -f "$errf"; return 1
     fi
     T_RESULT[$i]="PR 갱신 ${url}"
   else
     rc=0
-    out="$(tp_gh "$_TP_GH_LIMIT" pr create --repo "$repo" --base "$base" --head "$br" --title "$title" --body-file "$bodyf" 2>"$errf")" || rc=$?
+    out="$(tp_gh "$_TP_GH_LIMIT" pr create --repo "$repo" --base "$base" --head "$br" --title "$title" --body-file "$bodyf" 2>"$errf")" || rd_int_rc $? || rc=$?
     if [[ "$rc" != 0 ]]; then
       line="$(head -1 "$errf")"; [[ -n "$line" ]] || line="gh 가 종료 코드 ${rc} 로 끝났습니다(출력 없음)"
       T_RESULT[$i]="실패 — gh pr create 실패: ${line} (다시 실행하면 gh pr list 로 찾아 없을 때만 생성합니다)"
@@ -520,13 +520,13 @@ _tp_do_push() {
   local p="${T_PATH[$i]}" head="${T_HEAD[$i]}" base="${T_BASE[$i]}" sub="$root/${T_PATH[$i]}" r errf
   errf="$(mktemp "${TMPDIR:-/tmp}/rd-tpp.XXXXXX")" || { T_RESULT[$i]="실패 — 임시 파일을 만들 수 없습니다"; return 1; }
   _TP_TMPS+=("$errf")
-  if ! git -C "$sub" fetch -q origin 2>"$errf"; then
+  if ! { git -C "$sub" fetch -q origin 2>"$errf" || rd_int_rc $?; }; then
     T_RESULT[$i]="실패 — git fetch origin 실패: $(head -1 "$errf")"; rm -f "$errf"; return 1
   fi
   if [[ -z "$base" ]]; then
     base="$(git -C "$sub" symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null)" || base=""
     if [[ -z "$base" ]]; then
-      git -C "$sub" remote set-head origin --auto >/dev/null 2>&1 || true
+      git -C "$sub" remote set-head origin --auto >/dev/null 2>&1 || rd_int_rc $? || true
       base="$(git -C "$sub" symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null)" || base=""
     fi
     base="${base#origin/}"
@@ -549,7 +549,7 @@ _tp_do_push() {
       rm -f "$errf"; return 1
     fi
     # _tp_do_pr 의 push 와 같은 이유로 followTags 설정과 무관하게 대상 브랜치 하나만 보냅니다.
-    if ! git -C "$sub" push -q --no-follow-tags origin "${head}:refs/heads/${base}" 2>"$errf"; then
+    if ! { git -C "$sub" push -q --no-follow-tags origin "${head}:refs/heads/${base}" 2>"$errf" || rd_int_rc $?; }; then
       T_RESULT[$i]="실패 — push 실패: $(head -1 "$errf") (재시도: 같은 명령을 다시 실행)"; rm -f "$errf"; return 1
     fi
   fi
@@ -607,6 +607,22 @@ _tp_record_commit() {
 # (ignore·skip-worktree 로 미커밋 판정에 안 걸려도) rc 3 — 두 판정이 다른 설정을 보지 않게 부르는 쪽이 거부합니다.
 # rc 0 성공 / 1 읽기 실패(원인 _TP_CFG_ERR) / 3 worktree 설정이 tip 과 다름(_TP_CFGROOT 는 tip 설정으로 채워 둠).
 _TP_CFGROOT=""; _TP_CFG_ERR=""
+# _tp_on_int — Ctrl-C 를 받으면 다음 단계로 가지 않고 INT 로 끝냅니다(이유는 archive.sh 의 같은 trap). direct_pr.sh 도 씁니다.
+#   원격을 바꾸기 시작한 뒤면 _TP_INT_NOTE 를 알립니다. 끊긴 push 는 원격에 반영됐는지 알 수 없으므로 실패라고 하지 않습니다.
+#   rd pr open 은 부분 실패 때처럼 끝난 대상의 결과를 보이고 기록을 커밋합니다(_TP_INT_REC=<root> <slug>). 커밋하지 않으면 미커밋 변경 때문에 다시 실행이 막힙니다.
+_TP_INT_NOTE=""; _TP_INT_REC=()
+_tp_on_int() {
+  local i
+  trap '' INT
+  if [[ "${#_TP_INT_REC[@]}" -gt 0 ]]; then
+    for ((i = 0; i < ${#T_PATH[@]}; i++)); do [[ -z "${T_RESULT[$i]}" ]] || printf '%s: %s\n' "${T_PATH[$i]}" "${T_RESULT[$i]}"; done
+    _tp_record_commit "${_TP_INT_REC[@]}" \
+      || printf 'rd pr open: 기록 커밋을 남기지 못했습니다 — %s 와 Status 파일을 직접 커밋하십시오\n' "$RD_TEAM_PR_RECORD"
+  fi
+  [[ -z "$_TP_INT_NOTE" ]] || printf '%s\n' "$_TP_INT_NOTE" >&2
+  trap - INT
+  kill -INT $$
+}
 # _TP_TMPS — open·check 가 도중에 끊기면 종료 trap 이 지울 임시 파일. 만들자마자 더하고, 정상 경로는 쓰고 난 자리에서 지웁니다.
 _TP_TMPS=()
 _tp_on_exit() {
@@ -879,7 +895,7 @@ tp_cmd_open() {
     done
     for ((i = 0; i < n; i++)); do
       [[ "${T_MODE[$i]}" == pr ]] || continue
-      rc=0; out="$(tp_gh "$_TP_GH_LIMIT" repo view "${T_ORIGIN[$i]}" --json nameWithOwner,defaultBranchRef 2>"$errf")" || rc=$?
+      rc=0; out="$(tp_gh "$_TP_GH_LIMIT" repo view "${T_ORIGIN[$i]}" --json nameWithOwner,defaultBranchRef 2>"$errf")" || rd_int_rc $? || rc=$?
       a=""; [[ "$rc" == 0 ]] && a="$(_tp_json_get "$out" 'd["nameWithOwner"]')"
       if [[ "$rc" != 0 || -z "$a" ]]; then
         first="$(head -1 "$errf")"
@@ -915,6 +931,7 @@ tp_cmd_open() {
   fi
 
   # --- 대상마다 반영 ---
+  _TP_INT_NOTE="rd pr open: 중간에 멈췄습니다 — 팀 저장소에 이미 반영된 것이 있을 수 있습니다. 다시 실행하면 원격을 조회해 이어 갑니다: ${_TP_RETRY}"; _TP_INT_REC=("$root" "$slug")
   rec_before="absent"; [[ -f "$root/$RD_TEAM_PR_RECORD" ]] && rec_before="$(cksum <"$root/$RD_TEAM_PR_RECORD")"
   for ((i = 0; i < n; i++)); do
     case "${T_MODE[$i]}" in
@@ -1013,7 +1030,7 @@ _tp_c_query() {
   if [[ "${C_STATE[$i]}" != open ]]; then
     C_VERDICT[$i]="REC_${C_STATE[$i]}"; return 0
   fi
-  st="$(tp_pr_state "${C_URL[$i]}")"
+  st="$(tp_pr_state "${C_URL[$i]}")" || rd_int_rc $?
   # 빈 칸이 이어지므로 read 가 아니라 cut 으로 자릅니다(탭은 IFS 공백이라 빈 칸이 합쳐집니다).
   C_VERDICT[$i]="$(printf '%s\n' "$st" | cut -f1)"
   C_M[$i]="$(printf '%s\n' "$st" | cut -f2)"
@@ -1440,7 +1457,7 @@ EOF_PD
     [[ -n "${C_M[$i]}" ]] || continue
     p="${C_PATH[$i]}"
     if ! git -C "$root/$p" cat-file -e "${C_M[$i]}^{commit}" 2>/dev/null; then
-      git -C "$root/$p" fetch -q origin 2>"$errf" || true
+      git -C "$root/$p" fetch -q origin 2>"$errf" || rd_int_rc $? || true
       if ! git -C "$root/$p" cat-file -e "${C_M[$i]}^{commit}" 2>/dev/null; then
         why="$(head -1 "$errf" 2>/dev/null)"; rm -f "$errf"
         _tp_apply_fail "${p}: merge 결과 ${C_M[$i]} 를 받지 못했습니다 (판정 불가)${why:+ — $why}" \
@@ -1565,8 +1582,7 @@ tp_main() {
 }
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
-  # Ctrl-C 를 받으면 다음 단계로 가지 않고 INT 로 끝냅니다(이유는 archive.sh 의 같은 trap).
-  trap 'trap - INT; kill -INT $$' INT
+  trap '_tp_on_int' INT
   tp_main ${1+"$@"}
   exit $?
 fi

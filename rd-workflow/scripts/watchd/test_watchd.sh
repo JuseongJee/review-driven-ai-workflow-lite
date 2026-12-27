@@ -58,6 +58,90 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# ---- 정리 프로세스: 이 셸이 KILL 처럼 정리(cleanup)를 못 하는 방식으로 끝나도 데몬과 대역이 남지 않게 한다.
+# 받는 세션이 등록된 데몬은 스스로 끝나지 않고, 2부의 주기는 하루라 두면 하루 가까이 남는다.
+# 두 프로세스로 나눈다.
+#   파수: 이 셸의 직접 자식. 부모 PID 가 바뀌면 셸이 끝난 것이다(호출자가 아직 거두지 않은 셸도 알아채고, PID 재사용에 속지 않는다).
+#   정리: 별도 세션의 고아. 파수가 끝나면(파이프가 닫히면) 이 실행의 임시 폴더에 있는 데몬에 stop 을 보내고 폴더를 지운다.
+#         self_test.sh 가 자손에게 보내는 KILL 이나 프로세스 그룹에 가는 신호로 함께 죽지 않는다.
+# 프로세스 목록에서 찾아 끝내지 않는다 — 로그를 열어 둔 남의 tail·편집기도 명령줄에 이 폴더가 있고, 샌드박스는 ps 를 막는다.
+# 가짜 소켓과 가짜 데몬은 부모(이 셸)가 끝나면 스스로 끝나고, 멈춰 둔 훑기는 멈춤 파일이 폴더와 함께 지워지면 이어 가 끝난다.
+# 병렬 실행의 묶음은 부모 시험의 임시 폴더(WATCHD_PARENT_TMP)도 본다. 부모가 끝나 폴더가 없어지면 파수가 이 셸에 TERM 을 보내 스스로
+# 정리하게 하고, 30초 뒤에도 남으면 KILL 한다.
+cat >"$TMP/reaper.py" <<'PYEOF'
+import fcntl, glob, json, os, shutil, signal, socket, sys, time
+tmp, shell, parent_tmp = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+os.chdir("/")
+null = os.open(os.devnull, os.O_RDWR)
+for fd in (0, 1, 2):
+    os.dup2(null, fd)
+os.closerange(3, 256)
+
+def guard():
+    asked = None
+    while os.getppid() == shell:
+        if parent_tmp and not os.path.isdir(parent_tmp):
+            if asked is None:
+                asked = time.time()
+                os.kill(shell, signal.SIGTERM)
+            elif time.time() - asked > 30:
+                os.kill(shell, signal.SIGKILL)
+        time.sleep(1)
+
+def folder():
+    """임시 폴더의 신원. 지워졌으면 None. 같은 경로에 새로 생긴 남의 폴더와 구별한다."""
+    try:
+        st = os.lstat(tmp)
+        return st.st_dev, st.st_ino
+    except OSError:
+        return None
+
+def stop_daemon(home):
+    """데몬이 쥔 잠금으로 살아 있는지 본다. 살아 있으면 stop 을 보내고 True."""
+    try:
+        with open(os.path.join(home, "lock"), "a") as f:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return False
+    except FileNotFoundError:
+        return False
+    except OSError:
+        pass
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+            s.settimeout(5)
+            s.connect(os.path.join(home, "sock"))
+            s.sendall((json.dumps({"op": "stop"}) + "\n").encode())
+            s.recv(4096)
+    except OSError:
+        pass
+    return True
+
+mine = folder()
+rd, wr = os.pipe()
+if os.fork():
+    os.close(rd)
+    guard()
+    os._exit(0)
+os.setsid()
+if os.fork():
+    os._exit(0)
+os.close(wr)
+os.read(rd, 1)   # 파수가 끝날 때까지 기다린다
+
+# 끝나는 중이던 명령이 데몬을 늦게 띄울 수 있어, 데몬이 없음을 1초 간격으로 세 번 이어서 본 뒤에 폴더를 지운다.
+# 멈춰 둔 훑기가 쓰는 중이면 지우기가 덜 될 수 있어 폴더가 없어질 때까지 되풀이한다.
+quiet = 0
+for _ in range(120):
+    if mine is None or folder() != mine:
+        break
+    left = [h for h in glob.glob(tmp + "/*/h") if stop_daemon(h)]
+    quiet = 0 if left else quiet + 1
+    if quiet >= 3:
+        shutil.rmtree(tmp, ignore_errors=True)
+    time.sleep(1)
+PYEOF
+python3 -I "$TMP/reaper.py" "$TMP" "$$" "${WATCHD_PARENT_TMP:-}" &
+
 # ---- 도우미
 cnt() { local n; n="$(grep -c "$2" "$1" 2>/dev/null)"; echo "${n:-0}"; }
 # waitfor <초> <명령...>: 명령이 참이 될 때까지 0.2초마다 다시 본다. 한도는 벽시계 초로 잰다(되풀이 횟수로 세면 명령이 느릴수록
@@ -86,8 +170,14 @@ INELIGIBLE='받을 자격 없음'
 
 # 가짜 세션 소켓 서버(받은 글을 recv 파일에 덧붙임. mode 파일이 reject 면 받지 않고 바로 연결을 닫음)
 cat >"$TMP/fake_sock.py" <<'PYEOF'
-import os, socket, sys
+import os, socket, sys, threading, time
 path, recv, modef = sys.argv[1:4]
+# 띄운 시험 셸이 정리 없이 끝나면 스스로 끝난다.
+def watch(shell):
+    while os.getppid() == shell:
+        time.sleep(1)
+    os._exit(0)
+threading.Thread(target=watch, args=(int(sys.argv[4]),), daemon=True).start()
 if os.path.exists(path):
     os.unlink(path)
 s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -200,7 +290,7 @@ EOS
 start_fake() {
   local n="$1"
   : >"$CASE/$n.recv"; echo ok >"$CASE/$n.mode"
-  python3 -I "$TMP/fake_sock.py" "$CASE/$n.sock" "$CASE/$n.recv" "$CASE/$n.mode" &
+  python3 -I "$TMP/fake_sock.py" "$CASE/$n.sock" "$CASE/$n.recv" "$CASE/$n.mode" "$$" &
   LAST_FAKE_PID=$!; FAKE_PIDS="$FAKE_PIDS $LAST_FAKE_PID"; CASE_FAKES="$CASE_FAKES $LAST_FAKE_PID"
   waitfor 5 test -S "$CASE/$n.sock"
   SOCK="$CASE/$n.sock"; RECV="$CASE/$n.recv"; MODEF="$CASE/$n.mode"
@@ -388,7 +478,7 @@ if [[ -z "${WATCHD_TEST_PARTS:-}${WATCHD_SERIAL:-}" ]]; then
   T0=$SECONDS
   # 2부의 기준 저장소는 여기서 한 번만 만든다. 서브셸에서 해 부모의 환경을 그대로 둔다.
   ( p2_setup )
-  export WATCHD_BASE2="$TMP/base2"
+  export WATCHD_BASE2="$TMP/base2" WATCHD_PARENT_TMP="$TMP"
   WATCHD_TEST_PARTS=t0 bash "$SCRIPT_DIR/test_watchd.sh" >"$TMP/part-t0.out" 2>"$TMP/part-t0.err"
   wd_pids=""
   for wd_p in $PARTS_PARALLEL; do
@@ -810,8 +900,14 @@ new_case c13e
 # 첫 연결에는 답하지 않아, 등록이 데몬을 띄운 뒤의 기동 대기(wait_status)를 지나게 한다.
 mkdir -m 700 "$HOME_W"
 cat >"$CASE/fake_ctl.py" <<'PYEOF'
-import fcntl, json, os, socket, sys, time
+import fcntl, json, os, socket, sys, threading, time
 home, logf = sys.argv[1:3]
+# 띄운 시험 셸이 정리 없이 끝나면 스스로 끝난다.
+def watch(shell):
+    while os.getppid() == shell:
+        time.sleep(1)
+    os._exit(0)
+threading.Thread(target=watch, args=(int(sys.argv[3]),), daemon=True).start()
 lk = open(os.path.join(home, "lock"), "a+"); fcntl.flock(lk, fcntl.LOCK_EX)
 s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); s.bind(os.path.join(home, "sock")); s.listen(16)
 n = 0
@@ -830,7 +926,7 @@ while True:
     except OSError: pass
     c.close()
 PYEOF
-python3 -I "$CASE/fake_ctl.py" "$HOME_W" "$CASE/ops" &
+python3 -I "$CASE/fake_ctl.py" "$HOME_W" "$CASE/ops" "$$" &
 EXTRA_PIDS="$EXTRA_PIDS $!"
 waitfor 5 test -S "$HOME_W/sock"
 echo '{"repos":{"x":{}}}' >"$HOME_W/registry.json"

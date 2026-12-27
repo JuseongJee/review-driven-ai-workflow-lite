@@ -27,6 +27,7 @@ RDW_SRC="$(cd "$SCRIPT_DIR/../.." && pwd)"
 source "$SCRIPT_DIR/../_template_gitignore.sh"
 TEMPLATE_GITIGNORE="$(rd_template_gitignore "$SCRIPT_DIR/..")" || TEMPLATE_GITIGNORE=""
 source "$RDW_SRC/scripts/fixtures/review_run_fixture.sh"
+source "$RDW_SRC/scripts/fixtures/int_lost.sh"
 
 # macOS awk·sort -u 는 en_US.UTF-8 에서 서로 다른 한글을 같다고 한다. 그런 환경이면 이 파일을 그 로캘로 돌려
 # 한글 이름을 다루는 제품 awk·sort 에서 LC_ALL=C 가 빠지는 회귀를 잡는다.
@@ -267,6 +268,9 @@ if [[ -z "${DPR_TEST_CASES:-}${DPR_SKIP_CASES:-}${DPR_SERIAL:-}" ]]; then
     "t_apply_not_in_remote t_apply_tag_push_fail_retry t_queue_pr_republish_edit_fail t_rerun_after_apply t_rerun_after_push_hint t_reopen t_reopen_no_tmpdir t_reopen_merged_rc1 t_closed_rollback"
     "t_closed_pinned_head t_conflict_recover_republish t_list_pr_waiting t_list_gh_fail t_status_stdout_one_line t_evidence_squash_cleanup t_evidence_rebase_cleanup t_evidence_no_tag_inprogress t_sync_task_state_only"
     "t_sync_gitlink_conflict t_sync_p9_pending t_published_head_long_chain t_sync_noop t_help_sync t_autosync_republish t_interrupt_tmp"
+    "t_ctrl_c_archive"
+    "t_ctrl_c_push"
+    "t_ctrl_c_sync t_ctrl_c_apply"
     "t_sync_tree_records_only t_sync_tree_other_conflict t_sync_tree_unsupported t_published_head_chain t_published_head_rejects t_open_external_merge t_apply_empty_index_external t_apply_verified_list t_sync_reopen"
     "t_rerun_hint_sync_head t_sync_records_only t_sync_no_worktree t_sync_other_conflict t_sync_unsupported_config t_sync_dirty t_sync_not_waiting t_sync_remote_ahead t_sync_record_fail"
     "t_sync_push_rejected t_sync_resume_after_push t_sync_resume_index t_sync_resume_local t_sync_merged_midway t_sync_ignored_file t_sync_case_twins t_sync_case_twin_delete t_head_lag t_sync_finish_ff_only t_sync_finish_preserve"
@@ -2850,7 +2854,7 @@ want t_autosync_republish && t_autosync_republish
 # GitHub 조회 도중 신호로 끝나도 임시 파일이 남지 않습니다 — 발행(archive.sh)·rd pr open·rd pr sync.
 #   가짜 gh 는 자기 그룹에 있어 TERM 이 닿지 않습니다. 감시의 상한 sleep(대역이 PID 를 적음)을 끝내면 감시가 gh 를 끝내고 스스로 끝납니다.
 t_interrupt_tmp() {
-  local what sub bp i p d
+  local what sub bp i p d got over
   for what in archive open sync; do
     if [[ "$what" == archive ]]; then mk_direct pr; setup_fake_gh; else publish_pr; fi
     sub=list; [[ "$what" == sync ]] && sub=view
@@ -2859,14 +2863,22 @@ t_interrupt_tmp() {
     set -m
     ( cd "$WT" && export TMPDIR="$d/tmp" PATH="$d/bin:$PATH" FAKE_GH_HANG="$sub" || exit 1
       if [[ "$what" == archive ]]; then exec bash rd-workflow/scripts/lifecycle/archive.sh; fi
-      exec bash rd-workflow/scripts/rd pr "$what" --task "$SLUG" ) >/dev/null 2>&1 &
+      exec bash rd-workflow/scripts/rd pr "$what" --task "$SLUG" ) >"$d/out" 2>&1 &
     bp=$!
     set +m
-    for ((i = 0; i < 1200; i++)); do [[ ! -s "$FAKE/hang" || ! -s "$d/lim" ]] && kill -0 "$bp" 2>/dev/null || break; sleep 0.1; done
-    kill -TERM -- "-$bp" 2>/dev/null; wait "$bp" 2>/dev/null
+    # 6000번은 멈춤 방지용입니다. 정상인 컴퓨터에서도 단독 실행에 548번을 쓴 적이 있습니다. 명령이 먼저 끝나면 바로 넘어갑니다.
+    for ((i = 0; i < 6000; i++)); do [[ ! -s "$FAKE/hang" || ! -s "$d/lim" ]] && kill -0 "$bp" 2>/dev/null || break; sleep 0.1; done
+    over=""; [[ "$i" -lt 6000 ]] || over=" (준비를 기다리는 상한에 걸림)"
+    kill -TERM -- "-$bp" 2>/dev/null
     # archive.sh 는 기본 worktree 에서 자신을 자식으로 다시 실행하므로, 그 자식의 종료 trap 까지 끝나기를 기다립니다.
-    for ((i = 0; i < 1200; i++)); do kill -0 -- "-$bp" 2>/dev/null || break; sleep 0.1; done
-    eq "t_interrupt_tmp: $what 조회 도중 TERM — 임시 파일이 남지 않음" "$([[ -s "$FAKE/hang" ]] && echo 조회함) $(ls -A "$d/tmp")" "조회함 "
+    # stderr 를 버리는 것은 기다리는 동안 셸이 내는 「Terminated」 작업 알림 때문입니다.
+    for ((i = 0; i < 1200; i++)); do kill -0 -- "-$bp" || break; sleep 0.1; done 2>/dev/null
+    got="$([[ -s "$FAKE/hang" ]] && echo 조회함) $(ls -A "$d/tmp")$over"
+    # 그룹에 하나라도 남아 있는 동안은 그 번호가 다시 쓰이지 않으므로 남의 프로세스에 닿지 않습니다.
+    if kill -KILL -- "-$bp" 2>/dev/null; then got="$got (TERM 뒤에도 끝나지 않아 강제로 끝냄)"; fi
+    wait "$bp" 2>/dev/null
+    if [[ "$got" == "조회함 " ]]; then pass "t_interrupt_tmp: $what 조회 도중 TERM — 임시 파일이 남지 않음"
+    else fail "t_interrupt_tmp: $what 조회 도중 TERM — 임시 파일이 남지 않음 (기대 [조회함 ] / 실제 [$got]) — 출력: $(cat "$d/out")"; fi
     if [[ -s "$d/lim" ]]; then while read -r p; do kill -KILL "$p" 2>/dev/null; done <"$d/lim"; fi
     if [[ -s "$FAKE/hang" ]]; then
       p="$(cat "$FAKE/hang")"
@@ -2876,6 +2888,84 @@ t_interrupt_tmp() {
   done
 }
 want t_interrupt_tmp && t_interrupt_tmp
+
+# 원격을 읽거나 push 하는 도중의 Ctrl-C (publish-push-ctrl-c-missed). 셸이 INT 를 잃어도 멈추고, 끝난 push 를 실패로 적지 않고, 다시 실행하면 이어 갑니다.
+#   없으면 새는 실수: 멈추려고 누른 Ctrl-C 뒤에 다음 원격 변경(태그 push·원격 브랜치 삭제·PR 생성)으로 넘어가거나, 올라간 것을 「push 실패」·「이미 없습니다」 로 알립니다.
+# ctrl_c <이름> <명령 조각> <land|-> <명령…> — 그 자리에서 끊고 INT 로 끝났는지, 거짓 안내가 없는지 봅니다.
+ctrl_c() {
+  local name="$1"; shift
+  int_lost_run "$@"
+  eq "$name: INT 로 멈춤" "$IL_RC" "130"
+  if [[ "$IL_OUT" == *"push 실패"* || "$IL_OUT" == *"실패 (rc="* || "$IL_OUT" == *"ls-remote origin 실패"* || "$IL_OUT" == *"이미 없습니다"* || "$IL_OUT" == *"받지 못했지만"* ]]; then fail "$name: 사실과 다른 안내 — $IL_OUT"; else pass "$name: 실패로 적지 않음"; fi
+}
+t_ctrl_c_archive() {
+  local c=t_ctrl_c_archive ar
+  mk_direct pr; setup_fake_gh; ar="$WT/rd-workflow/scripts/lifecycle/archive.sh"; cd "$WT" || return
+  ctrl_c "$c(PR 발행 push)" "push --no-follow-tags origin" land bash "$ar"
+  eq "$c(PR 발행 push): 올라간 뒤 PR 을 만들지 않음" "$([[ -n "$(og "$FRB")" ]] && echo 올라감) $(gh_count 'pr create')" "올라감 0"
+  run_ar
+  eq "$c(PR 발행 push): 다시 실행하면 이어서 끝남" "$AR_RC $(gh_count 'pr create')" "0 1"
+  # push 뒤 PR 만들기에서 끊기면 이어 갈 명령은 rd pr open 이다(TEAM_PR.md). 같은 명령을 인자 없이 다시 실행해도 그 명령을 알린다.
+  cd "$TMP"; mk_direct pr; setup_fake_gh; cd "$WT" || return
+  ctrl_c "$c(PR 만들기)" "gh pr create" - bash "$ar"
+  ok "$c(PR 만들기): 이어 갈 명령 안내" "이미 반영됐을 수 있습니다. 다시 실행하면 PR 을 조회해 이어 갑니다: bash rd-workflow/scripts/rd pr open --task $SLUG" "$IL_OUT"
+  run_ar
+  ok "$c(PR 만들기): 다시 실행해도 같은 명령 안내" "rd pr open --task $SLUG" "$AR_RC $(ar_out)"
+  ctrl_c "$c(rd pr open)" "gh pr create" land bash rd-workflow/scripts/rd pr open --task "$SLUG"
+  ok "$c(rd pr open): 이어 갈 명령 안내" "rd pr open --task $SLUG" "$IL_OUT"
+  run_pr open --task "$SLUG"
+  eq "$c(rd pr open): 다시 실행하면 PR 하나로 끝남" "$DPR_RC $(wc -l <"$FAKE/prs.tsv" | tr -d ' ')" "0 1"
+  cd "$TMP"
+}
+t_ctrl_c_push() {
+  local c=t_ctrl_c_push ar main tip cmd
+  mk_direct push; setup_fake_gh; ar="$WT/rd-workflow/scripts/lifecycle/archive.sh"; git -C "$WT" push -q origin "$FRB"; cd "$WT" || return
+  main="$(og main)"
+  ctrl_c "$c(중복 확인)" "refs/heads/fr/*" wait bash "$ar"
+  eq "$c(중복 확인): 발행하지 않음" "$(og main)" "$main"
+  ctrl_c "$c(기본 브랜치 push)" "push --porcelain" land bash "$ar"
+  eq "$c(기본 브랜치 push): 태그는 아직" "$(origin_tag_count)" "0"
+  ctrl_c "$c(태그 push)" ":refs/tags/" land bash "$ar"
+  eq "$c(태그 push): 다음 단계로 가지 않음" "$(origin_tag_count) $([[ -n "$(og "$FRB")" ]] && echo 브랜치남음)" "1 브랜치남음"
+  ctrl_c "$c(Issue 닫기)" "issue_queue.sh commit-url" - bash "$ar"
+  eq "$c(Issue 닫기): 원격 브랜치를 지우지 않음" "$([[ -n "$(og "$FRB")" ]] && echo 브랜치남음)" "브랜치남음"
+  ctrl_c "$c(태그 확인)" "ls-remote --tags origin" wait bash "$ar"
+  tip="$(og "$FRB")"
+  eq "$c(태그 확인): 원격 브랜치를 지우지 않음" "${tip:+브랜치남음}" "브랜치남음"
+  # 다시 실행해도 이 정리를 이어 가지 않을 수 있어, 남은 원격 브랜치를 사람이 확인하고 지울 명령을 알린다.
+  ctrl_c "$c(원격 브랜치 삭제)" "origin :refs/heads/" - bash "$ar"
+  cmd="$(sed -n 's/^archive:   둘 다 확인한 뒤 지우기: //p' <<<"$IL_OUT")"
+  ok "$c(원격 브랜치 삭제): 확인한 커밋을 넣은 삭제 명령 안내" "--force-with-lease=refs/heads/$FRB:$tip origin" "$cmd"
+  bash -c "$cmd" >/dev/null 2>&1
+  eq "$c(원격 브랜치 삭제): 안내한 명령으로 지워짐" "$(og "$FRB")" ""
+  cd "$TMP"
+}
+want t_ctrl_c_archive && t_ctrl_c_archive
+want t_ctrl_c_push && t_ctrl_c_push
+t_ctrl_c_sync() {
+  local c=t_ctrl_c_sync old rd
+  sync_fixture || { fail "$c: 준비 실패"; return; }
+  set_pr_col 6 CONFLICTING; old="$(fr_tip)"; rd="$R/rd-workflow/scripts/rd"; cd "$R" || return
+  ctrl_c "$c(fetch)" "fetch -q --no-tags" - bash "$rd" pr sync --task "$SLUG"
+  ctrl_c "$c(ls-remote)" "ls-remote origin" - bash "$rd" pr sync --task "$SLUG"
+  ctrl_c "$c(push)" "push --no-follow-tags" land bash "$rd" pr sync --task "$SLUG"
+  eq "$c(push): 올라간 뒤 마무리로 가지 않음" "$([[ "$(og "$FRB")" != "$old" ]] && echo 올라감) $(fr_tip)" "올라감 $old"
+  ok "$c(push): 반영됐을 수 있음을 알림" "원격에는 이미 반영됐을 수 있습니다" "$IL_OUT"
+  cd "$TMP"; run_pr sync --task "$SLUG"
+  eq "$c: 다시 실행하면 이어서 끝남" "$DPR_RC $(fr_tip)" "0 $(og "$FRB")"
+}
+want t_ctrl_c_sync && t_ctrl_c_sync
+t_ctrl_c_apply() {
+  local c=t_ctrl_c_apply rd
+  publish_pr; fake_merge merge || { fail "$c: 준비 실패"; return; }
+  rd="$R/rd-workflow/scripts/rd"; cd "$R" || return
+  ctrl_c "$c(태그 push)" ":refs/tags/" land bash "$rd" pr check --task "$SLUG" --apply
+  ok "$c(태그 push): 반영됐을 수 있음을 알림" "원격에는 이미 반영됐을 수 있습니다" "$IL_OUT"
+  ctrl_c "$c(원격 fr 조회)" "ls-remote origin refs/heads/" - bash "$rd" pr check --task "$SLUG" --apply
+  cd "$TMP"
+  eq "$c: 태그는 하나, 원격 브랜치는 그대로" "$(tag_count) $(origin_tag_count) $([[ -n "$(og "$FRB")" ]] && echo 남음)" "1 1 남음"
+}
+want t_ctrl_c_apply && t_ctrl_c_apply
 
 echo
 echo "결과: PASS=$PASS FAIL=$FAIL (소요 $((SECONDS - T0))초)"

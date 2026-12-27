@@ -310,10 +310,12 @@ fi
 
 # Ctrl-C 를 받으면 다음 단계로 가지 않고 끝낸다. bash 는 기다리던 자식이 신호로 죽지 않고 끝나면 그사이 받은 INT 를 버려, trap 이 없으면
 #   드물게 병합·push 로 넘어간다. exit 130 이 아니라 INT 로 다시 죽는 이유: 부른 bash 는 자식이 INT 로 죽었을 때만 함께 멈춘다.
-#   EXIT trap(정리·안내)은 그대로 돈다. 하위 셸은 이 trap 을 물려받지 않지만, 하위 셸이 끝나면 이 셸이 멈춘다.
+#   명령이 INT 로 죽을 때는 trap 이 있어도 셸이 INT 를 잃을 수 있어, 원격 명령은 rd_int_rc 를 거친다. EXIT trap(정리·안내)은 그대로 돈다. 하위 셸은 이 trap 을 물려받지 않지만, 하위 셸이 끝나면 이 셸이 멈춘다.
 #   trap 이 있으면 `명령 "$(치환)"` 의 치환이 INT 로 끊겨도 그 명령 하나는 빈 값으로 돈다. 그래서 병합·태그·push·삭제 명령은 치환을 변수에
 #   먼저 받고, `source "$(…)/x"` 는 실패하면 EXIT trap 까지 빠지므로 싣기를 마친 뒤에 건다(싣는 동안의 외부 명령은 모두 치환 안이라 INT 를 버리지 않는다).
-trap 'trap - INT; kill -INT $$' INT
+#   PR 만들기·갱신(_dpr_pr_submit)과 원격 브랜치 정리(_archive_int_note_remote) 도중이면 _TP_INT_NOTE 로 이어 갈 명령을 알린다.
+_TP_INT_NOTE=""
+trap 'trap - INT; [[ -z "$_TP_INT_NOTE" ]] || printf "%s\n" "$_TP_INT_NOTE" >&2; kill -INT $$' INT
 
 if [[ -z "${RD_ARCHIVE_REEXEC:-}" ]]; then
   # 대상 판정 순서 (change spec 2026-11-22-2100 D3·D5·D6):
@@ -353,6 +355,11 @@ if [[ -z "${RD_ARCHIVE_REEXEC:-}" ]]; then
     # 는 위에서 override 를 만들지 않았다 — cd 하기 전, 지금 CALLER_WT 에서 읽어 둔다.
     if [[ -z "$FR_BRANCH_OVERRIDE" ]]; then
       FR_BRANCH_OVERRIDE="$(metadata_read_field fr-branch)"
+      # PR 발행이 push 뒤에 끊긴 worktree 는 기록이 이미 비워져 null 이다. 체크아웃한 fr 브랜치로 대상을 정해야 아래 dpr_rerun_hint 가 이어 갈 명령을 알린다.
+      if [[ "$FR_BRANCH_OVERRIDE" == null ]]; then
+        _archive_cur="$(git -C "$CALLER_WT" symbolic-ref -q --short HEAD 2>/dev/null)" || _archive_cur=""
+        [[ "$_archive_cur" != fr/* ]] || FR_BRANCH_OVERRIDE="$_archive_cur"
+      fi
     fi
     # override 를 못 만들면 재실행하지 않는다. 그대로 넘기면 자식이 PUBLISH_WT 자신의
     # baseline task-state(fr-branch=null)를 읽어 no-fr 모드로 들어가고, 기본 worktree 는
@@ -765,7 +772,7 @@ fi
 
 # remote tag preflight (hard-stop on fetch failure)
 if [[ "$REMOTE_MODE" == "remote" ]]; then
-  git fetch --tags origin >/dev/null 2>&1 || {
+  git fetch --tags origin >/dev/null 2>&1 || rd_int_rc $? || {
     printf 'archive: git fetch --tags origin 실패 — preflight 중단. 네트워크/권한 확인 후 재실행 또는 --no-remote 사용.\n' >&2
     exit 1
   }
@@ -1098,7 +1105,8 @@ _archive_auto_recheck() {
   cfg_tgt="$(git show "${target}:rd-workflow/config/workflow.json" 2>/dev/null | sed -n 's/.*"default_branch"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -1)"
   [[ "$cfg_now" == "$cfg_tgt" ]] || { _arc_auto_fail "작업이 default_branch 를 바꿉니다(${cfg_now:-<없음>} → ${cfg_tgt:-<없음>})"; return 1; }
   if [[ "$REMOTE_MODE" == remote ]]; then
-    oid="$(git ls-remote origin "refs/heads/${def}" 2>/dev/null | awk 'NR==1{print $1}')"
+    oid="$(git ls-remote origin "refs/heads/${def}" 2>/dev/null)" || rd_int_rc $? || oid=""
+    oid="${oid%%[[:space:]]*}"
     [[ -n "$oid" ]] || { _arc_auto_fail "원격에 ${def} 가 없습니다"; return 1; }
     git cat-file -e "${oid}^{commit}" 2>/dev/null || { _arc_auto_fail "원격 ${def} 끝(${oid:0:7})이 이 저장소에 없습니다 — 판정 불가"; return 1; }
   fi
@@ -1216,7 +1224,7 @@ _archive_nofr_name_hint() {
       def="$(get_default_branch 2>/dev/null)" || def=""
       anc=2; rtip=""
       if [[ -n "$def" ]]; then
-        rtip="$(git ls-remote origin "refs/heads/$def" 2>/dev/null)" || rtip=""
+        rtip="$(git ls-remote origin "refs/heads/$def" 2>/dev/null)" || rd_int_rc $? || rtip=""
         rtip="${rtip%%[[:space:]]*}"
       fi
       if [[ -n "$rtip" ]] && git cat-file -e "${rtip}^{commit}" 2>/dev/null; then
@@ -1307,7 +1315,7 @@ _archive_dup_gate() {
   _ARCHIVE_TMPS+=("$errf")
   # 원격 조회는 명령마다 상한이 있고(공통 조회·객체 받기, 같은 FR 의 다른 작업마다 태그 조회·받기) 그동안 공유 락을 쥔다 — 시작을 알린다.
   printf 'archive: 원격 중복 확인 중 — 같은 FR 의 다른 발행·착수를 origin 에서 찾습니다 (원격 명령마다 최대 %s초, RD_DUP_CHECK_TIMEOUT)\n' "$(dup_timeout)" >&2
-  found="$(dup_scan "$CURRENT_WT" "$SLUG" "$stems" publish "$base" 2>"$errf")" || rc=$?
+  found="$(trap 'exit 130' INT; dup_scan "$CURRENT_WT" "$SLUG" "$stems" publish "$base" 2>"$errf")" || rd_int_rc $? || rc=$?
   why="$(head -1 "$errf" 2>/dev/null)"
   rm -f "$errf"
   if [[ "$rc" -eq 3 ]]; then
@@ -1449,7 +1457,7 @@ ARCHIVE_MERGED_THIS_RUN=0
 #   --gitlink-auto(change spec 2026-11-18-0900 D1-3): 조상·자손 gitlink 충돌은 Step 3 병합이 자손 커밋으로 풀므로 충돌로 세지 않는다.
 archive_conflict_precheck() {
   local def="$1" fr="$2" wt="$3" keep rc=0 p
-  keep="$(rd_merge_conflicts "$PWD" HEAD "$fr" --gitlink-auto)" || rc=$?
+  keep="$(trap 'exit 130' INT; rd_merge_conflicts "$PWD" HEAD "$fr" --gitlink-auto)" || rd_int_rc $? || rc=$?
   case "$rc" in
     0) return 0 ;;
     1) ;;
@@ -2011,7 +2019,7 @@ archive_close_issues() {
     # 2. 커밋 URL 은 연결된 FR 이 처음 나왔을 때 한 번 만든다. 실패하면 연결된 FR 마다 경고한다.
     if [[ "$url_tried" -eq 0 ]]; then
       url_tried=1
-      url="$(bash "$_ARCHIVE_IQ" commit-url "$pub" --dir "$CURRENT_WT" 2>"$err" </dev/null)" || url=""
+      url="$(bash "$_ARCHIVE_IQ" commit-url "$pub" --dir "$CURRENT_WT" 2>"$err" </dev/null)" || rd_int_rc $? || url=""
       if [[ -z "$url" ]]; then
         url_reason="$(awk 'NF{l=$0} END{print l}' "$err" 2>/dev/null)" || url_reason=""
         url_reason="커밋 URL 을 만들지 못했습니다${url_reason:+ — ${url_reason}}"
@@ -2027,7 +2035,7 @@ archive_close_issues() {
     # 3. close-fr --skip-closed. 결과 줄로 닫음·건너뜀·남은 장부 행을 알린다. 일부 Issue 가 실패해도 성공한 Issue 의
     #   결과 줄은 나오므로 rc 와 상관없이 먼저 보인다.
     rc=0; left=""
-    out="$(project_root="$CURRENT_WT" bash "$_ARCHIVE_IQ" close-fr "$det" --skip-closed --commit-url "$url" 2>"$err" </dev/null)" || rc=$?
+    out="$(project_root="$CURRENT_WT" bash "$_ARCHIVE_IQ" close-fr "$det" --skip-closed --commit-url "$url" 2>"$err" </dev/null)" || rd_int_rc $? || rc=$?
     while IFS= read -r line; do
       case "$line" in
         "closed "*) printf 'archive: Issue 를 닫았습니다: %s\n' "${line#closed }" ;;
@@ -2658,7 +2666,7 @@ if [[ "$REMOTE_MODE" == "remote" ]]; then
   # 경우 재실행이 같은 실패를 반복하고, 사용자를 force push 라는 잘못된 처방으로 민다
   # (FR publish-clone-failure-init-fallback 이 같은 유형을 기록했다).
   _push_out=""
-  if ! _push_out="$(_archive_push_default "$PUBLISH_OID" "$DEFAULT_BRANCH" "$AUTO_CHECKED_OID")"; then
+  if ! { _push_out="$(_archive_push_default "$PUBLISH_OID" "$DEFAULT_BRANCH" "$AUTO_CHECKED_OID")" || rd_int_rc $?; }; then
     printf 'archive: %s push 실패\n' "$DEFAULT_BRANCH" >&2
     printf '%s\n' "$_push_out" | sed 's/^/archive:   git: /' >&2
     case "$_push_out" in
@@ -2691,7 +2699,7 @@ if [[ "$REMOTE_MODE" == "remote" ]]; then
   # (위 TAG_OID 주석 참조). `${TAG_OID}` 의 중괄호는 refspec 문자열에서 변수 경계를
   # 명확히 하기 위한 것이다.
   git push --no-follow-tags origin "${TAG_OID}:refs/tags/${TARGET_TAG}" \
-    || { printf 'archive: tag push 실패 — 재실행으로 복구\n' >&2; exit 1; }
+    || rd_int_rc $? || { printf 'archive: tag push 실패 — 재실행으로 복구\n' >&2; exit 1; }
 
   # tag push **직후** 로컬 tag ref 를 다시 읽어 캡처한 OID 와 비교한다.
   #
@@ -3058,6 +3066,19 @@ EOF
   fi
 fi
 
+# _archive_int_note_remote [<확인한 원격 OID>] — 브랜치 정리(Step 8·9)가 끝나기 전에 끊기면 낼 안내.
+#   로컬 브랜치를 이미 지웠거나 작업이 정리 대기로 넘어갔으면 다시 실행해도 원격 브랜치를 지우지 않으므로, 사람이 확인하고 지울 명령을 알린다.
+_archive_int_note_remote() {
+  local q oid="${1:-<그 커밋>}"
+  [[ "$BRANCH_MODE" == "fr" && "$REMOTE_MODE" == "remote" ]] || return 0
+  q="$(printf '%q' "refs/heads/$FR_BRANCH")"
+  _TP_INT_NOTE="archive: 원격 브랜치 정리 중에 멈췄습니다 — 병합·태그 push 는 끝났고, 원격에 ${FR_BRANCH} 가 남았을 수 있습니다. 다시 실행해도 지우지 않을 수 있습니다.
+archive:   남았는지 확인: git ls-remote origin ${q}
+archive:   그 커밋이 발행에 들어갔는지 확인(출력이 없어야 함): git log --oneline ${oid} --not ${MERGE_BASE_COMMIT}
+archive:   둘 다 확인한 뒤 지우기: git push --no-follow-tags --force-with-lease=${q}:${oid} origin :${q}"
+}
+_archive_int_note_remote
+
 # Step 8 — Local branch 삭제 (검증 → expected-old 삭제)
 # git branch -d 는 upstream 이 설정된 브랜치를 "HEAD 기준" 이 아니라 "upstream 기준" 으로 판정한다.
 # 이 워크플로는 fr 을 매 커밋마다 push 하지 않으므로 local fr tip > origin/fr tip 이 정상 상태이고,
@@ -3156,7 +3177,7 @@ if [[ "$BRANCH_MODE" == "fr" && "$REMOTE_MODE" == "remote" ]]; then
       "git --version"
   else
     REMOTE_LS_OUT=""; REMOTE_LS_RC=0
-    REMOTE_LS_OUT="$(git ls-remote origin "refs/heads/$FR_BRANCH" 2>/dev/null)" || REMOTE_LS_RC=$?
+    REMOTE_LS_OUT="$(git ls-remote origin "refs/heads/$FR_BRANCH" 2>/dev/null)" || rd_int_rc $? || REMOTE_LS_RC=$?
     REMOTE_LS_LINES="$(printf '%s' "$REMOTE_LS_OUT" | grep -c . || true)"
     REMOTE_OID="$(printf '%s' "$REMOTE_LS_OUT" | head -1 | awk '{print $1}')"
 
@@ -3187,9 +3208,10 @@ if [[ "$BRANCH_MODE" == "fr" && "$REMOTE_MODE" == "remote" ]]; then
       else
         # 고정한 원격 tip 을 lease 로 지정 — 검증~push 사이 원격 이동을 막는다.
         # 삭제 push 도 push.followTags 가 로컬 태그를 함께 올리므로 --no-follow-tags 를 쓴다(Step 6 주석).
+        _archive_int_note_remote "$REMOTE_OID"
         REMOTE_PUSH_OUT=""; REMOTE_PUSH_RC=0
         REMOTE_PUSH_OUT="$(git push --no-follow-tags --force-with-lease="refs/heads/$FR_BRANCH:$REMOTE_OID" \
-          origin ":refs/heads/$FR_BRANCH" 2>&1)" || REMOTE_PUSH_RC=$?
+          origin ":refs/heads/$FR_BRANCH" 2>&1)" || rd_int_rc $? || REMOTE_PUSH_RC=$?
         printf '%s\n' "$REMOTE_PUSH_OUT" | sed 's/^/archive: remote-branch-delete: /'
         if [[ "$REMOTE_PUSH_RC" -eq 0 ]]; then
           printf 'archive: 원격 브랜치 %s 삭제\n' "$FR_BRANCH"
@@ -3204,6 +3226,8 @@ if [[ "$BRANCH_MODE" == "fr" && "$REMOTE_MODE" == "remote" ]]; then
     fi
   fi
 fi
+
+_TP_INT_NOTE=""
 
 # 정리가 완전히 끝났을 때만 색인 행을 지운다 (spec D8) — 부분 정리(예: skipped-self)
 # 상태에서 지우면 state=cleanup-pending 표시가 사라지고, 다음 --rebuild 가 아직 살아

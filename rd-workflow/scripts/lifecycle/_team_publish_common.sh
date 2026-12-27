@@ -370,9 +370,11 @@ tp_record_upsert() {
 
 # tp_gh <timeout-sec> <args...> — gh 를 시간 상한 안에서 부릅니다. stdout·stderr·rc 를 그대로 돌려줍니다.
 # gh 없음 rc 127, 시간 초과 rc 124. 오류를 받는 임시 파일은 열자마자 지우고 fd 로만 씁니다 — 조회 도중 신호로 끝나도 남지 않습니다.
+# 명령 치환 안이면 Ctrl-C 에 130 으로 끝냅니다. bash 3.2 의 하위 셸은 wait 도중의 INT 에 129 로 끝나, 부른 쪽(rd_int_rc)이 gh 의 실패와 가리지 못합니다.
 tp_gh() {
   local lim="${1:?timeout}" errf rc=0
   shift
+  [[ "$BASH_SUBSHELL" -eq 0 ]] || trap 'exit 130' INT
   command -v gh >/dev/null 2>&1 || { printf 'gh 를 찾을 수 없습니다\n' >&2; return 127; }
   errf="$(mktemp "${TMPDIR:-/tmp}/rd-tpgh.XXXXXX")" || return 1
   {
@@ -392,7 +394,7 @@ tp_pr_state() {
   errf="$(mktemp "${TMPDIR:-/tmp}/rd-tpst.XXXXXX")" || { printf 'ERROR\t\t\t\t임시 파일을 만들 수 없습니다\n'; return 0; }
   {
     rm -f "$errf"
-    out="$(tp_gh "$lim" pr view "$url" --json state,mergeCommit,reviewDecision,headRefOid,commits,latestReviews 2>&7)" || rc=$?
+    out="$(tp_gh "$lim" pr view "$url" --json state,mergeCommit,reviewDecision,headRefOid,commits,latestReviews 2>&7)" || rd_int_rc $? || rc=$?
     [[ "$rc" == 0 ]] || msg="$(head -1 <&8 | tr '\t\r' '  ')"
     :
   } 7>"$errf" 8<"$errf" || { rm -f "$errf"; printf 'ERROR\t\t\t\t임시 파일을 열 수 없습니다\n'; return 0; }
@@ -467,7 +469,7 @@ tp_preserved() {
 # 다시 보는 단계가 없으므로 --fetch 로 origin 을 받은 뒤 ls-remote 로 확인한 원격 끝을 기준으로 씁니다.
 tp_approval_required() {
   local root="${1:?root}" slug="${2:?slug}" mode cid launch
-  mode="$(project_root="$root" rd_publish_approval_mode "$root" --approval --fetch)"
+  mode="$(project_root="$root" rd_publish_approval_mode "$root" --approval --fetch)" || rd_int_rc $?
   if [[ "$mode" == auto ]]; then
     # 로컬 전용 저장소에서 기본 브랜치에 직접 한 작업(no-fr)은 승인 기준(로컬 기본 브랜치 끝)이 곧 작업 커밋이라
     # 작업과 독립된 사전 승인을 확인할 수 없다. 팀 PR 은 원격으로 나가므로 사용자 승인으로 돌린다(spec D1 의 예외는
@@ -656,13 +658,13 @@ tp_manual_lag() {
   rd_git_noprompt_env "$dir"
   # 조회는 명령 치환(하위 셸) 안이라, 실패하면 stdout 대신 오류 첫 줄을 내어 out 으로 받습니다.
   if [[ -z "$br" ]]; then
-    out="$(_tp_run_bounded "$lim" "${RD_GIT_NOPROMPT_ENV[@]}" git -C "$dir" ls-remote --symref origin HEAD || { rc=$?; printf '%s' "$_TP_RB_ERR"; exit "$rc"; })" || rc=$?
+    out="$(_tp_run_bounded "$lim" "${RD_GIT_NOPROMPT_ENV[@]}" git -C "$dir" ls-remote --symref origin HEAD || { rc=$?; printf '%s' "$_TP_RB_ERR"; exit "$rc"; })" || rd_int_rc $? || rc=$?
     if [[ "$rc" -eq 0 ]]; then
       br="$(printf '%s\n' "$out" | awk -F'\t' '$2 == "HEAD" && $1 ~ /^ref: refs\/heads\// { sub(/^ref: refs\/heads\//, "", $1); print $1; exit }')"
       tip="$(printf '%s\n' "$out" | awk -F'\t' '$2 == "HEAD" && $1 !~ /^ref:/ { print $1; exit }')"
     fi
   else
-    out="$(_tp_run_bounded "$lim" "${RD_GIT_NOPROMPT_ENV[@]}" git -C "$dir" ls-remote origin "refs/heads/${br}" || { rc=$?; printf '%s' "$_TP_RB_ERR"; exit "$rc"; })" || rc=$?
+    out="$(_tp_run_bounded "$lim" "${RD_GIT_NOPROMPT_ENV[@]}" git -C "$dir" ls-remote origin "refs/heads/${br}" || { rc=$?; printf '%s' "$_TP_RB_ERR"; exit "$rc"; })" || rd_int_rc $? || rc=$?
     [[ "$rc" -ne 0 ]] || tip="$(printf '%s\n' "$out" | LC_ALL=C awk -F'\t' -v r="refs/heads/${br}" '$2 == r { print $1; exit }')"
   fi
   if [[ "$rc" -ne 0 ]]; then

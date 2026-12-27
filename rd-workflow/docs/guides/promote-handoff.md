@@ -70,4 +70,4 @@ promote 의 동작:
 
 ## 비어 있는 submodule
 
-promote 는 메인 체크아웃에서 초기화된 submodule 만 메인을 원천으로 받고, 나머지는 비워 둡니다. 비어 있는 submodule 때문에 검증·빌드가 실패하면 worktree 에서 `bash rd-workflow/scripts/rd submodule init [<경로>...]` 로 받습니다. promote 의 원격 대기 상한은 환경 변수 `RD_SUBMODULE_REMOTE_TIMEOUT`(기본 120초)입니다.
+promote 는 메인 체크아웃에서 초기화된 submodule 만 메인을 원천으로 받고, 나머지는 비워 둡니다. 받다가 끊은 뒤 같은 명령을 다시 실행하면 비어 있는 것을 다시 받습니다. 비어 있는 submodule 때문에 검증·빌드가 실패하면 worktree 에서 `bash rd-workflow/scripts/rd submodule init [<경로>...]` 로 받습니다. promote 의 원격 대기 상한은 환경 변수 `RD_SUBMODULE_REMOTE_TIMEOUT`(기본 120초)입니다.

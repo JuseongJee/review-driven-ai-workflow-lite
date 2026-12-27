@@ -84,7 +84,7 @@ fakes_reset
 # 조회 상한 기본값은 30초다. 대역은 즉시 답하므로 정상 경로는 기다리지 않는다. 5초였을 때 동시 실행 부하에서
 # 대역 herdr 기동만으로 상한을 넘겨 「agent list 시간 초과」 로 판정이 바뀐 적이 있다(R8, 2026-11-07).
 # 시간 초과 자체를 보는 사례(R7·R17)는 T_TIMEOUT 을 짧게 따로 준다.
-run() { OUT="$(cd "$R" && PATH="$TMP/bin:$PATH" HERDR_ENV="${T_HERDR_ENV-1}" HC_TERMINAL_ID="${T_HC-}" ORCA_AGENT_SESSION_ID="${T_ORCA-}" ORCA_TERMINAL_HANDLE= RD_LAUNCH_TIMEOUT="${T_TIMEOUT:-30}" bash "$H" 2>&1)"; RC=$?; FIRST="${OUT%%$'\n'*}"; }
+run() { OUT="$(cd "$R" && PATH="$TMP/bin:$PATH" HERDR_ENV="${T_HERDR_ENV-1}" HC_TERMINAL_ID="${T_HC-}" ORCA_AGENT_SESSION_ID="${T_ORCA-}" ORCA_TERMINAL_HANDLE= RD_LAUNCH_TIMEOUT="${T_TIMEOUT:-30}" RD_AUTOPILOT_FR="${T_FR-}" bash "$H" 2>&1)"; RC=$?; FIRST="${OUT%%$'\n'*}"; }
 check() { # name expected-first expected-rc
   if [ "$FIRST" = "$2" ] && [ "$RC" -eq "$3" ]; then pass "$1"; else fail "$1 (first='$FIRST' rc=$RC, expected '$2' rc=$3)"; fi
 }
@@ -128,7 +128,17 @@ has "R3 skip 살아 있음" "대화형 세션 살아 있음(herdr 에이전트 c
 # R4 herdr 밖 claude 프로세스
 new_repo; mk a ok "구현 중"; echo "99999 claude" > "$FAKE_PS"; printf 'p99999\nn%s/wt/a\n' "$R" > "$FAKE_LSOF"; run
 check "R4 첫 줄" "none" 0
-has "R4 skip 살아 있음" "대화형 세션 살아 있음(claude 프로세스 cwd 일치)"
+has "R4 skip 살아 있음" "대화형 세션 살아 있음(claude·codex 프로세스 cwd 일치)"
+# R4b 착수 표시를 올리다 끊긴 작업(launch=none + promote.sh 이 남기는 사유) — 손으로 연 세션이 보이면 고르지 않고, 끝나면 고른다.
+cut_reason="$(sed -n 's/^TASKS_CUT_REASON="\(.*\)"$/\1/p' "$DIR/lifecycle/_tasks_index.sh")"
+new_repo; mk a none"${TAB}launch-reason=${cut_reason}" "구현 중"; echo "99999 claude" > "$FAKE_PS"; printf 'p99999\nn%s/wt/a\n' "$R" > "$FAKE_LSOF"; run
+check "R4b 끊긴 작업에 세션이 보임 → 제외" "none" 0
+: > "$FAKE_PS"; : > "$FAKE_LSOF"; run
+check "R4b 끊긴 작업에 세션 없음 → select" "select${TAB}a${TAB}$R/wt/a" 0
+
+# R4c 자동으로 띄우지 못한 작업(none·failed) — 손으로 연 세션이 보이면 고르지 않는다. 세션이 없을 때 고르는 것은 「활성 후보 select」 가 본다.
+new_repo; mk a none"${TAB}launch-backend=none" "구현 중"; mk b failed "구현 중"; echo "99999 claude" > "$FAKE_PS"; printf 'p99999\nn%s/wt/a\nn%s/wt/b\n' "$R" "$R" > "$FAKE_LSOF"; T_HERDR_ENV="" run
+check "R4c 손으로 연 세션이 보임 → 제외" "none" 0
 
 # R5 이름 조회 생존
 new_repo; mk a ok "구현 중"; echo '{"result":{"agent":{"name":"a","cwd":"'"$R"'/wt/a"}}}' > "$TMP/get.out"; export FAKE_GET_OUT="$TMP/get.out"; run
@@ -169,10 +179,10 @@ has "R11 skip 살아 있음" "대화형 세션 살아 있음(herdr 에이전트 
 new_repo; mk a ok "구현 중"; echo '{"result":{"agents":[{"cwd":"'"$R"'/wt/ab"}]}}' > "$FAKE_LIST"; run
 check "R12 select a" "select${TAB}a${TAB}$R/wt/a" 0
 
-# R13 launch=ok 작업이 없으면 대역을 부르지 않는다
-new_repo; mk a none "구현 중"; run
-check "R13 첫 줄" "select${TAB}a${TAB}$R/wt/a" 0
-[ ! -s "$TMP/calls" ] && pass "R13 호출 기록 없음" || fail "R13 호출 기록 있음: $(cat "$TMP/calls")"
+# R13 --no-worktree 작업은 이 명령을 부른 세션과 작업 폴더가 같다 — 부른 세션을 손으로 연 세션으로 보고 빼지 않는다
+new_repo; mk a none "구현 중"; mv "$R/wt/a/rd-workflow-workspace" "$R/"; sed "s#worktree-path=$R/wt/a#worktree-path=$R#" "$R/.git/rd-workflow/tasks.local" > "$TMP/idx.new" && cp "$TMP/idx.new" "$R/.git/rd-workflow/tasks.local"
+echo "99999 claude" > "$FAKE_PS"; printf 'p99999\nn%s\n' "$R" > "$FAKE_LSOF"; run
+check "R13 --no-worktree 작업 → select" "select${TAB}a${TAB}$R" 0
 
 # R14 이름 조회 성공이지만 cwd 가 worktree 밖 (F1)
 new_repo; mk a ok "구현 중"; echo '{"result":{"agent":{"name":"a","cwd":"/elsewhere"}}}' > "$TMP/get.out"; export FAKE_GET_OUT="$TMP/get.out"; run
@@ -188,7 +198,7 @@ hasnt "R15 --assume-ended 안내 없음" "--assume-ended"
 # R16 프로세스 혼합 (F2) — $$ 는 cwd 미관측, 다른 pid 가 worktree cwd
 new_repo; mk a ok "구현 중"; printf '%s claude\n99998 claude\n' "$$" > "$FAKE_PS"; printf 'p99998\nn%s/wt/a\n' "$R" > "$FAKE_LSOF"; run
 check "R16 첫 줄" "none" 0
-has "R16 skip 살아 있음" "대화형 세션 살아 있음(claude 프로세스 cwd 일치)"
+has "R16 skip 살아 있음" "대화형 세션 살아 있음(claude·codex 프로세스 cwd 일치)"
 hasnt "R16 --assume-ended 안내 없음" "--assume-ended"
 
 # R17 프로세스 관측 공통 상한 (F3) — ps·lsof 각 0.6초, 상한 1초
@@ -220,13 +230,13 @@ new_repo; mk a none "구현 중"; mk b unknown "구현 중"; run
 check "후보+불확실 공존" "select${TAB}a${TAB}$R/wt/a" 0
 has "후보+불확실 공존 skip" "skip${TAB}b${TAB}불확실:"
 
-new_repo; mk a none "구현 중"; mk b none "대기 중"; OUT="$(cd "$R" && RD_AUTOPILOT_FR=b bash "$H" 2>&1)"; RC=$?; FIRST="${OUT%%$'\n'*}"
+new_repo; mk a none "구현 중"; mk b none "대기 중"; T_FR=b run
 check "명시 후보 우선" "select${TAB}b${TAB}$R/wt/b" 0
 has "명시 후보 우선 skip" "skip${TAB}a${TAB}다른 후보(미선택)"
-new_repo; mk a none "구현 중"; OUT="$(cd "$R" && RD_AUTOPILOT_FR=b bash "$H" 2>&1)"; RC=$?; FIRST="${OUT%%$'\n'*}"
+new_repo; mk a none "구현 중"; T_FR=b run
 check "명시 FR 지정 시 다른 작업 미재개" "none" 0
 has "명시 FR 지정 시 다른 작업 미재개 skip" "skip${TAB}a${TAB}다른 후보(미선택, 명시 FR b 지정 중)"
-new_repo; mk a none "구현 중"; OUT="$(cd "$R" && RD_AUTOPILOT_FR=auto bash "$H" 2>&1)"; RC=$?; FIRST="${OUT%%$'\n'*}"
+new_repo; mk a none "구현 중"; T_FR=auto run
 check "auto 지정은 재개 유지" "select${TAB}a${TAB}$R/wt/a" 0
 new_repo; mk b none "대기 중"; run
 check "대기 중 후보 단독 select" "select${TAB}b${TAB}$R/wt/b" 0

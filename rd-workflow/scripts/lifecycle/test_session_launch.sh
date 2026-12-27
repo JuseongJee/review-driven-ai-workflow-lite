@@ -783,7 +783,7 @@ rf_out="$(rf_run -u HC_TERMINAL_ID HERDR_ENV=1 --)"
   || fail "resolve-launch failed: herdr 에이전트 cwd 로 살아 있으면 ok: $rf_out / prompt=$(cat "$RF_BIN/prompt.log")"
 rf_case '{"result":{"agents":[]}}' $'4242 claude\n' "p4242"$'\n'"n$RF"$'\n'
 rf_out="$(rf_run -u HERDR_ENV -u HC_TERMINAL_ID --)"
-[[ "$rf_out" == *$'\nrc=0\nok' && "$rf_out" == *"claude 프로세스 cwd 일치"* ]] \
+[[ "$rf_out" == *$'\nrc=0\nok' && "$rf_out" == *"claude·codex 프로세스 cwd 일치"* ]] \
   && pass "resolve-launch failed: herdr 밖에서 claude 프로세스 cwd 로 살아 있으면 ok" \
   || fail "resolve-launch failed: herdr 밖에서 claude 프로세스 cwd 로 살아 있으면 ok: $rf_out"
 rf_case '{"result":{"agents":[]}}' '' ''

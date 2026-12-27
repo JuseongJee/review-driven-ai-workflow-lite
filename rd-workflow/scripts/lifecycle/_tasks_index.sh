@@ -164,6 +164,14 @@ tasks_index_remove() {
   mv -f "$tmp" "$path"
 }
 
+# 착수 표시를 올리다 끊긴 작업의 launch-reason — promote.sh 가 launch=none 과 함께 남긴다. 세션을 띄운 적은 없지만
+# 같은 명령의 재실행을 기다리는 동안 손으로 연 세션이 있을 수 있어, promote·되돌리기·무인 재개가 세션부터 확인한다.
+TASKS_CUT_REASON="착수 표시를 올리다 멈춰 세션을 띄우지 않음"
+tasks_row_is_cut() {  # <slug>
+  [[ "$(tasks_index_get "$1" launch 2>/dev/null || true)" == none \
+     && "$(tasks_index_get "$1" launch-reason 2>/dev/null || true)" == "$TASKS_CUT_REASON" ]]
+}
+
 tasks_index_get() {
   local slug="$1" key="$2"
   local path
@@ -419,7 +427,9 @@ _tasks_remote_tag_is() {
   [[ "$lim" =~ ^[1-9][0-9]*$ ]] || lim=20
   declare -F rd_git_noprompt_env >/dev/null 2>&1 || source "$_TASKS_IDX_DIR/_merge_precheck.sh" || return 1
   rd_git_noprompt_env
-  ls="$(_rd_run_limited "$lim" /dev/null "${RD_GIT_NOPROMPT_ENV[@]}" git ls-remote --tags origin "refs/tags/${tag}" "refs/tags/${tag}^{}")" || rc=$?
+  # 하위 셸이 wait 도중 INT 를 받으면 129 라 조회 실패와 구별되지 않는다. 130 으로 끝내 스크립트 본체를 멈춘다.
+  #   부른 쪽이 INT 를 무시하면(publish_queue.sh 의 _pq_shield) 걸지 않는다 — 걸면 그 보호가 풀려 끝난 발행을 확인하지 못한 것으로 적는다.
+  ls="$([[ "$(trap -p INT)" == "trap -- '' "* ]] || trap 'exit 130' INT; _rd_run_limited "$lim" /dev/null "${RD_GIT_NOPROMPT_ENV[@]}" git ls-remote --tags origin "refs/tags/${tag}" "refs/tags/${tag}^{}")" || rd_int_rc $? || rc=$?
   if [[ "$rc" -eq 124 ]]; then
     printf '원격 태그 %s 를 확인하지 못했습니다 — 원격(origin)이 %s초 안에 응답하지 않았습니다. 발행됐는지는 아직 모릅니다. 연결을 확인한 뒤 같은 명령을 다시 실행하십시오.\n' "$tag" "$lim" >&2
     return 2

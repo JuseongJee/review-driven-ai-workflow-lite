@@ -1250,24 +1250,33 @@ test_exec_refused_non_running_state() {
 test_run_interrupted() {
   setup_run rnint rint
   mkstate rint granted
-  # INT 를 못 받은 archive 는 표식(rnint.go)을 본 뒤 push 로 넘어간다.
-  printf '#!/usr/bin/env bash\ntrap "echo 멈춤안내" EXIT\ntouch "%s"\nuntil [[ -e "%s" ]]; do sleep 0.1; done\ntouch "%s"\n' \
+  # INT 를 못 받은 archive 는 표식(rnint.go)을 본 뒤 push 로 넘어간다. INT trap 은 실제 archive.sh 와 같다 — 없으면 bash 3.2 는
+  #   앞쪽 sleep 이 막 정상으로 끝난 순간에 온 INT 를 버린다. 6000번은 시험이 강제로 끝났을 때 남지 않게 하는 상한이다(waitfor 의 두 배).
+  printf '#!/usr/bin/env bash\ntrap "echo 멈춤안내" EXIT\ntrap "trap - INT; kill -INT $$" INT\ntouch "%s"\nn=0\nuntil [[ -e "%s" ]]; do [[ $((n+=1)) -le 6000 ]] || exit 1; sleep 0.1; done\ntouch "%s"\n' \
     "$TMP/rnint.on" "$TMP/rnint.go" "$TMP/rnint.pushed" >"$TMP/rnint.arch"
   chmod +x "$TMP/rnint.arch"
   export RD_PQ_ARCHIVE="$TMP/rnint.arch"
-  local rp rc=0 pg
+  local rp rc=0 pg hung="" i
   pq_run_bg "$TMP/rnint.on" "$TMP/rnint.out"
   pg="$(getk rint archive-pgid)"
   kill -INT -- "-$rp"
+  # 상한에 걸리면 남은 프로세스를 적고, archive 는 표식으로 끝낸 뒤 그래도 도는 run 만 강제로 끝낸다.
+  if ! waitfor '! bgalive "$rp"'; then
+    hung="$(ps -A -o pid=,pgid=,stat=,command= | awk -v a="$rp" -v b="$pg" '$2 == a || $2 == b')"
+    hung="INT 뒤에도 끝나지 않음: ${hung:-남은 프로세스를 찾지 못함}"
+    touch "$TMP/rnint.go"
+    for i in $(seq 1 300); do bgalive "$rp" || break; sleep 0.1; done
+    bgalive "$rp" && kill -KILL -- "-$rp" 2>/dev/null
+  fi
   wait "$rp" 2>/dev/null || rc=$?
   kill -0 -- "-$pg" 2>/dev/null && pg="남음" || pg="없음"
   touch "$TMP/rnint.go"
   [[ "$pg" == 남음 ]] && waitfor '[[ -e "$TMP/rnint.pushed" ]]'
-  if [[ "$rc" -eq 130 && "$pg" == 없음 && ! -e "$TMP/rnint.pushed" && "$(getk rint state)" == failed && -z "$(pqf "$W" pq_slot_get)" ]] \
+  if [[ -z "$hung" && "$rc" -eq 130 && "$pg" == 없음 && ! -e "$TMP/rnint.pushed" && "$(getk rint state)" == failed && -z "$(pqf "$W" pq_slot_get)" ]] \
      && grep -q 멈춤안내 "$TMP/rnint.out"; then
     pass "run 중 Ctrl-C → archive 도 멈추고 안내를 내며, failed·슬롯 반납, 신호로 끝남"
   else
-    fail "run 중 Ctrl-C: rc=$rc archive=$pg pushed=$([[ -e "$TMP/rnint.pushed" ]] && echo yes || echo no) state=$(getk rint state) out=$(cat "$TMP/rnint.out")"
+    fail "run 중 Ctrl-C: ${hung:+$hung }rc=$rc archive=$pg pushed=$([[ -e "$TMP/rnint.pushed" ]] && echo yes || echo no) state=$(getk rint state) out=$(cat "$TMP/rnint.out")"
   fi
 }
 # 발행을 띄우기 전(재검증)과 발행이 끝난 뒤(원격 태그 조회)의 Ctrl-C. 그 git 이 도는 동안 터미널 그룹에 INT 를 보낸다.

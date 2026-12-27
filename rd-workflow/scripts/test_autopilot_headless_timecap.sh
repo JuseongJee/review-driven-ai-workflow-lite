@@ -51,9 +51,9 @@ case "$STUB_MODE" in
     trap 'exit 0' TERM
     bash -c 'set -m; (trap "" TERM; echo 1 > "$STUB_READY"; exec sleep $STUB_SLEEP) & wait' &
     wait ;;
-  t1d)  # t1 과 같은 구조인데 손자가 준비 표식에 내용이 있는 동안만 산다. 프로세스 조회가 막힌 환경에서는 wrapper 도 시험도 손자를 찾아 끝낼 수 없다
+  t1d)  # t1 과 같은 구조인데 손자가 준비 표식에 내용이 있는 동안만 산다. 프로세스 조회가 막힌 환경에서는 wrapper 도 시험도 손자를 찾아 끝낼 수 없다. 1800번(약 30분)은 시험 셸이 강제로 끝났을 때의 상한이다
     trap 'exit 0' TERM
-    bash -c 'set -m; (trap "" TERM; echo 1 > "$STUB_READY"; while [[ -s "$STUB_READY" ]]; do sleep 1; done) & wait' >/dev/null 2>&1 &   # 늦게 끝나며 내는 글이 다음 사례의 stderr 파일에 섞이지 않게 버린다
+    bash -c 'set -m; (trap "" TERM; echo 1 > "$STUB_READY"; n=0; while [[ -s "$STUB_READY" ]] && (( n++ < 1800 )); do sleep 1; done) & wait' >/dev/null 2>&1 &   # 늦게 끝나며 내는 글이 다음 사례의 stderr 파일에 섞이지 않게 버린다
     wait ;;
   t1b)  # TERM 처리기가 별도 그룹 자식을 낳고 2초 뒤 종료 → 자식은 고아가 된다 (처리기가 즉시 끝나는 경우는 재현하지 않는다)
     trap 'bash -c "set -m; (trap \"\" TERM; exec sleep $STUB_SLEEP) & disown; sleep 2"; exit 0' TERM

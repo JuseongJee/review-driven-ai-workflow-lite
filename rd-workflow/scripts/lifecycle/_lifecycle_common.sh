@@ -292,10 +292,11 @@ print(v if isinstance(v, str) else "")
 #     origin 을 받은 뒤 git ls-remote 로 확인한 OID — 확인하지 못하면 user), 로컬 전용은 refs/heads/<기본 브랜치>.
 #     아니면 그 커밋의 값(읽을 수 없으면 caller)을 쓰고 경고한다.
 #     작업 쪽 default_branch 가 공개된 끝의 default_branch 와 다르면(작업이 승인을 읽을 브랜치를 바꿈) user + 경고.
+#     원격 확인이 Ctrl-C 로 끊기면 판정하지 않고 rc 130 이다. 부르는 쪽은 `|| rd_int_rc $?` 로 받는다.
 #   --approval 없음(안내 전용 — promote 의 감시 안내): 작업 쪽 값만 본다. 승인에 쓰지 않는다.
 rd_publish_approval_mode() {
   local root="${1:?root}"; shift
-  local approval=0 fetch=0 work="" pub="" w def oid ref p
+  local approval=0 fetch=0 work="" pub="" w def oid ref p rc=0
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --approval) approval=1; shift ;;
@@ -332,9 +333,12 @@ rd_publish_approval_mode() {
     if [[ "$( cd "$root" && detect_remote_mode )" == remote ]]; then
       if [[ "$fetch" -eq 1 ]]; then
         oid=""
-        if GIT_TERMINAL_PROMPT=0 git -C "$root" fetch -q origin "$def" >/dev/null 2>&1; then
-          oid="$(GIT_TERMINAL_PROMPT=0 git -C "$root" ls-remote origin "refs/heads/$def" 2>/dev/null | awk 'NR==1{print $1}')"
+        GIT_TERMINAL_PROMPT=0 git -C "$root" fetch -q origin "$def" >/dev/null 2>&1 || rc=$?
+        if [[ "$rc" -eq 0 ]]; then
+          oid="$(GIT_TERMINAL_PROMPT=0 git -C "$root" ls-remote origin "refs/heads/$def" 2>/dev/null)" || { rc=$?; oid=""; }
+          oid="${oid%%[[:space:]]*}"
         fi
+        [[ "$rc" -ne 130 ]] || return 130
         if [[ -z "$oid" ]] || ! git -C "$root" cat-file -e "${oid}^{commit}" 2>/dev/null; then
           # --fetch 는 승인 진입점이 원격에서 확인하겠다는 뜻이다. 확인하지 못하면 caller 로 떨어뜨리지 않고
           # 사용자 승인으로 돌린다 — caller 는 호출 세션이 있으면 승인을 건너뛴다(spec D4).

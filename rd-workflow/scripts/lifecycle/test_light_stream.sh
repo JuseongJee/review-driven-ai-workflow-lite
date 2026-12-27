@@ -428,5 +428,16 @@ cmdl="$(printf '%s\n' "$OUT" | grep -o "cd .* && bash rd-workflow/scripts/rd lig
 OUT="$(cd "$T" && bash -c "$cmdl" 2>&1)"; RC=$?
 t() { [[ -n "$cmdl" && "$RC" == 0 && "$(lrow pa3 push)" == done ]] && on_remote "docs: a.txt pa3"; }; ok "그 명령을 그대로 실행하면 채택대로 push 된다" t
 
+echo "== push 도중의 Ctrl-C"
+# 셸이 INT 를 잃어도 멈추는지 본다(fixtures/int_lost.sh). 없으면 새는 실수: 끊은 뒤에도 다음 단계로 가고 종료 코드가 0 이다.
+source "$SCRIPTS/fixtures/int_lost.sh"
+mksub intr
+start ic; work "$W" a.txt ic; cd "$W"
+TMP="$T" int_lost_run "push -q --no-follow-tags" land bash rd-workflow/scripts/rd light finish; RC=$IL_RC; OUT="$IL_OUT"; cd "$T"
+t() { [[ "$RC" == 130 && "$(rmain)" == "$(oid main)" && "$(lrow ic push)" == pending && "$OUT" != *"완료"* ]]; }; ok "올라간 직후 끊으면 INT 로 멈추고 끝났다고 알리지 않는다" t
+rd "$W" light finish; t() { [[ "$RC" == 0 && "$(lrow ic push)" == done ]]; }; ok "다시 실행하면 이어서 끝난다" t
+cd "$R"; TMP="$T" int_lost_run "submodule update -- lib" - bash rd-workflow/scripts/rd light start is --handoff "$T/handoff.md"; RC=$IL_RC; OUT="$IL_OUT"; cd "$T"
+t() { [[ "$RC" == 130 && "$OUT" != *"원격 접근이 필요합니다"* && "$(lrow is launch)" == launching ]]; }; ok "submodule 을 받다 끊으면 원격 받기와 세션 기동으로 가지 않는다" t
+
 echo "light_stream: PASS=$PASS FAIL=$FAIL"
 [[ "$FAIL" == 0 ]]

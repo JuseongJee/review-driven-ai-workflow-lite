@@ -873,7 +873,7 @@ session_ended_judge() {  # <slug> <wt> <agents-status> <agents-file> <procs-stat
     printf 'alive\therdr 에이전트 cwd 일치\n'; return 0
   fi
   if _session_file_has_path_in_worktree "$pf" "$wt" "$wtp"; then
-    printf 'alive\tclaude 프로세스 cwd 일치\n'; return 0
+    printf 'alive\tclaude·codex 프로세스 cwd 일치\n'; return 0
   fi
   case "$backend" in
     herdr) obs="$(session_observe_name "$slug" "$wt" "$wtp")" ;;

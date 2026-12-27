@@ -145,6 +145,26 @@ if [[ -n "$TARGET_DIR" && "$IS_MAIN_WT" -eq 0 ]]; then
   fi
 fi
 
+# 앞선 실행이 로컬 브랜치를 지운 뒤 원격 착수 표시를 지우다 끊겼을 수 있다. 로컬 끝이 없어 이 작업의 커밋인지 가릴 수 없으므로
+# 지우지 않고, 남았다는 것과 확인·삭제 명령만 알린다. 남았으면 완료 줄에 붙일 말을 _RB_LEFT 에 둔다.
+_RB_LEFT=""
+_rb_remote_left_notice() {
+  [[ "$(detect_remote_mode 2>/dev/null)" == "remote" ]] || return 0
+  _rb_drc=0
+  rd_git_noprompt_env "$project_root"
+  _dup_git out "$(dup_timeout)" -C "$project_root" ls-remote origin "refs/heads/${TARGET_BRANCH}" || _rb_drc=$?
+  _rb_roid="${_DUP_OUT%%$'\t'*}"
+  if [[ "$_rb_drc" -ne 0 ]]; then
+    printf 'rollback: 경고 — 원격에 fr/%s 가 남았는지 확인하지 못했습니다(%s).\n' "$SLUG" "${_DUP_ERR:-시간 초과}" >&2
+    printf '  확인: git ls-remote origin refs/heads/fr/%s\n' "$SLUG" >&2
+  elif [[ -n "$_rb_roid" ]]; then
+    _RB_LEFT=" — 원격 fr/${SLUG} 는 남아 있습니다"
+    printf 'rollback: 경고 — 원격에 fr/%s 가 남아 있습니다(끝 %s). 로컬 브랜치가 없어 이 작업의 착수 표시인지 가릴 수 없으므로 지우지 않았습니다.\n' "$SLUG" "${_rb_roid:0:7}" >&2
+    printf '  확인: git fetch origin refs/heads/fr/%s && git log -3 FETCH_HEAD\n' "$SLUG" >&2
+    printf '  이 작업의 것이 맞으면 지웁니다: git push --no-follow-tags --force-with-lease=refs/heads/fr/%s:%s origin :refs/heads/fr/%s\n' "$SLUG" "$_rb_roid" "$SLUG" >&2
+  fi
+}
+
 # Already-archived guard — 동일 slug 의 fr/*/<slug> tag 중 이 작업을 담은 것만 센다.
 #   대상 fr 브랜치 끝이 태그 대상 커밋(또는 태그 메시지 pr-head)의 조상이면 이 작업이 이미 발행된 것이다.
 #   같은 slug 를 다시 쓴 새 작업은 예전 태그에 막히지 않는다. 대상 브랜치가 없으면 태그가 있으면 멈춘다.
@@ -164,6 +184,8 @@ while IFS= read -r _rb_t; do
 done < <(git tag --list "fr/*/$SLUG" 2>/dev/null || true)
 if [[ -n "$EXISTING_TAGS" ]]; then
   printf 'rollback: 이 fr 는 이미 archive 되었습니다 (tag: %s). git revert 등 별도 절차 사용.\n' "$EXISTING_TAGS" >&2
+  # 같은 slug 의 옛 발행 태그 때문에 여기서 멈췄어도, 남은 원격 표시는 알린다.
+  if [[ -z "$_rb_ctip" && "$DRY_RUN" -eq 0 ]]; then _rb_remote_left_notice; fi
   exit 1
 fi
 
@@ -214,7 +236,8 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
     printf 'would rollback %s (worktree=%s)\n' "$TARGET_BRANCH" "${TARGET_DIR:-<미체크아웃>}"
   fi
   if [[ "$(detect_remote_mode 2>/dev/null)" == "remote" ]]; then
-    printf 'would delete remote claim fr/%s (원격 끝이 이 작업의 커밋일 때만)\n' "$SLUG"
+    if [[ -n "$_rb_ctip" ]]; then printf 'would delete remote claim fr/%s (원격 끝이 이 작업의 커밋일 때만)\n' "$SLUG"
+    else printf 'would check remote claim fr/%s (로컬 브랜치가 없어 지우지 않고 남았는지만 알림)\n' "$SLUG"; fi
   fi
   exit 0
 fi
@@ -255,7 +278,11 @@ fi
 # 작업에 rollback·archive 는 진행하지 않고 무변경으로 멈춘다). unknown 을 none 으로
 # 취급하지 않는다 — "확인 안 됨" 은 "없음" 이 아니다.
 _launch="$(tasks_index_get "$SLUG" launch 2>/dev/null)" || _launch=""
-case "$_launch" in
+# 자동으로 띄우지 못한 작업(none)도 손으로 연 세션이 있을 수 있어 failed 와 같이 확인한다. --no-worktree 작업은 이 명령을 부른
+# 세션과 작업 폴더가 같아 가릴 수 없으므로 확인하지 않는다(폴더는 지우지 않는다). 착수 표시를 올리다 끊긴 작업은 그래도 확인한다.
+_rb_guard="$_launch"
+if [[ "$_launch" == none && "$IS_MAIN_WT" -eq 0 ]] || tasks_row_is_cut "$SLUG"; then _rb_guard=failed; fi
+case "$_rb_guard" in
   launching|unknown)
     printf 'rollback: '"'"'%s'"'"' 의 기동 결과가 아직 확인되지 않았습니다(launch=%s) — rollback 을 진행하지 않습니다 (상태 변경 없음).\n' "$SLUG" "$_launch" >&2
     printf '  확인: bash rd-workflow/scripts/rd task resolve-launch %s\n' "$SLUG" >&2
@@ -324,13 +351,18 @@ case "$_launch" in
     fi
     if [[ -n "$_rb_evidence" ]]; then
       if [[ "$FORCE" -eq 1 ]]; then
-        printf 'rollback: WARNING — '"'"'%s'"'"' 세션이 살아 있습니다(launch=failed, %s). --force 로 계속합니다.\n' "$SLUG" "$_rb_evidence" >&2
+        printf 'rollback: WARNING — '"'"'%s'"'"' 세션이 살아 있습니다(launch=%s, %s). --force 로 계속합니다.\n' "$SLUG" "$_launch" "$_rb_evidence" >&2
       else
-        printf 'rollback: '"'"'%s'"'"' 의 worktree 에서 세션이 살아 있습니다(launch=failed, %s) — 그 세션의 작업을 지우지 않기 위해 취소하지 않습니다 (상태 변경 없음).\n' "$SLUG" "$_rb_evidence" >&2
+        printf 'rollback: '"'"'%s'"'"' 의 worktree 에서 세션이 살아 있습니다(launch=%s, %s) — 그 세션의 작업을 지우지 않기 위해 취소하지 않습니다 (상태 변경 없음).\n' "$SLUG" "$_launch" "$_rb_evidence" >&2
         if [[ "$_rb_backend" == "orca" ]]; then
           printf '  먼저 그 세션을 끝내십시오 (Orca 사이드바의 fr/%s 아래 에이전트를 종료).\n' "$SLUG" >&2
+        elif [[ "$_launch" == none ]]; then
+          printf '  먼저 그 세션을 끝내십시오 (그 세션을 연 터미널 창이나 탭에서 종료).\n' >&2
         else
           printf '  먼저 그 세션을 끝내십시오 (herdr 또는 앱 화면에서 그 작업의 tab 을 종료).\n' >&2
+        fi
+        if [[ "$IS_MAIN_WT" -eq 1 ]]; then
+          printf '  기본 체크아웃을 쓰는 작업이라 이 명령을 부른 세션이 잡혔을 수도 있습니다. 다른 세션이 없으면 아래 --force 로 계속합니다.\n' >&2
         fi
         printf '  종료 뒤 재시도: bash rd-workflow/scripts/lifecycle/promote_rollback.sh --task %s\n' "$SLUG" >&2
         printf '  세션째 버려도 된다면: bash rd-workflow/scripts/lifecycle/promote_rollback.sh --task %s --force\n' "$SLUG" >&2
@@ -416,6 +448,8 @@ if [[ -n "$_RB_TIP" && "$(detect_remote_mode 2>/dev/null)" == "remote" ]]; then
          printf '  git ls-remote origin refs/heads/fr/%s 로 끝을 확인하고, 그 값이 %s 이거나 그 조상이면: git push --no-follow-tags --force-with-lease=refs/heads/fr/%s:<그 값> origin :refs/heads/fr/%s\n' "$SLUG" "$_RB_TIP" "$SLUG" "$SLUG" >&2
        fi ;;
   esac
+elif [[ -z "$_RB_TIP" ]]; then
+  _rb_remote_left_notice
 fi
 
 # 목표 루프 작업이면 루프 기록에 되돌린 사실을 남긴다(goal-loop spec D2 — archive 의 대상 대조가 이 줄을 본다).
@@ -428,5 +462,5 @@ fi
 tasks_index_remove "$SLUG"
 
 
-printf 'rollback: 완료. removed=%s (slug=%s)\n' "$TARGET_BRANCH" "$SLUG"
+printf 'rollback: 완료%s. removed=%s (slug=%s)\n' "$_RB_LEFT" "$TARGET_BRANCH" "$SLUG"
 leave

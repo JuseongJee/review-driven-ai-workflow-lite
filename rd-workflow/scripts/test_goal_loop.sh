@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # test_goal_loop.sh — 목표 루프(rd goal)와 대상 브랜치 전달(promote·archive·발행 큐·작업 목록·/fr do 스크립트) 테스트.
-#   Spec: rd-workflow-workspace/specs/base/2026-12-13-2355-goal-loop-spec.md 「검증 기준」 T1~T11.
+#   Spec: rd-workflow-workspace/specs/base/2026-12-13-2355-goal-loop-spec.md 「검증 기준」 T1~T11. T12 는 시작·종료 도중의 중단.
 #   임시 저장소와 로컬 bare 원격만 쓴다. herdr·판정 도구는 대역이다. 실제 원격·세션·모델을 부르지 않는다.
 #   본 줄기(목표 루프 demo 를 끝까지 따라가는 한 시나리오)와 서로 기대지 않는 두 부분(T8 바퀴와 멈춤 / T5 의 첫 루프 FR·T9 판정과 보고)은
 #   seed 상태의 저장소 사본에서 곁줄기(서브셸)로 동시에 돌린다 — rd goal·promote·archive 한 번이 프로세스 수백 개라 차례로 돌리면 몇 분이 걸린다.
@@ -222,6 +222,71 @@ g_rc=0; g_out="$(cd "$LW" && perl -e '$SIG{INT} = "DEFAULT"; exec @ARGV' bash rd
 ok $(( $? == 0 )) "기준 명령이 INT 로 끝나면 통과가 아니라 실패(exit=130)" "rc=$g_rc out=$g_out"
 }
 
+side_stop() {
+echo "== T12 시작·종료 도중 Ctrl-C =="
+# 없으면 새는 실수: 시작이 끊기면 루프 브랜치·체크아웃·기록이 남아 같은 이름으로 다시 시작하지 못한다. finish 는 fetch 가 정상 종료하는 순간의
+#   INT 를 버리고 push 로 넘어간다. 대역 git 은 HIT 이 든 첫 명령을 마친 뒤 INT 를 받아도 0 으로 끝난다. INT 는 터미널처럼 그룹에 보낸다.
+#   LOST=1 은 bash 3.2 가 자기 INT 를 잃는 경합이다 — git 만 INT 로 죽고 셸은 받지 못한다. trap 만 걸면 여기서 다음 단계로 넘어간다.
+local d="$T/stop" git p rc i hit out LOST start_rc
+git="$(command -v git)"; mkdir -p "$d/bin"
+cat > "$d/bin/git" <<GIT_EOF
+#!/usr/bin/env bash
+case " \$* " in *"\$HIT"*) if [[ ! -e "$d/on" ]]; then
+  if [[ -n "\${OTHER:-}" ]]; then : > "$d/on"; "$git" -C "$R" worktree add -q --lock "$R/.worktrees/goal-st" goal/st; printf 'x\n' > "$R/.worktrees/goal-st/staged.txt"; "$git" -C "$R/.worktrees/goal-st" add staged.txt; exec "$git" "\$@"; fi
+  if [[ "\$HIT" == "branch goal/"* ]]; then : > "$d/on"; "$git" -C "$R" branch goal/st main; exec "$git" "\$@"; fi
+  if [[ -n "\${LOST:-}" ]]; then : > "$d/on"; kill -INT \$\$; fi
+  "$git" "\$@" || exit 1
+  trap 'exit 0' INT; : > "$d/on"; for i in {1..600}; do sleep 0.1; done; exit 0
+fi ;; esac
+exec "$git" "\$@"
+GIT_EOF
+chmod +x "$d/bin/git"
+stop_at() {  # <HIT> <cwd> <goal 인자…> — 그 git 이 끝나는 순간 INT 를 보낸다. rc·out 을 채운다.
+  local hit="$1" cwd="$2"; shift 2; rm -f "$d/on"; rc=0
+  set -m
+  ( cd "$cwd" && HIT="$hit" PATH="$d/bin:$PATH" exec perl -e '$SIG{INT} = "DEFAULT"; exec @ARGV' bash rd-workflow/scripts/goal_loop.sh "$@" ) >"$d/cmd.out" 2>&1 &
+  p=$!
+  set +m
+  for ((i = 0; i < 3000; i++)); do [[ ! -e "$d/on" ]] && kill -0 "$p" 2>/dev/null || break; sleep 0.1; done
+  [[ "$hit" == "branch "* || -n "${LOST:-}${OTHER:-}" ]] || kill -INT -- "-$p" 2>/dev/null
+  wait "$p" 2>/dev/null || rc=$?
+  out="$(cat "$d/cmd.out")"
+}
+left() { printf '%s%s%s' "$(git -C "$R" branch --list goal/st)" "$(git -C "$R" worktree list | grep goal-st)" "$(ls -d "$R/.worktrees/goal-st" "$COMMON/rd-workflow/goal-loop/st" 2>/dev/null)"; }
+for hit in "worktree add" "push -u"; do
+  LOST=""; [[ "$hit" == push* ]] || LOST=1
+  LOST="$LOST" stop_at "$hit" "$R" start st --criteria "$CR"
+  [[ -e "$d/on" && "$rc" -eq 130 && -z "$(left)" ]] && has "$out" "시작을 멈춥니다" && { [[ "$hit" != push* ]] || { has "$out" "올라갔을 수 있습니다" && [[ "$(rmain goal/st)" != none ]]; }; }
+  ok $(( $? == 0 )) "start($hit): 이번 시작이 만든 브랜치·체크아웃·기록을 되돌리고 INT 로 끝나며, 올라갔을 원격 브랜치는 지우지 않고 알림" "rc=$rc 남음=$(left) 원격=$(rmain goal/st) out=$out"
+done
+# 없으면 새는 실수: 확인한 뒤에 다른 사람이 만든 같은 이름의 브랜치를 되돌리면서 지운다.
+stop_at "branch goal/st" "$R" start st --criteria "$CR"
+[[ -e "$d/on" && "$rc" -eq 1 && "$(git -C "$R" branch --list goal/st)" == *goal/st* && ! -e "$R/.worktrees/goal-st" && ! -e "$COMMON/rd-workflow/goal-loop/st" ]]
+ok $(( $? == 0 )) "start: 이번 시작이 만들지 않은 브랜치는 되돌릴 때 지우지 않음" "rc=$rc 남음=$(left) out=$out"
+git -C "$R" branch -q -D goal/st
+# 없으면 새는 실수: 시작하는 사이 다른 작업이 같은 경로에 같은 브랜치로 만든 worktree 를, 뒤늦게 실패한 시작이 되돌리면서 커밋하지 않은 파일까지 지운다.
+OTHER=1 stop_at "worktree add" "$R" start st --criteria "$CR"
+[[ -e "$d/on" && "$rc" -eq 1 && "$(git -C "$R/.worktrees/goal-st" diff --cached --name-only 2>/dev/null)" == staged.txt ]] && has "$out" "지우지 않았습니다"
+ok $(( $? == 0 )) "start: 시작하는 사이 다른 작업이 같은 경로에 같은 브랜치로 만든 worktree 도 되돌릴 때 지우지 않음" "rc=$rc out=$out"
+git -C "$R" worktree remove -f -f "$R/.worktrees/goal-st"; git -C "$R" branch -q -D goal/st
+mkloop st "$CR"; printf 'x\n' > "$LW/f.txt"; git -C "$LW" add f.txt && git -C "$LW" commit -q -m f
+start_rc=$g_rc; ! git -C "$R" worktree list | grep -q "goal-st .*locked" || start_rc=99   # 시작이 끝나면 잠금을 푼다
+# 없으면 새는 실수: 검사용 체크아웃을 만드는 도중 끊으면 git 의 출력을 버리는 리다이렉션이 멈춘다는 안내까지 버린다.
+stop_at "worktree add" "$LW" check --record tip
+[[ -e "$d/on" && "$rc" -eq 130 && ! -s "$LD/checks.tsv" ]] && has "$out" "검사를 멈춥니다" && ! git -C "$R" worktree list | grep -q rd-goal-check
+ok $(( $? == 0 )) "check: 검사용 체크아웃을 만드는 도중의 INT 에도 멈춘다고 알리고 체크아웃을 남기지 않음" "rc=$rc out=$out"
+# 없으면 새는 실수: 폴더 없이 등록만 남은 다른 사람의 worktree 를 시작이 실패하며 지워, 옮겨 둔 체크아웃의 스테이징을 잃는다.
+git -C "$R" worktree add -q --lock -b other "$R/.worktrees/goal-lk" main && printf 'x\n' > "$R/.worktrees/goal-lk/staged.txt" && git -C "$R/.worktrees/goal-lk" add staged.txt && mv "$R/.worktrees/goal-lk" "$d/moved"
+gout "$R" start lk --criteria "$CR"
+[[ "$g_rc" -eq 1 && "$(git -C "$d/moved" diff --cached --name-only 2>/dev/null)" == staged.txt && -z "$(git -C "$R" branch --list goal/lk)" ]] && has "$g_out" "git worktree list"
+ok $(( $? == 0 )) "start: 체크아웃 경로에 다른 worktree 의 등록만 남아 있으면 그 등록을 건드리지 않고 실패" "rc=$g_rc out=$g_out"
+for LOST in 1 ""; do
+  LOST="$LOST" stop_at "fetch -q" "$LW" finish --reason manual
+  [[ "$start_rc" -eq 0 && -e "$d/on" && "$rc" -eq 130 && "$(rmain goal/st)" == "$(git -C "$R" rev-parse main)" && ! -e "$LD/report.md" ]]
+  ok $(( $? == 0 )) "끊긴 시작 뒤 같은 이름으로 다시 시작되고, finish 는 fetch 도중의 INT 뒤에 push 로 넘어가지 않음${LOST:+ (셸이 INT 를 잃어도)}" "start rc=$start_rc finish rc=$rc 원격=$(rmain goal/st) out=$out"
+done
+}
+
 side_judge() {
 echo "== T5 대상 대조(이어서) — 첫 루프 FR =="
 LM1="$(git -C "$R" rev-parse main)"
@@ -287,6 +352,7 @@ ok $(( $? == 0 )) "작업 도구와 다른 판정 도구가 없으면 완료를 
 side_start rounds side_rounds
 side_start judge side_judge
 side_start interrupt side_interrupt
+side_start stop side_stop
 
 echo "== T2 시작 — rd goal start =="
 # 없으면 새는 실수: 지원하지 않는 설정에서 거부한 뒤 브랜치·worktree·기록이 남는 것.

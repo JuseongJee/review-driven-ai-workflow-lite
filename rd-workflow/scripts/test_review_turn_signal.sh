@@ -115,6 +115,7 @@ EOF
 # trap: TERM 을 받으면 term_seen 을 만들고 지연 뒤 자식을 죽이고 143 종료.
 # ignore: TERM 을 무시. 자식 PID 기록·trap 설치가 끝난 **뒤에** ready 를 만든다. 부모가 KILL 로 끝내 자식이 남고, 프로세스 조회가 막힌
 #   환경에서는 cleanup 도 그 자식을 찾아 끝낼 수 없다. 그래서 자식은 hold 가 있는 동안만 살고, 임시 폴더가 지워지면 1초 안에 스스로 끝난다.
+#   시험 셸이 강제로 끝나 임시 폴더가 남아도 약 30분(1초씩 1800번) 뒤에는 끝난다.
 # 자식 sleep 은 무관한 bystander 와 구분하려고 고유한 길이(CHILD_SLEEP)를 쓴다.
 adapter_body() {
   local d="$1" mode="$2" delay="$3" xrc="${4:-143}"
@@ -126,7 +127,7 @@ adapter_body() {
     printf "trap 'touch \"%s/term_seen\"; sleep %s; kill \$child 2>/dev/null; exit %s' TERM\n" "$d" "$delay" "$xrc"
   fi
   if [ "$mode" = "ignore" ]; then
-    printf ': > "%s/hold"\nwhile [ -e "%s/hold" ]; do /bin/sleep 1; done &\n' "$d" "$d"   # /bin/sleep: 호출을 적는 sleep 대역(TICK_LOG)을 거치지 않는다
+    printf ': > "%s/hold"\nn=0; while [ -e "%s/hold" ] && [ $n -lt 1800 ]; do /bin/sleep 1; n=$((n + 1)); done &\n' "$d" "$d"   # /bin/sleep: 호출을 적는 sleep 대역(TICK_LOG)을 거치지 않는다
   else
     printf 'sleep %s &\n' "$CHILD_SLEEP"
   fi
@@ -285,7 +286,8 @@ echo "=== T2o: 선행 0 grace (08·010) 는 10진수로 해석된다 ==="
   source "$SUBJECT" 2>/dev/null
   set +e
   RD_REVIEW_TERM_GRACE=08
-  bash -c 'trap "exit 143" TERM; : > "$1"; while :; do sleep 0.2; done' _ "$TMP/o.ready" &
+  # 3000번(약 10분)은 시험 셸이 강제로 끝났을 때 남지 않게 하는 상한이다.
+  bash -c 'trap "exit 143" TERM; : > "$1"; n=0; while [ $n -lt 3000 ]; do sleep 0.2; n=$((n + 1)); done' _ "$TMP/o.ready" &
   rr_pid=$!
   wait_file "$TMP/o.ready" 60
   rr_terminate_adapter 2>"$TMP/o.err" >/dev/null
