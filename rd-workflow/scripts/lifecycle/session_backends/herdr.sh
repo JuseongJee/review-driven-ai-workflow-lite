@@ -78,9 +78,7 @@ PYEOF
 # 내부 헬퍼: agent start 시도 전에 만들어진 tab 을 최선을 다해 정리한다(결과는 보지 않는다).
 #   agent 가 아직 붙지 않은 tab 이므로 남겨두면 빈 셸 tab 하나가 목록에 남는다.
 _session_launch_close_tab_best_effort() {  # <tab-id>
-  local of; of="$(mktemp)" || return 0
-  _session_launch_run_with_timeout "${RD_LAUNCH_TIMEOUT:-5}" "$of" herdr tab close "$1" || true
-  rm -f "$of"
+  _session_launch_run_with_timeout "${RD_LAUNCH_TIMEOUT:-5}" /dev/null herdr tab close "$1" || true
 }
 
 # 내부 헬퍼: 화면 파일에서 claude 입력창(마지막 두 가로줄 사이)에 인계 문구가 남아 있는지 판정합니다.
@@ -120,13 +118,12 @@ _session_handoff_enter_recover() {  # <agent-name> <slug> <wait-secs>
   local name="$1" slug="$2" wsecs="$3" f rc st prc
   local short="${RD_LAUNCH_TIMEOUT:-5}"
   SL_HANDOFF_RECOVER_NOTE=""; SL_HANDOFF_LAST_STATUS=""
-  f="$(mktemp)" || { SL_HANDOFF_RECOVER_NOTE="임시 파일 생성 실패"; return 3; }
+  _sl_tmp f || { SL_HANDOFF_RECOVER_NOTE="임시 파일 생성 실패"; return 3; }
   _session_launch_run_with_timeout "$short" "$f" herdr agent get "$name"
   rc=$?
   st=""; [[ "$rc" -eq 0 ]] && st="$(_session_launch_agent_status "$f")"
   SL_HANDOFF_LAST_STATUS="$st"
   if [[ "$st" != idle ]]; then
-    rm -f "$f"
     if [[ -n "$st" ]]; then SL_HANDOFF_RECOVER_NOTE="세션이 idle 이 아님(${st})"
     else SL_HANDOFF_RECOVER_NOTE="상태 읽기 실패(agent get rc=${rc})"; fi
     return 3
@@ -134,18 +131,17 @@ _session_handoff_enter_recover() {  # <agent-name> <slug> <wait-secs>
   _session_launch_run_with_timeout "$short" "$f" herdr agent read "$name" --source visible
   rc=$?
   if [[ "$rc" -ne 0 ]]; then
-    rm -f "$f"; SL_HANDOFF_RECOVER_NOTE="화면 읽기 실패(agent read rc=${rc})"; return 3
+    SL_HANDOFF_RECOVER_NOTE="화면 읽기 실패(agent read rc=${rc})"; return 3
   fi
   prc=0; _session_handoff_input_pending "$f" "$slug" || prc=$?
   if [[ "$prc" -ne 0 ]]; then
-    rm -f "$f"
     if [[ "$prc" -eq 1 ]]; then SL_HANDOFF_RECOVER_NOTE="입력창에 인계 문구 없음"; return 1; fi
     SL_HANDOFF_RECOVER_NOTE="화면에서 입력창을 찾지 못함"; return 3
   fi
   _session_launch_run_with_timeout "$short" "$f" herdr agent send-keys "$name" Enter
   rc=$?
   if [[ "$rc" -ne 0 ]]; then
-    rm -f "$f"; SL_HANDOFF_RECOVER_NOTE="Enter 전송 결과를 모름(send-keys rc=${rc})"; return 2
+    SL_HANDOFF_RECOVER_NOTE="Enter 전송 결과를 모름(send-keys rc=${rc})"; return 2
   fi
   printf '입력창에 인계 문구가 남아 있어 Enter 를 한 번 보냈습니다(문구는 다시 보내지 않습니다) — 처리 시작을 최대 %s초 기다립니다.\n' "$((wsecs + 5))" >&2
   _session_launch_run_with_timeout "$((wsecs + 5))" "$f" \
@@ -153,7 +149,6 @@ _session_handoff_enter_recover() {  # <agent-name> <slug> <wait-secs>
   rc=$?
   if [[ "$rc" -eq 0 ]]; then
     st="$(_session_launch_agent_status "$f")"
-    rm -f "$f"
     SL_HANDOFF_LAST_STATUS="${st:-$SL_HANDOFF_LAST_STATUS}"
     SL_HANDOFF_RECOVER_NOTE="Enter 로 제출함(처리 시작 관측${st:+: ${st}})"
     return 0
@@ -162,7 +157,6 @@ _session_handoff_enter_recover() {  # <agent-name> <slug> <wait-secs>
   _session_launch_run_with_timeout "$short" "$f" herdr agent read "$name" --source visible
   rc=$?
   prc=3; [[ "$rc" -eq 0 ]] && { prc=0; _session_handoff_input_pending "$f" "$slug" || prc=$?; }
-  rm -f "$f"
   if [[ "$prc" -eq 1 ]]; then
     SL_HANDOFF_RECOVER_NOTE="Enter 로 제출함(입력창이 비워짐)"
     return 0
@@ -175,17 +169,28 @@ _session_handoff_enter_recover() {  # <agent-name> <slug> <wait-secs>
 #   제출된 메시지는 기록에 `❯ 작업(FR): <slug>` 와 다음 줄들로 펼쳐져 남습니다(2026-12-03 실측). herdr 의 기록은
 #   약 1,000줄이라 긴 세션에서는 흔적이 밀려나 있을 수 있습니다 — 그때는 1(확인 못 함)이고 호출부가 사람에게 넘깁니다.
 #   이 함수는 입력창에 문구가 없다고(D1 rc 1) 판정한 뒤에만 부르므로, 찾은 흔적은 입력창이 아니라 기록에 있습니다.
-_session_handoff_submitted_in_history() {  # <agent-name> <slug>
+_session_handoff_submitted_in_history() (  # <agent-name> <slug>
+  _sl_tmp_guard
   local f rc
-  f="$(mktemp)" || return 1
+  _sl_tmp f || return 1
   _session_launch_run_with_timeout "${RD_LAUNCH_TIMEOUT:-5}" "$f" herdr agent read "$1" --source recent --lines 1000
   rc=$?
-  if [[ "$rc" -eq 0 ]] && grep -qF -- "작업(FR): $2" "$f"; then rm -f "$f"; return 0; fi
-  rm -f "$f"; return 1
-}
+  if [[ "$rc" -eq 0 ]] && grep -qF -- "작업(FR): $2" "$f"; then return 0; fi
+  return 1
+)
 
 # 인계 전달 — session_handoff_deliver 의 herdr 갈래입니다. 계약(반환값·mode·SL_DELIVER_REASON·SL_DELIVER_HANDOFF)은 그 함수의 주석을 따릅니다.
+#   본문은 하위 셸에서 돌아 끊겨도 임시 파일이 남지 않습니다(_sl_tmp_guard). 호출부가 읽는 SL_* 값은 stdout 으로 받아 옮깁니다 —
+#   본문의 안내는 모두 stderr 입니다. 하위 셸이 값을 내지 못하고 끝나면 빈 값이고, 호출부는 빈 값을 uncertain 으로 봅니다.
 sb_herdr_handoff_deliver() {  # <slug> <worktree-path> <request-path> <mode: first|send|recheck> <agent>
+  local _o _x _rc=0
+  _o="$(_sl_tmp_guard; _r=0; _sb_herdr_handoff_deliver_run "$@" || _r=$?
+    printf '%s\037' "${SL_DELIVER_REASON-}" "${SL_DELIVER_HANDOFF-}" "${SL_HANDOFF_RECOVER_NOTE-}" "${SL_HANDOFF_LAST_STATUS-}"
+    exit "$_r")" || _rc=$?
+  IFS=$'\037' read -r -d '' SL_DELIVER_REASON SL_DELIVER_HANDOFF SL_HANDOFF_RECOVER_NOTE SL_HANDOFF_LAST_STATUS _x <<<"$_o" || :
+  return "$_rc"
+}
+_sb_herdr_handoff_deliver_run() {  # <slug> <worktree-path> <request-path> <mode> <agent>
   local slug="$1" wt="$2" req="$3" mode="${4:-send}" agent="${5:-claude}"
   local agent_name handoff outfile errfile rc psecs
   agent_name="$(_session_launch_agent_name "$slug")"
@@ -239,8 +244,8 @@ sb_herdr_handoff_deliver() {  # <slug> <worktree-path> <request-path> <mode: fir
   hfile="$(session_handoff_file_path "$wt")" || hfile=""
   [[ -n "$hfile" && -f "$hfile" ]] || hfile=""
   handoff="$(session_handoff_text "$slug" "$req" "$wt" "$hfile" "$(session_handoff_autopilot "$wt")")"
-  outfile="$(mktemp)" || return 1
-  errfile="$(mktemp)" || { rm -f "$outfile"; return 1; }
+  _sl_tmp outfile || return 1
+  _sl_tmp errfile || return 1
   printf '시작 프롬프트 처리 확인: %s — 작업 시작을 최대 %s초 기다립니다.\n' "$slug" "$((psecs + 5))" >&2
   RD_SL_ERRFILE="$errfile" _session_launch_run_with_timeout "$((psecs + 5))" "$outfile" \
     herdr agent prompt "$agent_name" "$handoff" \
@@ -249,7 +254,6 @@ sb_herdr_handoff_deliver() {  # <slug> <worktree-path> <request-path> <mode: fir
   if [[ "$rc" -eq 0 ]]; then
     local status
     status="$(_session_launch_agent_status "$outfile")"
-    rm -f "$outfile" "$errfile"
     SL_DELIVER_HANDOFF="sent"
     case "$status" in
       working) ;;
@@ -262,7 +266,6 @@ sb_herdr_handoff_deliver() {  # <slug> <worktree-path> <request-path> <mode: fir
   fi
   local cls code="" reason
   cls="$(_session_launch_json_classify "$errfile")"
-  rm -f "$outfile" "$errfile"
   [[ "$cls" == error$'\t'* ]] && code="${cls#error$'\t'}"
   if [[ "$code" == "agent_blocked" ]]; then
     SL_DELIVER_REASON="agent prompt 거부(agent_blocked) — 세션이 확인을 기다려 인계를 보내지 않음"
@@ -327,7 +330,8 @@ _session_handoff_manual_notice() {  # <slug>
 }
 
 # 기동 — session_launch 의 herdr 갈래입니다. 결과는 stdout 한 줄(ok|failed|unknown)입니다.
-sb_herdr_launch() {  # <worktree-path> <slug> <request-path> <model> <effort> <agent>
+sb_herdr_launch() (  # <worktree-path> <slug> <request-path> <model> <effort> <agent>
+  _sl_tmp_guard
   local wt="$1" slug="$2" req="$3" model="${4-}" effort="${5-}" agent="${6:-claude}"
   local timeout="${RD_LAUNCH_TIMEOUT:-5}"
   # herdr 경로: tab create(cwd·env·label 을 인자로 직접 전달) → agent start → agent prompt.
@@ -352,7 +356,7 @@ sb_herdr_launch() {  # <worktree-path> <slug> <request-path> <model> <effort> <a
   if [[ "$agent" == agy ]] && ! _session_launch_agy_trusted "$wt"; then agy_trusted=0; fi
   # mktemp 실패는 4상태 계약(ok/failed/none/unknown) 안에서 끝낸다 — 함수 계약이
   # stdout 한 줄이므로 exit 로 프로세스를 죽이면 호출부가 빈 값을 색인에 기록한다.
-  outfile="$(mktemp)" || {
+  _sl_tmp outfile || {
     printf '자동 기동에 실패했습니다(%s). 아래 명령으로 시작하십시오.\n' "임시 파일 생성 실패 (mktemp rc≠0, TMPDIR='${TMPDIR:-}')" >&2
     printf '%s\n' "$(session_launch_command "$wt" "$slug" "$model" "$effort" "$agent")" >&2
     printf 'failed\n'; return 0
@@ -364,14 +368,12 @@ sb_herdr_launch() {  # <worktree-path> <slug> <request-path> <model> <effort> <a
       --cwd "$wt" --label "$slug" "${_envargs[@]}"
   rc=$?
   if [[ $rc -ne 0 ]]; then
-    rm -f "$outfile"
     printf '자동 기동에 실패했습니다(tab create, rc=%s). 아래 명령으로 시작하십시오.\n' "$rc" >&2
     printf '%s\n' "$(session_launch_command "$wt" "$slug" "$model" "$effort" "$agent")" >&2
     printf 'failed\n'; return 0
   fi
   pane_id="$(_session_launch_parse_pane_id "$outfile")"
   tab_id="$(_session_launch_parse_tab_id "$outfile")"
-  rm -f "$outfile"
   # 호출부(promote)가 탭 id 를 색인에 남기도록 메타 파일에 쓴다. stdout 계약은 그대로다.
   if [[ -n "${RD_LAUNCH_META_FILE:-}" && -n "$tab_id" ]]; then
     printf 'launch-tab=%s\n' "$tab_id" > "$RD_LAUNCH_META_FILE" 2>/dev/null || true
@@ -402,14 +404,14 @@ sb_herdr_launch() {  # <worktree-path> <slug> <request-path> <model> <effort> <a
   bstart=$SECONDS; bdeadline=$((SECONDS + bsecs))
   local errfile="" start_body="" _cls_out="" _cls_err=""
   while :; do
-    outfile="$(mktemp)" || {
+    _sl_tmp outfile || {
       # tab 은 이미 만들어졌고 agent 는 아직 안 붙었다 — 위 갈래와 같은 정리를 한다.
       _session_launch_close_tab_best_effort "$tab_id"
       printf '자동 기동에 실패했습니다(%s). 아래 명령으로 시작하십시오.\n' "임시 파일 생성 실패 (mktemp rc≠0, TMPDIR='${TMPDIR:-}')" >&2
       printf '%s\n' "$(session_launch_command "$wt" "$slug" "$model" "$effort" "$agent")" >&2
       printf 'failed\n'; return 0
     }
-    errfile="$(mktemp)" || errfile=""
+    _sl_tmp errfile || errfile=""
     sl_agent_argv "$agent" "$model" "$effort" "$wt"
     if [[ ${#_SL_ARGS[@]} -gt 0 ]]; then
       RD_SL_ERRFILE="${errfile:-/dev/null}" _session_launch_run_with_timeout "$((ssecs + 5))" "$outfile" \
@@ -426,7 +428,7 @@ sb_herdr_launch() {  # <worktree-path> <slug> <request-path> <model> <effort> <a
     _cls_err=""
     [[ -n "$errfile" ]] && _cls_err="$(_session_launch_json_classify "$errfile")"
     start_body="$(cat "$outfile" ${errfile:+"$errfile"} 2>/dev/null)"
-    rm -f "$outfile" ${errfile:+"$errfile"}
+    _sl_tmp_drop "$outfile" ${errfile:+"$errfile"}
     [[ $rc -ne 0 && $rc -ne 124 ]] || break
     [[ "$_cls_out" == $'error\tagent_pane_busy' || "$_cls_err" == $'error\tagent_pane_busy' ]] || break
     (( SECONDS < bdeadline )) || break
@@ -434,7 +436,7 @@ sb_herdr_launch() {  # <worktree-path> <slug> <request-path> <model> <effort> <a
       printf 'agent start: 새 탭의 셸이 아직 준비 중입니다(agent_pane_busy) — 최대 %s초 동안 다시 시도합니다.\n' "$bsecs" >&2
       bnotice=1
     fi
-    sleep 0.5
+    _sl_nap 0.5
     (( SECONDS < bdeadline )) || break
     nretry=$((nretry + 1))
   done
@@ -499,17 +501,18 @@ sb_herdr_launch() {  # <worktree-path> <slug> <request-path> <model> <effort> <a
   _session_launch_meta_put launch-handoff sent
 
   printf 'ok\n'; return 0
-}
+)
 
 # 생존 조회 — session_probe 의 herdr 갈래입니다. stdout: alive|dead|unknown.
-sb_herdr_probe() {  # <slug> <worktree-path>
+sb_herdr_probe() (  # <slug> <worktree-path>
+  _sl_tmp_guard
   local slug="$1" wt="${2:-}"
   local timeout="${RD_LAUNCH_TIMEOUT:-5}"
   local outfile errfile rc cls cwd
   # 조회 자체를 시도하지 못했으므로 dead 가 아니라 unknown 이다 — dead 로 오판하면
   # 호출부(resolve-launch)가 살아 있는 세션을 failed 로 확정해 버린다.
-  outfile="$(mktemp)" || { printf 'unknown\n'; return 0; }
-  errfile="$(mktemp)" || { rm -f "$outfile"; printf 'unknown\n'; return 0; }
+  _sl_tmp outfile || { printf 'unknown\n'; return 0; }
+  _sl_tmp errfile || { printf 'unknown\n'; return 0; }
   RD_SL_ERRFILE="$errfile" _session_launch_run_with_timeout "$timeout" "$outfile" \
     herdr agent get "$(_session_launch_agent_name "$slug")"
   rc=$?
@@ -517,12 +520,10 @@ sb_herdr_probe() {  # <slug> <worktree-path>
     # dead 는 herdr 가 구조화된 `agent_not_found` 를 낸 경우뿐이다. 그 밖의 실패(다른 코드·
     # 타임아웃·응답 이상)는 세션이 없다는 증거가 아니다.
     cls="$(_session_launch_json_classify "$errfile")"
-    rm -f "$outfile" "$errfile"
     [[ "$cls" == $'error\tagent_not_found' ]] && printf 'dead\n' || printf 'unknown\n'
     return 0
   fi
   cls="$(_session_launch_json_classify "$outfile")"
-  rm -f "$outfile" "$errfile"
 
   # 실제 응답은 단수 `result.agent` 객체다(배열 `agents` 는 `agent list` 의 스키마).
   case "$cls" in
@@ -538,22 +539,24 @@ sb_herdr_probe() {  # <slug> <worktree-path>
   fi
 
   printf 'alive\n'; return 0
-}
+)
 
 # herdr agent list 관측. stdout: `ok` | `unknown<TAB><원인>`. outfile: 비어 있지 않은 cwd·foreground_cwd 한 줄씩.
-session_observe_agents() {  # <outfile>
+session_observe_agents() (  # <outfile>
+  _sl_tmp_guard
   local out="$1" tmp rc=0 st
   : > "$out"
   if ! session_backend_usable herdr; then
     printf 'unknown\therdr 사용 불가\n'; return 0
   fi
-  tmp="$(mktemp)" || { printf 'unknown\tagent list 실패\n'; return 0; }
+  _sl_tmp tmp || { printf 'unknown\tagent list 실패\n'; return 0; }
   _session_launch_run_with_timeout "${RD_LAUNCH_TIMEOUT:-5}" "$tmp" herdr agent list || rc=$?
-  if [[ $rc -eq 124 ]]; then rm -f "$tmp"; printf 'unknown\tagent list 시간 초과\n'; return 0; fi
-  if [[ $rc -ne 0 ]]; then rm -f "$tmp"; printf 'unknown\tagent list 실패\n'; return 0; fi
+  if [[ $rc -eq 124 ]]; then printf 'unknown\tagent list 시간 초과\n'; return 0; fi
+  if [[ $rc -ne 0 ]]; then printf 'unknown\tagent list 실패\n'; return 0; fi
   if ! command -v python3 >/dev/null 2>&1; then
-    rm -f "$tmp"; printf 'unknown\tagent list 응답 형식 이상\n'; return 0
+    printf 'unknown\tagent list 응답 형식 이상\n'; return 0
   fi
+  _SL_TMPS+=("$tmp.parsed")
   # 첫 줄: ok | invalid | nocwd, 이후 줄: 경로
   python3 -I - "$tmp" > "$tmp.parsed" <<'PYEOF3' || true
 import json, sys
@@ -584,34 +587,33 @@ for p in paths:
 PYEOF3
   st="$(head -1 "$tmp.parsed" 2>/dev/null)"
   tail -n +2 "$tmp.parsed" > "$out" 2>/dev/null || true
-  rm -f "$tmp" "$tmp.parsed"
   case "$st" in
     ok)     printf 'ok\n' ;;
     nocwd)  printf 'unknown\tagent list 항목의 cwd 부재\n' ;;
     *)      : > "$out"; printf 'unknown\tagent list 응답 형식 이상\n' ;;
   esac
   return 0
-}
+)
 
 # 이름 조회 관측. stdout: `absent` | `alive<TAB>herdr 에이전트 <이름> 생존` | `unknown<TAB><원인>`.
-sb_herdr_observe_name() {  # <slug> <wt> <wt-physical>
+sb_herdr_observe_name() (  # <slug> <wt> <wt-physical>
+  _sl_tmp_guard
   local slug="$1" wt="$2" wtp="$3" name tmp errf rc=0 cls
   if ! session_backend_usable herdr; then printf 'unknown\therdr 사용 불가\n'; return 0; fi
   name="$(session_agent_name "$slug")"
-  tmp="$(mktemp)" || { printf 'unknown\tagent get 실패\n'; return 0; }
-  errf="$(mktemp)" || { rm -f "$tmp"; printf 'unknown\tagent get 실패\n'; return 0; }
+  _sl_tmp tmp || { printf 'unknown\tagent get 실패\n'; return 0; }
+  _sl_tmp errf || { printf 'unknown\tagent get 실패\n'; return 0; }
   RD_SL_ERRFILE="$errf" _session_launch_run_with_timeout "${RD_LAUNCH_TIMEOUT:-5}" "$tmp" herdr agent get "$name" || rc=$?
-  if [[ $rc -eq 124 ]]; then rm -f "$tmp" "$errf"; printf 'unknown\tagent get 시간 초과\n'; return 0; fi
+  if [[ $rc -eq 124 ]]; then printf 'unknown\tagent get 시간 초과\n'; return 0; fi
   if [[ $rc -ne 0 ]]; then
     cls="$(_session_launch_json_classify "$errf")"
-    rm -f "$tmp" "$errf"
     if [[ "$cls" == $'error\tagent_not_found' ]]; then printf 'absent\n'; else printf 'unknown\tagent get 실패\n'; fi
     return 0
   fi
-  rm -f "$errf"
   if ! command -v python3 >/dev/null 2>&1; then
-    rm -f "$tmp"; printf 'unknown\tagent get 응답 형식 이상\n'; return 0
+    printf 'unknown\tagent get 응답 형식 이상\n'; return 0
   fi
+  _SL_TMPS+=("$tmp.parsed" "$tmp.paths")
   python3 -I - "$tmp" > "$tmp.parsed" <<'PYEOF4' || true
 import json, sys
 try:
@@ -632,15 +634,14 @@ for p in paths:
     print(p)
 PYEOF4
   if [[ "$(head -1 "$tmp.parsed" 2>/dev/null)" != "ok" ]]; then
-    rm -f "$tmp" "$tmp.parsed"; printf 'unknown\tagent get 응답 형식 이상\n'; return 0
+    printf 'unknown\tagent get 응답 형식 이상\n'; return 0
   fi
   tail -n +2 "$tmp.parsed" > "$tmp.paths"
   if _session_file_has_path_in_worktree "$tmp.paths" "$wt" "$wtp"; then
-    rm -f "$tmp" "$tmp.parsed" "$tmp.paths"; printf 'alive\therdr 에이전트 %s 생존\n' "$name"; return 0
+    printf 'alive\therdr 에이전트 %s 생존\n' "$name"; return 0
   fi
-  rm -f "$tmp" "$tmp.parsed" "$tmp.paths"
   printf 'unknown\t이름 조회 성공 — worktree 밖 cwd\n'
-}
+)
 
 # 내부 헬퍼: `herdr agent list` 응답에서 각 에이전트의 <field> 값을 읽는다 (stdout).
 #   첫 줄은 `ok` 또는 `bad`. `ok` 다음 줄부터 값이 한 줄씩 나온다.
@@ -673,17 +674,17 @@ PYEOF4
 
 # 내부 헬퍼: `herdr agent list` 를 불러 필드 값을 outvar 파일에 둔다.
 #   return 0 정상(첫 줄 ok) / 1 조회 실패·응답 형식 이상(판정 불가)
-_session_launch_agents_query() {  # <field> <outfile>
+_session_launch_agents_query() (  # <field> <outfile>
+  _sl_tmp_guard
   local field="$1" out="$2" raw rc head
-  raw="$(mktemp)" || return 1
+  _sl_tmp raw || return 1
   _session_launch_run_with_timeout "${RD_LAUNCH_TIMEOUT:-5}" "$raw" herdr agent list
   rc=$?
-  if [[ $rc -ne 0 ]]; then rm -f "$raw"; return 1; fi
+  if [[ $rc -ne 0 ]]; then return 1; fi
   _session_launch_agents_values "$raw" "$field" > "$out"
-  rm -f "$raw"
   head="$(head -1 "$out")"
   [[ "$head" == ok ]]
-}
+)
 
 # 내부 헬퍼: `agent list` 응답에서 <tab-id> 탭 에이전트의 상태와 pane id 를 읽는다 (stdout).
 #   첫 줄 `ok` 또는 `bad`. `ok` 다음 줄부터 그 탭 항목마다 `<agent_status><TAB><pane_id>` 한 줄.
@@ -722,29 +723,29 @@ PYEOF6
 
 # 내부 헬퍼: `herdr agent list` 를 불러 <tab-id> 탭 에이전트의 상태·pane id 를 outfile 에 둔다.
 #   return 0 정상(첫 줄 ok) / 1 조회 실패·응답 형식 이상(판정 불가)
-_session_launch_tab_states_query() {  # <tab-id> <outfile>
+_session_launch_tab_states_query() (  # <tab-id> <outfile>
+  _sl_tmp_guard
   local raw rc
-  raw="$(mktemp)" || return 1
+  _sl_tmp raw || return 1
   _session_launch_run_with_timeout "${RD_LAUNCH_TIMEOUT:-5}" "$raw" herdr agent list
   rc=$?
-  if [[ $rc -ne 0 ]]; then rm -f "$raw"; return 1; fi
+  if [[ $rc -ne 0 ]]; then return 1; fi
   _session_launch_tab_agent_states "$raw" "$1" > "$2"
-  rm -f "$raw"
   [[ "$(head -1 "$2")" == ok ]]
-}
+)
 
 # 내부 헬퍼: pane 화면(보이는 20줄)의 입력 상자 상태 한 줄 — empty | typing | dialog(입력 상자 대신 선택·승인 창이 떠 있음) | unknown.
 #   pane 이 비었거나 화면을 읽지 못하면 unknown 이다. dialog 는 입력 상자를 판독하지 못한 화면에서만 본다(_session_launch_dialog_shown).
-_session_tab_pane_input_state() {  # <pane-id>
+_session_tab_pane_input_state() (  # <pane-id>
+  _sl_tmp_guard
   local f st
   [[ -n "$1" ]] || { printf 'unknown\n'; return 0; }
-  f="$(mktemp)" || { printf 'unknown\n'; return 0; }
-  if ! sb_herdr_paint "$1" 20 > "$f"; then rm -f "$f"; printf 'unknown\n'; return 0; fi
+  _sl_tmp f || { printf 'unknown\n'; return 0; }
+  if ! sb_herdr_paint "$1" 20 > "$f"; then printf 'unknown\n'; return 0; fi
   st="$(_session_launch_input_state "$f")"
   [[ "$st" == unknown ]] && _session_launch_dialog_shown "$f" && st=dialog
-  rm -f "$f"
   printf '%s\n' "$st"
-}
+)
 
 # 내부 헬퍼: pane 의 입력 상자에 보내지 않은 글이 없는지 본다. return 0 빈 입력 / 1 닫지 않음(사유 stdout 한 줄).
 #   herdr 가 idle·done 으로 보고해도 화면에 선택·승인 창이 떠 있으면 그 창을 사유로 낸다(상태가 blocked 일 때와 같은 문구).
@@ -759,15 +760,15 @@ _session_tab_input_check() {  # <pane-id>
 
 # 내부 헬퍼: tab get 으로 탭 이름이 작업과 같고 pane 이 하나인지 본다.
 #   return 0 맞음 / 1 닫지 않음(사유 stdout 한 줄) / 2 탭이 이미 없음
-_session_tab_shape_check() {  # <slug> <tab-id>
+_session_tab_shape_check() (  # <slug> <tab-id>
+  _sl_tmp_guard
   local slug="$1" tab="$2" tg errf rc cls fields label pc
-  tg="$(mktemp)" || { printf '임시 파일 생성 실패 — 탭을 닫지 않음\n'; return 1; }
-  errf="$(mktemp)" || { rm -f "$tg"; printf '임시 파일 생성 실패 — 탭을 닫지 않음\n'; return 1; }
+  _sl_tmp tg || { printf '임시 파일 생성 실패 — 탭을 닫지 않음\n'; return 1; }
+  _sl_tmp errf || { printf '임시 파일 생성 실패 — 탭을 닫지 않음\n'; return 1; }
   RD_SL_ERRFILE="$errf" _session_launch_run_with_timeout "${RD_LAUNCH_TIMEOUT:-5}" "$tg" herdr tab get "$tab"
   rc=$?
   if [[ $rc -ne 0 ]]; then
     cls="$(_session_launch_json_classify "$errf")"
-    rm -f "$tg" "$errf"
     [[ "$cls" == $'error\ttab_not_found' ]] && return 2
     printf '탭 조회 실패 — 탭을 닫지 않음\n'; return 1
   fi
@@ -785,7 +786,6 @@ print(l if isinstance(l, str) and "\n" not in l else "")
 print(p if isinstance(p, int) and not isinstance(p, bool) else "")
 PYEOF5
 )"
-  rm -f "$tg" "$errf"
   label="${fields%%$'\n'*}"
   pc=""; [[ "$fields" == *$'\n'* ]] && pc="${fields#*$'\n'}"
   # 번호 접두(`[12] `)는 herdr 가 붙인다. 떼고 slug 와 정확히 같아야 한다 (접두 일치 금지).
@@ -797,37 +797,38 @@ PYEOF5
   if [[ -z "$pc" ]]; then printf '탭의 pane 수를 확인하지 못함 — 탭을 닫지 않음\n'; return 1; fi
   if [[ "$pc" != 1 ]]; then printf '탭에 pane 이 %s개 있음 — 탭을 닫지 않음\n' "$pc"; return 1; fi
   return 0
-}
+)
 
 # 내부 헬퍼: 작업 탭을 지금 닫아도 되는지 한 번 판정한다.
 #   return 0 닫아도 됨 / 1 닫지 않음(사유 stdout 한 줄) / 2 탭이 이미 없음
 #   순서: tab get(탭 이름·pane 수) → 에이전트 상태 → 그 탭 에이전트 pane 의 입력 상자.
 #   셋째 인자를 주면 통과했을 때 입력 상자를 본 pane 목록을 그 파일에 한 줄씩 쓴다(닫기 바로 앞의 마지막 확인용).
-_session_tab_close_check() {  # <slug> <tab-id> [pane 목록 파일]
+_session_tab_close_check() (  # <slug> <tab-id> [pane 목록 파일]
+  _sl_tmp_guard
   local slug="$1" tab="$2" rc vals line
   rc=0; _session_tab_shape_check "$slug" "$tab" || rc=$?
   [[ $rc -eq 0 ]] || return $rc
 
-  vals="$(mktemp)" || { printf '임시 파일 생성 실패 — 탭을 닫지 않음\n'; return 1; }
+  _sl_tmp vals || { printf '임시 파일 생성 실패 — 탭을 닫지 않음\n'; return 1; }
   if ! _session_launch_tab_states_query "$tab" "$vals"; then
-    rm -f "$vals"; printf '에이전트 목록을 확인하지 못함 — 탭을 닫지 않음\n'; return 1
+    printf '에이전트 목록을 확인하지 못함 — 탭을 닫지 않음\n'; return 1
   fi
-  if ! _session_tab_states_verdict "$vals"; then rm -f "$vals"; return 1; fi
+  if ! _session_tab_states_verdict "$vals"; then return 1; fi
   # 입력 대기 세션이라도 입력창에 보내지 않은 글이 있으면 닫지 않는다(사용자가 쓰다 다른 탭으로 옮긴 초안).
   while IFS= read -r line || [[ -n "$line" ]]; do
-    if ! _session_tab_input_check "${line#*$'\t'}"; then rm -f "$vals"; return 1; fi
+    if ! _session_tab_input_check "${line#*$'\t'}"; then return 1; fi
   done < <(tail -n +2 "$vals")
   if [[ -n "${3:-}" ]]; then
     tail -n +2 "$vals" | while IFS= read -r line || [[ -n "$line" ]]; do printf '%s\n' "${line#*$'\t'}"; done > "$3"
   fi
-  rm -f "$vals"
   return 0
-}
+)
 
 # 탭 닫기 — session_tab_close_if_ended 의 herdr 갈래입니다. 정리 규칙과 전제는 그 함수의 주석을 따릅니다.
 #   return 0 닫음 / 1 닫지 않음(사유 stdout 한 줄) / 2 이미 없음. 색인의 `launch-tab` 을 읽습니다.
-sb_herdr_tab_close() {  # <slug>
-  local slug="$1" tab tg rc why panes pane
+sb_herdr_tab_close() (  # <slug>
+  _sl_tmp_guard
+  local slug="$1" tab rc why panes pane
   tab="$(tasks_index_get "$slug" launch-tab 2>/dev/null || true)"
   if [[ -z "$tab" ]]; then
     printf '탭 식별자 없음 — 직접 닫으십시오\n'; return 1
@@ -838,38 +839,36 @@ sb_herdr_tab_close() {  # <slug>
   rc=0; why="$(_session_tab_close_check "$slug" "$tab")" || rc=$?
   [[ $rc -eq 2 ]] && return 2
   if [[ $rc -ne 0 ]]; then printf '%s\n' "$why"; return 1; fi
-  panes="$(mktemp)" || { printf '임시 파일 생성 실패 — 탭을 닫지 않음\n'; return 1; }
+  _sl_tmp panes || { printf '임시 파일 생성 실패 — 탭을 닫지 않음\n'; return 1; }
   rc=0; why="$(_session_tab_close_check "$slug" "$tab" "$panes")" || rc=$?
-  [[ $rc -eq 2 ]] && { rm -f "$panes"; return 2; }
-  if [[ $rc -ne 0 ]]; then rm -f "$panes"; printf '%s\n' "$why"; return 1; fi
+  [[ $rc -eq 2 ]] && return 2
+  if [[ $rc -ne 0 ]]; then printf '%s\n' "$why"; return 1; fi
   # 재판정의 tab get 뒤에도 에이전트 목록·화면 조회가 이어진다. 그 사이 사용자가 탭을 나눴거나 글을 붙여넣었을 수
   #   있으므로 닫기 바로 앞에서 탭 이름·pane 수를 다시 보고, 이어서 재판정이 본 pane 의 입력 상자를 다시 읽는다.
   #   herdr 에 조건부 닫기가 없어 마지막 화면 읽기와 tab close 사이의 틈(herdr 호출 한 번)은 남는다.
   rc=0; why="$(_session_tab_shape_check "$slug" "$tab")" || rc=$?
-  [[ $rc -eq 2 ]] && { rm -f "$panes"; return 2; }
-  if [[ $rc -ne 0 ]]; then rm -f "$panes"; printf '%s\n' "$why"; return 1; fi
+  [[ $rc -eq 2 ]] && return 2
+  if [[ $rc -ne 0 ]]; then printf '%s\n' "$why"; return 1; fi
   while IFS= read -r pane || [[ -n "$pane" ]]; do
-    if ! why="$(_session_tab_input_check "$pane")"; then rm -f "$panes"; printf '%s\n' "$why"; return 1; fi
+    if ! why="$(_session_tab_input_check "$pane")"; then printf '%s\n' "$why"; return 1; fi
   done < "$panes"
-  rm -f "$panes"
 
-  tg="$(mktemp)" || { printf '임시 파일 생성 실패 — 탭을 닫지 않음\n'; return 1; }
-  _session_launch_run_with_timeout "${RD_LAUNCH_TIMEOUT:-5}" "$tg" herdr tab close "$tab"
+  _session_launch_run_with_timeout "${RD_LAUNCH_TIMEOUT:-5}" /dev/null herdr tab close "$tab"
   rc=$?
-  rm -f "$tg"
   if [[ $rc -ne 0 ]]; then printf '탭 닫기 실패\n'; return 1; fi
   return 0
-}
+)
 
 # 호출 세션(herdr pane) 생존 판정 — session_caller_alive 의 herdr 갈래입니다. return 0 생존 / 1 소실 / 2 판정 불가.
-sb_herdr_caller_alive() {  # <id>
+sb_herdr_caller_alive() (  # <id>
+  _sl_tmp_guard
   local id="$1" out
-  out="$(mktemp)" || return 2
-  command -v herdr >/dev/null 2>&1 || { rm -f "$out"; return 2; }
-  if ! _session_launch_agents_query pane_id "$out"; then rm -f "$out"; return 2; fi
-  if grep -qxF -- "$id" "$out"; then rm -f "$out"; return 0; fi
-  rm -f "$out"; return 1
-}
+  _sl_tmp out || return 2
+  command -v herdr >/dev/null 2>&1 || return 2
+  if ! _session_launch_agents_query pane_id "$out"; then return 2; fi
+  if grep -qxF -- "$id" "$out"; then return 0; fi
+  return 1
+)
 
 # ---- 줄기를 읽고 다루는 동작 --------------------------------------------------------
 #   /fr do 감시·마감(fr_do/watch.sh·close.sh·stream.sh), 호출 세션 자기 압축(fr_do/self_compact.sh), 발행 큐의 탭 정리
@@ -902,14 +901,14 @@ sb_herdr_screen() {  # <화면 ID> <줄 수>
 
 # 보이는 화면의 마지막 줄들(색이 든 글자 — ESC 순서 포함). 입력 상자의 흐린 추천 입력어와 쓰던 글을 가를 때 씁니다
 #   (_session_launch_input_state). 실패·시간 초과(RD_LAUNCH_TIMEOUT, 기본 5초)는 0 이 아닌 종료 코드입니다.
-sb_herdr_paint() {  # <화면 ID> <줄 수>
+sb_herdr_paint() (  # <화면 ID> <줄 수>
+  _sl_tmp_guard
   local f rc=0
-  f="$(mktemp)" || return 1
+  _sl_tmp f || return 1
   _session_launch_run_with_timeout "${RD_LAUNCH_TIMEOUT:-5}" "$f" herdr pane read "$1" --source visible --lines "$2" --format ansi || rc=$?
   [[ "$rc" -eq 0 ]] && cat "$f"
-  rm -f "$f"
   return "$rc"
-}
+)
 
 # 입력창에 글을 넣고 보냅니다. rc 0 보냄 / 1 실패. 대상의 상태는 미리 보지 않습니다(부르는 쪽이 봅니다).
 sb_herdr_send() {  # <대상> <글>
@@ -933,13 +932,14 @@ sb_herdr_tidy_target() {  # <slug>
 #   놓쳐 입력 대기로 보고하는 때가 있고, 창에 답하면 다시 작업하므로 다음 주기에 다시 봅니다(publish-tidy-retry-on-question-dialog).
 #   ready: 모두 입력 대기이거나 그 탭에 에이전트가 없음 — 닫을지는 tab_close 가 정합니다.
 #   herdr 명령이 없으면 기다려도 달라지지 않으므로 ready 입니다.
-sb_herdr_tidy_state() {  # <slug>
+sb_herdr_tidy_state() (  # <slug>
+  _sl_tmp_guard
   local tab f line busy=""
   tab="$(tasks_index_get "$1" launch-tab 2>/dev/null)"
   [[ -n "$tab" ]] || { printf 'none\n'; return 0; }
   command -v herdr >/dev/null 2>&1 || { printf 'ready\n'; return 0; }
-  f="$(mktemp)" || { printf 'busy\n'; return 0; }
-  if ! _session_launch_tab_states_query "$tab" "$f"; then rm -f "$f"; printf 'busy\n'; return 0; fi
+  _sl_tmp f || { printf 'busy\n'; return 0; }
+  if ! _session_launch_tab_states_query "$tab" "$f"; then printf 'busy\n'; return 0; fi
   while IFS= read -r line || [[ -n "$line" ]]; do
     case "${line%%$'\t'*}" in
       idle|done) [[ "$(_session_tab_pane_input_state "${line#*$'\t'}")" == dialog ]] && busy=1 ;;
@@ -947,6 +947,5 @@ sb_herdr_tidy_state() {  # <slug>
     esac
     [[ -n "$busy" ]] && break
   done < <(tail -n +2 "$f")
-  rm -f "$f"
   if [[ -n "$busy" ]]; then printf 'busy\n'; else printf 'ready\n'; fi
-}
+)

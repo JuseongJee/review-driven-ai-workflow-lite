@@ -287,8 +287,8 @@ run_turn_h() {
     RD_MODELS_CONFIG="$TMP/no-models.json" REVIEW_TOOLS_CONFIG="$TOOLS_OK" CODEX_HOME="$TMP/codex_home" "$@" \
     bash "$FAKE/run_review_turn.sh" "$s" >"$OUT" 2>"$ERR" || RC=$?
 }
-# gone <pid> — 3초 안에 끝나면 0
-gone() { local i; for ((i = 0; i < 30; i++)); do kill -0 "$1" 2>/dev/null || return 0; sleep 0.1; done; return 1; }
+# gone <pid> — 끝나면 바로 0. 상한 60초는 멈춤 방지용이다(느린 컴퓨터에서는 뷰어가 판정이 끝난 뒤에 뜨기도 한다)
+gone() { local i; for ((i = 0; i < 600; i++)); do kill -0 "$1" 2>/dev/null || return 0; sleep 0.1; done; return 1; }
 
 mk_sess sh1 3; judge_body '- F1 — 지금 고침 | 범주: 기본 경로 | 근거: x'
 run_turn_h "$S" HERDR_ENV=1 HERDR_PANE_ID=w:p1
@@ -302,7 +302,7 @@ if LC_ALL=C grep -q '[^ -~]' <(sed -n 2p "$TMP/herdr.log"); then fail "H1 pane �
 eq "$(sed -n 3p "$TMP/herdr.log")" "pane close tp:9" "H1 판정 뒤 같은 pane 을 닫음"
 in_file "$ERR" "판정 턴: 과정을 옆 herdr pane 에 보입니다" "H1 안내 줄"
 vpid="$(cat "$TMP/view.pid" 2>/dev/null)"
-if [[ -n "$vpid" ]] && gone "$vpid"; then pass "H1 판정을 돌린 프로세스가 끝나면 뷰어도 끝남"; else fail "H1 뷰어가 끝나지 않음 (pid=${vpid:-없음})"; [[ -n "$vpid" ]] && kill "$vpid" 2>/dev/null; fi
+if [[ -n "$vpid" ]] && gone "$vpid"; then pass "H1 판정을 돌린 프로세스가 끝나면 뷰어도 끝남"; else fail "H1 뷰어가 끝나지 않음 (pid=${vpid:-없음})"; case "$(ps -ww -o command= -p "${vpid:-0}" 2>/dev/null)" in *"$TMP/"*) kill "$vpid" 2>/dev/null ;; esac; fi   # 이 실행의 뷰어일 때만 끝낸다
 in_file "$TMP/view.out" "판정 턴 — claude / 모델 CLI 기본값 / 사유: 리뷰어 4회째 / 대상: F1 F2 (sessions/sh1)" "H1 pane 명령의 인용이 셸에서 풀려 머리 줄이 나옴"
 
 echo "=== H2 herdr 밖·무인 실행·끔 → herdr 를 부르지 않음 ==="
@@ -340,13 +340,20 @@ else
     printf '%s\n' '{"type":"assistant","message":{"content":[{"type":"text","text":"F1 은 기본 경로에서 재현됩니다."}]}}'
     printf '%s' '{"type":"result","subtype":"success","duration_ms":'
   } > "$V/.claude_output.NEW222"
-  sleep 2 & owner=$!
-  ( sleep 0.8; printf '%s\n' '98765}' >> "$V/.claude_output.NEW222" ) &
+  # 감시 대상(owner)은 뷰어가 이어 붙인 줄까지 낸 뒤에 끝낸다. 고정 2초로 두면 느린 컴퓨터에서 뷰어가 뜨기 전에 끝난다.
+  sleep 300 & owner=$!
   # shellcheck disable=SC2016
   bash -c 'source "$1" && judge_pane_view "${@:2}"' _ "$FAKE/review_common.sh" "$V" claude "$V/skip" "$owner" "머리 줄 V1" > "$V/out" 2>&1 &
   vp=$!
+  # view_has <문자열> — 뷰어 출력에 나올 때까지 기다린다(최대 120초, 뷰어가 먼저 끝나면 그만둔다). 나오지 않으면 아래 단언이 FAIL 한다.
+  view_has() { local t0=$SECONDS; until grep -qF -- "$1" "$V/out"; do (( SECONDS - t0 < 120 )) && jobs -pr | grep -qx "$vp" || return 1; sleep 0.1; done; }
+  view_has "F1 은 기본 경로에서 재현됩니다."
+  sleep 0.5   # 뷰어가 끊긴 줄의 앞부분을 읽을 틈
+  printf '%s\n' '98765}' >> "$V/.claude_output.NEW222"
+  view_has "끝 — "
+  if jobs -pr | grep -qx "$owner"; then kill "$owner"; fi
   wait "$owner" 2>/dev/null
-  if gone "$vp"; then pass "V1 감시 프로세스가 끝나면 뷰어도 끝남"; else fail "V1 뷰어가 끝나지 않음"; kill "$vp" 2>/dev/null; fi
+  if gone "$vp"; then pass "V1 감시 프로세스가 끝나면 뷰어도 끝남"; else fail "V1 뷰어가 끝나지 않음"; if jobs -pr | grep -qx "$vp"; then kill "$vp" 2>/dev/null; fi; fi
   in_file "$V/out" "머리 줄 V1" "V1 머리 줄"
   in_file "$V/out" "시작 — 모델 claude-mock" "V1 시작 줄"
   in_file "$V/out" "→ Read /x/turns/008_reviewer.md" "V1 도구 호출과 대상 파일"

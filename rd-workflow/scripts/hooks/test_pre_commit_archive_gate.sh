@@ -42,8 +42,13 @@ fx_thaw()   { [[ -n "${1:-}" && -d "$1" ]] && { chmod -R u+w "$1" 2>/dev/null; r
 fx_snap()   { find "$@" -print | LC_ALL=C sort; find "$@" -type f -exec cksum {} + | LC_ALL=C sort; }
 FX_BASE=""
 GIT_SEED=""
-_fx_cleanup_all() { fx_thaw "$FX_BASE"; fx_thaw "$GIT_SEED"; }
-trap 'cleanup_fixture; _fx_cleanup_all; _rd_gbl_cleanup' EXIT INT TERM
+# 임시 폴더는 모두 이 안에 만든다. $( … ) 안에서 만들어 경로를 아직 돌려받지 못한 것도 중단 때 함께 지워진다.
+FX_ROOT="$(mktemp -d)" || { echo "test_pre_commit_archive_gate.sh: 임시 디렉터리 생성 실패 (mktemp rc≠0, TMPDIR='${TMPDIR:-}')" >&2; exit 1; }
+_fx_cleanup_all() { fx_thaw "$FX_ROOT"; }
+trap 'cleanup_fixture; _fx_cleanup_all; _rd_gbl_cleanup' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+export TMPDIR="$FX_ROOT"   # 훅이 스스로 만드는 임시 파일과 알림 표시 폴더도 이 안에 둔다
 
 # make_fixture <source-fr-값(__NONE__=섹션 없음)> <fr상세파일 상대경로(__NONE__=생성 안 함)> <fr-status> [세션모드]
 # hook 은 script_dir/../../.. 를 project_root 로 계산 → fixture/rd-workflow/scripts/hooks 에 배치.
@@ -53,7 +58,7 @@ trap 'cleanup_fixture; _fx_cleanup_all; _rd_gbl_cleanup' EXIT INT TERM
 make_fixture() {
   local src_val="$1" fr_rel="$2" fr_status="$3" sess_mode="${4:-resolved}"
   local fixture
-  fixture="$(mktemp -d)" || { echo "test_pre_commit_archive_gate.sh: 임시 디렉터리 생성 실패 (mktemp rc≠0, TMPDIR='${TMPDIR:-}')" >&2; return 1; }
+  fixture="$(mktemp -d "$FX_ROOT/fx.XXXXXX")" || { echo "test_pre_commit_archive_gate.sh: 임시 디렉터리 생성 실패 (mktemp rc≠0, TMPDIR='${TMPDIR:-}')" >&2; return 1; }
   [[ -n "$fixture" && -d "$fixture" ]] || { echo "test_pre_commit_archive_gate.sh: 임시 디렉터리 경로 검증 실패 (TMPDIR='${TMPDIR:-}')" >&2; return 1; }
   # 공통부(스크립트 사본 5개·task-state·resolved 세션)는 FX_BASE 를 복제한다. 스캐너·판정 awk
   # 복사 누락은 폴백 판정으로 흡수되어 테스트가 헛통과하므로 FX_BASE 생성 시 명시적으로 중단시킨다.
@@ -121,7 +126,7 @@ ITEM="rd-workflow-workspace/backlog/items/2026-01-01-t1.md"
 # 시나리오가 enforcement 경로 도달을 전제하기 때문이다.
 make_fx_base() {
   local b
-  b="$(mktemp -d)" || { echo "test_pre_commit_archive_gate.sh: 임시 디렉터리 생성 실패 (mktemp rc≠0, TMPDIR='${TMPDIR:-}')" >&2; return 1; }
+  b="$(mktemp -d "$FX_ROOT/fx.XXXXXX")" || { echo "test_pre_commit_archive_gate.sh: 임시 디렉터리 생성 실패 (mktemp rc≠0, TMPDIR='${TMPDIR:-}')" >&2; return 1; }
   [[ -n "$b" && -d "$b" ]] || return 1
   FX_BASE="$b"
   mkdir -p "$b/rd-workflow/scripts/hooks"
@@ -358,7 +363,7 @@ ITEM_D="rd-workflow-workspace/backlog/items/2026-01-01-d.md"
 
 make_multi_fixture() {
   local fixture
-  fixture="$(mktemp -d)" || { echo "test_pre_commit_archive_gate.sh: 임시 디렉터리 생성 실패 (mktemp rc≠0, TMPDIR='${TMPDIR:-}')" >&2; return 1; }
+  fixture="$(mktemp -d "$FX_ROOT/fx.XXXXXX")" || { echo "test_pre_commit_archive_gate.sh: 임시 디렉터리 생성 실패 (mktemp rc≠0, TMPDIR='${TMPDIR:-}')" >&2; return 1; }
   [[ -n "$fixture" && -d "$fixture" ]] || { echo "test_pre_commit_archive_gate.sh: 임시 디렉터리 경로 검증 실패 (TMPDIR='${TMPDIR:-}')" >&2; return 1; }
   fx_clone "$FX_BASE" "$fixture" || { echo "test_pre_commit_archive_gate.sh: FX_BASE 복제 실패" >&2; return 1; }
   printf '%s\n' "# Change Request" "" "## Source FR" \
@@ -422,7 +427,7 @@ eval "$3"
 RUNEOF
 
 cleanup_runner() { [[ -n "${_SC_RUNNER:-}" ]] && rm -f "$_SC_RUNNER"; }
-trap 'cleanup_fixture; cleanup_runner; _fx_cleanup_all; _rd_gbl_cleanup' EXIT INT TERM
+trap 'cleanup_fixture; cleanup_runner; _fx_cleanup_all; _rd_gbl_cleanup' EXIT
 
 # sc_run <fixture> <project_root> <cwd> <코드> — stdout 만 돌려줍니다.
 # project_root 를 fixture 와 따로 받는 것이 이식성 케이스(§6 의 2)의 핵심입니다 — 하위
@@ -457,7 +462,7 @@ assert_ne() {
 # set_state_status <fixture> <status> — task-state 의 status 를 바꿉니다 (sed -i 비의존).
 set_state_status() {
   local f="$1/rd-workflow-workspace/.lifecycle/task-state" tmp
-  tmp="$(mktemp "${TMPDIR:-/tmp}/rd-ts.XXXXXX")" || { echo "test_pre_commit_archive_gate.sh: 임시 파일 생성 실패 (mktemp rc≠0, TMPDIR='${TMPDIR:-}')" >&2; return 1; }
+  tmp="$(mktemp "$FX_ROOT/rd-ts.XXXXXX")" || { echo "test_pre_commit_archive_gate.sh: 임시 파일 생성 실패 (mktemp rc≠0, TMPDIR='${TMPDIR:-}')" >&2; return 1; }
   [[ -n "$tmp" && -f "$tmp" ]] || { echo "test_pre_commit_archive_gate.sh: 임시 파일 경로 검증 실패 (TMPDIR='${TMPDIR:-}')" >&2; return 1; }
   awk -v s="$2" '/^status=/{print "status=" s; next} {print}' "$f" > "$tmp" && mv "$tmp" "$f"
 }
@@ -500,7 +505,7 @@ CFGEOF
 # git config 에 절대 경로가 없으므로 복제해도 유효합니다 (index stat 어긋남은 porcelain 이 흡수).
 make_git_fixture() {
   local fixture
-  fixture="$(mktemp -d)" || { echo "test_pre_commit_archive_gate.sh: 임시 디렉터리 생성 실패 (mktemp rc≠0, TMPDIR='${TMPDIR:-}')" >&2; return 1; }
+  fixture="$(mktemp -d "$FX_ROOT/fx.XXXXXX")" || { echo "test_pre_commit_archive_gate.sh: 임시 디렉터리 생성 실패 (mktemp rc≠0, TMPDIR='${TMPDIR:-}')" >&2; return 1; }
   [[ -n "$fixture" && -d "$fixture" ]] || return 1
   fx_clone "$GIT_SEED" "$fixture" || { echo "test_pre_commit_archive_gate.sh: GIT_SEED 복제 실패" >&2; return 1; }
   printf '%s' "$fixture"
@@ -791,7 +796,7 @@ assert_ne "hash-portability 2b: 개행 포함 파일명의 변경도 해시에 �
 
 # ls-tree 실패 주입: PATH 앞단의 git shim 이 `ls-tree` 만 nonzero 로 만들고 나머지 인자는
 # 그대로 실제 git 에 넘깁니다. 저장소를 훼손하지 않는 좁은 주입입니다.
-SHIM_DIR="$(mktemp -d "${TMPDIR:-/tmp}/rd-shim.XXXXXX")" || { echo "test_pre_commit_archive_gate.sh: 임시 디렉터리 생성 실패 (mktemp rc≠0, TMPDIR='${TMPDIR:-}')" >&2; exit 1; }
+SHIM_DIR="$(mktemp -d "$FX_ROOT/rd-shim.XXXXXX")" || { echo "test_pre_commit_archive_gate.sh: 임시 디렉터리 생성 실패 (mktemp rc≠0, TMPDIR='${TMPDIR:-}')" >&2; exit 1; }
 [[ -n "$SHIM_DIR" && -d "$SHIM_DIR" ]] || { echo "test_pre_commit_archive_gate.sh: 임시 디렉터리 경로 검증 실패 (TMPDIR='${TMPDIR:-}')" >&2; exit 1; }
 REAL_GIT="$(command -v git)"
 cat > "$SHIM_DIR/git" <<SHIMEOF
@@ -875,7 +880,7 @@ GT_ROOT=""; GT_M=""; GT_W=""; GT_O=""
 # make_git_fx <M 도 차단 조건이면 1>
 make_git_fx() {
   local m_block="${1:-0}" g="git -c user.name=t -c user.email=t@t -c commit.gpgsign=false"
-  GT_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/rd-ag-wt.XXXXXX")" || return 1
+  GT_ROOT="$(mktemp -d "$FX_ROOT/rd-ag-wt.XXXXXX")" || return 1
   _current_fixture="$GT_ROOT"
   GT_M="$GT_ROOT/M"; GT_W="$GT_ROOT/W"; GT_O="$GT_ROOT/O"
   mkdir -p "$GT_M" "$GT_O" || return 1

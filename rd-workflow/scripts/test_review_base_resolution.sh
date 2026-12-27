@@ -25,6 +25,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 RD_SRC="$(cd "${SCRIPT_DIR}/.." && pwd)"
 # 손으로 종결한 세션은 seal 이 거부하므로, 리뷰어 턴 실행 기록을 제품 함수로 남기는 fixture.
 . "${SCRIPT_DIR}/fixtures/review_run_fixture.sh"
+. "${SCRIPT_DIR}/fixtures/case_filter.sh"
 
 # 전역·시스템 git 설정 간섭 차단 (test_integration.sh 와 같은 이유).
 export GIT_CONFIG_GLOBAL=/dev/null
@@ -45,7 +46,8 @@ WORK="$(cd "$WORK" && pwd -P)"
 JOB_NAMES=(); JOB_PIDS=()
 cleanup() {
   local p
-  for p in ${JOB_PIDS[@]+"${JOB_PIDS[@]}"}; do [[ -z "$p" ]] || kill "$p" 2>/dev/null; done
+  # 먼저 끝난 묶음의 PID 는 다른 시험이 새로 받았을 수 있어, 셸의 작업표에서 아직 도는 것만 끝냅니다.
+  for p in $(jobs -pr); do kill "$p" 2>/dev/null; done
   chmod -R u+w "$WORK" 2>/dev/null; rm -rf "$WORK"
 }
 trap cleanup EXIT
@@ -1947,7 +1949,9 @@ reviewer_turn "$RB" "$SB"
 has "AC Enforcement" "$(cat "${OUT}/last-prompt.txt")" "15b: 보관본이 없으면 루트 REQUEST.md 로 판정(종전 경고 유지)"
 }
 
-for j in job_base_a job_base_b job_10b job_seal_main job_resnap job_seal_args job_evidence_size job_rr_a job_rr_b job_submodule_rr_c job_archived_request; do
+JOBS="job_base_a job_base_b job_10b job_seal_main job_resnap job_seal_args job_evidence_size job_rr_a job_rr_b job_submodule_rr_c job_archived_request"
+rd_check_case_names RD_TEST_JOBS "$JOBS" || exit 2
+for j in $JOBS; do
   if [[ -z "${RD_TEST_JOBS:-}" || " ${RD_TEST_JOBS} " == *" $j "* ]]; then job "$j"; fi
 done
 collect

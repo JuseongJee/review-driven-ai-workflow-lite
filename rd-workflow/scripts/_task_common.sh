@@ -706,22 +706,23 @@ task_resolve_launch() {
 #   rc 0: 살아 있음 확인, stdout 근거 한 줄(예: `claude 프로세스 cwd 일치`).
 #   rc 1: 확인 못함, stdout 사유 한 줄(ended → `관측된 세션 없음`, unknown → judge 의 사유).
 #   같은 worktree 에서 도는 다른 claude 프로세스도 살아 있음으로 본다 — 오인은 「지우지 않음」 쪽으로 기운다.
-_task_session_cwd_alive() {
+#   몸통이 하위 셸이라 관측 도중 끊겨도 임시 디렉터리가 남지 않습니다(session_launch.sh 의 _sl_tmp_guard).
+_task_session_cwd_alive() (
+  _sl_tmp_guard
   local slug="${1-}" wt="${2-}" backend="${3:-herdr}" d ast pst verdict
   if [[ -z "$wt" ]]; then printf 'worktree 경로 없음\n'; return 1; fi
-  d="$(mktemp -d)" || { printf '관측 임시 디렉터리 생성 실패\n'; return 1; }
+  _sl_tmp d -d || { printf '관측 임시 디렉터리 생성 실패\n'; return 1; }
   [[ -n "$d" && -d "$d" ]] || { printf '관측 임시 디렉터리 경로 검증 실패\n'; return 1; }
   ast="$(session_observe_agents "$d/agents")"
   pst="$(session_observe_procs "$d/procs")"
   verdict="$(session_ended_judge "$slug" "$wt" "$ast" "$d/agents" "$pst" "$d/procs" "$backend")"
-  rm -rf "$d"
   case "$verdict" in
     alive$'\t'*)   printf '%s\n' "${verdict#alive$'\t'}"; return 0 ;;
     ended)         printf '관측된 세션 없음\n'; return 1 ;;
     unknown$'\t'*) printf '%s\n' "${verdict#unknown$'\t'}"; return 1 ;;
     *)             printf '관측 상태 이상\n'; return 1 ;;
   esac
-}
+)
 
 # _task_resolve_launch_commit <slug> <exp_launch> <exp_wt> <exp_token> <new_launch> [<retry_suffix>]
 #   — resolve-launch 의 모든 확정 갈래가 쓰는 공용 확정. 관측은 락 밖에서 했으므로, 락 아래에서
@@ -731,10 +732,13 @@ _task_session_cwd_alive() {
 #   행 존재는 slug 칸으로 본다 — launch 키가 없는 행도 있는 행이다.
 #   <retry_suffix> 는 저장 실패 때 안내하는 재시도 명령 끝에 붙인다(예: ` --assume-ended`).
 #   rc 0: 확정. rc 1: 락 실패·색인 변경·저장 실패 — 색인은 그대로이고 문구는 이 함수가 stderr 로 낸다.
-_task_resolve_launch_commit() {  # <slug> <exp-launch> <exp-wt> <exp-token> <new-launch> [<retry-suffix>] [<k=v>...]
+#   몸통이 하위 셸이라 부른 쪽 trap 은 그대로다. 어떻게 끝나든 락을 풀고, Ctrl-C 를 받으면 INT 로 끝나 부른 셸도 함께 멈춘다.
+_task_resolve_launch_commit() (  # <slug> <exp-launch> <exp-wt> <exp-token> <new-launch> [<retry-suffix>] [<k=v>...]
   local slug="$1" exp_launch="$2" exp_wt="$3" exp_token="$4" new_launch="$5" retry_suffix="${6-}"
   local -a extra=()
   [[ $# -gt 6 ]] && extra=("${@:7}")
+  trap 'tasks_lock_release' EXIT
+  trap '_task_resolve_launch_on_int' INT
   tasks_lock_acquire "resolve-launch" "$slug" || {
     echo "resolve-launch: 락을 얻지 못했습니다 — 잠시 후 다시 시도하세요." >&2
     return 1
@@ -745,17 +749,20 @@ _task_resolve_launch_commit() {  # <slug> <exp-launch> <exp-wt> <exp-token> <new
   cur_wt="$(tasks_index_get "$slug" worktree-path 2>/dev/null)" || cur_wt=""
   cur_token="$(tasks_index_get "$slug" launch-token 2>/dev/null)" || cur_token=""
   if [[ -z "$cur_row" || "$cur_launch" != "$exp_launch" || "$cur_wt" != "$exp_wt" || "$cur_token" != "$exp_token" ]]; then
-    tasks_lock_release
     echo "resolve-launch: '${slug}' 의 색인이 확인 중에 바뀌어(launch=${cur_launch:-없음}) 확정하지 않았습니다 — bash rd-workflow/scripts/rd task status 로 상태를 본 뒤 다시 실행하십시오." >&2
     return 1
   fi
   if ! tasks_index_upsert "$slug" "launch=${new_launch}" ${extra[@]+"${extra[@]}"}; then
-    tasks_lock_release
     echo "resolve-launch: '${slug}' 색인 저장에 실패해 launch=${exp_launch:-(빈 값)} 가 남아 있습니다 — 같은 명령으로 다시 시도하십시오: bash rd-workflow/scripts/rd task resolve-launch ${slug}${retry_suffix}" >&2
     return 1
   fi
-  tasks_lock_release
   return 0
+)
+_task_resolve_launch_on_int() {
+  tasks_lock_release
+  echo "resolve-launch: 명령이 중간에 멈췄습니다 — bash rd-workflow/scripts/rd task status 로 상태를 본 뒤 다시 실행하십시오." >&2
+  trap - EXIT INT
+  kill -INT "$(exec /bin/sh -c 'echo $PPID')"   # 이 하위 셸 자신($$ 는 부른 셸이다)
 }
 
 # _task_resolve_launch_failed <slug> — task_resolve_launch 의 failed 갈래.

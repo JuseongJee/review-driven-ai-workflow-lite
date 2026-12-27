@@ -21,6 +21,8 @@ source "$SCRIPT_DIR/_dup_guard.sh"
 # 여기서 복제하지 않는다. _task_common.sh 가 tasks_index_*·tasks_lock_*(Task 1) 도
 # 함께 source 한다.
 source "$SCRIPT_DIR/../_task_common.sh"
+# Ctrl-C 를 받으면 다음 단계로 가지 않고 INT 로 끝낸다(이유와 싣기 뒤에 거는 까닭은 archive.sh 의 같은 trap).
+trap 'trap - INT; kill -INT $$' INT
 
 # ===========================================================================
 # promote_rollback.sh — 여러 FR 작업을 worktree 로 동시에 진행할 수 있게 되면서
@@ -219,6 +221,20 @@ fi
 
 # --- 공유 색인 락 — 실패하면 무변경 종료. rc 1(정상 점유 중)과 rc 2(owner 불확실 —
 #     회수해야 풀린다)는 안내를 구분한다(promote.sh 와 같은 계약). ---
+# macOS 기본 bash 3.2 는 set -e 와 EXIT trap 이 함께 있으면 미정의 변수로 죽을 때 종료 코드를 0 으로 둔다(trap 이 없으면 1).
+#   그래서 끝까지 갔다는 표시(_DONE) 없이 0 으로 끝나면 실패로 바꾼다. trap 을 건 뒤의 정상 종료는 exit 0 대신 leave 로 한다.
+#   TERM 같은 신호로 끝날 때도 trap 의 $? 가 0 일 수 있어 같은 안내가 나온다(TERM 의 종료 상태는 그대로다). 그래서 안내는 원인을 하나로 단정하지 않는다.
+_DONE=0
+leave() { _DONE=1; exit 0; }
+_rb_derr=""
+_rollback_on_exit() {
+  local ec=$?
+  [[ -z "$_rb_derr" || "$_rb_derr" == /dev/null ]] || rm -f "$_rb_derr" || true
+  tasks_lock_release || true   # 이 셸이 쥔 락만 푼다
+  if [[ "$ec" -eq 0 && "$_DONE" -eq 0 ]]; then echo "rollback: 명령이 중간에 멈췄습니다(위에 오류가 있으면 그 오류, 없으면 종료 신호 때문입니다). 끝나지 않은 것으로 보십시오." >&2; exit 1; fi
+  return 0
+}
+trap '_rollback_on_exit' EXIT
 if tasks_lock_acquire rollback "$SLUG"; then
   :
 else
@@ -230,22 +246,6 @@ else
   fi
   exit 1
 fi
-LOCK_HELD=1
-# macOS 기본 bash 3.2 는 set -e 와 EXIT trap 이 함께 있으면 미정의 변수로 죽을 때 종료 코드를 0 으로 둔다(trap 이 없으면 1).
-#   그래서 끝까지 갔다는 표시(_DONE) 없이 0 으로 끝나면 실패로 바꾼다. trap 을 건 뒤의 정상 종료는 exit 0 대신 leave 로 한다.
-#   TERM 같은 신호로 끝날 때도 trap 의 $? 가 0 일 수 있어 같은 안내가 나온다(TERM 의 종료 상태는 그대로다). 그래서 안내는 원인을 하나로 단정하지 않는다.
-_DONE=0
-leave() { _DONE=1; exit 0; }
-_rollback_on_exit() {
-  local ec=$?
-  if [[ "${LOCK_HELD:-0}" -eq 1 ]]; then
-    tasks_lock_release
-    LOCK_HELD=0
-  fi
-  if [[ "$ec" -eq 0 && "$_DONE" -eq 0 ]]; then echo "rollback: 명령이 중간에 멈췄습니다(위에 오류가 있으면 그 오류, 없으면 종료 신호 때문입니다). 끝나지 않은 것으로 보십시오." >&2; exit 1; fi
-  return 0
-}
-trap '_rollback_on_exit' EXIT
 
 # 기동 예약(launching) 중이거나 확정되지 않은(unknown) 세션은 되돌리지 않는다 —
 # promote.sh 는 worktree 부착·branch 체크아웃·색인 등록을 먼저 끝낸 뒤 launch=launching
@@ -401,6 +401,7 @@ if [[ -n "$_RB_TIP" && "$(detect_remote_mode 2>/dev/null)" == "remote" ]]; then
   dup_claim_delete "$project_root" "$SLUG" "$_RB_TIP" 2>"$_rb_derr" || _rb_drc=$?
   _rb_dwhy="$(head -1 "$_rb_derr" 2>/dev/null)"
   [[ "$_rb_derr" == /dev/null ]] || rm -f "$_rb_derr"
+  _rb_derr=""
   case "$_rb_drc" in
     0) if [[ -n "$DUP_DELETE_REMOTE_OID" ]]; then
          printf 'rollback: 원격 착수 표시 fr/%s 를 지웠습니다\n' "$SLUG"

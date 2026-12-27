@@ -465,7 +465,7 @@ FAKE
 }
 setup_fake_gh
 
-st() { OUT="$(PATH="$TMP/fakebin:$PATH" RD_PR_CHECK_TIMEOUT="${TO:-15}" tp_pr_state https://example.invalid/o/r/pull/1)"; RC=$?; }
+st() { OUT="$(PATH="$TMP/fakebin:$PATH" RD_PR_CHECK_TIMEOUT="${TO:-300}" tp_pr_state https://example.invalid/o/r/pull/1)"; RC=$?; }
 mkjson() { printf '%s\n' "$1" >"$TMP/pr.json"; export FAKE_GH_JSON="$TMP/pr.json"; }
 
 t_pr_state_parse() {
@@ -493,27 +493,42 @@ t_pr_state_parse() {
 }
 t_pr_state_parse
 
-# 시한 안에 끝난 _rd_run_limited 는 감시 sleep 을 남기지 않습니다. 남으면 호출부 프로세스 그룹이 시한(여기 30초)까지
+# pids_gone <초> <pid 또는 -그룹>... — 모두 끝날 때까지 기다립니다(상한 안에 끝나면 rc 0). 회수를 보는 사례는 남으면 안 되는 프로세스를
+#   이 상한보다 오래 살게 띄웁니다. 그래야 회수가 늦은 기계는 통과하고, 회수하지 않는 구현은 스스로 끝난 것과 섞이지 않고 잡힙니다.
+pids_gone() {
+  local end=$((SECONDS + $1)) p left; shift
+  while :; do
+    left=0; for p in "$@"; do ! kill -0 -- "$p" 2>/dev/null || left=1; done
+    [[ "$left" == 1 ]] || return 0
+    [[ "$SECONDS" -lt "$end" ]] || return 1
+    sleep 0.1
+  done
+}
+
+# 원격 대역이 띄우는 전송 하위 프로세스의 수명(약 600초). 소수부가 실행마다 달라, 명령줄만 보고도 이 실행의 대역인지 가립니다.
+LAG_SLEEP="600.$(printf '%05d%05d' "$(( $$ % 100000 ))" "$RANDOM")"
+# kill_lag_child <pid>: 남은 전송 하위 프로세스를 끝냅니다. 그 번호를 새로 받은 다른 프로세스면 보내지 않습니다. 비교를 돌린 그룹에
+#   남은 상한 감시·타이머(길어야 600초)는 스스로 끝나고 다른 그룹과 구별할 수 없어 신호를 보내지 않습니다.
+kill_lag_child() { [[ "$(ps -o command= -p "$1" 2>/dev/null)" != "sleep $LAG_SLEEP" ]] || kill -KILL "$1" 2>/dev/null; }
+
+# 시한 안에 끝난 _rd_run_limited 는 감시 sleep 을 남기지 않습니다. 남으면 호출부 프로세스 그룹이 시한(여기 120초)까지
 # 비지 않아, 큐 발행이 archive 출력 기다리기 상한(30초)까지 멈춥니다. 호출을 자기 그룹으로 띄워 반환 뒤 그룹이 비는지 봅니다.
 # TERM 을 무시하는 호출 셸(`trap '' TERM`)에서도 정상 종료가 시한까지 지연되지 않아야 합니다.
 t_run_limited_no_leftover() {
-  local mode p i alive t0 el
+  local mode p alive t0 el
   for mode in normal ignore-term; do
     alive=1; t0=$SECONDS
     set -m
-    bash -c '[[ "$2" == ignore-term ]] && trap "" TERM; source "$1"; _rd_run_limited 30 /dev/null true >/dev/null' \
+    bash -c '[[ "$2" == ignore-term ]] && trap "" TERM; source "$1"; _rd_run_limited 120 /dev/null true >/dev/null' \
       _ "$SCRIPT_DIR/../_submodule_common.sh" "$mode" &
     p=$!
     set +m
     wait "$p"
     el=$((SECONDS - t0))
-    for ((i = 0; i < 20; i++)); do
-      kill -0 -- "-$p" 2>/dev/null || { alive=0; break; }
-      sleep 0.1
-    done
+    pids_gone 60 "-$p" && alive=0
     eq "_rd_run_limited 정상 종료 뒤 프로세스 그룹이 빔 ($mode)" "$alive" "0"
-    eq "_rd_run_limited 정상 종료가 시한을 기다리지 않음 ($mode)" "$([[ "$el" -lt 10 ]] && echo yes || echo "no ${el}초")" "yes"
-    kill -KILL -- "-$p" 2>/dev/null || true
+    eq "_rd_run_limited 정상 종료가 시한을 기다리지 않음 ($mode)" "$([[ "$el" -lt 60 ]] && echo yes || echo "no ${el}초")" "yes"
+    # 남은 감시(최대 120초)는 스스로 끝나므로 신호를 보내지 않습니다. 그 그룹 번호를 새로 받은 다른 프로세스와 구별할 수 없습니다.
   done
 }
 t_run_limited_no_leftover
@@ -522,55 +537,103 @@ t_run_limited_no_leftover
 #   명령이 감시의 `sleep 4271` 을 pgrep 으로 찾아 PID 를 남기고, 반환 뒤 그 PID 가 죽었는지 봅니다(옛 test_publish_queue.sh G4b(1)).
 #   같은 머신의 다른 검증이 띄운 `sleep 4271` 을 잡지 않게, 실행기 셸($PPID)의 자식(감시 서브셸) 아래 sleep 만 찾고
 #   정확히 1개일 때만 기록합니다. 그 밖이면 명령이 rc 1 로 끝나 첫 단언이 FAIL 합니다.
+#   정상 종료 경로가 더 기다리지 않는지는 벽시계가 아니라 실행기가 부른 sleep 의 기록(감시의 4271 하나뿐)으로 봅니다.
 #   pgrep 이 프로세스 목록을 얻지 못하는 환경(macOS 기본 PATH 의 「Cannot get process list」)에서는 건너뛰고 표식을 냅니다.
 t_run_limited_watchdog_reaped() {
-  local wf="$TMP/rlwd.pid" res
+  local wf="$TMP/rlwd.pid" sl="$TMP/rlwd.sleeps" res
   if ! pgrep -f . >/dev/null 2>&1; then
     printf 'env-skip: test_team_publish_common t_run_limited_watchdog_reaped — pgrep 으로 프로세스 목록을 얻을 수 없는 환경(감시 sleep 관측 불가)\n' >&2
     return 0
   fi
-  res="$(bash -c 'source "$1"; s=$SECONDS; rc=0
+  res="$(bash -c 'source "$1"; sl="$3"; rc=0
+    sleep() { echo "$1" >>"$sl"; command sleep "$@"; }
     _rd_run_limited 4271 /dev/null bash -c '"'"'f="$1"; t0=$SECONDS
       while :; do
         p=""; for w in $(pgrep -P "$PPID"); do [[ "$w" == "$$" ]] || p="$p $(pgrep -P "$w" -x sleep)"; done
         set -- $p; [[ $# -eq 0 ]] || break
-        [[ $((SECONDS - t0)) -lt 10 ]] || exit 1; sleep 0.05
+        [[ $((SECONDS - t0)) -lt 120 ]] || exit 1; sleep 0.05
       done
       [[ $# -eq 1 ]] || exit 1; echo "$1" > "$f"'"'"' _ "$2" >/dev/null || rc=$?
-    printf "rc=%s el=%s\n" "$rc" "$((SECONDS - s))"' _ "$SCRIPT_DIR/../_submodule_common.sh" "$wf" 2>/dev/null)"
-  eq "_rd_run_limited 감시 sleep 관측 뒤 정상 종료 → rc 0, 2초 안" "$([[ "$res" == "rc=0 el="[0-2] ]] && echo yes || echo "no $res")" "yes"
+    printf "rc=%s\n" "$rc"' _ "$SCRIPT_DIR/../_submodule_common.sh" "$wf" "$sl" 2>/dev/null)"
+  eq "_rd_run_limited 감시 sleep 관측 뒤 정상 종료 → rc 0, 더 기다리지 않음" "$res sleep=$(tr '\n' ' ' <"$sl")" "rc=0 sleep=4271 "
   eq "_rd_run_limited 정상 종료 뒤 감시 sleep 이 남지 않음" \
-    "$([[ -s "$wf" ]] && ! kill -0 "$(cat "$wf")" 2>/dev/null && echo yes || echo "no pid=$(cat "$wf" 2>/dev/null)")" "yes"
+    "$([[ -s "$wf" ]] && pids_gone 60 "$(cat "$wf")" && echo yes || echo "no pid=$(cat "$wf" 2>/dev/null)")" "yes"
 }
 t_run_limited_watchdog_reaped
 
-# 시간 초과: 부모는 TERM 으로 끝나고 자식만 TERM 을 무시해도 그룹 KILL 로 상한 + 4초 안에 rc 124 로 돌아오고 둘 다 남지 않습니다.
-#   상한 시계(`sleep 1`)는 가짜 명령이 pid 두 개를 남긴 뒤에 시작하게 하고, 경과도 그때부터 잽니다. 부하가 크면 가짜 명령이
+# 시간 초과: 부모는 TERM 으로 끝나고 자식만 TERM 을 무시해도 그룹 KILL 로 rc 124 로 돌아오고 둘 다 남지 않습니다.
+#   상한 시계(`sleep 1`)는 가짜 명령이 pid 두 개를 남긴 뒤에 시작하게 합니다. 부하가 크면 가짜 명령이
 #   뜨기 전에 상한이 먼저 끝나 pid 가 비기 때문입니다. 기다리는 횟수는 끝이 있어, 명령이 끝내 뜨지 않으면 pid 단언이 실패합니다.
+#   「상한 + 4초」 는 벽시계가 아니라 실행기가 요청한 sleep 의 합(상한 1 + 유예 2 + 0.1초씩 최대 20번)으로 봅니다. 벽시계는 120초를 사는
+#   자식이 스스로 끝나기를 기다리지 않았는지만 가립니다.
 #   호출부 stderr 는 비어 있어야 합니다(옛 rd_run_limited 의 `wait 2>/dev/null` 을 합치며 들였습니다).
 #   (옛 test_publish_queue.sh G4b(2). _merge_precheck.sh 의 실행기를 _rd_run_limited 로 합치며 옮겼습니다.)
 t_run_limited_timeout() {
-  local pp="$TMP/rlto.ppid" cp="$TMP/rlto.cpid" ef="$TMP/rlto.err" sf="$TMP/rlto.start" res
-  res="$(bash -c 'source "$1"; cp="$3" sf="$4"; rc=0
+  local pp="$TMP/rlto.ppid" cp="$TMP/rlto.cpid" ef="$TMP/rlto.err" sf="$TMP/rlto.start" sl="$TMP/rlto.sleeps" res el req
+  res="$(bash -c 'source "$1"; cp="$3" sf="$4" sl="$5"; rc=0
     sleep() {
       local i=0
+      echo "$1" >>"$sl"
       if [[ "$1" == 1 ]]; then
         while [[ ! -s "$cp" && "$i" -lt 1200 ]]; do command sleep 0.1; i=$((i + 1)); done
         date +%s > "$sf"
       fi
       command sleep "$@"
     }
-    _rd_run_limited 1 /dev/null bash -c '"'"'echo $$ > "$1"; (trap "" TERM; exec sleep 30) & echo $! > "$2"; wait'"'"' _ "$2" "$3" >/dev/null || rc=$?
-    printf "rc=%s el=%s\n" "$rc" "$(($(date +%s) - $(cat "$sf")))"' _ "$SCRIPT_DIR/../_submodule_common.sh" "$pp" "$cp" "$sf" 2>"$ef")"
-  eq "_rd_run_limited TERM 무시 자식 → rc 124, 5초 안" "$([[ "$res" == "rc=124 el="[0-5] ]] && echo yes || echo "no $res")" "yes"
+    _rd_run_limited 1 /dev/null bash -c '"'"'echo $$ > "$1"; (trap "" TERM; exec sleep 120) & echo $! > "$2"; wait'"'"' _ "$2" "$3" >/dev/null || rc=$?
+    printf "rc=%s el=%s\n" "$rc" "$(($(date +%s) - $(cat "$sf")))"' _ "$SCRIPT_DIR/../_submodule_common.sh" "$pp" "$cp" "$sf" "$sl" 2>"$ef")"
+  el="${res##*el=}"; req="$(awk '{t += $1} END {print (t >= 3 && t <= 5.01) ? "ok" : t}' "$sl")"
+  eq "_rd_run_limited TERM 무시 자식 → rc 124, 기다림 요청 5초 안" "$([[ "$res" == "rc=124 el="* && "$el" -lt 60 && "$req" == ok ]] && echo yes || echo "no $res sleep 합=$req")" "yes"
   eq "_rd_run_limited 시간 초과 뒤 부모·자식 모두 종료" \
-    "$([[ -s "$pp" && -s "$cp" ]] && ! kill -0 "$(cat "$pp")" 2>/dev/null && ! kill -0 "$(cat "$cp")" 2>/dev/null && echo yes || echo "no parent=$(cat "$pp" 2>/dev/null) child=$(cat "$cp" 2>/dev/null)")" "yes"
+    "$([[ -s "$pp" && -s "$cp" ]] && pids_gone 30 "$(cat "$pp")" "$(cat "$cp")" && echo yes || echo "no parent=$(cat "$pp" 2>/dev/null) child=$(cat "$cp" 2>/dev/null)")" "yes"
   # 시간 초과 안내는 호출부가 냅니다. 셸의 작업 알림(「Terminated」·「Killed」)이 호출부 stderr 에 섞이지 않아야 합니다.
   eq "_rd_run_limited 시간 초과가 호출부 stderr 에 셸 작업 알림을 남기지 않음" "$(cat "$ef")" ""
 }
 t_run_limited_timeout
 
+# 시간 초과로 명령 그룹이 모두 끝났으면 마지막 KILL 을 보내지 않습니다. 빈 그룹의 번호는 다른 프로그램이 새로 받을 수 있습니다.
+#   이미 없는 대상에 보낸 신호만 적습니다.
+t_run_limited_no_dead_signal() {
+  local df="$TMP/rlds.dead" res
+  : >"$df"
+  # 둘째 명령은 TERM 을 무시해 감시가 KILL 로 끝냅니다. 그 KILL 로 깨어난 부모가 막 끝난 감시에 신호를 보내던 자리입니다.
+  # 겹침이 매번 드러나게 작업표를 읽은 뒤 0.5초 멈춥니다.
+  res="$(bash -c 'source "$1"; dead="$2"; rc=0
+    kill() { [[ "$1" == -0 ]] || builtin kill -0 -- "${@: -1}" 2>/dev/null || echo "$*" >>"$dead"; builtin kill "$@"; }
+    jobs() { builtin jobs "$@"; sleep 0.5; }
+    _rd_run_limited 1 /dev/null sleep 30 || rc=$?
+    printf "rc=%s" "$rc"; rc=0
+    _rd_run_limited 1 /dev/null sh -c "trap \"\" TERM; exec sleep 30" || rc=$?
+    printf ",%s" "$rc"' _ "$SCRIPT_DIR/../_submodule_common.sh" "$df" 2>/dev/null)"
+  eq "_rd_run_limited 시간 초과로 끝난 그룹과 감시에 신호를 더 보내지 않음" "$res dead=$(tr '\n' ' ' <"$df")" "rc=124,124 dead="
+}
+t_run_limited_no_dead_signal
+
+# 부른 셸이 중단되면 감시만 시한까지 남습니다. 그사이 명령의 번호를 새로 받은 프로그램은 감시보다 나중에 떴으므로 대상이 아닙니다.
+#   번호 재사용은 만들 수 없어, 감시 서브셸에서 먼저 뜬 그룹과 나중에 뜬 그룹을 물어봅니다. ps 의 표시 단위가 1초라 3초를 벌립니다.
+t_lim_target_younger() {
+  local of="$TMP/lt.out" older younger w
+  if ! ps -eo pid,etime >/dev/null 2>&1; then
+    printf 'env-skip: test_team_publish_common t_lim_target_younger — ps 를 쓸 수 없는 환경\n' >&2
+    return 0
+  fi
+  set -m
+  sleep 120 & older=$!
+  ( while [[ ! -s "$of.pid" ]]; do sleep 0.1; done
+    _rd_lim_target "$older"; printf 'older=%s ' "$?"; _rd_lim_target "$(cat "$of.pid")"; printf 'younger=%s' "$?" ) >"$of" 2>/dev/null & w=$!
+  sleep 3
+  sleep 120 & younger=$!
+  set +m
+  echo "$younger" >"$of.tmp" && mv "$of.tmp" "$of.pid"
+  wait "$w"
+  eq "_rd_lim_target 은 감시보다 나중에 뜬 프로세스를 대상으로 보지 않음" "$(cat "$of")" "older=0 younger=1"
+  { kill "$older" "$younger"; wait "$older" "$younger"; } 2>/dev/null
+}
+t_lim_target_younger
+
 echo "== manual gitlink 와 팀 기본 브랜치 비교 (tp_manual_lag) =="
+# 원격 조회의 제품 상한(기본 20초)은 시간 초과를 보는 사례만 줄여 씁니다. 나머지는 부하에서 상한이 먼저 걸리지 않게 늘립니다.
+export RD_TP_LAG_TIMEOUT=300
 
 # 세계: sub 의 gitlink(BASE 시점 = 팀 main 의 첫 커밋 a)와 팀 main 끝(b), 팀 dev 브랜치에만 있는 커밋.
 t_manual_lag() {
@@ -625,16 +688,23 @@ t_config_key() {
 t_config_key
 
 # 부른 쪽 프로세스 그룹이 회수되면 비교 fetch 도 함께 끝나 반환 뒤 원격 추적 ref 를 쓰지 않습니다(무인 발행의 시간 상한·신호).
-#   팀 원격의 upload-pack 을 두 번째 호출(fetch)에서만 4초 늦추고, fetch 가 시작되면 비교를 돌리는 그룹에 TERM 을 보냅니다.
-#   TERM 은 무인 발행의 그룹 회수, INT 는 터미널 Ctrl-C 입니다. 각각 약 7초 걸립니다 — 회수 뒤 늦은 ref 쓰기가 없는지는 지연이
-#   끝난 뒤에야 볼 수 있습니다.
-#   SIGINT 를 무시한 채 시작한 셸(`&` 로 띄운 비대화형 셸 아래 — 테스트를 병렬로 띄울 때)에서는 bash 가 INT trap 을 걸지 못해
-#   Ctrl-C 를 재현할 수 없습니다. 이때 INT 사례는 건너뛰고 표식을 냅니다.
+#   팀 원격의 upload-pack 을 두 번째 호출(fetch)에서만 멈춰 두고, fetch 가 시작되면 비교를 돌리는 그룹에 TERM 을 보냅니다.
+#   TERM 은 무인 발행의 그룹 회수, INT 는 터미널 Ctrl-C 입니다. 늦은 ref 쓰기가 없는지는 정해 둔 시간 뒤가 아니라 fetch 의 프로세스
+#   그룹이 빈 뒤에 봅니다 — 쓸 프로세스가 남지 않았으므로 그때 값이 끝 값입니다. 회수하지 않는 구현이면 멈춰 둔 자식을 이 시험이 끝낸
+#   뒤 upload-pack·fetch 가 이어져 ref 를 쓰고 끝납니다.
+#   SIGINT 를 무시한 채 시작한 셸(`&` 로 띄운 비대화형 셸 아래 — self_test.sh 가 스텝을 띄울 때)에서는 bash 가 INT trap 을 걸지
+#   못합니다. 그래서 INT 사례는 perl 로 SIGINT 를 기본 처리로 되돌린 뒤 비교를 exec 합니다. 그래도 trap 을 걸 수 없으면(perl 없음 등)
+#   건너뛰고 표식을 냅니다.
+#   비교의 상한은 600초로 늘립니다. 기본값(20초)이면 신호로 회수하지 않는 구현도 아래에서 기다리는 60초 안에 상한 감시가 대신 끝내
+#   통과합니다.
 t_manual_lag_reaped() {
-  local sig="$1" a before bp i n
-  if [[ "$sig" == INT ]] && ! bash -c 'trap "exit 0" INT; kill -INT $$; exit 1' 2>/dev/null; then
-    printf 'env-skip: test_team_publish_common t_manual_lag_reaped INT — SIGINT 을 무시한 채 시작한 환경(INT trap 을 걸 수 없음)\n' >&2
-    return 0
+  local sig="$1" a before bp i ch pg left launch=(env)
+  if [[ "$sig" == INT ]]; then
+    launch=(perl -e '$SIG{INT} = "DEFAULT"; exec @ARGV')
+    if ! "${launch[@]}" bash -c 'trap "exit 0" INT; kill -INT $$; exit 1' 2>/dev/null; then
+      printf 'env-skip: test_team_publish_common t_manual_lag_reaped INT — SIGINT 을 기본 처리로 되돌려 띄울 수 없는 환경(INT trap 을 걸 수 없음)\n' >&2
+      return 0
+    fi
   fi
   mk_world
   a="$(git -C "$TMP/root" ls-tree HEAD sub | awk '{print $3}')"
@@ -642,44 +712,51 @@ t_manual_lag_reaped() {
   cat >"$TMP/slow-up.sh" <<EOF_UP
 #!/bin/sh
 n=\$(cat "$TMP/up.count" 2>/dev/null || echo 0); n=\$((n + 1)); echo "\$n" >"$TMP/up.count"
-if [ "\$n" -ge 2 ]; then echo \$\$ >"$TMP/up.pid"; sleep 4 & echo \$! >"$TMP/up.child"; wait; fi
+if [ "\$n" -ge 2 ]; then python3 -I -c 'import os; print(os.getpgrp())' >"$TMP/up.pgid"; sleep $LAG_SLEEP & echo \$! >"$TMP/up.child"; wait; fi
 exec git upload-pack "\$@"
 EOF_UP
-  chmod +x "$TMP/slow-up.sh"; rm -f "$TMP/up.count" "$TMP/up.pid" "$TMP/up.child"
+  chmod +x "$TMP/slow-up.sh"; rm -f "$TMP/up.count" "$TMP/up.pgid" "$TMP/up.child"
   git -C "$TMP/root/sub" config remote.origin.uploadpack "$TMP/slow-up.sh"
   before="$(git -C "$TMP/root/sub" rev-parse refs/remotes/origin/main)"
   # archive·promote 와 같은 조건(job control 없는 새 bash)에서 부르고, 그 프로세스를 자기 그룹으로 띄워 그룹째 신호를 보냅니다.
+  #   비교의 임시 파일만 보도록 TMPDIR 을 따로 줍니다.
+  rm -rf "${TMP:?}/lag-tmp"; mkdir "$TMP/lag-tmp"
   set -m
-  bash -c 'project_root="$1"; source "$2/_lifecycle_common.sh"; source "$2/../_state_common.sh"; source "$2/../_submodule_common.sh"
-    source "$2/_tasks_index.sh"; source "$2/_team_publish_common.sh"; tp_manual_lag "$3" "$4" >/dev/null 2>&1' \
+  TMPDIR="$TMP/lag-tmp" "${launch[@]}" bash -c 'project_root="$1"; source "$2/_lifecycle_common.sh"; source "$2/../_state_common.sh"; source "$2/../_submodule_common.sh"
+    source "$2/_tasks_index.sh"; source "$2/_team_publish_common.sh"; RD_TP_LAG_TIMEOUT=600 tp_manual_lag "$3" "$4" >/dev/null 2>&1' \
     _ "$TMP/root" "$SCRIPT_DIR" "$TMP/root/sub" "$a" &
   bp=$!
   set +m
   # 전송 하위 프로세스가 생기자마자 신호를 보냅니다(fetch 시작 직후의 Ctrl-C 도 덮습니다).
-  for ((i = 0; i < 100; i++)); do [[ -s "$TMP/up.child" ]] && break; sleep 0.05; done
-  kill "-$sig" -- "-$bp" 2>/dev/null; wait "$bp" 2>/dev/null
-  # 회수 뒤 1초 안에 전송 하위 프로세스(SIGINT 를 무시하는 sleep)까지 끝났는지 봅니다.
-  for ((i = 0; i < 10; i++)); do ! kill -0 "$(cat "$TMP/up.child" 2>/dev/null)" 2>/dev/null && break; sleep 0.1; done
-  eq "$sig: 전송 하위 프로세스가 남지 않음" "$([[ -s "$TMP/up.child" ]] && ! kill -0 "$(cat "$TMP/up.child")" 2>/dev/null && echo yes || echo no)" "yes"
+  #   비교가 늦게 시작해도 기다립니다(상한 약 120초). 비교가 먼저 끝나면 바로 그만두고 아래 단언이 실패합니다.
+  for ((i = 0; i < 1200; i++)); do [[ ! -s "$TMP/up.child" ]] && kill -0 "$bp" 2>/dev/null || break; sleep 0.1; done
+  ! jobs -pr | grep -qx "$bp" || kill "-$sig" -- "-$bp" 2>/dev/null; wait "$bp" 2>/dev/null
+  ch="$(cat "$TMP/up.child" 2>/dev/null)"; pg="$(cat "$TMP/up.pgid" 2>/dev/null)"
+  left="$([[ -n "$ch" ]] && pids_gone 60 "$ch" && echo yes || echo "no child=$ch")"
+  eq "$sig: 전송 하위 프로세스가 남지 않음" "$left" "yes"
+  eq "$sig: 비교의 임시 파일이 남지 않음" "$(ls -A "$TMP/lag-tmp")" ""
   eq "$sig: 회수 시점의 원격 추적 ref 는 그대로" "$(git -C "$TMP/root/sub" rev-parse refs/remotes/origin/main)" "$before"
-  sleep 5
+  [[ "$left" == yes || -z "$ch" ]] || kill_lag_child "$ch"
+  left="$([[ -n "$pg" ]] && pids_gone 60 "-$pg" && echo yes || echo "no pgid=$pg")"
+  eq "$sig: 늦춘 upload-pack 과 fetch 가 남지 않음" "$left" "yes"
   eq "$sig: 회수 뒤 늦은 ref 쓰기 없음" "$(git -C "$TMP/root/sub" rev-parse refs/remotes/origin/main)" "$before"
-  eq "$sig: 늦춘 upload-pack 이 남지 않음" "$([[ -s "$TMP/up.pid" ]] && ! kill -0 "$(cat "$TMP/up.pid")" 2>/dev/null && echo yes || echo no)" "yes"
 }
 t_manual_lag_reaped TERM
 t_manual_lag_reaped INT
 
 # 비교 자체가 상한에 걸리면 git 이 띄운 전송 하위 프로세스까지 끝냅니다 — 남으면 발행 큐가 archive 그룹이 빌 때까지 기다립니다.
-#   upload-pack 대역이 TERM 을 무시하는 8초짜리 하위 프로세스를 띄우고 기다립니다. 상한 1초로 비교한 뒤 4초 안에 그 하위
-#   프로세스가 끝났는지, 비교를 돌린 그룹이 반환 직후 비는지 봅니다(TERM 뒤 KILL 까지 가야 끝납니다).
-#   약 4초 걸립니다.
+#   upload-pack 대역이 TERM 을 무시하는 600초짜리 하위 프로세스를 띄우고 기다립니다. 상한 1초로 비교한 뒤 그 하위 프로세스와 비교를
+#   돌린 그룹이 모두 끝났는지 봅니다(TERM 뒤 KILL 까지 가야 끝납니다).
+#   상한 시계(`sleep 1`)는 하위 프로세스가 뜬 뒤에 시작합니다 — 부하에서 원격이 뜨기 전에 상한이 끝나면 볼 것이 없습니다. 유예
+#   타이머(`sleep 2`)는 120초로 늘립니다. 반환할 때 타이머를 끝내지 않는 구현이면 그룹에 남아 잡힙니다. git 은 TERM 에 바로 끝나므로
+#   맞는 구현은 유예를 다 기다리지 않습니다.
 t_manual_lag_timeout_reaped() {
-  local a i bp el
+  local a bp el ch
   mk_world
   a="$(git -C "$TMP/root" ls-tree HEAD sub | awk '{print $3}')"
   cat >"$TMP/hang-up.sh" <<EOF_UP
 #!/bin/sh
-( trap "" TERM; exec sleep 8 ) &
+( trap "" TERM; exec sleep $LAG_SLEEP ) &
 echo \$! >"$TMP/hang-child.pid"
 wait
 EOF_UP
@@ -688,22 +765,69 @@ EOF_UP
   # 발행 실행과 같이 비교를 돌리는 bash 를 자기 그룹으로 띄우고, 반환한 뒤 그 그룹이 바로 비는지 봅니다(발행 큐가 기다리는 조건).
   set -m
   bash -c 'project_root="$1"; source "$2/_lifecycle_common.sh"; source "$2/../_state_common.sh"; source "$2/../_submodule_common.sh"
-    source "$2/_tasks_index.sh"; source "$2/_team_publish_common.sh"
+    source "$2/_tasks_index.sh"; source "$2/_team_publish_common.sh"; cp="$6"
+    # 제품은 이 sleep 을 `&` 로 띄우고 그 pid 를 KILL 한다. exec 로 바꿔야 KILL 이 실제 sleep 에 닿는다.
+    #   기다리는 동안은 env 로 부른다. bash 3.2 는 `&` 로 띄운 함수 안의 `command sleep` 을 fork 없이 exec 해 첫 바퀴에서 끝난다.
+    sleep() {
+      local i=0
+      case "$1" in
+        1) while [[ ! -s "$cp" && "$i" -lt 1200 ]]; do env sleep 0.1; i=$((i + 1)); done ;;
+        2) set -- 120 ;;
+      esac
+      exec sleep "$@"
+    }
     rc=0; RD_TP_LAG_TIMEOUT=1 tp_manual_lag "$3" "$4" >/dev/null 2>&1 || rc=$?; printf "%s/%s\n" "$rc" "$_TP_LAG_CAUSE" >"$5"' \
-    _ "$TMP/root" "$SCRIPT_DIR" "$TMP/root/sub" "$a" "$TMP/hang.rc" &
+    _ "$TMP/root" "$SCRIPT_DIR" "$TMP/root/sub" "$a" "$TMP/hang.rc" "$TMP/hang-child.pid" &
   bp=$!
   set +m
   wait "$bp" 2>/dev/null
-  # 반환 직후 0.3초 안에 그룹이 비어야 합니다(유예 타이머·감시·전송 하위 프로세스가 남지 않음).
-  for ((i = 0; i < 6; i++)); do kill -0 -- "-$bp" 2>/dev/null || break; sleep 0.05; done
-  el="$(kill -0 -- "-$bp" 2>/dev/null && echo 남음 || echo 빔)"
+  # 유예 타이머·감시·전송 하위 프로세스가 남지 않아 그룹이 비어야 합니다. 남은 것은 120초 이상 살므로 60초까지 기다려도 가려집니다.
+  el="$(pids_gone 60 "-$bp" && echo 빔 || echo 남음)"
   eq "비교 상한 → rc 1, 원인 시간 초과" "$(cat "$TMP/hang.rc" 2>/dev/null)" "1/1초 안에 끝나지 않았습니다"
-  eq "비교 상한 뒤 부른 쪽 그룹이 바로 빔" "$el" "빔"
-  eq "비교 상한 뒤 전송 하위 프로세스가 남지 않음" "$([[ -s "$TMP/hang-child.pid" ]] && ! kill -0 "$(cat "$TMP/hang-child.pid")" 2>/dev/null && echo yes || echo no)" "yes"
-  [[ ! -s "$TMP/hang-child.pid" ]] || kill -KILL "$(cat "$TMP/hang-child.pid")" 2>/dev/null
-  kill -KILL -- "-$bp" 2>/dev/null
+  eq "비교 상한 뒤 부른 쪽 그룹이 빔" "$el" "빔"
+  ch="$([[ -s "$TMP/hang-child.pid" ]] && pids_gone 60 "$(cat "$TMP/hang-child.pid")" && echo yes || echo no)"
+  eq "비교 상한 뒤 전송 하위 프로세스가 남지 않음" "$ch" "yes"
+  [[ "$ch" == yes || ! -s "$TMP/hang-child.pid" ]] || kill_lag_child "$(cat "$TMP/hang-child.pid")"
 }
 t_manual_lag_timeout_reaped
+
+# GitHub 조회와 발행·착수의 팀 원격 비교 도중 신호로 끝나도 임시 파일이 남지 않습니다(실행기 _rd_run_limited 의 파일 포함).
+#   archive.sh·promote.sh 는 비교를 부르는 함수만 꺼내 부르고, 원격 조회(tp_manual_lag)는 멈춘 대역으로 바꿉니다.
+#   가짜 gh 는 자기 그룹에 있어 TERM 이 닿지 않습니다. 감시의 상한 sleep 을 끝내면 감시가 gh 를 끝내고 스스로 끝납니다.
+#   원격 중복 확인(dup_scan)은 ls-remote 에서, 보호 트리 해시(rd_protected_tree_hash)는 hash-object 에서 가짜 git 이 멈춥니다.
+#   뒤의 것은 하위 셸의 EXIT trap 으로 지우는 방식이라, 경로를 local 에 두면 TERM 때 읽지 못해 남습니다.
+t_interrupted_lookup_tmp() {
+  local what bp i d
+  mk_world; cfg '{"team_publish": {"mode": "manual"}}'
+  for what in tp_pr_state dup_scan rd_protected_tree_hash archive_manual_gitlink_notice _promote_manual_lag_notice; do
+    d="$TMP/int-$what"; mkdir -p "$d/bin" "$d/tmp"
+    printf '#!/bin/sh\necho $$ >"%s"\nexec sleep 600\n' "$d/mark" >"$d/bin/gh"; chmod +x "$d/bin/gh"
+    printf '#!/bin/sh\ncase " $* " in\n  *" ls-remote "*) ;;\n  *" hash-object "*) echo 1 >"%s" ;;\n  *) exec "%s" "$@" ;;\nesac\necho $$ >"%s"\nexec sleep 600\n' \
+      "$d/lim" "$(command -v git)" "$d/mark" >"$d/bin/git"
+    case "$what" in dup_scan|rd_protected_tree_hash) chmod +x "$d/bin/git" ;; esac
+    set -m
+    TMPDIR="$d/tmp" PATH="$d/bin:$PATH" bash -c 'project_root="$1"; source "$2/_lifecycle_common.sh"; source "$2/../_state_common.sh"
+      source "$2/../_submodule_common.sh"; source "$2/_tasks_index.sh"; source "$2/_team_publish_common.sh"; d="$4" SLUG=t
+      sleep() { sh -c '"'"'echo $$ >>"$1"; exec sleep "$2"'"'"' _ "$d/lim" "$1"; }
+      if [[ "$3" == tp_pr_state ]]; then RD_PR_CHECK_TIMEOUT=600 tp_pr_state https://example.invalid/pull/1; exit; fi
+      if [[ "$3" == dup_scan ]]; then source "$2/_dup_guard.sh"; RD_DUP_CHECK_TIMEOUT=600 dup_scan "$1" t "" start; exit; fi
+      if [[ "$3" == rd_protected_tree_hash ]]; then cd "$1" && rd_protected_tree_hash HEAD; exit; fi
+      eval "$(cat "$2/archive.sh" "$2/promote.sh" | awk -v h="$3() {" '"'"'$0 == h { p = 1 } p { print } p && $0 == "}" { exit }'"'"')"
+      tp_manual_lag() { echo 1 >"$d/lim"; echo 1 >"$d/mark"; command sleep 600; }
+      "$3" "$1" HEAD' _ "$TMP/root" "$SCRIPT_DIR" "$what" "$d" >/dev/null 2>&1 &
+    bp=$!
+    set +m
+    for ((i = 0; i < 1200; i++)); do [[ ! -s "$d/mark" || ! -s "$d/lim" ]] && kill -0 "$bp" 2>/dev/null || break; sleep 0.1; done
+    kill -TERM -- "-$bp" 2>/dev/null; wait "$bp" 2>/dev/null
+    [[ "$what" != rd_protected_tree_hash ]] || pids_gone 60 "-$bp" || true
+    eq "$what 조회 도중 TERM: 임시 파일이 남지 않음" "$([[ -s "$d/mark" ]] && echo 조회함) $(ls -A "$d/tmp")" "조회함 "
+    if [[ "$what" == tp_pr_state || "$what" == dup_scan ]] && [[ -s "$d/mark" && -s "$d/lim" ]]; then
+      kill -KILL "$(head -1 "$d/lim")" 2>/dev/null
+      eq "$what: 멈춘 조회 명령을 감시가 끝냄" "$(pids_gone 60 "$(cat "$d/mark")" && echo yes || echo no)" "yes"
+    fi
+  done
+}
+t_interrupted_lookup_tmp
 
 printf '\n== 합계 ==\nPASS=%s FAIL=%s\n' "$PASS" "$FAIL"
 [[ "$FAIL" == 0 ]]

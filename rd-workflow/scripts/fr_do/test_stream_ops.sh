@@ -5,10 +5,25 @@
 set -u
 SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 T="$(mktemp -d "${TMPDIR:-/tmp}/fr-do-ops.XXXXXX")" || exit 1
-PIDS=""
-cleanup() { for p in $PIDS; do kill "$p" 2>/dev/null; done; rm -rf "$T"; }
+# 감시(watch.sh)가 만드는 임시 폴더도 $T 아래에 두어, KILL 로 끝난 감시가 남긴 것까지 cleanup 이 함께 지웁니다.
+export TMPDIR="$T"
+# reap_jobs <초> — 이 셸이 띄워 아직 도는 백그라운드 자식만 TERM 으로 끝내고 끝날 때까지 기다립니다. <초> 안에 끝나지 않으면 KILL 합니다.
+#   PID 를 따로 적어 두지 않고 셸의 작업 목록을 봅니다. 거둔 자식은 목록에서 빠지므로 다른 프로세스가 다시 받은 PID 에 신호를 보내지 않습니다.
+#   정리가 시작되면 뒤이은 신호를 무시합니다. Ctrl-C 를 또 누르거나 그룹 전체가 TERM 을 받으면 정리가 끊겨 감시나 임시 폴더가 남습니다.
+reap_jobs() {
+  local p end
+  trap '' INT TERM HUP
+  end=$((SECONDS + $1))
+  for p in $(jobs -rp); do kill "$p" 2>/dev/null; done
+  while [ -n "$(jobs -rp)" ] && [ "$SECONDS" -lt "$end" ]; do sleep 0.2; done
+  for p in $(jobs -rp); do kill -9 "$p" 2>/dev/null; done
+  wait 2>/dev/null
+}
+# 시험을 끊으면 사례 서브셸에 TERM 을 보내고, 사례는 자기가 띄운 감시를 거둔 뒤 끝납니다(run_case).
+# 사례는 실행 중인 앞쪽 명령이 끝나야 TERM 을 처리합니다. 일찍 KILL 하면 감시가 부모 없이 남으므로 넉넉히 기다립니다.
+cleanup() { reap_jobs 60; rm -rf "$T"; }
 trap cleanup EXIT
-trap 'exit 130' INT TERM
+trap 'exit 130' INT TERM HUP
 
 # --- 가짜 herdr ----------------------------------------------------------
 FB="$T/bin"; mkdir -p "$FB"
@@ -186,9 +201,11 @@ watch_start() {
 }
 watch_run() { # <출력 파일> — 백그라운드로 띄우고 WPID 에 PID
   bash "$WR/rd-workflow/scripts/fr_do/watch.sh" > "$1" 2>&1 &
-  WPID=$!; PIDS="$PIDS $WPID"
+  WPID=$!
 }
-watch_stop() { kill "$WPID" 2>/dev/null; wait "$WPID" 2>/dev/null; }
+# watch_signal <신호> — 감시가 이 셸의 작업 목록에 아직 있을 때만 보냅니다(스스로 끝난 감시의 PID 는 다른 프로세스가 받았을 수 있습니다).
+watch_signal() { if jobs -rp | grep -qx "$WPID"; then kill "-$1" "$WPID" 2>/dev/null; fi; }
+watch_stop() { watch_signal TERM; wait "$WPID" 2>/dev/null; }
 # fset <파일> <값> — 감시가 도는 동안 대역 상태 파일을 바꿀 때 씁니다. 임시 파일에 다 쓴 뒤 mv 로 한 번에 바꿉니다.
 #   `>` 로 덮어쓰면 비운 순간에 감시가 읽어 상태를 빈 값(gone)으로 보고 없던 줄을 냅니다(부하에서 거짓 FAIL).
 #   상태와 변화 표지처럼 두 파일을 바꿀 때는 변화 표지를 먼저 바꿉니다. 그 사이에 훑기가 끼어도 새 상태를 옛 표지로 보지 않습니다.
@@ -202,7 +219,7 @@ WAIT_CAP=120
 WAIT_SCANS=40
 calls_now() { local c; c="$(wc -l 2>/dev/null < "$WD/calls" | tr -d ' ')"; echo "${c:-0}"; }
 # 멈춘 감시는 자식 명령이 끝나야 TERM 을 처리하므로 KILL 로 끝냅니다(watch_stop 은 함께 멈춥니다).
-wait_fail() { echo "WAIT-TIMEOUT $1"; kill -9 "$WPID" 2>/dev/null; wait "$WPID" 2>/dev/null; exit 1; }
+wait_fail() { echo "WAIT-TIMEOUT $1"; watch_signal KILL; wait "$WPID" 2>/dev/null; exit 1; }
 # wait_until <설명> <조건 명령...> — 조건이 참이 될 때까지 0.2초마다 봅니다.
 wait_until() {
   local what="$1" c0 last c idle=0; shift
@@ -1270,19 +1287,21 @@ watch_hc_stream once_index_streams close_hc_waits_then_lists compact_hc_sent str
 # 환경변수(FAKE_DIR 등)가 섞이지 않게 케이스마다 서브셸로 돌리고, 한 번에 CASE_JOBS 개까지만 함께 돌립니다.
 # 84개를 한꺼번에 띄우면 이 파일 혼자 돌 때도 프로세스 기동이 밀려 감시의 세 번째 훑기까지 41~55초가 걸렸습니다(2026-12-26 실측).
 CASE_JOBS=12
+# run_case <사례> — 사례가 끝까지 가든 중간에 끊기든 자기가 띄운 감시를 거둡니다. 서브셸은 맨 위의 trap 을 물려받지 않아 여기서 겁니다.
+#   끝까지 돌면 끝 표식을 남깁니다. 단언 사이에서 조용히 끊긴 사례(exit·신호)는 앞선 PASS 만 남아 표식이 없는 것으로만 알 수 있습니다.
+run_case() { trap 'reap_jobs 5' EXIT; trap 'exit 143' TERM HUP; "$1"; : > "$T/end.$1"; }
 for c in $CASES; do
-  while PIDS="$(jobs -rp)"; [ "$(printf '%s\n' "$PIDS" | grep -c .)" -ge "$CASE_JOBS" ]; do sleep 0.2; done
-  ( "$c" ) > "$T/log.$c" 2>&1 &
+  while [ "$(jobs -rp | grep -c .)" -ge "$CASE_JOBS" ]; do sleep 0.2; done
+  ( run_case "$c" ) > "$T/log.$c" 2>&1 &
 done
-PIDS="$(jobs -rp)"
 wait
-PIDS=""   # 모두 거뒀다. 끝난 PID 는 재사용될 수 있어 cleanup 이 다시 신호를 보내지 않게 비운다(2026-12-25)
 fail=0
-# PASS 로 시작하지 않는 줄(FAIL·셸 오류)이 하나라도 있거나 PASS 가 없는 케이스는 실패입니다.
+# PASS 로 시작하지 않는 줄(FAIL·셸 오류)이 하나라도 있거나 PASS 가 없거나 끝까지 돌지 않은 케이스는 실패입니다.
 for c in $CASES; do
   cat "$T/log.$c"
   grep -qv '^PASS' "$T/log.$c" && { echo "FAIL $c: PASS 가 아닌 출력이 있음"; fail=1; }
   grep -q '^PASS' "$T/log.$c" || { echo "FAIL $c: PASS 없음"; fail=1; }
+  [ -f "$T/end.$c" ] || { echo "FAIL $c: 사례가 끝까지 돌지 않음"; fail=1; }
 done > "$T/all"
 cat "$T/all"
 [ "$fail" = 0 ] && echo "ALL PASS" || echo "FAILED"

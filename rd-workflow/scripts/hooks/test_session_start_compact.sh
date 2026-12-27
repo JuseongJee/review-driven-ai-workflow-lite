@@ -13,15 +13,18 @@ LITE_HOOK="$SCRIPT_DIR/../../../scripts/build-rules/lite-overrides/rd-workflow/s
 T="$(mktemp -d)" || { echo "test_session_start_compact.sh: mktemp 실패" >&2; exit 1; }
 [[ -n "$T" && -d "$T" ]] || exit 1
 WRITER_PID=""
+# bgalive <PID>: 이 셸이 띄워 아직 도는 자식인가. 끝난 자식의 PID 는 다른 시험이 새로 받을 수 있고 kill -0 은 그것과 구별하지 못해, 셸의 작업표로 가린다.
+bgalive() { [ -n "$1" ] || return 1; case $'\n'"$(jobs -pr)"$'\n' in *$'\n'"$1"$'\n'*) return 0 ;; esac; return 1; }
 cleanup() {
   if [[ -n "$WRITER_PID" ]]; then
-    pkill -P "$WRITER_PID" 2>/dev/null
-    kill "$WRITER_PID" 2>/dev/null
+    bgalive "$WRITER_PID" && kill "$WRITER_PID" 2>/dev/null
     wait "$WRITER_PID" 2>/dev/null
   fi
   rm -rf "$T"
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 FAILS=0
 ok() { echo "ok: $1"; }
@@ -64,7 +67,7 @@ run_bounded() {
   max=$((limit * 5))
   "$@" > "$RB_OUT" 2>&1 < "${RB_IN:-/dev/null}" &
   pid=$!
-  while kill -0 "$pid" 2>/dev/null; do
+  while bgalive "$pid"; do
     if [[ "$i" -ge "$max" ]]; then
       kill "$pid" 2>/dev/null
       wait "$pid" 2>/dev/null
@@ -154,36 +157,41 @@ had=0; [[ -f "$MARKER" ]] && had=1
 "$BASH_BIN" "$DRIVER" end >/dev/null 2>&1
 if [[ "$had" == 1 && ! -e "$MARKER" ]]; then ok "A9 begin 표식 생성·end 삭제"; else fail "A9" "had=$had"; fi
 
+# 두 사례는 hook 이 닫히지 않는 stdin 을 끝없이 기다리지 않는지 본다. hook 은 외부 명령을 여러 번 불러, 느린 컴퓨터에서는
+# 멈춘 것이 아닌데도 오래 걸린다. 그래서 상한을 넉넉히 두고, 파이프를 쥔 writer 의 수명은 그보다 길게 둔다. 정상이면 hook 이 먼저 끝난다.
+STDIN_CAP=120
 # --- A11a 빈 stdin ---
 set_state "구현 중"; clear_markers
-RB_IN=/dev/null run_bounded 10 "$BASH_BIN" "$HOOK"; rc=$?
+RB_IN=/dev/null run_bounded "$STDIN_CAP" "$BASH_BIN" "$HOOK"; rc=$?
 if [[ "$rc" == 0 && "$(cat "$RB_OUT")" == *'[hooks] 현재 작업 상태:'* ]]; then ok "A11a 빈 stdin 종료·exit 0"; else fail "A11a" "rc=$rc"; fi
 
 # --- A11b writer 가 열린 named pipe ---
 mkfifo "$T/in"
-{ printf '{"source":"compact"}'; sleep 30; } > "$T/in" 2>/dev/null &
+# exec 로 WRITER_PID 가 곧 sleep 이 되게 한다. 자식으로 두면 프로세스 목록을 못 읽는 샌드박스에서 pkill 이 실패해
+# sleep 이 남고, self_test 의 stderr 수집이 끝나지 않는다.
+{ printf '{"source":"compact"}'; exec sleep $((STDIN_CAP * 5)); } > "$T/in" 2>/dev/null &
 WRITER_PID=$!
 "$BASH_BIN" "$HOOK" < "$T/in" > "$T/out11b" 2>&1 &
 HOOK_PID=$!
 i=0; hook_done=0
-while [[ "$i" -lt 50 ]]; do
-  if ! kill -0 "$HOOK_PID" 2>/dev/null; then hook_done=1; break; fi
+while [[ "$i" -lt $((STDIN_CAP * 5)) ]]; do
+  if ! bgalive "$HOOK_PID"; then hook_done=1; break; fi
   sleep 0.2
   i=$((i + 1))
 done
 writer_alive=0
-kill -0 "$WRITER_PID" 2>/dev/null && writer_alive=1
+bgalive "$WRITER_PID" && writer_alive=1
 if [[ "$hook_done" == 1 ]]; then
   wait "$HOOK_PID"; rc=$?
 else
-  kill "$HOOK_PID" 2>/dev/null; wait "$HOOK_PID" 2>/dev/null; rc=124
+  bgalive "$HOOK_PID" && kill "$HOOK_PID" 2>/dev/null; wait "$HOOK_PID" 2>/dev/null; rc=124
 fi
 if [[ "$hook_done" == 1 && "$rc" == 0 && "$writer_alive" == 1 && "$(cat "$T/out11b")" == *'[hooks] 현재 작업 상태:'* ]]; then
-  ok "A11b 열린 파이프에서 10초 안에 종료·exit 0"
+  ok "A11b 열린 파이프에서 writer 보다 먼저 종료·exit 0"
 else
   fail "A11b" "done=$hook_done rc=$rc writer_alive=$writer_alive"
 fi
-{ pkill -P "$WRITER_PID"; kill "$WRITER_PID"; wait "$WRITER_PID"; } 2>/dev/null
+{ bgalive "$WRITER_PID" && kill "$WRITER_PID"; wait "$WRITER_PID"; } 2>/dev/null
 WRITER_PID=""
 
 # --- A12 lite 오버라이드 ---

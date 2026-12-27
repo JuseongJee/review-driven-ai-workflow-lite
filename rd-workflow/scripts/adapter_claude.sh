@@ -171,7 +171,7 @@ cleanup() {
   cleanup_state=1
 
   if [ -n "$watchdog_pid" ]; then
-    kill "$watchdog_pid" 2>/dev/null || true
+    if _rc_child_running "$watchdog_pid"; then kill "$watchdog_pid" 2>/dev/null || true; fi
     wait "$watchdog_pid" 2>/dev/null || true
     watchdog_pid=""
   fi
@@ -192,24 +192,24 @@ cleanup() {
   local gs=0
   if [ -n "$claude_pgid" ]; then
     gs=0; rw_group_alive "$claude_pgid" || gs=$?
-    if [ "$gs" -ne 1 ]; then
+    if [ "$gs" -ne 1 ] && ! rw_pgid_reused "$claude_pgid"; then
       kill -- -"$claude_pgid" 2>/dev/null || true
       # TERM 뒤 최대 grace 까지만 기다린다 — 그룹이 먼저 사라지면 바로 다음 단계로 간다.
       gs=0; rw_group_wait_gone "$claude_pgid" "${RW_KILL_GRACE:-3}" || gs=$?
-      if [ "$gs" -ne 1 ]; then
+      if [ "$gs" -ne 1 ] && ! rw_pgid_reused "$claude_pgid"; then
         kill -9 -- -"$claude_pgid" 2>/dev/null || true
         # KILL 이 반영되기까지 몇 ms 걸린다 — 최대 2초 기다려 뒤의 발행 판정과 경쟁하지 않게 한다.
         rw_group_wait_gone "$claude_pgid" 2 || true
       fi
     fi
-  elif [ -z "$claude_pgid" ] && [ -n "$claude_pid" ] && kill -0 "$claude_pid" 2>/dev/null; then
+  elif [ -z "$claude_pgid" ] && [ -n "$claude_pid" ] && _rc_child_running "$claude_pid"; then
     kill "$claude_pid" 2>/dev/null || true
     _w=0; _lim=$(( ${RW_KILL_GRACE:-3} * 10 ))
-    while kill -0 "$claude_pid" 2>/dev/null && [ "$_w" -lt "$_lim" ]; do sleep 0.1 || true; _w=$(( _w + 1 )); done
-    if kill -0 "$claude_pid" 2>/dev/null; then
+    while _rc_child_running "$claude_pid" && [ "$_w" -lt "$_lim" ]; do sleep 0.1 || true; _w=$(( _w + 1 )); done
+    if _rc_child_running "$claude_pid"; then
       kill -9 "$claude_pid" 2>/dev/null || true
       _w=0
-      while kill -0 "$claude_pid" 2>/dev/null && [ "$_w" -lt 20 ]; do sleep 0.1 || true; _w=$(( _w + 1 )); done
+      while _rc_child_running "$claude_pid" && [ "$_w" -lt 20 ]; do sleep 0.1 || true; _w=$(( _w + 1 )); done
     fi
   fi
   if [ -n "$claude_pid" ]; then
@@ -509,20 +509,17 @@ wait "$claude_pid" || claude_rc=$?
 # 그러지 않으면 claude 가 스스로 종료한 뒤에 watchdog 이 cap/idle 에 도달해 마커를 써서,
 # 조기 실패가 타임아웃으로 오분류된다. 진짜 타임아웃이면 마커는 kill 이전에 이미 쓰였으므로
 # 훼손되지 않는다.
-kill "$watchdog_pid" 2>/dev/null || true
-wait "$watchdog_pid" 2>/dev/null || true
+# 타임아웃을 집행한 watchdog 은 스스로 끝나므로 신호 없이 기다린다. 마커도 여기서 읽는다.
+rw_watchdog_reap "$watchdog_pid"
 watchdog_pid=""
 # 리더는 위 `wait "$claude_pid"` 로 이미 reap 됐다. cleanup() 은 EXIT trap 경로에서도
 # 호출되므로(멱등 가드로 중복 실행은 막힘), 여기서 pid 를 비워 codex 와 같은 계약을
-# 지킨다 — cleanup 의 PID fallback 분기(`kill -0 "$claude_pid"`)가 이미 죽은 pid 를
+# 지킨다 — cleanup 의 PID fallback 분기(`_rc_child_running "$claude_pid"`)가 이미 죽은 pid 를
 # 다시 건드리지 않게 한다. 그룹 종료는 claude_pgid 로 하므로 이 값을 몰라도 무방하다.
 claude_pid=""
 
 # --- ① 마커·로그 tail 을 열린 fd 에서 변수로 확보 (cleanup 이 fd 를 닫기 전에) ---
-marker=""
-if [ "$marker_read_fd_open" -eq 1 ]; then
-  IFS= read -r marker <&6 || true
-fi
+marker="$RW_MARKER_LINE"
 log_tail=""
 if [ "$log_read_fd_open" -eq 1 ]; then
   log_tail="$( { tail -n 20 <&4 2>/dev/null || true; } )"

@@ -4,6 +4,17 @@
 
 set -euo pipefail
 
+# _rc_child_running <PID> — 이 셸이 백그라운드로 띄워 아직 도는 자식이면 0. 신호를 보내기 직전에 부른다.
+#   bash 는 끝난 자식을 wait 전에도 거두므로 그 번호를 다른 프로그램이 새로 받을 수 있고, kill -0 은 그것과 구별하지 못한다. 셸의 작업표로 가린다.
+_rc_child_running() {
+  local live
+  [[ -n "${1:-}" ]] || return 1
+  # 작업표를 읽지 못하면(명령 치환이 신호로 끊김) kill -0 으로 본다 — 도는 자식을 끝난 것으로 보면 뒤따르는 wait 가 막힌다.
+  live="$(jobs -pr)" || { kill -0 "$1" 2>/dev/null; return; }
+  case $'\n'"$live"$'\n' in *$'\n'"$1"$'\n'*) kill -0 "$1" 2>/dev/null; return ;; esac   # 작업표를 읽는 사이에 끝났을 수 있다
+  return 1
+}
+
 resolve_path() {
   local input="$1"
   if [[ "$input" = /* ]]; then

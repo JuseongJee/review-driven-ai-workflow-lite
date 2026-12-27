@@ -633,7 +633,7 @@ git commit -m "chore: 리뷰 턴 파일 추적 해제"
 
 | 키 | 켜면 | 끄면(키 없음과 같음) |
 |---|---|---|
-| `fr_do_auto_register` | `/fr do` 줄기 마감 때 FR 후보 가운데 기준과 상한(줄기당 2건·회차당 3건, 일을 멈추게 했거나 손실이 실측된 「중요」 후보는 상한 없음)을 통과한 것을 `idea` 로 등록합니다(`rd-workflow/claude_skills/fr/do.md` 3절 4단계). 인자 없이(`<slug들>` 없이) 시작한 대화형 `/fr do` 회차에서는 이렇게 등록·합침한 FR 을 같은 회차에서 묻지 않고 groom 해, `validated` 로 정해진 것을 새 줄기로 띄웁니다(세대 3까지, 같은 파일 3절 8단계 1항) | 후보 목록만 보이고 등록은 사용자가 고릅니다 |
+| `fr_do_auto_register` | `/fr do` 줄기 마감 때 FR 후보 가운데 기준과 상한(줄기당 2건·회차당 3건, 일을 멈추게 했거나 손실이 실측된 「중요」 후보는 상한 없음)을 통과한 것을 `idea` 로 등록합니다(`rd-workflow/claude_skills/fr/do.md` 3절 4단계). 인자 없이(`<slug들>` 없이) 시작한 대화형 `/fr do` 회차에서는 이렇게 등록·합침한 FR 을 같은 회차에서 묻지 않고 groom 해, `validated` 로 정해진 것을 새 줄기로 띄웁니다(`fr_do_max_added_rounds`·`fr_do_time_limit_hours` 까지, M026. 같은 파일 3절 8단계 1항) | 후보 목록만 보이고 등록은 사용자가 고릅니다 |
 | `fr_do_auto_push` | 회차가 끝날 때 호출 세션이 기본 브랜치의 미push 커밋을 origin 에 push 합니다. 강제 push 는 하지 않고, `archive_publish` 가 `pr` 이면 하지 않습니다(같은 파일 3절 9단계). 기본 브랜치 push 가 배포를 일으키는 저장소라면 그 배포도 승인하는 것입니다 | push 는 다음 발행이나 사용자 몫입니다 |
 | `defect_report_auto_publish` | rd-workflow 결함 보고를 만든 뒤 묻지 않고 Issue 로 발행합니다. 전달 대상이 공개 저장소면 지금처럼 묻습니다(`rd-workflow/docs/guides/workflow-defect-reporting.md` 「2. 전달 시작」) | 발행마다 승인을 묻습니다 |
 
@@ -675,3 +675,20 @@ git commit -m "chore: 리뷰 턴 파일 추적 해제"
 **보존 범위**: 옮기는 절은 원문 그대로이고 절 안의 줄과 절 사이 빈 줄 수도 그대로입니다. 프로젝트가 쓴 `AGENTS.md` 는 `--apply` 없이는 바꾸지 않고, `--apply` 도 기존 내용을 지우지 않고 뒤에 덧붙입니다. 쓰기는 `AGENTS.md` 먼저 `CLAUDE.md` 나중이고, 같은 디렉터리 임시 파일 + 교체이며 링크면 실경로에서 교체합니다. 팀 overlay 에서는 overlay 루트의 두 파일만 나누고 submodule(팀 저장소) 안의 파일은 읽지도 쓰지도 않습니다.
 
 **재실행 성질**: 나눈 뒤에는 `CLAUDE.md` 에 import 가 있어 `NOOP` 입니다. `AGENTS.md` 를 쓰고 `CLAUDE.md` 를 쓰기 전에 끊기면 프로젝트 절이 두 파일에 다 있는 상태가 되며, 다시 실행하면 `AGENTS.md` 는 그대로 두고 `CLAUDE.md` 만 씁니다. `--apply` 도 덧붙일 내용이 이미 `AGENTS.md` 끝에 있으면 다시 덧붙이지 않습니다.
+
+## M026: `/fr do` 의 추가 회차 상한과 시간 제약 설정
+
+**처리**: 안내 (`migrate post`, 이전 VERSION 이 2026-12-26 이하일 때 `NOTICE`). 파일을 바꾸지 않습니다.
+
+**조건**: 이 버전 이후로 동기화하는 모든 프로젝트.
+
+**동작 변화**: `workflow.json` 에 선택 키 두 개가 생겼습니다. 새로 설치한 프로젝트의 `workflow.json` 에는 기본값이 들어 있고, 이미 있는 `workflow.json` 은 동기화가 덮지 않으므로 키가 보이지 않습니다. 키가 없어도 기본값으로 동작합니다.
+
+| 키 | 기본값 | 뜻 | 전에는 |
+|---|---|---|---|
+| `fr_do_max_added_rounds` | `10` | 인자 없이 시작한 대화형 `/fr do` 가 도중에 추가된 FR 을 이어서 띄우는 최대 추가 회차(처음 줄기는 세지 않음). `fr_do_auto_register` 가 `true` 일 때만 이어서 띄웁니다 | 2회차(「세대 3까지」)로 고정 |
+| `fr_do_time_limit_hours` | `8` | 대화형 `/fr do` 가 새 줄기를 스스로 더 띄우는 시간. 지나면 새 줄기를 띄우지 않고 도는 줄기는 마감까지 갑니다 | 제약 없음 |
+
+**사용자가 할 일**: 기본값으로 쓰려면 없습니다. `fr_do_auto_register` 를 켠 프로젝트는 한 번의 `/fr do` 가 전보다 많은 줄기를 띄울 수 있습니다. 전처럼 두려면 `rd-workflow/config/workflow.json` 에 `"fr_do_max_added_rounds": 2` 를 넣습니다. 갱신할 때 돌고 있던 `/fr do` 회차는 시작할 때의 규칙으로 끝납니다.
+
+**보존 범위**: `workflow.json` 은 사용자 서식·심링크일 수 있어 스크립트가 쓰지 않습니다(M024 와 같은 이유).

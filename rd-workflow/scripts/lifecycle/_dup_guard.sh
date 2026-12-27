@@ -64,19 +64,46 @@ dup_stems_from_source_fr() {
   done
 }
 
+# _dup_git <out|quiet> <시간 상한> <git 인자...> — 원격에 닿는 git 을 시간 상한 안에서 돌린다. rc 는 _rd_run_limited 와 같다(시간 초과 124).
+#   out 이면 stdout 을 _DUP_OUT 에 담고 quiet 이면 버린다. 실패하면 stderr 첫 줄을 _DUP_ERR 에 담는다. 결과가 전역이므로 같은 셸에서 부른다.
+#   RD_GIT_NOPROMPT_ENV 가 설정돼 있어야 한다. 임시 파일은 열자마자 지우고 fd 로만 쓴다 — 원격을 기다리다 신호로 끝나도 남지 않는다(_rd_run_limited 의 설명).
+_DUP_OUT=""; _DUP_ERR=""
+_dup_git() {
+  local mode="$1" lim="$2" errf rc=0
+  shift 2
+  _DUP_OUT=""; _DUP_ERR="임시 파일 생성 실패"
+  errf="$(mktemp "${TMPDIR:-/tmp}/rd-dup-git.XXXXXX")" || return 1
+  {
+    rm -f "$errf"
+    if [[ "$mode" == out ]]; then
+      _DUP_OUT="$(_rd_run_limited "$lim" "&4" "${RD_GIT_NOPROMPT_ENV[@]}" git "$@")" || rc=$?
+    else
+      _rd_run_limited "$lim" "&4" "${RD_GIT_NOPROMPT_ENV[@]}" git "$@" >/dev/null || rc=$?
+    fi
+    _DUP_ERR=""
+    [[ "$rc" -eq 0 ]] || _DUP_ERR="$(head -1 <&5)"
+    :
+  } 4>"$errf" 5<"$errf" || { rm -f "$errf"; return 1; }
+  return "$rc"
+}
+
 # dup_local_inprogress <main-root> <stems> — 이 clone 에서 같은 FR 이 진행 중인지 본다(fr_relations.sh in-progress).
 #   rc 0 없음 / 1 있음(stdout `local\t…` 줄) / 3 판정 불가(사유 stderr)
 dup_local_inprogress() {
-  local root="$1" stems="${2:-}" out="" rc=0 errf st stage hit=0 s
+  local root="$1" stems="${2:-}" out="" rc=0 errf why="" st stage hit=0 s
   [[ -n "$stems" ]] || return 0
   errf="$(mktemp "${TMPDIR:-/tmp}/rd-dup-ip.XXXXXX")" || { echo "임시 파일 생성 실패" >&2; return 3; }
-  out="$(bash "$_DUP_DIR/../fr_relations.sh" in-progress --root "$root" 2>"$errf")" || rc=$?
-  if [[ "$rc" -ne 0 ]]; then
-    echo "로컬 진행 확인 실패: $(head -1 "$errf" 2>/dev/null)" >&2
+  # 임시 파일은 열자마자 지우고 fd 로만 쓴다(_dup_git 과 같음).
+  {
     rm -f "$errf"
+    out="$(bash "$_DUP_DIR/../fr_relations.sh" in-progress --root "$root" 2>&4)" || rc=$?
+    [[ "$rc" -eq 0 ]] || why="$(head -1 <&5)"
+    :
+  } 4>"$errf" 5<"$errf" || { rm -f "$errf"; echo "임시 파일 생성 실패" >&2; return 3; }
+  if [[ "$rc" -ne 0 ]]; then
+    echo "로컬 진행 확인 실패: ${why}" >&2
     return 3
   fi
-  rm -f "$errf"
   while IFS=$'\t' read -r st stage; do
     [[ -n "$st" ]] || continue
     while IFS= read -r s; do
@@ -219,13 +246,10 @@ DUP_EOF
 #   x 의 발행 태그만 ls-remote 로 묻고, 로컬에 없는 태그 객체만 받는다(태그 ref·원격 추적 ref·FETCH_HEAD 는 바꾸지 않는다).
 #   남은 브랜치로 확인되면 0. 조회·받기가 실패하거나 증거가 없으면 1(판정을 바꾸지 않는다). RD_GIT_NOPROMPT_ENV 가 설정돼 있어야 한다.
 _dup_other_slug_leftover() {
-  local root="$1" x="$2" oid="$3" lim errf out rc=0 ref toid tags=""
+  local root="$1" x="$2" oid="$3" lim ref toid tags=""
   local -a want=()
   lim="$(dup_timeout)"
-  errf="$(mktemp "${TMPDIR:-/tmp}/rd-dup-tag.XXXXXX")" || return 1
-  out="$(_rd_run_limited "$lim" "$errf" "${RD_GIT_NOPROMPT_ENV[@]}" git -C "$root" ls-remote origin \
-    "refs/tags/fr/*/${x}" "refs/tags/fr/*/${x}^{}")" || rc=$?
-  if [[ "$rc" -ne 0 ]]; then rm -f "$errf"; return 1; fi
+  _dup_git out "$lim" -C "$root" ls-remote origin "refs/tags/fr/*/${x}" "refs/tags/fr/*/${x}^{}" || return 1
   while IFS=$'\t' read -r toid ref; do
     [[ -n "$toid" && -n "$ref" ]] || continue
     case "$ref" in
@@ -236,15 +260,12 @@ _dup_other_slug_leftover() {
         git -C "$root" cat-file -e "$toid" 2>/dev/null || want+=("$ref") ;;
     esac
   done <<DUP_EOF
-$out
+$_DUP_OUT
 DUP_EOF
   if [[ "${#want[@]}" -gt 0 ]]; then
-    rc=0
-    _rd_run_limited "$lim" "$errf" "${RD_GIT_NOPROMPT_ENV[@]}" git -C "$root" \
-      fetch -q --no-tags --refmap= --no-write-fetch-head --recurse-submodules=no origin "${want[@]}" >/dev/null || rc=$?
-    if [[ "$rc" -ne 0 ]]; then rm -f "$errf"; return 1; fi
+    _dup_git quiet "$lim" -C "$root" \
+      fetch -q --no-tags --refmap= --no-write-fetch-head --recurse-submodules=no origin "${want[@]}" || return 1
   fi
-  rm -f "$errf"
   _dup_tags_match_head "$root" "$oid" "$tags"
 }
 
@@ -259,26 +280,24 @@ DUP_EOF
 #   전역을 쓰므로 명령 치환($(...))으로 부르면 호출자에게 남지 않는다 — 같은 셸에서 부르고 stdout 을 파일로 받는다.
 dup_scan() {
   local root="$1" slug="$2" stems="${3:-}" phase="${4:-start}" pub_base="${5:-}"
-  local def lim errf out rc=0 oid ref x
+  local def lim rc=0 oid ref x
   DUP_REMOTE_SLUG_OID=""; DUP_REMOTE_SLUG_LEFTOVER=""; DUP_DEF_OID=""; DUP_FOUND_OIDS=""; DUP_REMOTE_SLUG_OWN=""; DUP_REMOTE_SLUG_REBASED=""
   DUP_SCAN_ROOT="$root"
 
   def="$( project_root="$root"; get_default_branch 2>/dev/null )" || def=""
   [[ -n "$def" ]] || def="main"
   lim="$(dup_timeout)"
-  errf="$(mktemp "${TMPDIR:-/tmp}/rd-dup-scan.XXXXXX")" || { echo "임시 파일 생성 실패" >&2; return 3; }
 
   # 1. ls-remote — 이 출력의 OID 로 판정한다.
   rd_git_noprompt_env "$root"
-  out="$(_rd_run_limited "$lim" "$errf" "${RD_GIT_NOPROMPT_ENV[@]}" git -C "$root" ls-remote origin \
-    "refs/heads/${def}" "refs/heads/fr/*" "refs/tags/fr/*/${slug}" "refs/tags/fr/*/${slug}^{}")" || rc=$?
+  _dup_git out "$lim" -C "$root" ls-remote origin \
+    "refs/heads/${def}" "refs/heads/fr/*" "refs/tags/fr/*/${slug}" "refs/tags/fr/*/${slug}^{}" || rc=$?
   if [[ "$rc" -ne 0 ]]; then
     if [[ "$rc" -eq 124 ]]; then
       echo "원격 조회가 ${lim}초 안에 끝나지 않았습니다(ls-remote)" >&2
     else
-      echo "원격 조회 실패(ls-remote): $(head -1 "$errf" 2>/dev/null)" >&2
+      echo "원격 조회 실패(ls-remote): ${_DUP_ERR}" >&2
     fi
-    rm -f "$errf"
     return 3
   fi
 
@@ -295,7 +314,7 @@ dup_scan() {
 " ;;
     esac
   done <<EOF
-$out
+$_DUP_OUT
 EOF
   DUP_DEF_OID="$def_oid"
   local slug_oid=""
@@ -325,19 +344,17 @@ EOF
   fi
   if [[ "${#want[@]}" -gt 0 ]]; then
     rc=0
-    _rd_run_limited "$lim" "$errf" "${RD_GIT_NOPROMPT_ENV[@]}" git -C "$root" \
-      fetch -q --no-tags --refmap= --no-write-fetch-head --recurse-submodules=no origin "${want[@]}" >/dev/null || rc=$?
+    _dup_git quiet "$lim" -C "$root" \
+      fetch -q --no-tags --refmap= --no-write-fetch-head --recurse-submodules=no origin "${want[@]}" || rc=$?
     if [[ "$rc" -ne 0 ]]; then
       if [[ "$rc" -eq 124 ]]; then
         echo "원격 객체 받기가 ${lim}초 안에 끝나지 않았습니다(fetch)" >&2
       else
-        echo "원격 객체 받기 실패(fetch): $(head -1 "$errf" 2>/dev/null)" >&2
+        echo "원격 객체 받기 실패(fetch): ${_DUP_ERR}" >&2
       fi
-      rm -f "$errf"
       return 3
     fi
   fi
-  rm -f "$errf"
 
   # 기준 커밋: start 는 로컬 기본 브랜치 끝, publish 는 넘겨받은 기준 커밋(없으면 HEAD).
   local base="" local_tip=""
@@ -633,32 +650,30 @@ DUP_EOF
 #   3 그 밖의 실패(사유 한 줄 stderr). 항상 --no-follow-tags. <replace-oid> 를 주면 그 OID 의 lease 로만 교체한다.
 dup_claim_push() {
   local root="$1" slug="$2" oid="$3" repl="${4:-}"
-  local lim errf rc=0 ref="refs/heads/fr/${slug}" cur out why
+  local lim rc=0 ref="refs/heads/fr/${slug}" cur why
   lim="$(dup_timeout)"
-  errf="$(mktemp "${TMPDIR:-/tmp}/rd-dup-push.XXXXXX")" || { echo "임시 파일 생성 실패" >&2; return 3; }
   rd_git_noprompt_env "$root"
   if [[ -n "$repl" ]]; then
-    _rd_run_limited "$lim" "$errf" "${RD_GIT_NOPROMPT_ENV[@]}" git -C "$root" push -q --no-follow-tags --recurse-submodules=no \
-      "--force-with-lease=${ref}:${repl}" origin "${oid}:${ref}" >/dev/null || rc=$?
+    _dup_git quiet "$lim" -C "$root" push -q --no-follow-tags --recurse-submodules=no \
+      "--force-with-lease=${ref}:${repl}" origin "${oid}:${ref}" || rc=$?
   else
-    _rd_run_limited "$lim" "$errf" "${RD_GIT_NOPROMPT_ENV[@]}" git -C "$root" push -q --no-follow-tags --recurse-submodules=no \
-      origin "${oid}:${ref}" >/dev/null || rc=$?
+    _dup_git quiet "$lim" -C "$root" push -q --no-follow-tags --recurse-submodules=no \
+      origin "${oid}:${ref}" || rc=$?
   fi
-  if [[ "$rc" -eq 0 ]]; then rm -f "$errf"; return 0; fi
+  if [[ "$rc" -eq 0 ]]; then return 0; fi
   if [[ "$rc" -eq 124 ]]; then
     echo "원격 push 가 ${lim}초 안에 끝나지 않았습니다" >&2
-    rm -f "$errf"; return 3
+    return 3
   fi
-  why="$(head -1 "$errf" 2>/dev/null)"
+  why="$_DUP_ERR"
   # 실패 사유를 가린다 — 원격 끝을 다시 읽어, 다른 이력이 있으면 거부(1), 그 밖은 3.
   rc=0
-  out="$(_rd_run_limited "$lim" "$errf" "${RD_GIT_NOPROMPT_ENV[@]}" git -C "$root" ls-remote origin "$ref")" || rc=$?
+  _dup_git out "$lim" -C "$root" ls-remote origin "$ref" || rc=$?
   if [[ "$rc" -ne 0 ]]; then
     echo "원격 push 실패: ${why}" >&2
-    rm -f "$errf"; return 3
+    return 3
   fi
-  rm -f "$errf"
-  cur="${out%%$'\t'*}"
+  cur="${_DUP_OUT%%$'\t'*}"
   if [[ -n "$cur" ]]; then
     if [[ -n "$repl" && "$cur" != "$repl" ]]; then return 1; fi
     if [[ -z "$repl" ]] && ! _dup_is_ancestor "$root" "$cur" "$oid"; then return 1; fi
@@ -705,28 +720,27 @@ dup_claim_report() {
 #   DUP_DELETE_REMOTE_OID: 읽은 원격 끝(못 읽었으면 빈 값). 안내 명령에 쓴다. lease 로만 지운다(spec D6).
 dup_claim_delete() {
   local root="$1" slug="$2" tip="$3"
-  local lim errf rc=0 ref="refs/heads/fr/${slug}" out r why
+  local lim rc=0 ref="refs/heads/fr/${slug}" r
   DUP_DELETE_REMOTE_OID=""
   lim="$(dup_timeout)"
-  errf="$(mktemp "${TMPDIR:-/tmp}/rd-dup-del.XXXXXX")" || { echo "임시 파일 생성 실패" >&2; return 3; }
   rd_git_noprompt_env "$root"
-  out="$(_rd_run_limited "$lim" "$errf" "${RD_GIT_NOPROMPT_ENV[@]}" git -C "$root" ls-remote origin "$ref")" || rc=$?
+  _dup_git out "$lim" -C "$root" ls-remote origin "$ref" || rc=$?
   if [[ "$rc" -ne 0 ]]; then
     if [[ "$rc" -eq 124 ]]; then echo "원격 조회가 ${lim}초 안에 끝나지 않았습니다" >&2
-    else echo "원격 조회 실패: $(head -1 "$errf" 2>/dev/null)" >&2; fi
-    rm -f "$errf"; return 3
+    else echo "원격 조회 실패: ${_DUP_ERR}" >&2; fi
+    return 3
   fi
-  r="${out%%$'\t'*}"
-  [[ -n "$r" ]] || { rm -f "$errf"; return 0; }
+  r="${_DUP_OUT%%$'\t'*}"
+  [[ -n "$r" ]] || return 0
   DUP_DELETE_REMOTE_OID="$r"
   if ! git -C "$root" cat-file -e "${r}^{commit}" 2>/dev/null || ! _dup_is_ancestor "$root" "$r" "$tip"; then
-    rm -f "$errf"; return 1
+    return 1
   fi
   rc=0
-  _rd_run_limited "$lim" "$errf" "${RD_GIT_NOPROMPT_ENV[@]}" git -C "$root" push -q --no-follow-tags --recurse-submodules=no \
-    "--force-with-lease=${ref}:${r}" origin ":${ref}" >/dev/null || rc=$?
-  if [[ "$rc" -eq 0 ]]; then rm -f "$errf"; return 0; fi
+  _dup_git quiet "$lim" -C "$root" push -q --no-follow-tags --recurse-submodules=no \
+    "--force-with-lease=${ref}:${r}" origin ":${ref}" || rc=$?
+  if [[ "$rc" -eq 0 ]]; then return 0; fi
   if [[ "$rc" -eq 124 ]]; then echo "원격 삭제가 ${lim}초 안에 끝나지 않았습니다" >&2
-  else why="$(head -1 "$errf" 2>/dev/null)"; echo "원격 삭제 실패: ${why}" >&2; fi
-  rm -f "$errf"; return 3
+  else echo "원격 삭제 실패: ${_DUP_ERR}" >&2; fi
+  return 3
 }

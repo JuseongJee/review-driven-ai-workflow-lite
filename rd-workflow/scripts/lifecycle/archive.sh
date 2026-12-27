@@ -306,7 +306,16 @@ if [[ -z "${RD_ARCHIVE_REEXEC:-}" ]]; then
   # 이 시점은 "누구를 발행할지" 만 정할 뿐 아직 아무것도 쓰지 않는다.
   project_root="$CALLER_WT"
   source "$SCRIPT_DIR/../_task_common.sh"
+fi
 
+# Ctrl-C 를 받으면 다음 단계로 가지 않고 끝낸다. bash 는 기다리던 자식이 신호로 죽지 않고 끝나면 그사이 받은 INT 를 버려, trap 이 없으면
+#   드물게 병합·push 로 넘어간다. exit 130 이 아니라 INT 로 다시 죽는 이유: 부른 bash 는 자식이 INT 로 죽었을 때만 함께 멈춘다.
+#   EXIT trap(정리·안내)은 그대로 돈다. 하위 셸은 이 trap 을 물려받지 않지만, 하위 셸이 끝나면 이 셸이 멈춘다.
+#   trap 이 있으면 `명령 "$(치환)"` 의 치환이 INT 로 끊겨도 그 명령 하나는 빈 값으로 돈다. 그래서 병합·태그·push·삭제 명령은 치환을 변수에
+#   먼저 받고, `source "$(…)/x"` 는 실패하면 EXIT trap 까지 빠지므로 싣기를 마친 뒤에 건다(싣는 동안의 외부 명령은 모두 치환 안이라 INT 를 버리지 않는다).
+trap 'trap - INT; kill -INT $$' INT
+
+if [[ -z "${RD_ARCHIVE_REEXEC:-}" ]]; then
   # 대상 판정 순서 (change spec 2026-11-22-2100 D3·D5·D6):
   #   (가) --task      — task_resolve_target 으로 확인하고 slug 가 곧 fr-branch 다.
   #   (나) --fr-branch — 대상이 명시된 것으로 보고 task_resolve_target 을 부르지 않는다.
@@ -627,6 +636,10 @@ fi
 # 막히면 사용자가 진단 자체를 못 하기 때문이다(기존 dry-run 우회 주석과 같은 취지).
 # 읽기 경로(`tasks_index_get` 등)는 원래 락을 잡지 않으므로 조회에는 영향이 없다.
 ARCHIVE_LOCK_HELD=0
+# 경로를 다른 함수·프로그램에 넘기거나 여러 갈래에서 여닫는 임시 파일. 만들자마자 더하고, 도중에 끊기면 종료 trap 이 지운다.
+#   정상 경로는 쓰고 난 자리에서 지운다. 이름을 다시 쓰는 _ct_tmp 는 여기 더하지 않고 따로 지운다.
+_ARCHIVE_TMPS=()
+_ct_tmp=""
 # macOS 기본 bash 3.2 는 set -e 와 EXIT trap 이 함께 있으면 미정의 변수로 죽을 때 종료 코드를 0 으로 둔다(trap 이 없으면 1).
 #   그래서 끝까지 갔다는 표시(_DONE) 없이 0 으로 끝나면 실패로 바꾼다. trap 을 건 뒤의 정상 종료는 exit 0 대신 leave 로 한다.
 #   TERM 같은 신호로 끝날 때도 trap 의 $? 가 0 일 수 있어 같은 안내가 나온다(TERM 의 종료 상태는 그대로다). 그래서 안내는 원인을 하나로 단정하지 않는다.
@@ -634,11 +647,18 @@ _DONE=0
 leave() { _DONE=1; exit 0; }
 _archive_on_exit() {
   local rc=$?
-  if [[ "${ARCHIVE_LOCK_HELD:-0}" -eq 1 ]]; then
-    tasks_lock_release || true
-    ARCHIVE_LOCK_HELD=0
-  fi
+  if [[ -n "$_ct_tmp" ]]; then rm -f "$_ct_tmp" || true; fi
+  # ARCHIVE_LOCK_HELD 를 보지 않는다 — tasks_lock_acquire_wait 는 명령 치환 안에서 락을 잡아, 그 직후 끊기면 아직 0 이다.
+  #   남의 락은 tasks_lock_release 가 건드리지 않는다.
+  if [[ "$DRY_RUN" -eq 0 ]]; then tasks_lock_release || true; fi
+  ARCHIVE_LOCK_HELD=0
+  if [[ "${#_ARCHIVE_TMPS[@]}" -gt 0 ]]; then rm -rf "${_ARCHIVE_TMPS[@]}" || true; fi
   if [[ "$rc" -eq 0 && "$_DONE" -eq 0 ]]; then echo "archive: 명령이 중간에 멈췄습니다(위에 오류가 있으면 그 오류, 없으면 종료 신호 때문입니다). 끝나지 않은 것으로 보십시오." >&2; exit 1; fi
+  # 시간 상한을 둔 원격 조회(_tp_run_bounded)는 Ctrl-C 를 받으면 130 으로 끝낸다 — 부른 셸도 멈추게 INT 로 끝낸다.
+  if [[ "$rc" -eq 130 ]]; then
+    echo "archive: Ctrl-C 로 명령이 중간에 멈췄습니다. 위에 완료 줄이 있으면 발행은 끝났고 submodule 비교 안내만 빠졌습니다." >&2
+    trap - INT; kill -INT $$
+  fi
   return 0
 }
 trap '_archive_on_exit' EXIT
@@ -870,6 +890,7 @@ _archive_team_publish_gate_run() {
   #   tip 의 트리를 읽지 못하면 통과하지 않는다(fail-closed) — 원인 한 줄과 함께 (나)·(다)와 같은 우회 처리를 거친다.
   local lsf q=0 rec
   lsf="$(mktemp "${TMPDIR:-/tmp}/rd-tpg-tree.XXXXXX")" || { printf 'archive: 임시 파일을 만들 수 없어 팀 저장소 반영 대상을 판정하지 못했습니다 — 발행하지 않습니다.\n' >&2; return 1; }
+  _ARCHIVE_TMPS+=("$lsf")
   if ! git -C "$root" cat-file -e "${tip}^{commit}" 2>/dev/null \
      || ! git -C "$root" -c core.quotepath=false ls-tree -r --full-tree "$tip" >"$lsf" 2>/dev/null; then
     rm -f "$lsf"
@@ -905,6 +926,7 @@ EOF_TPG_GL
   [[ "$need" -eq 1 ]] || return 0
   # (나) 기준점 — 리뷰한 범위 (spec D2-1). stderr(옛 마커 경고·원인·새 세션 안내)는 그대로 전달한다.
   berr="$(mktemp "${TMPDIR:-/tmp}/rd-tpg-base.XXXXXX")" || { printf 'archive: 임시 파일을 만들 수 없어 팀 저장소 반영 대상을 판정하지 못했습니다 — 발행하지 않습니다.\n' >&2; return 1; }
+  _ARCHIVE_TMPS+=("$berr")
   rc=0; base="$(tp_target_base "$root" "$tip" "$FR_BRANCH" 2>"$berr")" || rc=$?
   if [[ "$rc" -ne 0 || -z "$base" ]]; then
     brc=0; _archive_tpg_bypass || brc=$?
@@ -946,6 +968,7 @@ EOF_TPG_GL
   [[ -n "$targets" ]] || return 0
   local errf
   errf="$(mktemp "${TMPDIR:-/tmp}/rd-tpg-remote.XXXXXX")" || { printf 'archive: 임시 파일을 만들 수 없어 팀 저장소 반영 여부를 판정하지 못했습니다 — 발행하지 않습니다.\n' >&2; return 1; }
+  _ARCHIVE_TMPS+=("$errf")
   while IFS=$'\t' read -r path _old new; do
     [[ -n "$path" ]] || continue
     # 삭제된 submodule(new=0)은 반영할 포인터가 없다.
@@ -1037,6 +1060,7 @@ archive_team_publish_gate() {
   # 같은 기준이어야 하고, 사용자가 안내대로 작업 줄기에서 mode 를 manual 로 바꾸면 이 게이트도 그 값을 따라야 한다.
   # tp_config 는 <root>/rd-workflow/config/workflow.json 을 읽으므로 임시 root 에 둔다(파일이 없으면 없는 대로 기본값).
   _TPG_CFGROOT="$(mktemp -d)" || { printf 'archive: 임시 디렉터리를 만들 수 없어 팀 저장소 반영 설정을 읽지 못했습니다 — 발행하지 않습니다.\n' >&2; return 1; }
+  _ARCHIVE_TMPS+=("$_TPG_CFGROOT")
   if git -C "$root" cat-file -e "${tip}:rd-workflow/config/workflow.json" 2>/dev/null; then
     mkdir -p "$_TPG_CFGROOT/rd-workflow/config"
     if ! git -C "$root" show "${tip}:rd-workflow/config/workflow.json" > "$_TPG_CFGROOT/rd-workflow/config/workflow.json" 2>/dev/null; then
@@ -1280,6 +1304,7 @@ _archive_dup_gate() {
     printf 'archive: WARNING — 임시 파일을 만들지 못해 원격 중복 확인을 하지 못했습니다 — 확인 없이 계속합니다.\n' >&2
     return 0
   }
+  _ARCHIVE_TMPS+=("$errf")
   # 원격 조회는 명령마다 상한이 있고(공통 조회·객체 받기, 같은 FR 의 다른 작업마다 태그 조회·받기) 그동안 공유 락을 쥔다 — 시작을 알린다.
   printf 'archive: 원격 중복 확인 중 — 같은 FR 의 다른 발행·착수를 origin 에서 찾습니다 (원격 명령마다 최대 %s초, RD_DUP_CHECK_TIMEOUT)\n' "$(dup_timeout)" >&2
   found="$(dup_scan "$CURRENT_WT" "$SLUG" "$stems" publish "$base" 2>"$errf")" || rc=$?
@@ -1469,6 +1494,7 @@ archive_gitlink_auto_resolve() {
   [[ -n "$mh" && "$mh" == "$frtip" ]] || return 1
   rd_merge_single_base "$PWD" HEAD "$frtip" >/dev/null || return 1
   tmp="$(mktemp "${TMPDIR:-/tmp}/rd-gl-unmerged.XXXXXX")" || return 1
+  _ARCHIVE_TMPS+=("$tmp")
   git ls-files -u -z >"$tmp" 2>/dev/null || { rm -f "$tmp"; return 1; }
   # 경로마다 stage 1·2·3 의 모드·OID 를 모은다(ls-files -u 는 같은 경로의 stage 를 이어서 낸다).
   while IFS= read -r -d '' rec; do
@@ -1538,6 +1564,7 @@ _archive_gl_fetch() {
   lim="${RD_MERGE_FETCH_TIMEOUT:-60}"
   [[ "$lim" =~ ^[0-9]+$ && "$lim" -gt 0 ]] || lim=60
   errf="$(mktemp "${TMPDIR:-/tmp}/rd-gl-acq.XXXXXX")" || errf=/dev/null
+  [[ "$errf" == /dev/null ]] || _ARCHIVE_TMPS+=("$errf")
   _rd_run_limited "$lim" "$errf" env -u GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_TERMINAL_PROMPT=0 \
     git -C "$dir" fetch --quiet --no-recurse-submodules "$RD_GL_SRC" "$oid" >/dev/null || frc=$?
   if [[ "$frc" -eq 124 ]]; then
@@ -1590,6 +1617,7 @@ _archive_gl_known_remote() {
 archive_submodule_carry() {
   local wt="$1" oid="$2" raw rec path gl dir qd r b cur br
   raw="$(mktemp "${TMPDIR:-/tmp}/rd-archive-carry.XXXXXX")" || return 0
+  _ARCHIVE_TMPS+=("$raw")
   git -C "$wt" ls-tree -r -z "$oid" > "$raw" 2>/dev/null || { rm -f "$raw"; return 0; }
   while IFS= read -r -d '' rec; do
     [[ "$rec" == "160000 commit "* && "$rec" == *$'\t'* ]] || continue
@@ -1966,7 +1994,9 @@ _archive_issue_warn() {
 archive_close_issues() {
   local pub="$1" fr det err gi url="" url_tried=0 url_reason="" out rc reason line f kr left
   det="$(mktemp)" || { echo "archive: 임시 파일 생성 실패 (mktemp rc≠0, TMPDIR='${TMPDIR:-}') — Issue 닫기를 건너뜁니다" >&2; return 0; }
+  _ARCHIVE_TMPS+=("$det")
   err="$(mktemp)" || { rm -f "$det"; echo "archive: 임시 파일 생성 실패 (mktemp rc≠0, TMPDIR='${TMPDIR:-}') — Issue 닫기를 건너뜁니다" >&2; return 0; }
+  _ARCHIVE_TMPS+=("$err")
   while IFS= read -r fr; do
     [[ -n "$fr" ]] || continue
     # 1. 상세를 발행 커밋에서 꺼낸다. 없으면 연결 정보가 없어 재실행 명령도 Issue 를 찾지 못한다 — 수동 조치를 안내한다.
@@ -2145,11 +2175,12 @@ else
         _stage_arg="$3"
       }
       _rb="$(_sm_tmp)" || _sm_stop; _ro="$(_sm_tmp)" || _sm_stop; _rt="$(_sm_tmp)" || _sm_stop
+      _ARCHIVE_TMPS+=("$_rb" "$_ro" "$_rt")
       # 검사 순서는 종전과 같다: CURRENT_TASK.md → verify-evidence → task-state → stage_metrics.tsv → 인덱스.
       for _p in "$_CT" "$_VE" "$_TS" "$_SM" "$_IDX"; do
         printf '%s\n' "$_conf" | grep -qxF -e "$_p" || continue
         _res="$(_sm_tmp)" || _sm_stop
-        _rp+=("$_p"); _rf+=("$_res")
+        _rp+=("$_p"); _rf+=("$_res"); _ARCHIVE_TMPS+=("$_res")
         _sm_stage 1 "$_p" "$_rb"; _a1="$_stage_arg"
         _sm_stage 2 "$_p" "$_ro"; _a2="$_stage_arg"
         _sm_stage 3 "$_p" "$_rt"; _a3="$_stage_arg"
@@ -2378,6 +2409,7 @@ if metadata_exists || [[ "$BRANCH_MODE" == "no-fr" ]]; then
     printf 'archive: CURRENT_TASK.md 교체 실패 — 중단 (기존 미러 보존)\n' >&2
     exit 1
   fi
+  _ct_tmp=""
 
   # 미러가 확정된 뒤에 권위를 정리한다 (위 순서 불변식).
   _ARCHIVE_FROM_STATUS="$(state_read_field "status")"
@@ -2579,7 +2611,8 @@ if git rev-parse --verify "refs/tags/$TARGET_TAG" >/dev/null 2>&1; then
   }
   printf 'archive: tag %s 이미 존재 (HEAD 가리킴) — skip\n' "$TARGET_TAG"
 else
-  git tag "$TARGET_TAG" "$PUBLISH_OID" -m "archive: $SLUG @ $(date +"%Y-%m-%d %H:%M")"
+  _tag_at="$(date +"%Y-%m-%d %H:%M")"
+  git tag "$TARGET_TAG" "$PUBLISH_OID" -m "archive: $SLUG @ $_tag_at"
   printf 'archive: tag %s 부착 (cleanup commit 가리킴)\n' "$TARGET_TAG"
 fi
 
@@ -2835,6 +2868,7 @@ if [[ "$BRANCH_MODE" == "fr" ]]; then
   # 체크아웃 갱신 전에 작업 worktree 의 submodule 에만 있는 커밋을 기본 worktree 의 submodule 로 옮긴다(FR archive-carry-worktree-submodule-commits).
   archive_submodule_carry "$PUBLISH_WT" "$PUBLISH_OID"
   _ss_file="$(mktemp "${TMPDIR:-/tmp}/rd-archive-sync.XXXXXX")" || _ss_file=""
+  [[ -z "$_ss_file" ]] || _ARCHIVE_TMPS+=("$_ss_file")
   _ss_rc=1
   [[ -z "$_ss_file" ]] || { rd_submodule_checkout_sync "$PUBLISH_WT" "$PUBLISH_OID" > "$_ss_file" 2>/dev/null && _ss_rc=0 || _ss_rc=$?; }
   if [[ "$_ss_rc" -ne 0 ]]; then
@@ -3214,35 +3248,38 @@ fi
 archive_manual_gitlink_notice() {
   local wt="$1" oid="$2" raw rec path gl mode base rc st br tip cnt dir qd list="" cmds="" paths="" keys="" k
   raw="$(mktemp "${TMPDIR:-/tmp}/rd-archive-lag.XXXXXX")" || return 0
-  git -C "$wt" ls-tree -r -z "$oid" > "$raw" 2>/dev/null || { rm -f "$raw"; return 0; }
-  while IFS= read -r -d '' rec; do
-    [[ "$rec" == "160000 commit "* && "$rec" == *$'\t'* ]] || continue
-    path="${rec#*$'\t'}"; gl="${rec%%$'\t'*}"; gl="${gl##* }"
-    rc=0; mode="$(tp_config "$wt" "$path" mode 2>/dev/null)" || rc=$?
-    [[ "$rc" -eq 0 && "$mode" == manual ]] || continue
-    rc=0; base="$(tp_config "$wt" "$path" base 2>/dev/null)" || rc=$?
-    [[ "$rc" -eq 0 ]] || base=""
-    dir="$wt/$path"
-    _rd_is_repo_root "$dir" || continue
-    printf 'archive: submodule %s 의 발행 gitlink 를 팀 기본 브랜치와 비교합니다 (git ls-remote, 최대 %s초)\n' "$path" "${RD_TP_LAG_TIMEOUT:-20}" >&2
-    # 명령 치환 없이 부른다 — 하위 셸이면 실패 원인(_TP_LAG_CAUSE)이 돌아오지 않는다.
-    rc=0; tp_manual_lag "$dir" "$gl" "$base" >/dev/null || rc=$?
-    if [[ "$rc" -ne 0 ]]; then
-      printf 'archive: submodule %s 를 팀 기본 브랜치와 비교하지 못해 안내를 건너뜁니다 — %s\n' "$path" "$_TP_LAG_CAUSE" >&2
-      continue
-    fi
-    IFS=$'\t' read -r st br tip cnt <<<"$_TP_LAG_RESULT"
-    [[ "$st" == outside ]] || continue
-    qd="$(printf '%q' "$dir")"
-    list="${list}archive:   - ${path}: ${gl:0:7} 가 origin/${br} 에 없습니다"$'\n'
-    # --no-overwrite-ignore: 팀 브랜치가 추적하기 시작한 경로에 무시된 로컬 파일이 있으면 덮어쓰지 않고 멈춘다.
-    # FETCH_HEAD 로 옮긴다 — 단일 브랜치 복제는 fetch origin <브랜치> 뒤에도 origin/<브랜치> 가 생기지 않는다.
-    cmds="${cmds}archive:     git -C ${qd} fetch origin $(printf '%q' "refs/heads/$br") && git -C ${qd} checkout --no-overwrite-ignore --detach FETCH_HEAD"$'\n'
-    paths="${paths} $(printf '%q' "$path")"
-    k="$(tp_config_key "$wt" "$path" mode)"
-    case " ${keys} " in *" ${k} "*) ;; *) keys="${keys:+$keys }${k}" ;; esac
-  done < "$raw"
-  rm -f "$raw"
+  # 목록은 열자마자 지우고 fd 로만 쓴다 — 원격을 비교하는 도중 신호로 끝나도 남지 않는다.
+  {
+    rm -f "$raw"
+    git -C "$wt" ls-tree -r -z "$oid" >&6 2>/dev/null || return 0
+    while IFS= read -r -d '' rec; do
+      [[ "$rec" == "160000 commit "* && "$rec" == *$'\t'* ]] || continue
+      path="${rec#*$'\t'}"; gl="${rec%%$'\t'*}"; gl="${gl##* }"
+      rc=0; mode="$(tp_config "$wt" "$path" mode 2>/dev/null)" || rc=$?
+      [[ "$rc" -eq 0 && "$mode" == manual ]] || continue
+      rc=0; base="$(tp_config "$wt" "$path" base 2>/dev/null)" || rc=$?
+      [[ "$rc" -eq 0 ]] || base=""
+      dir="$wt/$path"
+      _rd_is_repo_root "$dir" || continue
+      printf 'archive: submodule %s 의 발행 gitlink 를 팀 기본 브랜치와 비교합니다 (git ls-remote, 최대 %s초)\n' "$path" "${RD_TP_LAG_TIMEOUT:-20}" >&2
+      # 명령 치환 없이 부른다 — 하위 셸이면 실패 원인(_TP_LAG_CAUSE)이 돌아오지 않는다.
+      rc=0; tp_manual_lag "$dir" "$gl" "$base" >/dev/null || rc=$?
+      if [[ "$rc" -ne 0 ]]; then
+        printf 'archive: submodule %s 를 팀 기본 브랜치와 비교하지 못해 안내를 건너뜁니다 — %s\n' "$path" "$_TP_LAG_CAUSE" >&2
+        continue
+      fi
+      IFS=$'\t' read -r st br tip cnt <<<"$_TP_LAG_RESULT"
+      [[ "$st" == outside ]] || continue
+      qd="$(printf '%q' "$dir")"
+      list="${list}archive:   - ${path}: ${gl:0:7} 가 origin/${br} 에 없습니다"$'\n'
+      # --no-overwrite-ignore: 팀 브랜치가 추적하기 시작한 경로에 무시된 로컬 파일이 있으면 덮어쓰지 않고 멈춘다.
+      # FETCH_HEAD 로 옮긴다 — 단일 브랜치 복제는 fetch origin <브랜치> 뒤에도 origin/<브랜치> 가 생기지 않는다.
+      cmds="${cmds}archive:     git -C ${qd} fetch origin $(printf '%q' "refs/heads/$br") && git -C ${qd} checkout --no-overwrite-ignore --detach FETCH_HEAD"$'\n'
+      paths="${paths} $(printf '%q' "$path")"
+      k="$(tp_config_key "$wt" "$path" mode)"
+      case " ${keys} " in *" ${k} "*) ;; *) keys="${keys:+$keys }${k}" ;; esac
+    done <&7
+  } 6>"$raw" 7<"$raw"
   [[ -n "$list" ]] || return 0
   printf 'archive: 안내 — 반영 방식 manual 인 submodule 의 발행 gitlink 가 팀 기본 브랜치에 없는 커밋입니다. 기본 체크아웃과 다음 작업이 팀 기본 브랜치와 다른 코드를 봅니다.\n'
   printf '%s' "$list"

@@ -18,7 +18,12 @@ cleanup_fixture() {
     _current_fixture=""
   fi
 }
-trap 'cleanup_fixture' EXIT INT TERM
+# 임시 폴더는 모두 이 안에 만든다. $( … ) 안에서 만들어 경로를 아직 돌려받지 못한 것도 중단 때 함께 지워진다.
+FX_ROOT="$(mktemp -d)" || { echo "test_guard_state.sh: 임시 디렉터리 생성 실패 (mktemp rc≠0, TMPDIR='${TMPDIR:-}')" >&2; exit 1; }
+trap 'rm -rf "$FX_ROOT"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+export TMPDIR="$FX_ROOT"   # 훅이 스스로 만드는 임시 파일과 알림 표시 폴더도 이 안에 둔다
 
 # ---------------------------------------------------------------------------
 # Fixture 공통 생성 헬퍼
@@ -26,7 +31,7 @@ trap 'cleanup_fixture' EXIT INT TERM
 # ---------------------------------------------------------------------------
 make_base_fixture() {
   local fixture
-  fixture="$(mktemp -d)" || { echo "test_guard_state.sh: 임시 디렉터리 생성 실패 (mktemp rc≠0, TMPDIR='${TMPDIR:-}')" >&2; return 1; }
+  fixture="$(mktemp -d "$FX_ROOT/fx.XXXXXX")" || { echo "test_guard_state.sh: 임시 디렉터리 생성 실패 (mktemp rc≠0, TMPDIR='${TMPDIR:-}')" >&2; return 1; }
   [[ -n "$fixture" && -d "$fixture" ]] || { echo "test_guard_state.sh: 임시 디렉터리 경로 검증 실패 (TMPDIR='${TMPDIR:-}')" >&2; return 1; }
   mkdir -p "$fixture/rd-workflow/scripts/hooks"
   mkdir -p "$fixture/rd-workflow-workspace/.lifecycle"
@@ -202,7 +207,7 @@ SEAL_SID="20260906_101500_final-diff-review"
 # git 저장소 fixture — 보호 경로(src/, rd-workflow/) 를 1회 커밋해 둡니다.
 make_seal_fixture() {
   local f
-  f="$(mktemp -d)" || { echo "test_guard_state.sh: 임시 디렉터리 생성 실패 (mktemp rc≠0, TMPDIR='${TMPDIR:-}')" >&2; return 1; }
+  f="$(mktemp -d "$FX_ROOT/fx.XXXXXX")" || { echo "test_guard_state.sh: 임시 디렉터리 생성 실패 (mktemp rc≠0, TMPDIR='${TMPDIR:-}')" >&2; return 1; }
   [[ -n "$f" && -d "$f" ]] || { echo "test_guard_state.sh: 임시 디렉터리 경로 검증 실패 (TMPDIR='${TMPDIR:-}')" >&2; return 1; }
   mkdir -p "$f/rd-workflow/scripts/hooks" \
            "$f/rd-workflow-workspace/.lifecycle/review-seals" \

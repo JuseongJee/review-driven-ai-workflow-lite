@@ -1074,8 +1074,10 @@ EOF_TPR
 # 이식성 계약은 그대로입니다 — `-z` 로 공백·탭·개행·비ASCII 파일명이 안전하고
 # (`core.quotePath` 등 출력 설정에 무관), `-C <repo root>` 와 `--full-tree` 로 호출 위치가
 # 결과에 영향을 주지 않습니다.
-rd_protected_tree_hash() {
-  local ref="${1-}" rec_ref="${2-}" root oid raw filtered hash rc rec path meta bad=0 cdir="" rec_oid=""
+# 몸통이 하위 셸이라 도중에 신호로 끝나도 그 셸의 EXIT trap 이 임시 파일을 지웁니다(부른 셸의 trap 은 그대로입니다).
+# 경로는 local 이 아닌 _RD_TMP 에 둡니다 — 신호 trap 의 exit 때는 local 이 먼저 풀려 EXIT trap 이 읽지 못합니다.
+rd_protected_tree_hash() (
+  local ref="${1-}" rec_ref="${2-}" root oid raw="" filtered="" hash rc rec path meta bad=0 cdir="" rec_oid=""
   if [[ -z "$ref" ]]; then
     echo "rd_protected_tree_hash: 대상 commit 이 지정되지 않았습니다 — 판정 불가." >&2
     return 1
@@ -1097,19 +1099,18 @@ rd_protected_tree_hash() {
       return 1
     }
   fi
-  raw="$(mktemp "${TMPDIR:-/tmp}/rd-tree-raw.XXXXXX")" || {
+  _RD_TMP="" _RD_TMP2=""; trap '[[ -z "$_RD_TMP$_RD_TMP2" ]] || rm -f ${_RD_TMP:+"$_RD_TMP"} ${_RD_TMP2:+"$_RD_TMP2"}' EXIT; trap 'exit 143' TERM; trap 'exit 129' HUP
+  _RD_TMP="$(mktemp "${TMPDIR:-/tmp}/rd-tree-raw.XXXXXX")" && raw="$_RD_TMP" || {
     echo "rd_protected_tree_hash: mktemp 실패 — 판정 불가." >&2
     return 1
   }
-  filtered="$(mktemp "${TMPDIR:-/tmp}/rd-tree-flt.XXXXXX")" || {
-    rm -f "$raw"
+  _RD_TMP2="$(mktemp "${TMPDIR:-/tmp}/rd-tree-flt.XXXXXX")" && filtered="$_RD_TMP2" || {
     echo "rd_protected_tree_hash: mktemp 실패 — 판정 불가." >&2
     return 1
   }
   git -C "$root" ls-tree -r -z --full-tree "$oid" > "$raw" 2>/dev/null
   rc=$?
   if [[ "$rc" != "0" ]]; then
-    rm -f "$raw" "$filtered"
     echo "rd_protected_tree_hash: git ls-tree 실패 (exit ${rc}) — 판정 불가로 차단합니다." >&2
     return 1
   fi
@@ -1129,21 +1130,18 @@ rd_protected_tree_hash() {
     fi
     printf '%s\0' "$rec"
   done < "$raw" > "$filtered"
-  rm -f "$raw"
   if [[ "$bad" != "0" ]]; then
-    rm -f "$filtered"
     echo "rd_protected_tree_hash: ls-tree 출력 형식이 예상과 다릅니다 — 판정 불가로 차단합니다." >&2
     return 1
   fi
   hash="$(git -C "$root" hash-object --stdin < "$filtered" 2>/dev/null)"
   rc=$?
-  rm -f "$filtered"
   if [[ "$rc" != "0" || -z "$hash" ]]; then
     echo "rd_protected_tree_hash: git hash-object 실패 — 판정 불가로 차단합니다." >&2
     return 1
   fi
   printf '%s\n' "$hash"
-}
+)
 
 # rd_path_is_record <repo-relative path> — 경로가 기록 경로 안인가 (0: 안, 1: 밖)
 #
@@ -1188,13 +1186,16 @@ rd_path_is_record() {
 # 검사를 new 쪽만 하는 구현에서는 코드 변경이 기록 커밋으로 위장해 통과합니다.
 # 삭제도 변경으로 셉니다. 목록은 NUL 구분으로 읽습니다 — 공백·개행이 든 파일명에서
 # 줄 단위 파싱이 어긋나기 때문입니다.
-rd_commit_scope_all_records() {
-  local root tmp rc verdict=0
+# 몸통이 하위 셸이라 도중에 신호로 끝나도 그 셸의 EXIT trap 이 임시 파일을 지웁니다(부른 셸의 trap 은 그대로입니다).
+# 경로는 local 이 아닌 _RD_TMP 에 둡니다 — 신호 trap 의 exit 때는 local 이 먼저 풀려 EXIT trap 이 읽지 못합니다.
+rd_commit_scope_all_records() (
+  local root tmp="" rc verdict=0
   root="$(rd_repo_root)" || {
     echo "rd_commit_scope_all_records: repo root 를 찾을 수 없습니다 — 판정 불가." >&2
     return 2
   }
-  tmp="$(mktemp "${TMPDIR:-/tmp}/rd-scope.XXXXXX")" || {
+  _RD_TMP=""; trap '[[ -z "$_RD_TMP" ]] || rm -rf "$_RD_TMP"' EXIT; trap 'exit 143' TERM; trap 'exit 129' HUP
+  _RD_TMP="$(mktemp "${TMPDIR:-/tmp}/rd-scope.XXXXXX")" && tmp="$_RD_TMP" || {
     echo "rd_commit_scope_all_records: mktemp 실패 — 판정 불가." >&2
     return 2
   }
@@ -1204,14 +1205,12 @@ rd_commit_scope_all_records() {
   git -C "$root" diff --cached -z --name-status >> "$tmp" 2>/dev/null
   rc=$?
   if [[ "$rc" != "0" ]]; then
-    rm -f "$tmp"
     echo "rd_commit_scope_all_records: git diff --cached 실패 (exit ${rc}) — 판정 불가." >&2
     return 2
   fi
   git -C "$root" diff -z --name-status >> "$tmp" 2>/dev/null
   rc=$?
   if [[ "$rc" != "0" ]]; then
-    rm -f "$tmp"
     echo "rd_commit_scope_all_records: git diff (워킹트리) 실패 (exit ${rc}) — 판정 불가." >&2
     return 2
   fi
@@ -1230,12 +1229,11 @@ rd_commit_scope_all_records() {
         ;;
     esac
   done < "$tmp"
-  rm -f "$tmp"
   if [[ "$verdict" == "2" ]]; then
     echo "rd_commit_scope_all_records: 변경 목록이 형식에 맞지 않습니다 — 판정 불가." >&2
   fi
   return "$verdict"
-}
+)
 
 # rd_branch_mode <fr-branch 값> — canonical 표기 판정 (§3.2.2)
 #   stdout `fr` | `no-fr` + return 0 / 그 밖의 값은 malformed 로 nonzero (fail-closed)

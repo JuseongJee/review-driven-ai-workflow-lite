@@ -25,6 +25,8 @@
 #   기본 색인에 light 행을 넣지 않는 이유: 행이나 파일이 있기만 해도 task_resolve_target 의 대상 선택이 달라진다.
 #   환경에서 상속된 값이 기존 명령의 대상을 바꾸지 않도록 source 때마다 초기화한다.
 TASKS_INDEX_NAME=tasks.local
+# 이 파일의 폴더(절대 경로) — 원격 태그를 조회할 때만 같은 폴더의 _merge_precheck.sh 를 싣는다.
+_TASKS_IDX_DIR="${BASH_SOURCE[0]%/*}"; [[ "$_TASKS_IDX_DIR" == /* ]] || _TASKS_IDX_DIR="$PWD/$_TASKS_IDX_DIR"
 _TASKS_SD_KEY="${_TASKS_SD_KEY:-}"; _TASKS_SD_COMMON="${_TASKS_SD_COMMON:-}"; _TASKS_SD_VAL="${_TASKS_SD_VAL:-}"
 _tasks_sd_key() {
   local r="${project_root:-$PWD}"
@@ -251,7 +253,14 @@ _tasks_lock_owner_field() {
 # mkdir 뒤 owner 를 쓰기 전이거나, owner 를 확인한 직후 그 락을 해제한 순간일 수 있어서다.
 # 그동안 락이 사라지면 다시 잡고, owner 가 생기면 그 점유자로 판정한다. 그래도 그대로면 rc 2 다.
 # pid 가 적힌 죽은 점유자는 다시 보지 않는다 — 점유자는 끝나기 전에 해제하므로 버려진 락이다.
-tasks_lock_acquire() {
+#
+# 폴더를 만들고 주인을 적는 사이에 Ctrl-C 로 끊기면 주인 없는 락이 남아, 사람이 치울 때까지 다음 명령이 막힌다. 그래서 몸통을 INT 를
+#   무시하는 하위 셸에서 돌린다($$ 는 하위 셸에서도 부른 셸이라 주인이 맞다). 부른 쪽 trap 은 바꾸지 않는다.
+#   몸통 전체를 감싸는 이유: 하위 셸 뒤에 명령이 더 있으면 부른 쪽의 INT trap 이 이 함수 안에서 돌아, `… 2>/dev/null` 로 부른 곳의 안내가 사라진다.
+#   받은 INT 로 멈추고 잡은 락을 푸는 것은 부르는 쪽의 INT·EXIT trap 몫이다. 명령 치환 안에서 잡으면 부른 셸의 표시 변수는 아직
+#   바뀌지 않았을 수 있으므로, 종료 정리는 표시를 보지 말고 tasks_lock_release 를 부른다(남의 락은 건드리지 않는다).
+tasks_lock_acquire() { _tasks_shared_dir_fill || return 2; ( trap '' INT; _tasks_lock_acquire_in "$@" ); }
+_tasks_lock_acquire_in() {
   local cmd="$1" slug="$2"
   local shared lockdir ownerfile started recheck=0
   _tasks_shared_dir_fill || return 2; shared="$_TASKS_SD_VAL"
@@ -402,11 +411,20 @@ tasks_lock_release() {
   return 1
 }
 
-# _tasks_remote_tag_is <tag> <tag_commit_oid> — 원격 origin 의 그 태그가 가리키는 커밋이 <tag_commit_oid> 와 같으면 rc 0.
+# _tasks_remote_tag_is <tag> <tag_commit_oid> — 원격 origin 의 그 태그가 가리키는 커밋이 <tag_commit_oid> 와 같으면 rc 0, 다르거나 조회에 실패하면 rc 1.
+# 조회는 RD_LSREMOTE_TIMEOUT 초(기본 20)까지만 기다리고 입력을 묻지 않습니다. 상한에 닿으면 확인하지 못했다고 stderr 로 알리고 rc 2 입니다.
 # annotated 태그는 `^{}` 줄(peel)을 먼저 보고, 없으면 태그 줄을 봅니다.
 _tasks_remote_tag_is() {
-  local tag="$1" tag_oid="$2" ls remote_oid
-  ls="$(git ls-remote --tags origin "refs/tags/${tag}" "refs/tags/${tag}^{}" 2>/dev/null)" || ls=""
+  local tag="$1" tag_oid="$2" ls remote_oid rc=0 lim="${RD_LSREMOTE_TIMEOUT:-20}"
+  [[ "$lim" =~ ^[1-9][0-9]*$ ]] || lim=20
+  declare -F rd_git_noprompt_env >/dev/null 2>&1 || source "$_TASKS_IDX_DIR/_merge_precheck.sh" || return 1
+  rd_git_noprompt_env
+  ls="$(_rd_run_limited "$lim" /dev/null "${RD_GIT_NOPROMPT_ENV[@]}" git ls-remote --tags origin "refs/tags/${tag}" "refs/tags/${tag}^{}")" || rc=$?
+  if [[ "$rc" -eq 124 ]]; then
+    printf '원격 태그 %s 를 확인하지 못했습니다 — 원격(origin)이 %s초 안에 응답하지 않았습니다. 발행됐는지는 아직 모릅니다. 연결을 확인한 뒤 같은 명령을 다시 실행하십시오.\n' "$tag" "$lim" >&2
+    return 2
+  fi
+  [[ "$rc" -eq 0 ]] || ls=""
   remote_oid="$(printf '%s\n' "$ls" | LC_ALL=C awk -v t="refs/tags/${tag}^{}" '$2==t{print $1; exit}')"
   if [[ -z "$remote_oid" ]]; then
     remote_oid="$(printf '%s\n' "$ls" | LC_ALL=C awk -v t="refs/tags/${tag}" '$2==t{print $1; exit}')"
@@ -452,14 +470,17 @@ tasks_publish_evidence() {
   # fr 끝을 담은 발행 태그 가운데 하나라도 발행이 확인되면 cleanup-pending 이다. 이름 정렬로 태그 하나만 고르면
   #   같은 작업의 태그가 둘일 때(발행 뒤 이어서 발행, push 거부 뒤 재실행이 남긴 로컬 태그) fr 끝을 담지 않았거나
   #   원격에 없는 태그를 골라 발행을 확인하지 못한다(FR publish-followup-record-commit-rejected·archive-upstream-merge-blocked).
-  local tag tag_oid
+  # 원격이 응답하지 않으면 남은 태그는 묻지 않는다 — 태그 수만큼 상한을 되풀이해 기다리게 된다.
+  local tag tag_oid rc
   while IFS= read -r tag; do
     [[ -n "$tag" ]] || continue
     tag_oid="$(git rev-parse --verify --quiet "refs/tags/${tag}^{commit}" 2>/dev/null)" || continue
     git merge-base --is-ancestor "$fr_tip" "$tag_oid" 2>/dev/null || continue
     if [[ "$remote_mode" == "remote" ]]; then
       git merge-base --is-ancestor "$tag_oid" "refs/remotes/origin/${default_branch}" 2>/dev/null || continue
-      _tasks_remote_tag_is "$tag" "$tag_oid" || continue
+      rc=0; _tasks_remote_tag_is "$tag" "$tag_oid" || rc=$?
+      [[ "$rc" -ne 2 ]] || break
+      [[ "$rc" -eq 0 ]] || continue
     fi
     printf 'cleanup-pending\n'; return 0
   done < <(git tag --list "fr/*/${slug}" 2>/dev/null | sort -r)

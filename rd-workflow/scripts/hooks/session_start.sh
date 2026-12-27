@@ -247,7 +247,7 @@ _ss_orca_launching() {
   return 1
 }
 _ss_watch_register() {
-  local sd="${project_root}/rd-workflow/scripts" gd cd_ out rc=0 tmp reason to="${RD_WATCHD_HOOK_TIMEOUT:-3}"
+  local sd="${project_root}/rd-workflow/scripts" gd cd_ out rc=0 reason to="${RD_WATCHD_HOOK_TIMEOUT:-3}"
   case "$to" in ''|*[!0-9]*|0) to=3 ;; esac
   [[ "${RD_WATCHD_DISABLE:-}" == 1 ]] && return 0
   [[ -f "${sd}/rd" && -f "${sd}/watchd/watchd.py" && -f "${sd}/watchd/scan.sh" ]] || return 0
@@ -256,10 +256,11 @@ _ss_watch_register() {
   [[ "$(cd "$gd" 2>/dev/null && pwd -P)" == "$(cd "$cd_" 2>/dev/null && pwd -P)" ]] || return 0
   ( cd "$project_root" && bash "${sd}/watchd/scan.sh" --pending >/dev/null 2>&1 ) || return 0
   ! _ss_orca_launching || return 0
-  tmp="$(mktemp "${TMPDIR:-/tmp}/rd-ss-watch.XXXXXX")" || return 0
-  ( cd "$project_root" && _session_launch_run_with_timeout "$to" "$tmp" bash "${sd}/rd" watch register ) || rc=$?
-  out="$(cat "$tmp" 2>/dev/null)" || out=""
-  rm -f "$tmp"
+  # 출력 파일은 하위 셸이 만들고 지운다(등록을 기다리다 hook 이 끊겨도 남지 않음). 파일을 만들지 못하면 무출력(0)이다.
+  out="$(_sl_tmp_guard; _sl_tmp tmp || exit 0; rc=0
+    ( cd "$project_root" && _session_launch_run_with_timeout "$to" "$tmp" bash "${sd}/rd" watch register ) || rc=$?
+    cat "$tmp" 2>/dev/null || :
+    exit "$rc")" || rc=$?
   case "$rc" in
     0|3|6) ;;
     7) [[ -z "$out" ]] || printf '%s\n' "$out" ;;

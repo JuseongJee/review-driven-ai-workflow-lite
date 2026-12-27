@@ -40,12 +40,20 @@ forget_pid() {
   for p in $CASE_FAKES; do [ "$p" = "$1" ] || k3="$k3 $p"; done
   FAKE_PIDS="$k1"; EXTRA_PIDS="$k2"; CASE_FAKES="$k3"
 }
+# bgalive <PID>: 이 셸이 띄워 아직 도는 자식인가. 끝난 자식의 PID 는 다른 시험이 새로 받을 수 있고 kill -0 은 그것과 구별하지 못해, 셸의 작업표로 가린다.
+bgalive() { [ -n "$1" ] || return 1; case $'\n'"$(jobs -pr)"$'\n' in *$'\n'"$1"$'\n'*) return 0 ;; esac; return 1; }
+# end_pid <PID>: 아직 도는 자식이거나, 자식이 아니어도(데몬이 띄운 옛 훑기) 명령줄에 이 실행의 임시 폴더가 있을 때만 TERM 을 보낸다.
+end_pid() {
+  [ -n "$1" ] || return 0
+  bgalive "$1" || case "$(ps -ww -o command= -p "$1" 2>/dev/null)" in *"$TMP/"*) ;; *) return 0 ;; esac
+  kill "$1" 2>/dev/null; return 0
+}
 # stop_child <PID>: 이 셸이 띄운 자식을 끝내고 거둔 뒤 목록에서 뺀다.
-stop_child() { kill "$1" 2>/dev/null; wait "$1" 2>/dev/null; forget_pid "$1"; }
+stop_child() { end_pid "$1"; wait "$1" 2>/dev/null; forget_pid "$1"; }
 cleanup() {
   local h p
   for h in $HOMES; do RD_WATCHD_HOME="$h" python3 -I "$WD" stop >/dev/null 2>&1 || true; done
-  for p in $FAKE_PIDS $EXTRA_PIDS; do kill "$p" 2>/dev/null || true; done
+  for p in $FAKE_PIDS $EXTRA_PIDS; do end_pid "$p"; done
   rm -rf "$TMP"
 }
 trap cleanup EXIT
@@ -53,9 +61,9 @@ trap cleanup EXIT
 # ---- 도우미
 cnt() { local n; n="$(grep -c "$2" "$1" 2>/dev/null)"; echo "${n:-0}"; }
 # waitfor <초> <명령...>: 명령이 참이 될 때까지 0.2초마다 다시 본다. 한도는 벽시계 초로 잰다(되풀이 횟수로 세면 명령이 느릴수록
-#   한도가 늘어난다). 한도는 WAIT_X 배로 늘린다 — 병렬 실행의 자식은 서로의 부하로 느려지므로 4배를 받는다. 배수는 여기 한 곳에서만
-#   곱한다(상한일 뿐이라 통과하는 실행을 늦추지 않는다). $SECONDS 는 초 단위라 1초를 더해 한도가 짧아지지 않게 한다.
-WAIT_X="${WATCHD_WAIT_X:-1}"
+#   한도가 늘어난다). 한도는 WAIT_X(10)배로 늘린다 — 부하가 크면 훑기 한 번이 1분을 넘기도 한다. 참이 되면 바로 끝나는 상한이라
+#   통과하는 실행을 늦추지 않는다. 배수는 여기 한 곳에서만 곱한다. $SECONDS 는 초 단위라 1초를 더해 한도가 짧아지지 않게 한다.
+WAIT_X="${WATCHD_WAIT_X:-10}"
 waitfor() { local end=$((SECONDS + $1 * WAIT_X + 1)); shift; while :; do "$@" && return 0; [ "$SECONDS" -ge "$end" ] && return 1; sleep 0.2; done; }
 ge() { [ "$(cnt "$1" "$2")" -ge "$3" ]; }          # ge <파일> <패턴> <n>
 has() { printf '%s' "$1" | grep -q -- "$2"; }
@@ -63,6 +71,9 @@ pyperm() { python3 -I -c "import os,sys;print(oct(os.stat(sys.argv[1]).st_mode &
 # 1부의 데몬 주기(초). 데몬은 실수 주기를 받는다(watchd.py 의 float). 1초 대신 짧게 두어 「다음 주기」 를 기다리는 시간을 줄인다.
 # 데몬의 제어 소켓 accept 시한이 0.2초라 실제 주기는 약 0.4초다.
 IV=0.3
+# 주기 훑기가 끼면 안 되는 사례의 주기(초). 「찌르기로 왔다」·「훑기가 몇 번이다」 는 주기가 어떤 기다림 한도보다도 길어야 뜻이 있다.
+#   종전의 300초는 느린 기계에서 한도(훑기 시간에 비례)나 사례 전체 시간이 넘겼다.
+LONG_IV=86400
 # 「사건이 오지 않음」 을 확인하는 두 가지 대기.
 #   scans_more <n> — 훑기가 이어지는 상태에서 쓴다. 지금부터 훑기가 n 번 더 시작될 때까지 기다린다. 훑기는 저장소마다
 #                    직렬이므로 n=2 면 그 사이의 훑기 한 번이 전달·commit·beat 까지 끝난 것이다. 고정 대기와 달리 기계 속도에 맞춰진다.
@@ -88,7 +99,7 @@ while True:
     if mode == "reject":
         c.close()
         continue
-    c.settimeout(2)
+    c.settimeout(60)
     data = b""
     try:
         while True:
@@ -159,7 +170,9 @@ EOS
   cat >"$CASE/bin/herdr" <<'EOS'
 #!/bin/bash
 echo "$*" >>"$FAKE_HERDR_LOG"
-if [ "$1 $2" = "agent get" ] && [ -f "$FAKE_HERDR_SLEEPF" ]; then sleep "$(cat "$FAKE_HERDR_SLEEPF")"; fi
+if [ "$1 $2" = "agent get" ] && [ -f "$FAKE_HERDR_SLEEPF" ]; then
+  s="$(cat "$FAKE_HERDR_SLEEPF")"; echo "$$" >"$FAKE_HERDR_SLEEPF.pid.n" && mv "$FAKE_HERDR_SLEEPF.pid.n" "$FAKE_HERDR_SLEEPF.pid"; exec sleep "$s"
+fi
 if [ "$1 $2" = "agent prompt" ]; then exit "$(cat "$FAKE_HERDR_RC" 2>/dev/null || echo 0)"; fi
 exit 0
 EOS
@@ -265,7 +278,7 @@ EOS
   chmod +x "$CASE/bin/ps" "$CASE/bin/herdr"
   touch -t 202001010000 "$CASE/mgrp"
   echo '{"crossSessionInbound":"accept"}' >"$CASE/cfg/settings.json"
-  export RD_WATCHD_HOME="$HOME_W" RD_WATCHD_INTERVAL="${2:-300}" RD_WATCHD_IDLE_EXIT="${3:-600}"
+  export RD_WATCHD_HOME="$HOME_W" RD_WATCHD_INTERVAL="${2:-$LONG_IV}" RD_WATCHD_IDLE_EXIT="${3:-600}"
   export CLAUDE_CONFIG_DIR="$CASE/cfg" RD_WATCHD_MANAGED_DIR="$CASE/mgrp/ClaudeCode" RD_WATCHD_MANAGED_PREFS_DIR="$CASE/prefs"
   export PATH="$CASE/bin:$ORIG_PATH" FAKE_PS_CLAUDE_PID=424242 FAKE_PS_CMD="claude" FAKE_PS_START="$(( $(date +%s) - 100 ))"
   unset FAKE_PS_HOST_PID FAKE_PS_HOST_CMD FAKE_PS_FAIL RD_CHILD_SESSION HERDR_ENV HERDR_PANE_ID ORCA_TERMINAL_HANDLE ORCA_AGENT_SESSION_ID HC_TERMINAL_ID
@@ -275,6 +288,12 @@ EOS
   start_fake s1
 }
 rreg() { OUT="$(cd "$REPO" && bash rd-workflow/scripts/rd watch register "$@" 2>&1)"; RC=$?; }
+# pubreq: 작업 worktree(WT)에서 발행을 요청한다. 제품은 요청 뒤의 찌르기를 0.1초씩 20번(약 2초) 기다리고 끊는다. 실제로는 30초 주기가
+#   메우지만 여기는 주기가 하루라, 부하로 python 이 늦게 뜨면 첫 줄이 오지 않는다. 그 기다림만 3초씩 20번으로 늘린다.
+pubreq() {
+  ( sleep() { [ "$1" = 0.1 ] && set -- 3; command sleep "$@"; }; export -f sleep
+    cd "$WT" && bash rd-workflow/scripts/rd publish request ) >"$CASE/req.out" 2>&1
+}
 rw() { (cd "$REPO" && bash rd-workflow/scripts/rd watch "$@" 2>&1); }
 trk() { local p; p="$(daemon_pid)"; [ -n "$p" ] && DPIDS="$DPIDS $p"; return 0; }
 pqset() {   # pqset <slug> k=v...
@@ -322,8 +341,8 @@ scanx() {
 }
 add_report() { mkdir -p "$STATE/reports"; echo "$2" >"$STATE/reports/$1"; }
 
-# p2_setup: 2부 묶음이 시작할 때마다 부른다. 환경을 2부용으로 맞추고, 처음 한 번만 기준 저장소와 속도 보정값을 준비한다.
-#   병렬 실행의 자식은 부모가 만든 기준 저장소(WATCHD_BASE2)와 보정값(WATCHD_SCAN_COST)을 받아 쓴다 — 기준 저장소는 clone 만 하므로 나눠 써도 된다.
+# p2_setup: 2부 묶음이 시작할 때마다 부른다. 환경을 2부용으로 맞추고, 처음 한 번만 기준 저장소를 준비한다.
+#   병렬 실행의 자식은 부모가 만든 기준 저장소(WATCHD_BASE2)를 받아 쓴다 — clone 만 하므로 나눠 써도 된다.
 _P2_READY=""
 p2_setup() {
   # 부하가 큰 기계에서는 훑기 한 번이 데몬의 기본 시한(60초)을 넘을 수 있어 2부는 시한을 넉넉히 둡니다.
@@ -334,8 +353,8 @@ p2_setup() {
   _P2_READY=1
   echo
   echo "######## 2부: 실제 사슬"
-  if [ -n "${WATCHD_BASE2:-}" ] && [ -d "$WATCHD_BASE2/.git" ] && [ -n "${WATCHD_SCAN_COST:-}" ]; then
-    BASE2="$WATCHD_BASE2"; SCAN_COST="$WATCHD_SCAN_COST"
+  if [ -n "${WATCHD_BASE2:-}" ] && [ -d "$WATCHD_BASE2/.git" ]; then
+    BASE2="$WATCHD_BASE2"
   else
     source "$SCRIPT_DIR/../_template_gitignore.sh"
     TPL_GI="$(rd_template_gitignore "$SCRIPT_DIR/..")" || { echo "test_watchd.sh: 템플릿 .gitignore 를 찾지 못했습니다" >&2; exit 1; }
@@ -350,29 +369,26 @@ p2_setup() {
     printf 'schema=1\nshort-title=-\nstatus=대기 중\nfr-branch=null\nworktree-path=null\nsource-fr=-\nbase-commit=null\nreview-session=null\n' >"$BASE2/rd-workflow-workspace/.lifecycle/task-state"
     printf '# Change Request\n\n## Source FR\n-\n' >"$BASE2/REQUEST.md"
     git -C "$BASE2" add -A && git -C "$BASE2" add -f rd-workflow-workspace/.lifecycle/task-state && git -C "$BASE2" commit -q -m seed
-    # 기계 속도 보정: 이 기계에서 실제 scan.sh 한 번이 걸리는 초. 기다림 한도는 이 값에 비례합니다(느린 기계에서 시한 때문에 실패하지 않게).
-    new2 cal 300
-    CT0=$SECONDS; scanx -- --gen-out "$CASE/g"; SCAN_COST=$((SECONDS - CT0)); [ "$SCAN_COST" -ge 1 ] || SCAN_COST=1
   fi
-  # WS·WP 는 waitfor 에 넘기는 값이다. 실제 한도는 waitfor 가 WAIT_X 를 한 번 곱한 벽시계 초다.
-  WS=$((SCAN_COST * 4 + 8)); WP=$((SCAN_COST + 5))
-  echo "   (훑기 1회 기준 ${SCAN_COST}초 — 일반 기다림 한도 $((WS * WAIT_X))초, 찌르기 도착 한도 $((WP * WAIT_X))초)"
+  # WS: 실제 훑기 한 번이 끝나기를 기다릴 때 waitfor 에 넘기는 값. 실제 한도는 waitfor 가 WAIT_X 를 곱한 벽시계 초다.
+  WS=60
 }
 
 # ======================================================================
 # 사례 묶음과 병렬 실행. 묶음 고르기(WATCHD_TEST_PARTS)도 WATCHD_SERIAL=1 도 없으면 이 파일을 묶음마다 자식 프로세스로 동시에 돌리고
 # 결과를 모은다. 이 시험은 CPU 보다 기다림(데몬 주기, 실제 훑기, 프로세스 기동)이 대부분이라 동시에 돌리면 거의 그만큼 빨라진다.
-#   a1~a6 = 1부(데몬 단독), b1~b8 = 2부(실제 사슬), t0 = 응답 시간을 재는 두 사례(13c·13e).
-#   t0 은 다른 묶음의 부하로 시간 단언이 흔들리지 않게 먼저 혼자 돌린다.
+#   a1~a6 = 1부(데몬 단독), b1~b8 = 2부(실제 사슬), t0 = 느린 상대를 기다리지 않는지 보는 두 사례(13c·13e).
+#   t0 은 먼저 혼자 돌린다(13c 는 4초 걸리는 생존 확인이 도는 사이에 status 가 답하는 것을 본다).
 PARTS_PARALLEL="a1 a2 a3 a4 a5 a6 b1 b2 b3 b4 b5 b6 b7 b8"
 want() { [[ -z "${WATCHD_TEST_PARTS:-}" || " $WATCHD_TEST_PARTS " == *" $1 "* ]]; }
+# 묶음 이름은 아래 `if want <묶음>; then` 줄에서 읽는다.
+source "$SCRIPT_DIR/../fixtures/case_filter.sh"
+rd_check_case_names WATCHD_TEST_PARTS "$(sed -nE 's/^if want ([a-z0-9]+); then$/\1/p' "$SCRIPT_DIR/test_watchd.sh")" || exit 2
 if [[ -z "${WATCHD_TEST_PARTS:-}${WATCHD_SERIAL:-}" ]]; then
   T0=$SECONDS
-  # 2부의 기준 저장소와 속도 보정은 여기서 한 번만 한다. 서브셸에서 해 부모의 환경(PATH·가짜 도구·소켓 변수)을 그대로 둔다.
-  ( p2_setup; kill "$LAST_FAKE_PID" 2>/dev/null; printf '%s\n' "$SCAN_COST" >"$TMP/scan_cost" )
+  # 2부의 기준 저장소는 여기서 한 번만 만든다. 서브셸에서 해 부모의 환경을 그대로 둔다.
+  ( p2_setup )
   export WATCHD_BASE2="$TMP/base2"
-  # 자식은 서로의 부하로 느려지므로 기다림 한도를 네 배로 준다. 배수는 waitfor 한 곳에서만 곱한다(보정값에는 곱하지 않는다).
-  export WATCHD_SCAN_COST=$(cat "$TMP/scan_cost" 2>/dev/null || echo 5) WATCHD_WAIT_X=4
   WATCHD_TEST_PARTS=t0 bash "$SCRIPT_DIR/test_watchd.sh" >"$TMP/part-t0.out" 2>"$TMP/part-t0.err"
   wd_pids=""
   for wd_p in $PARTS_PARALLEL; do
@@ -700,10 +716,10 @@ check "등록이 없으면 poke 는 데몬을 띄우지 않음" test -z "$(daemo
 
 echo "== 13b. 저장소를 빼기 직전에 들어온 찌르기도 훑음"
 new_case c13b
-export RD_WATCHD_INTERVAL=300
+export RD_WATCHD_INTERVAL="$LONG_IV"
 echo 3 >"$F/scan_rc"
 reg; ok0 || fail "등록 실패: $OUT"
-# 등록은 훑기를 일으키지 않고 주기는 300초이므로, 첫 훑기(남은 일 없음 1번째)는 찌르기로 일으킵니다.
+# 등록은 훑기를 일으키지 않고 주기는 하루이므로, 첫 훑기(남은 일 없음 1번째)는 찌르기로 일으킵니다.
 (cd "$REPO" && python3 -I "$WD" poke)
 waitfor 12 ge "$F/calls" '^beat' 1
 touch "$F/hold"
@@ -716,7 +732,7 @@ check "남은 일 없음 두 번째 훑기 중에 온 찌르기로 세 번째 �
 
 echo "== 13f. 빈 훑기 사이에 실패가 끼면 연속으로 세지 않음"
 new_case c13f
-export RD_WATCHD_INTERVAL=300
+export RD_WATCHD_INTERVAL="$LONG_IV"
 echo 3 >"$F/scan_rc"
 reg; ok0 || fail "등록 실패: $OUT"
 (cd "$REPO" && python3 -I "$WD" poke)
@@ -753,8 +769,38 @@ unset CLAUDE_CODE_MESSAGING_SOCKET
 reg --herdr-pane pane-9; ok0 || fail "herdr 등록 실패: $OUT"
 waitfor 12 ge "$F/calls" '^beat' 1
 echo 4 >"$FAKE_HERDR_SLEEPF"
-T0="$(python3 -I -c 'import time;print(time.time())')"; SOUT="$(st)"; T1="$(python3 -I -c 'import time;print(time.time())')"
-check "생존 확인이 4초 걸려도 status 가 2.5초 안에 답함" python3 -I -c "import sys;sys.exit(0 if float(sys.argv[2])-float(sys.argv[1])<2.5 else 1)" "$T0" "$T1"
+# 벽시계 문턱 대신 순서로 본다 — status 답을 받은 때 그 생존 확인이 아직 도는 중인가. 외부 명령을 부르면 그 기동 지연이 순서를 뒤집으므로
+#   이미 뜬 python 하나가 「도는 중임을 확인 → 요청 → 답 → 아직 도는 중인지」 를 이어서 한다. 요청 직전에 확인이 끝날 수 있어 다섯 번까지 본다
+#   (기다리는 구현이면 답이 늘 확인이 끝난 뒤에 온다).
+cat >"$CASE/ahead.py" <<'PYEOF'
+import json, os, socket, sys, time
+sockp, pidf = sys.argv[1:3]
+def running():
+    try:
+        pid = int(open(pidf).read()); os.kill(pid, 0); return pid
+    except (OSError, ValueError):
+        return 0
+end = time.time() + 120; tries = 0
+while time.time() < end and tries < 5:
+    pid = running()
+    if not pid:
+        time.sleep(0.01); continue
+    tries += 1
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); s.settimeout(60)
+    s.connect(sockp); s.sendall(b'{"op": "status", "v": 1}\n')
+    buf = b""
+    while b"\n" not in buf:
+        d = s.recv(65536)
+        if not d: break
+        buf += d
+    s.close()
+    try: os.kill(pid, 0)
+    except OSError: continue
+    sys.exit(0 if json.loads(buf.decode()).get("ok") else 1)
+sys.exit(1)
+PYEOF
+check "4초 걸리는 생존 확인이 도는 사이에 status 가 답함" python3 -I "$CASE/ahead.py" "$HOME_W/sock" "$FAKE_HERDR_SLEEPF.pid"
+SOUT="$(st)"
 check "status 에 그 세션이 보임" has "$SOUT" 'herdr-prompt pane-9'
 rm -f "$FAKE_HERDR_SLEEPF"
 
@@ -788,8 +834,8 @@ python3 -I "$CASE/fake_ctl.py" "$HOME_W" "$CASE/ops" &
 EXTRA_PIDS="$EXTRA_PIDS $!"
 waitfor 5 test -S "$HOME_W/sock"
 echo '{"repos":{"x":{}}}' >"$HOME_W/registry.json"
-T0="$(python3 -I -c 'import time;print(time.time())')"; reg; (cd "$REPO" && python3 -I "$WD" poke); PRC=$?; T1="$(python3 -I -c 'import time;print(time.time())')"
-check "status 가 6초 걸려도 등록과 찌르기가 함께 3초 안에 끝남" python3 -I -c "import sys;sys.exit(0 if float(sys.argv[2])-float(sys.argv[1])<3 else 1)" "$T0" "$T1"
+# status 를 부르지 않았다는 아래 기록이 「느린 status 를 기다리지 않음」 의 증거다(벽시계로 재지 않는다).
+reg; (cd "$REPO" && python3 -I "$WD" poke); PRC=$?
 check "등록·찌르기 모두 종료 코드 0" test "$RC" -eq 0 -a "$PRC" -eq 0
 check "연결 확인·기동 대기에 status 를 쓰지 않음" test "$(cnt "$CASE/ops" '^status')" -eq 0 -a "$(cnt "$CASE/ops" '^ping')" -ge 2
 fi
@@ -829,15 +875,14 @@ fi
 if want b1; then
 p2_setup
 echo "== 16. 찌르기 → 실제 훑기 → QUEUE 줄, 대기 사유 변화, 발행 결과 줄 (AC3)"
-new2 d1 300
+new2 d1
 mk_work2 pub1
 rreg; ok0 || fail "등록 실패: $OUT"; trk
-( cd "$WT" && bash rd-workflow/scripts/rd publish request ) >"$CASE/req.out" 2>&1; REQRC=$?
+pubreq; REQRC=$?
 [ "$REQRC" -eq 0 ] || fail "발행 요청 실패(rc=$REQRC): $(head -3 "$CASE/req.out")"
-# 찌르기가 없으면 이 줄은 주기(300초) 뒤에야 온다. 한도는 「실제 훑기 한 번 + 5초」 에 WAIT_X 를 곱한 벽시계 초이고 300초보다 한참 짧아야 한다.
-Q0=$SECONDS; waitfor $WP msg_has 'QUEUE pub1'; QEL=$((SECONDS - Q0)); QLIM=$((WP * WAIT_X + 1))
-check "주기 300초에서도 요청 뒤 찌르기로 QUEUE 줄이 도착 (한도 ${QLIM}초, 걸린 시간 ${QEL}초)" test "$QLIM" -lt 300 -a "$QEL" -le "$QLIM"
-check "QUEUE 줄이 도착" msg_has 'QUEUE pub1'
+# 주기는 하루(LONG_IV)라, 찌르기가 없으면 이 줄은 기다림 한도 안에 오지 않는다.
+waitfor $WS msg_has 'QUEUE pub1'
+check "주기가 하루여도 요청 뒤 찌르기로 QUEUE 줄이 도착" msg_has 'QUEUE pub1'
 check "받은 글에 slug·상태·다음 행동(rd publish next)" msg_has 'QUEUE pub1  요청됨.*rd publish next'
 check "대기 사유가 없을 때는 사유 칸이 비어 있음" test "$(msg_n 'QUEUE pub1  요청됨  -  → ')" -ge 1
 touch "$REPO/dirty.txt"
@@ -858,7 +903,7 @@ fi
 if want b2; then
 p2_setup
 echo "== 17. 전달 거절 동안 훑기를 두 번 돌려도 기록 불변, 풀면 같은 결과 줄과 REPORT 줄 (AC12)"
-new2 d2 300
+new2 d2
 rreg; ok0 || fail "등록 실패: $OUT"; trk
 pqset q2 state=failed seq=4242 reason=충돌
 add_report r1-closing.md x
@@ -878,7 +923,7 @@ check "거절을 풀면 REPORT 줄이 도착" msg_has "^REPORT $STATE/reports/r1
 waitfor $WS reqis q2 notified failed
 
 echo "== 18. 줄기 상태 변화 STREAM 줄(AC4), 거절 동안 blocked 였다가 working 으로 돌아와도 STREAM blocked 도착(AC12)"
-new2 d3 300
+new2 d3
 git -C "$REPO" branch fr/st1; git -C "$REPO" branch fr/st2
 mkdir -p "$STATE"; printf 'st1\t\t\nst2\t\t\n' >"$STATE/active.tsv"
 echo blocked >"$FAKE_HERDR_DIR/st.st1"; echo working >"$FAKE_HERDR_DIR/st.st2"
@@ -902,10 +947,10 @@ fi
 if want b3; then
 p2_setup
 echo "== 19. 큐 조회 실패 (AC7)"
-new2 d4 300
+new2 d4
 mk_work2 qf1
 rreg; ok0 || fail "등록 실패: $OUT"; trk
-( cd "$WT" && bash rd-workflow/scripts/rd publish request ) >"$CASE/req.out" 2>&1
+pubreq
 waitfor $WS msg_has 'QUEUE qf1  요청됨'
 waitfor $WS grep -q 'who=watchd' "$QD/WATCH"
 printf 'who=watchd\nat=1\n' >"$QD/WATCH"
@@ -945,7 +990,7 @@ echo "== 21. session_start.sh hook 의 등록 (AC6, D8)"
 export RD_WATCHD_HOOK_TIMEOUT=120
 hchk() { local d="$1"; shift; check "$d" "$@"; }
 hook() { ( cd "$REPO" && printf '{"source":"startup"}' | env "$@" bash rd-workflow/scripts/hooks/session_start.sh 2>/dev/null ); }
-new2 h1 300
+new2 h1
 add_report a.md x
 HOUT="$(hook A=1)"
 trk
@@ -962,22 +1007,22 @@ git init -q "$CASE/other"
 OUT="$(cd "$CASE/other" && bash "$REPO/rd-workflow/scripts/rd" watch register 2>&1)"; RC=$?
 check "다른 저장소에 서서 부르면 rd 가 놓인 저장소만 등록" test "$RC" -eq 0 -a "$(python3 -I -c 'import json,os,sys
 print(" ".join(os.path.basename(os.path.dirname(r))+"/"+os.path.basename(r) for r in json.load(open(sys.argv[1]))["repos"]))' "$HOME_W/registry.json")" = h1/repo
-new2 h2 300
+new2 h2
 add_report a.md x
 HOUT="$(hook RD_CHILD_SESSION=1)"
 hchk "RD_CHILD_SESSION=1 이면 등록되지 않음" st_lacks claude-socket
-new2 h3 300
+new2 h3
 add_report a.md x
 idx_up orc launch-backend=orca launch=launching launch-tab=term_h3
 HOUT="$(hook ORCA_TERMINAL_HANDLE=term_h3)"
 hchk "Orca 식별자와 launching 인 Orca 행이 있으면 hook 이 등록하지 않음" st_lacks claude-socket
 OUT="$(cd "$REPO" && env ORCA_TERMINAL_HANDLE=term_h3 bash rd-workflow/scripts/rd watch register 2>&1)"; RC=$?
 check "Orca 식별자가 색인의 launch-tab 과 같으면 등록은 3" rc_is 3
-new2 h4 300
+new2 h4
 add_report a.md x
 HOUT="$(hook ORCA_TERMINAL_HANDLE=term_h4)"; trk
 hchk "launching 인 Orca 행이 없으면 hook 이 등록함" st_has claude-socket
-new2 h5 300
+new2 h5
 add_report a.md x
 export FAKE_PS_HOST_PID=424243 FAKE_PS_HOST_CMD="/x/orca/daemon-host/y/terminal-host"
 OUT="$(cd "$REPO" && env -u CLAUDE_CODE_MESSAGING_SOCKET HERDR_ENV=1 HERDR_PANE_ID=pane-9 bash rd-workflow/scripts/rd watch register 2>&1)"; RC=$?
@@ -991,7 +1036,7 @@ rw poke >/dev/null
 waitfor $WS ge "$FAKE_HERDR_LOG" '^agent prompt pane-9 ' 1
 check "줄이 가짜 herdr 에 도착" test "$(grep -c "^agent prompt pane-9 \[rd-watch\] $REPO 감시 사건 1건 — .* ; REPORT $STATE/reports/a.md$" "$FAKE_HERDR_LOG")" -ge 1
 # 명령을 샌드박스 안에서 실행하는 세션(Codex 등)은 ps 가 거부되어 조상을 볼 수 없다.
-new2 h6 300
+new2 h6
 export FAKE_PS_FAIL=1
 OUT="$(cd "$REPO" && env -u CLAUDE_CODE_MESSAGING_SOCKET HERDR_ENV=1 HERDR_PANE_ID=pane-9 bash rd-workflow/scripts/rd watch register 2>&1)"; RC=$?; trk
 check "ps 를 실행할 수 없고 HERDR 변수만 있으면 등록 0" rc_is 0
@@ -999,7 +1044,7 @@ check "그때 herdr-prompt 통로로 등록됨" st_has 'herdr-prompt pane-9'
 OUT="$(cd "$REPO" && env -u CLAUDE_CODE_MESSAGING_SOCKET HERDR_ENV=1 HERDR_PANE_ID=pane-8 ORCA_TERMINAL_HANDLE=term_h6 bash rd-workflow/scripts/rd watch register 2>&1)"; RC=$?
 check "ps 를 실행할 수 없어도 Orca 식별 변수가 있으면 등록이 4" rc_is 4
 unset FAKE_PS_FAIL
-new2 h7 300
+new2 h7
 fake_hc working
 OUT="$(cd "$REPO" && env -u CLAUDE_CODE_MESSAGING_SOCKET HC_TERMINAL_ID=t7 ORCA_TERMINAL_HANDLE=term_h7 bash rd-workflow/scripts/rd watch register 2>&1)"; RC=$?
 check "Orca 터미널에 샌 HC_TERMINAL_ID 로는 등록이 4" rc_is 4
@@ -1007,7 +1052,7 @@ OUT="$(cd "$REPO" && env -u CLAUDE_CODE_MESSAGING_SOCKET HC_TERMINAL_ID=t7 bash 
 check "herdr app 터미널이면 hc-prompt 통로로 등록됨" test "$RC" -eq 0 -a "$(st | grep -c 'hc-prompt t7')" -eq 1
 
 echo "== 22. 알리지 않은 31일 전 결과와 새 세션의 hook (AC6)"
-new2 s1c 300
+new2 s1c
 rreg; ok0 || fail "등록 실패: $OUT"; trk
 stop_child "$LAST_FAKE_PID"
 pqset zz state=done seq=777
@@ -1031,7 +1076,7 @@ echo "== 23. scan.sh 단독: 쓰기 실패·stdout 닫힘 (AC12)"
 #   lines 를 읽기 전용으로 바꾸는 사례(종전 23a, RD_WATCH_SCAN_RO_LINES)는 두지 않는다. 같은 갈래를 타고, 그 갈래를 꺼도
 #   뒤따르는 watch.sh 의 쓰기 실패로 통과해 23b 가 못 잡는 실수를 따로 잡지 않는다(변이로 확인).
 # 23b. publish_queue.sh scan 이 lines 를 쓴 직후 queue 를 읽기 전용으로 바꿈
-new2 g2 300
+new2 g2
 pqset zz state=done seq=12
 scanx RD_WATCH_SCAN_RO_QUEUE=1 -- --gen-out "$CASE/g"
 check "RO_QUEUE: 6 으로 끝남" test "$RC" -eq 6
@@ -1040,7 +1085,7 @@ check "RO_QUEUE: notified 가 그대로" test -z "$(req_get zz notified)"
 scanx -- --gen-out "$CASE/g"
 check "RO_QUEUE: 지점 없이 다음 scan.sh 가 같은 요청 번호의 결과 줄을 한 번 냄" test "$(printf '%s\n' "$OUT" | grep -c '^발행 결과 zz: 성공.*\[요청 12\]$')" -eq 1
 # 23c. stdout 을 닫고 부름
-new2 g3 300
+new2 g3
 pqset zz state=done seq=13
 add_report n-closing.md x
 ( cd "$REPO" && bash rd-workflow/scripts/watchd/scan.sh --gen-out "$CASE/g" >&- 2>/dev/null ); RC=$?
@@ -1056,7 +1101,7 @@ if want b8; then
 p2_setup
 echo "== 23 (이어서). scan.sh 단독: 중간 종료·세대 불일치 (AC12)"
 # 23d. 보고의 관측 기억을 새 묶음 폴더에 쓴 직후(줄을 쓰기 전)에 끝남: 두 하위 명령이 끝난 직후, current 를 바꾸기 전 지점
-new2 g4 300
+new2 g4
 add_report s-closing.md x
 scanx RD_WATCH_SCAN_STOP_AT=before-publish -- --gen-out "$CASE/g"
 check "STOP_AT: 지점에서 스스로 끝남(9)" test "$RC" -eq 9
@@ -1065,7 +1110,7 @@ scanx -- --gen-out "$CASE/g"
 check "STOP_AT: 다음 scan.sh 가 그 REPORT 줄을 냄" test "$(printf '%s\n' "$OUT" | grep -c "^REPORT $STATE/reports/s-closing.md$")" -eq 1
 check "STOP_AT: 전달 전에는 watch-seen.tsv 가 바뀌지 않음" nofile "$STATE/watch-seen.tsv"
 # 23e. 줄 A 를 낸 뒤 commit 전에 다른 scan.sh 가 줄 B 를 덧붙임
-new2 g5 300
+new2 g5
 add_report ra-closing.md x
 scanx -- --gen-out "$CASE/genA"
 GENA="$(cat "$CASE/genA")"
@@ -1088,7 +1133,7 @@ fi
 if want b6; then
 p2_setup
 echo "== 24. 잠금을 쥔 옛 훑기가 멈춘 채 데몬을 바꿈 (AC8·AC12)"
-new2 lk 300
+new2 lk
 add_report r-closing.md x
 TRACE="$CASE/trace"; PAUSEF="$CASE/pause"; : >"$PAUSEF"; : >"$TRACE"
 export RD_WATCH_SCAN_TRACE="$TRACE" RD_WATCH_SCAN_PAUSE_FILE="$PAUSEF"
@@ -1121,13 +1166,13 @@ waitfor 5 gone "$OLD" && forget_pid "$OLD"
 
 echo "== 25. 실제 promote.sh 의 등록 (AC2·AC9)"
 mkstub() { printf '#!/usr/bin/env bash\nprintf "ok\\n"\n' >"$CASE/stub.sh"; chmod +x "$CASE/stub.sh"; }
-new2 pm1 300
+new2 pm1
 mkstub
 POUT="$(cd "$REPO" && env HERDR_ENV=1 HERDR_PANE_ID=pane-p RD_LAUNCH_STUB="$CASE/stub.sh" bash rd-workflow/scripts/lifecycle/promote.sh --short-title pr1 --size large --source-fr - 2>&1)"; trk
 check "수신 설정이 있으면 출력에 감시: 공유 데몬에 등록했습니다 줄이 있음" has "$POUT" '감시: 공유 데몬에 등록했습니다'
 check "옛 안내 줄(rd publish watch 를 백그라운드로 실행해 두십시오)이 없음" lacks "$POUT" 'rd publish watch 를 백그라운드로 실행해 두십시오'
 check "rd watch status 에 그 세션이 띄운 세션으로 보임" test "$(rw status | grep -c 's1.sock.*띄운 세션')" -eq 1
-new2 pm2 300
+new2 pm2
 mkstub
 echo '{}' >"$CASE/cfg/settings.json"
 POUT="$(cd "$REPO" && env HERDR_ENV=1 HERDR_PANE_ID=pane-p RD_LAUNCH_STUB="$CASE/stub.sh" bash rd-workflow/scripts/lifecycle/promote.sh --short-title pr2 --size large --source-fr - 2>&1)"
@@ -1139,7 +1184,7 @@ fi
 if want b7; then
 p2_setup
 echo "== 26. 받는 세션을 죽인 뒤 옛 rd publish watch (AC9)"
-new2 ow 300
+new2 ow
 rreg; ok0 || fail "등록 실패: $OUT"; trk
 stop_child "$LAST_FAKE_PID"
 pqset ow1 state=done seq=31
@@ -1159,7 +1204,7 @@ fi
 
 echo "== 27. 정리: 이 시험이 띄운 프로세스가 남지 않음"
 for h in $HOMES; do RD_WATCHD_HOME="$h" python3 -I "$WD" stop >/dev/null 2>&1 || true; done
-for p in $FAKE_PIDS $EXTRA_PIDS; do kill "$p" 2>/dev/null || true; done
+for p in $FAKE_PIDS $EXTRA_PIDS; do end_pid "$p"; done
 LEFT=""
 for p in $DPIDS $FAKE_PIDS $EXTRA_PIDS; do waitfor 5 gone "$p" || LEFT="$LEFT $p"; done
 [ -n "$LEFT" ] || { FAKE_PIDS=""; EXTRA_PIDS=""; }   # 모두 끝난 것을 확인했으면 종료 정리(cleanup)가 다시 신호를 보내지 않게 비운다

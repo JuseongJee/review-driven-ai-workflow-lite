@@ -765,6 +765,7 @@ c7_proj V3 2026-11-27-002331
 tpl_run "$C7_DIR/V3" "$C7R_CLONE" migrate post
 check "실제 MIGRATIONS.md — 미등록 항목 없음" "$(c7_has "M[0-9]*${TAB}ASK${TAB}스크립트에 없는 항목")" "0"
 check "실제 MIGRATIONS.md — 이전 VERSION 2026-11-27 → M020 NOTICE" "$(c7_has "M020${TAB}NOTICE")" "1"
+check "실제 MIGRATIONS.md — 이전 VERSION 2026-11-27 → M026 NOTICE" "$(c7_has "M026${TAB}NOTICE")" "1"
 check "기본 체크아웃에서 갱신 → M020 ASK 없음" "$(c7_has "M020${TAB}ASK")" "0"
 # 작업 worktree 에서 이 버전을 들여오면 그 자리에서 발행 순서를 ASK 로 보인다 — 기본 체크아웃의 옛 archive·무인 발행이
 #   그 작업의 리뷰 턴 파일을 지우는 경로를 새 코드가 막을 수 없기 때문입니다(MIGRATIONS.md M020, final diff review 턴 004 F1).

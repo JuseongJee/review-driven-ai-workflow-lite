@@ -2,5 +2,7 @@
   "default_execution_mode": "semi-auto",
   "stale_behind_threshold": 20,
   "fr_do_max_streams": 4,
+  "fr_do_max_added_rounds": 10,
+  "fr_do_time_limit_hours": 8,
   "review_response_language": "한국어"
 }

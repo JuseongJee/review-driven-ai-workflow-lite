@@ -33,13 +33,14 @@ if [[ -n "$be" ]] && session_backend_has "$be" self_id; then pane="$(session_bac
 # read_screen: 색이 든 화면 한 장으로 입력줄 상태를 INPUT_STATE(empty|typing|unknown)에, 상태줄 비율을 PCT(없으면 빈 값)에 둡니다.
 #   SCREEN 은 그 화면에서 색(ESC 순서)을 뺀 글자입니다.
 read_screen() {
-  local f
+  local r
   SCREEN=""; INPUT_STATE=unknown; PCT=""
-  f="$(mktemp)" || return
-  if ! session_backend_call "$be" paint "$pane" 20 </dev/null >"$f" 2>/dev/null; then rm -f "$f"; return; fi
-  INPUT_STATE="$(_session_launch_input_state "$f")"
-  SCREEN="$(LC_ALL=C sed $'s#\x1b\\[[0-?]*[ -/]*[@-~]##g' "$f")"
-  rm -f "$f"
+  # 화면 파일은 하위 셸이 만들고 지웁니다(끊겨도 남지 않음 — session_launch.sh 의 _sl_tmp_guard). 첫 줄이 입력줄 상태, 나머지가 화면 글자입니다.
+  r="$(_sl_tmp_guard; _sl_tmp f || exit 1
+    session_backend_call "$be" paint "$pane" 20 </dev/null >"$f" 2>/dev/null || exit 1
+    _session_launch_input_state "$f"
+    LC_ALL=C sed $'s#\x1b\\[[0-?]*[ -/]*[@-~]##g' "$f" || :)" || return
+  INPUT_STATE="${r%%$'\n'*}"; SCREEN="${r#"$INPUT_STATE"}"; SCREEN="${SCREEN#$'\n'}"
   # 상태줄은 입력줄(❯) 아래에 있습니다. 마지막 입력줄 아래에서만 찾아, 작업 출력·지난 입력에 보인 같은 형식의 수치를 읽지 않습니다.
   # 입력줄이 안 보이면 비율을 읽지 않습니다(그 회차는 판단을 미룹니다). watch.sh 의 컨텍스트 판독과 같은 식 — 바꾸면 함께 바꿉니다.
   PCT="$(printf '%s\n' "$SCREEN" | awk '/^❯/ { f = 1; b = ""; next } f { b = b $0 "\n" } END { printf "%s", b }' | grep -o '[0-9]*% [0-9]*k/' | tail -1 | cut -d% -f1)"

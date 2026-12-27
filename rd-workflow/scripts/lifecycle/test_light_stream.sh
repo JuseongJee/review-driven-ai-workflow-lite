@@ -15,7 +15,9 @@ T="$(mktemp -d)" || { echo "test_light_stream.sh: 임시 디렉터리 생성 실
 [[ -n "$T" && -d "$T" ]] || { echo "test_light_stream.sh: 임시 디렉터리 경로 검증 실패 (TMPDIR='${TMPDIR:-}')" >&2; exit 1; }
 T="$(cd "$T" && pwd -P)"
 HOLD=""
-trap '[[ -z "$HOLD" ]] || kill "$HOLD" 2>/dev/null; rm -rf "$T"' EXIT
+# bgalive <PID>: 이 셸이 띄워 아직 도는 자식인가. 끝난 자식의 PID 는 다른 시험이 새로 받을 수 있고 kill -0 은 그것과 구별하지 못해, 셸의 작업표로 가린다.
+bgalive() { [ -n "$1" ] || return 1; case $'\n'"$(jobs -pr)"$'\n' in *$'\n'"$1"$'\n'*) return 0 ;; esac; return 1; }
+trap '! bgalive "$HOLD" || kill "$HOLD" 2>/dev/null; rm -rf "$T"' EXIT
 PASS=0; FAIL=0
 pass() { PASS=$((PASS+1)); echo "  PASS: $1"; }
 fail() { FAIL=$((FAIL+1)); echo "  FAIL: $1" >&2; }
@@ -299,7 +301,8 @@ rm "$D2/lib/conf"; rd "$D2" light finish; rd "$R" task list; ok "파일을 치�
 
 echo "== 탭 정리"
 mk tab local
-hold() { ( cd "$1" && exec sleep 60 ) & HOLD=$!; export RD_TEST_HOLD_PIDS="$HOLD"; sleep 0.3; }
+# 수명은 하루로 둔다. 짧으면 느린 기계에서 탭을 닫기 전에 끝나, 그 번호를 새로 받은 다른 프로세스가 herdr 대역의 신호를 맞는다.
+hold() { ( cd "$1" && exec sleep 86400 ) & HOLD=$!; export RD_TEST_HOLD_PIDS="$HOLD"; sleep 0.3; }
 tabs() {  # <slug> — 입력 대기 세션 하나가 있는 탭을 흉내낸다. 닫으면 점유 프로세스를 끝낸다.
   cat > "$T/bin/herdr" <<EOF
 #!/usr/bin/env bash
@@ -314,13 +317,13 @@ EOF
 }
 start t1; work "$W" a.txt t1; rd "$W" light finish; hold "$W"; tabs t1
 rd "$R" task list; t() { [[ -s "$T/closed" ]] && gone "$W" light/t1; }; ok "herdr: 입력 대기 탭을 닫고 정리한다" t
-HOLD=""; RD_TEST_HOLD_PIDS=""
+! bgalive "$HOLD" || kill "$HOLD"; wait "$HOLD" 2>/dev/null; HOLD=""; RD_TEST_HOLD_PIDS=""
 printf '#!/usr/bin/env bash\nexit 1\n' > "$T/bin/hc"; chmod +x "$T/bin/hc"
 for b in hc orca; do
   start "t-$b"; work "$W" a.txt "$b"; rd "$W" light finish; sed -i.bak "s/launch-backend=herdr/launch-backend=$b/" "$R/.git/rd-workflow/light.local"; hold "$W"
   rd "$R" task list; t() { [[ -d "$W" && "$OUT" == *"정리 보류: t-$b — 세션이 열려 있음"* ]] && { [[ "$b" != orca ]] || [[ "$OUT" == *"light/t-orca"* ]]; } && { [[ "$b" != hc ]] || [[ "$OUT" == *"hc attach t-hc"* ]]; }; }
   ok "$b: 세션이 있는 동안 남기고 직접 닫으라고 알린다" t
-  kill "$HOLD"; wait "$HOLD" 2>/dev/null; HOLD=""; RD_TEST_HOLD_PIDS=""
+  ! bgalive "$HOLD" || kill "$HOLD"; wait "$HOLD" 2>/dev/null; HOLD=""; RD_TEST_HOLD_PIDS=""
   rd "$R" task list; ok "$b: 닫은 뒤 정리한다" gone "$W" "light/t-$b"
 done
 printf '#!/usr/bin/env bash\nexit 1\n' > "$T/bin/herdr"

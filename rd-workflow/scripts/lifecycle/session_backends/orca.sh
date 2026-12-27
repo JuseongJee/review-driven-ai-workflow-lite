@@ -60,7 +60,8 @@ PYEOF5
 # 인계 처리 판정 (spec D4) — 인계문은 기동 호출에 이미 실렸으므로 **보내지 않고** 처리 여부만 조회합니다.
 #   <tab> <pane> 을 주면 색인을 읽지 않습니다(기동 직후에는 색인에 아직 없음). 없으면 색인의 launch-tab·launch-pane 을 씁니다.
 #   return 0 처리 시작 / 2 시간 안에 확인하지 못함(안내는 stderr)
-_session_handoff_deliver_orca() {  # <slug> <worktree-path> [<launch-tab> [<launch-pane> [<agent>]]]
+_session_handoff_deliver_orca() (  # <slug> <worktree-path> [<launch-tab> [<launch-pane> [<agent>]]]
+  _sl_tmp_guard
   local slug="$1" tab="${3-}" pane="${4-}" agent="${5:-claude}" outfile rc psecs deadline left per mode id found state has
   if [[ -z "$tab" ]]; then
     { IFS= read -r tab; IFS= read -r pane; } < <(_session_launch_orca_index_ids "$slug")
@@ -79,7 +80,7 @@ _session_handoff_deliver_orca() {  # <slug> <worktree-path> [<launch-tab> [<laun
     per="${RD_LAUNCH_TIMEOUT:-5}"
     [[ "$per" =~ ^[0-9]+$ ]] || per=5
     (( per > left )) && per="$left"
-    outfile="$(mktemp)" || break
+    _sl_tmp outfile || break
     if [[ "$mode" == chat ]]; then
       _session_launch_run_with_timeout "$per" "$outfile" orca agent read "$id" --json
     else
@@ -89,16 +90,16 @@ _session_handoff_deliver_orca() {  # <slug> <worktree-path> [<launch-tab> [<laun
     if [[ "$rc" -eq 0 ]]; then
       IFS=$'\t' read -r found state has < <(_session_launch_orca_turn "$mode" "$outfile" "$pane")
       if [[ "$found" == 1 ]] && { [[ "$state" == working || "$state" == done ]] || [[ "$has" == 1 ]]; }; then
-        rm -f "$outfile"; return 0
+        return 0
       fi
     fi
-    rm -f "$outfile"
+    _sl_tmp_drop "$outfile"
     (( deadline - SECONDS > 1 )) || break
-    sleep 1
+    _sl_nap 1
   done
   printf '첫 메시지가 아직 처리되지 않았습니다. Orca 사이드바의 %s 아래 에이전트에서 확인 창을 승인하면 %s 가 인계문을 스스로 처리합니다. 문구를 붙여 넣지 마십시오. 승인 뒤 bash rd-workflow/scripts/rd task resolve-launch %s 를 실행하십시오.\n' "$(_session_branch_label "$slug")" "$agent" "$slug" >&2
   return 2
-}
+)
 
 # handoff_deliver 동작 — 공통 인자(<slug> <worktree-path> <request-path> <mode> <agent>)를 받아 위 함수로 넘깁니다.
 #   launch-tab·launch-pane 은 비워 넘겨 색인에서 읽게 합니다(resolve-launch 경로).
@@ -119,7 +120,8 @@ _session_launch_orca_parse() {  # <json-file> -- <var>...
 }
 
 # Orca 갈래의 기동 (spec D3). 기동과 인계가 `agent launch --prompt` 한 번이므로 인계문을 따로 보내지 않습니다.
-sb_orca_launch() {  # <worktree-path> <slug> <request-path> <model> [<effort> [<agent>]] → stdout: launch 상태
+sb_orca_launch() (  # <worktree-path> <slug> <request-path> <model> [<effort> [<agent>]] → stdout: launch 상태
+  _sl_tmp_guard
   local wt="$1" slug="$2" req="$3" model="${4-}" effort="${5-}" agent="${6:-claude}"
   local outfile rc hfile handoff ssecs
   local ok handle pane prompt opid code msg
@@ -136,7 +138,7 @@ sb_orca_launch() {  # <worktree-path> <slug> <request-path> <model> [<effort> [<
   largs+=(--json)
   ssecs="$(_session_launch_timeout_secs RD_LAUNCH_START_TIMEOUT 60)"
   printf 'Orca 세션 기동: %s — 기동 응답을 최대 %s초 기다립니다.\n' "$slug" "$((ssecs + 5))" >&2
-  outfile="$(mktemp)" || {
+  _sl_tmp outfile || {
     printf '자동 기동에 실패했습니다(%s). 아래 명령으로 시작하십시오.\n' "임시 파일 생성 실패 (mktemp rc≠0, TMPDIR='${TMPDIR:-}')" >&2
     printf '%s\n' "$(session_launch_command "$wt" "$slug" "$model" "$effort" "$agent")" >&2
     printf 'failed\n'; return 0
@@ -153,7 +155,6 @@ sb_orca_launch() {  # <worktree-path> <slug> <request-path> <model> [<effort> [<
     rc=$?
     _session_launch_orca_parse "$outfile" -- ok handle pane prompt opid code msg
   fi
-  rm -f "$outfile"
   local unknown_note=0
   if [[ "$rc" -eq 124 ]]; then
     printf '기동 응답이 시간 안에 오지 않았습니다 — 세션이 떴을 수 있습니다. Orca 사이드바를 먼저 확인하십시오.\n' >&2
@@ -189,7 +190,7 @@ sb_orca_launch() {  # <worktree-path> <slug> <request-path> <model> [<effort> [<
     printf 'ok\n'; return 0
   fi
   printf 'unknown\n'; return 0
-}
+)
 
 # 내부 헬퍼: `agent show` 의 places 가 <wt> 를 가리키는지 읽습니다 (stdout: match|other|empty, 못 읽으면 빈 출력).
 #   worktreeId 는 `<repoId>::<경로>` 이므로 `::` 뒤 경로를 비교합니다.
@@ -222,20 +223,20 @@ PYEOF6
 }
 
 # Orca 갈래의 생존 조회 (spec D5). `launch-tab` 접두로 화면 종류를 가립니다. 조회만 하고 보내지 않습니다.
-sb_orca_probe() {  # <slug> <worktree-path>
+sb_orca_probe() (  # <slug> <worktree-path>
+  _sl_tmp_guard
   local slug="$1" wt="${2:-}" tab pane outfile rc ok conn tpath code m
   { IFS= read -r tab; IFS= read -r pane; } < <(_session_launch_orca_index_ids "$slug")
   # worktree 경로가 비어도(Orca 에서 workspace 를 지워 worktree 가 사라진 경우 — 2026-11-24 실측) 세션이 없다는
   #   응답(places 없음·agent_unknown·connected:false)은 경로와 무관하게 dead 입니다. 세션이 있는데 경로를 모르면 unknown 입니다.
   [[ -n "$tab" ]] || { printf 'unknown\n'; return 0; }
-  outfile="$(mktemp)" || { printf 'unknown\n'; return 0; }
+  _sl_tmp outfile || { printf 'unknown\n'; return 0; }
   case "$tab" in
     structured-agent-session-?*)
       _session_launch_run_with_timeout "${RD_LAUNCH_TIMEOUT:-5}" "$outfile" orca agent show "${tab#structured-agent-session-}" --json
       rc=$?
       _session_launch_hc_read "$outfile" error.code -- code
       m="$(_session_launch_orca_places_match "$outfile" "$wt")"
-      rm -f "$outfile"
       if [[ "$code" == agent_unknown ]]; then printf 'dead\n'; return 0; fi
       if [[ "$rc" -ne 0 ]]; then printf 'unknown\n'; return 0; fi
       case "$m" in
@@ -248,7 +249,6 @@ sb_orca_probe() {  # <slug> <worktree-path>
       _session_launch_run_with_timeout "${RD_LAUNCH_TIMEOUT:-5}" "$outfile" orca terminal show --terminal "$tab" --json
       rc=$?
       _session_launch_hc_read "$outfile" ok result.terminal.connected result.terminal.worktreePath -- ok conn tpath
-      rm -f "$outfile"
       if [[ "$rc" -ne 0 || "$ok" != true ]]; then printf 'unknown\n'; return 0; fi
       if [[ "$conn" == false ]]; then printf 'dead\n'; return 0; fi
       if [[ "$conn" == true && -n "$tpath" && -n "$wt" ]]; then
@@ -260,10 +260,10 @@ sb_orca_probe() {  # <slug> <worktree-path>
         return 0
       fi
       printf 'unknown\n' ;;
-    *) rm -f "$outfile"; printf 'unknown\n' ;;
+    *) printf 'unknown\n' ;;
   esac
   return 0
-}
+)
 
 # Orca 갈래의 이름 조회 관측 (spec D5). 생존 판정은 `sb_orca_probe` 와 같습니다 — dead 는 absent, alive 는 alive, 그 밖은 unknown.
 #   stdout 계약은 session_observe_name 과 같습니다. 세 번째 인자(물리 경로)는 probe 가 스스로 구하므로 쓰지 않습니다.
@@ -296,16 +296,16 @@ PYEOF4
 }
 
 # 호출 세션(Orca 터미널·채팅) 생존 판정 — session_caller_alive 의 orca 갈래입니다. return 0 생존 / 1 소실 / 2 판정 불가.
-sb_orca_caller_alive() {  # <id>
+sb_orca_caller_alive() (  # <id>
+  _sl_tmp_guard
   local id="$1" out rc
-  out="$(mktemp)" || return 2
-  command -v orca >/dev/null 2>&1 || { rm -f "$out"; return 2; }
+  _sl_tmp out || return 2
+  command -v orca >/dev/null 2>&1 || return 2
   local ok conn code n
   if [[ "$id" == term_* ]]; then
     # 터미널 handle — 닫힌 터미널은 connected:false 로 응답하고(M10), 모르는 handle 은 terminal_handle_stale(M13)이다.
     _session_launch_run_with_timeout "${RD_LAUNCH_TIMEOUT:-5}" "$out" orca terminal show --terminal "$id" --json
     _session_launch_hc_read "$out" ok result.terminal.connected error.code -- ok conn code
-    rm -f "$out"
     [[ "$ok" == true ]] || return 2
     case "$conn" in
       true)  return 0 ;;
@@ -317,12 +317,11 @@ sb_orca_caller_alive() {  # <id>
   rc=$?
   _session_launch_hc_read "$out" error.code -- code
   n="$(_session_launch_orca_places_count "$out")"
-  rm -f "$out"
   [[ "$code" == agent_unknown ]] && return 1
   [[ "$rc" -eq 0 && -n "$n" ]] || return 2
   if [[ "$n" -gt 0 ]]; then return 0; fi
   return 1
-}
+)
 
 # 탭 닫기 — Orca 는 닫지 않고 안내만 냅니다. return 1(닫지 않음, 사유 stdout 한 줄).
 sb_orca_tab_close() {  # <slug>

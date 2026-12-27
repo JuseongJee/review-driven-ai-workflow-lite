@@ -22,11 +22,7 @@ FAIL=0
 FX_LIST=()
 fx_freeze() { chmod -R a-w "$1"; }
 fx_thaw()   { chmod -R u+w "$1" 2>/dev/null; rm -rf "$1"; }
-cleanup_all() {
-  local d
-  for d in ${FX_LIST[@]+"${FX_LIST[@]}"}; do fx_thaw "$d"; done
-  FX_LIST=()
-}
+cleanup_all() { fx_thaw "$FX_ROOT"; }
 
 # 이 테스트는 **실제 차단 hook** 을 부르고, hook 은 자기 위치에서 project_root 를 도출해
 # 운영 감사 로그(`rd-workflow-workspace/.lifecycle/guard-block-audit.log`)에 쓴다. 그대로
@@ -38,7 +34,13 @@ export RD_GUARD_BLOCK_LOG
 _rd_gbl_cleanup() {
   [ "$RD_GUARD_BLOCK_LOG" = "/dev/null" ] || rm -f "$RD_GUARD_BLOCK_LOG"
 }
-trap 'cleanup_all; _rd_gbl_cleanup' EXIT INT TERM
+# 임시 폴더는 모두 이 안에 만든다. $( … ) 안에서 만들어 경로를 아직 돌려받지 못한 것도 중단 때 함께 지워진다.
+# 템플릿을 준다 — macOS 의 템플릿 없는 mktemp 는 TMPDIR 을 무시해, 따옴표·역슬래시 TMPDIR 시나리오가 실제로 돌지 않는다.
+FX_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/rd-ig.XXXXXX")" || { echo "test_implementation_gate.sh: 임시 디렉터리 생성 실패 (mktemp rc≠0, TMPDIR='${TMPDIR:-}')" >&2; exit 1; }
+trap 'cleanup_all; _rd_gbl_cleanup' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+export TMPDIR="$FX_ROOT"   # 훅이 스스로 만드는 임시 파일과 알림 표시 폴더도 이 안에 둔다
 
 # ---------------------------------------------------------------------------
 # Fixture 생성
@@ -50,8 +52,7 @@ trap 'cleanup_all; _rd_gbl_cleanup' EXIT INT TERM
 make_fixture() {
   local status="$1" autopilot="$2" with_state="${3:-}"
   local fixture
-  # 템플릿을 준다 — macOS 의 템플릿 없는 mktemp 는 TMPDIR 을 무시해, 따옴표·역슬래시 TMPDIR 시나리오가 실제로 돌지 않는다.
-  fixture="$(mktemp -d "${TMPDIR:-/tmp}/rd-ig-fx.XXXXXX")" || { echo "test_implementation_gate.sh: 임시 디렉터리 생성 실패 (mktemp rc≠0, TMPDIR='${TMPDIR:-}')" >&2; return 1; }
+  fixture="$(mktemp -d "$FX_ROOT/rd-ig-fx.XXXXXX")" || { echo "test_implementation_gate.sh: 임시 디렉터리 생성 실패 (mktemp rc≠0, TMPDIR='${TMPDIR:-}')" >&2; return 1; }
   [[ -n "$fixture" && -d "$fixture" ]] || { echo "test_implementation_gate.sh: 임시 디렉터리 경로 검증 실패 (TMPDIR='${TMPDIR:-}')" >&2; return 1; }
   mkdir -p "$fixture/rd-workflow/scripts/hooks"
   cp "$HOOK_SOURCE" "$fixture/rd-workflow/scripts/hooks/implementation_gate.sh"
@@ -108,7 +109,7 @@ build_fixtures() {
 # 경로는 mktemp 가 준 형태 그대로 쓴다 (macOS 는 /var/… 이고 물리 경로는 /private/var/… 이다).
 WT_ROOT=""; WT_M=""; WT_W=""; WT_O=""
 make_worktree_fixture() {
-  WT_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/rd-ig-wt.XXXXXX")" || return 1
+  WT_ROOT="$(mktemp -d "$FX_ROOT/rd-ig-wt.XXXXXX")" || return 1
   WT_M="$WT_ROOT/M"; WT_O="$WT_ROOT/O"; WT_W="$WT_M/.worktrees/w"
   mkdir -p "$WT_M/rd-workflow/scripts/hooks" "$WT_O" || return 1
   cp "$HOOK_SOURCE" "$WT_M/rd-workflow/scripts/hooks/implementation_gate.sh"
@@ -422,7 +423,7 @@ fi
 }
 
 # 픽스처가 놓이는 볼륨이 대소문자를 구분하는지 남긴다 — case alias 시나리오의 기대값 근거다.
-_probe="$(mktemp -d "${TMPDIR:-/tmp}/rd-ig-case.XXXXXX")" || { echo "test_implementation_gate.sh: 임시 디렉터리 생성 실패 (mktemp rc≠0, TMPDIR='${TMPDIR:-}')" >&2; exit 1; }
+_probe="$(mktemp -d "$FX_ROOT/rd-ig-case.XXXXXX")" || { echo "test_implementation_gate.sh: 임시 디렉터리 생성 실패 (mktemp rc≠0, TMPDIR='${TMPDIR:-}')" >&2; exit 1; }
 [[ -n "$_probe" && -d "$_probe" ]] || { echo "test_implementation_gate.sh: 임시 디렉터리 경로 검증 실패 (TMPDIR='${TMPDIR:-}')" >&2; exit 1; }
 printf 'x\n' > "$_probe/CASEPROBE"
 if [[ -e "$_probe/caseprobe" ]]; then

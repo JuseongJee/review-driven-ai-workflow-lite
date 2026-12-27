@@ -79,7 +79,7 @@
 
 ## 백엔드를 더하는 순서
 
-1. `lifecycle/session_backends/<값>.sh` 를 만들고 `sb_<값>_<동작>` 함수를 정의합니다. 인자와 결과는 위 표를 따릅니다. 지원하지 않는 동작은 정의하지 않습니다.
+1. `lifecycle/session_backends/<값>.sh` 를 만들고 `sb_<값>_<동작>` 함수를 정의합니다. 인자와 결과는 위 표를 따릅니다. 지원하지 않는 동작은 정의하지 않습니다. 임시 파일을 만드는 함수는 몸통을 하위 셸 `( … )` 로 쓰고, 첫 줄에서 `_sl_tmp_guard` 를 부르고, 파일은 `_sl_tmp <변수>` 로 만듭니다. 그러면 응답을 기다리다 Ctrl-C·TERM 으로 끊겨도 파일이 남지 않습니다. 기다릴 때는 `sleep` 대신 `_sl_nap <초>` 를 쓰고(bash 3.2 는 `sleep` 이 막 끝난 순간의 Ctrl-C 를 버립니다), 명령을 직접 `&` 로 띄우면 바로 `_SL_BG=$!` 로 적어 끊길 때 함께 끝나게 합니다. 부른 셸에 변수를 남겨야 하는 함수는 `sb_herdr_handoff_deliver` 처럼 값을 stdout 으로 받아 옮깁니다.
 2. `lifecycle/session_launch.sh` 에서 세 곳을 고칩니다: `session_backend_has` 의 허용 값, 파일 끝의 source 목록, `session_launch_backend` 의 판정 순서.
 3. `session_ended_judge` 가 백엔드 값을 받아들이는지 확인합니다. herdr 의 에이전트 목록에 나타나지 않는 백엔드는 `hc`·`orca` 와 같은 갈래에 둡니다.
 4. 감시 데몬 알림을 받으려면 `watchd/watchd.py` 에 통로(생존 확인과 전달)를 더하고, `watchd/session_env.sh` 와 `rd watch register` 가 그 세션 ID 를 넘기게 합니다.

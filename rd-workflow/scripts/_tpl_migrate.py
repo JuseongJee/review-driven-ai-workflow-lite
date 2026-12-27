@@ -839,7 +839,7 @@ M024_PATH = "rd-workflow/config/workflow.json"
 M024_KEYS = (
     ("fr_do_auto_register", "/fr do 줄기 마감 때 FR 후보 가운데 기준과 상한(줄기당 2건·회차당 3건, 일을 멈추게 했거나 손실이 실측된 「중요」 후보는 상한 없음)을 통과한 것을 idea 로 등록합니다. "
                             "인자 없이 시작한 대화형 /fr do 회차에서는 등록한 FR 을 같은 회차에서 묻지 않고 groom 해 "
-                            "validated 로 정해진 것을 새 줄기로 띄웁니다(세대 3까지). "
+                            "validated 로 정해진 것을 새 줄기로 띄웁니다(fr_do_max_added_rounds 기본 10회차, fr_do_time_limit_hours 기본 8시간까지). "
                             "끄면 지금처럼 후보 목록만 보입니다"),
     ("fr_do_auto_push", "/fr do 회차가 끝날 때 호출 세션이 기본 브랜치의 미push 커밋을 origin 에 push 합니다"
                         "(강제 push 없음, archive_publish 가 pr 이면 하지 않음). 기본 브랜치 push 가 배포를 일으키는 저장소라면 "
@@ -916,6 +916,7 @@ _N017 = _notice("M017", "2026-11-08", "/fr batch 를 /fr do 로 대체 — MIGRA
 _N018 = _notice("M018", "2026-11-16", "마감 때 팀 저장소 PR 단계·기본 반영 방식 pr — MIGRATIONS.md M018 안내를 읽으십시오 (설정 파일은 자동으로 쓰지 않음)")
 _N019 = _notice("M019", "2026-11-21", "구현 subagent 모델·effort 표시 hook — MIGRATIONS.md M019 안내를 읽으십시오 (등록은 M003 이 처리)")
 _N020 = _notice("M020", "2026-12-02", "리뷰 턴 파일 추적 제외·worktree 삭제 전 기본 체크아웃으로 복사 — MIGRATIONS.md M020 안내를 읽으십시오 (.gitignore 줄은 M003 이 더함, 기존 추적분 해제는 선택)")
+_N026 = _notice("M026", "2026-12-26", "/fr do 가 추가된 FR 을 이어서 띄우는 한도를 설정으로 바꿈(기본 10회차·8시간) — MIGRATIONS.md M026 안내를 읽으십시오 (키가 없으면 기본값)")
 
 REGISTRY: dict = {
     "M000": _entry("procedure", "pre", None, detect=_m000),
@@ -944,11 +945,12 @@ REGISTRY: dict = {
     "M023": _entry("ask", "post", None, detect=_m023),
     "M024": _entry("ask", "post", None, detect=_m024),
     "M025": _entry("mixed", "post", None, detect=_m025),
+    "M026": _entry("notice", "post", "2026-12-26", notice=_N026),
 }
 
 PRE_ORDER = ["M000", "M001", "M002", "M005", "M008", "M003", "M015", "M009", "M022"]
 POST_DETECT = ["M004", "M013", "M011", "M014", "M017", "M020", "M021", "M025", "M023", "M024"]
-POST_NOTICE = ["M006", "M007", "M010", "M011", "M012", "M016", "M017", "M018", "M019", "M020"]
+POST_NOTICE = ["M006", "M007", "M010", "M011", "M012", "M016", "M017", "M018", "M019", "M020", "M026"]
 
 
 # ---------------------------------------------------------------- 실행

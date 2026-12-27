@@ -39,7 +39,8 @@ _blk_pids=()
 _suite_on_exit() {
   local _ec=$? _d
   # 결과줄 전에 끝나면(중단) 아직 도는 병렬 블록을 멈춘다 — 이 스위트가 띄운 PID 만.
-  if [[ "$DONE" != 1 ]]; then for _d in ${_blk_pids[@]+"${_blk_pids[@]}"}; do kill "$_d" 2>/dev/null || true; done; fi
+  # 먼저 끝난 블록의 PID 는 다른 시험이 새로 받았을 수 있어, 적어 둔 목록이 아니라 셸의 작업표에서 아직 도는 것만 고른다.
+  if [[ "$DONE" != 1 ]]; then for _d in $(jobs -pr); do kill "$_d" 2>/dev/null || true; done; fi
   for _d in ${_ast_cleanup[@]+"${_ast_cleanup[@]}"}; do [[ -z "$_d" ]] || rm -rf "$_d"; done
   [[ "$DONE" == 1 ]] || echo "  FAIL: 스위트가 결과줄 없이 rc=${_ec} 로 중단됐습니다 (조용한 중단 — 마지막 PASS 줄 다음을 보십시오)" >&2
 }
@@ -135,6 +136,9 @@ _blk_want() {  # <이름> — 이 블록을 돌릴지
   case " ${RD_LC_TEST_BLOCKS} " in *" $1 "*) return 0 ;; esac
   return 1
 }
+# 블록 이름은 아래 `if _blk_want <이름>; then` 줄에서 읽는다. DONE=1 은 의도한 종료를 「조용한 중단」 으로 알리지 않게 한다.
+source "$SCRIPT_DIR/../fixtures/case_filter.sh"
+rd_check_case_names RD_LC_TEST_BLOCKS "$(sed -nE 's/^if _blk_want ([a-z0-9-]+); then$/\1/p' "$SCRIPT_DIR/test_lifecycle.sh")" || { DONE=1; exit 2; }
 _blk_on_exit() {
   local _ec=$? _d
   for _d in ${_ast_cleanup[@]+"${_ast_cleanup[@]}"}; do [[ -z "$_d" ]] || rm -rf "$_d"; done
@@ -3415,28 +3419,35 @@ printf 'pid=%s\ncmd=hold\nslug=x\nstarted-at=t\n' "\$!" > "$RL_LOCKDIR/owner"
 printf 'ok\n'
 STUBEOF
 chmod +x "$RL_STUB_HOLD"
-# L1 — 약 1초 점유 뒤 해제한다. 락 디렉터리를 먼저 치우고 점유 sleep 을 죽인다 —
-# 순서가 거꾸로면 점유자가 죽은 락이 rc=2(불확실)로 보여 재시도 대상이 아니게 된다.
-# 치울 때는 이름을 바꾼 뒤 지운다. `rm -r` 은 owner 를 먼저 지우고 디렉터리를 나중에
-# 지우므로, 그 사이에 promote 가 재시도하면 owner 없는 락(rc=2)을 보고 곧바로 포기한다.
+# L1 — promote 가 점유된 락을 한 번 보고 재시도하려고 쉴 때(sleep 0.25) 락을 놓는다. 백그라운드에서 시간을 맞춰 놓으면 느린
+# 컴퓨터에서 제품의 재시도(약 5초)가 먼저 끝난다. 점유자로 적는 pid 는 이 시험 셸이라 재시도하는 동안 늘 살아 있다.
 cat > "$RLREPO/stub-hold-release.sh" <<STUBEOF
 #!/usr/bin/env bash
-RL_HOLD_SECS=30 RL_HOLD_PID="$RLREPO/hold.pid" bash "$RL_STUB_HOLD"
-( sleep 1; mv "$RL_LOCKDIR" "$RL_LOCKDIR.released" && rm -r "$RL_LOCKDIR.released"; kill "\$(cat "$RLREPO/hold.pid")" ) >/dev/null 2>&1 &
+mkdir "$RL_LOCKDIR"
+printf 'pid=%s\ncmd=hold\nslug=x\nstarted-at=t\n' "$$" > "$RL_LOCKDIR/owner"
+printf 'ok\n'
 STUBEOF
-chmod +x "$RLREPO/stub-hold-release.sh"
-out="$(RD_LAUNCH_STUB="$RLREPO/stub-hold-release.sh" bash "$RLREPO/rd-workflow/scripts/lifecycle/promote.sh" \
+mkdir "$RLREPO/l1-bin"
+cat > "$RLREPO/l1-bin/sleep" <<STUBEOF
+#!/usr/bin/env bash
+if [[ "\$1" == 0.25 && -d "$RL_LOCKDIR" ]]; then rm -r "$RL_LOCKDIR"; fi
+exec /bin/sleep "\$@"
+STUBEOF
+chmod +x "$RLREPO/stub-hold-release.sh" "$RLREPO/l1-bin/sleep"
+out="$(PATH="$RLREPO/l1-bin:$PATH" RD_LAUNCH_STUB="$RLREPO/stub-hold-release.sh" bash "$RLREPO/rd-workflow/scripts/lifecycle/promote.sh" \
     --short-title lockl1 --size large --source-fr - 2>&1)" || true
 rl_l1="$(cd "$RLREPO" && bash -c 'source rd-workflow/scripts/lifecycle/_tasks_index.sh; tasks_index_get lockl1 launch')"
 [[ "$rl_l1" == "ok" && "$out" == *"세션 기동 결과 — ok"* ]] \
   && pass "일시 락 경합은 재시도로 기록한다(L1)" || fail "L1: 일시 경합 재시도 — launch=$rl_l1: $out"
-kill "$(cat "$RLREPO/hold.pid")" 2>/dev/null || true   # 해제 프로세스가 못 죽였을 때를 대비한 정리
-sleep 0.5; rm -rf "$RL_LOCKDIR"
+rm -rf "$RL_LOCKDIR"
 
 # L2 — 계속 점유 → 기록 포기, 요약에 ok 를 내지 않고 복구 명령을 보인다(약 5초).
-out="$(RL_HOLD_SECS=60 RL_HOLD_PID="$RLREPO/hold.pid" RD_LAUNCH_STUB="$RL_STUB_HOLD" \
+rl_hold_secs="60.$(printf '%05d%05d' "$(( $$ % 100000 ))" "$RANDOM")"   # 소수부가 실행마다 달라, 명령줄만 보고도 이 실행의 점유자인지 가린다
+out="$(RL_HOLD_SECS="$rl_hold_secs" RL_HOLD_PID="$RLREPO/hold.pid" RD_LAUNCH_STUB="$RL_STUB_HOLD" \
     bash "$RLREPO/rd-workflow/scripts/lifecycle/promote.sh" --short-title lockl2 --size large --source-fr - 2>&1)" || true
-kill "$(cat "$RLREPO/hold.pid")" 2>/dev/null || true
+# 점유 sleep 이 먼저 끝났으면 그 번호는 남의 것일 수 있어, 명령이 맞을 때만 끝낸다.
+rl_hold="$(cat "$RLREPO/hold.pid" 2>/dev/null)" || true
+[[ -z "$rl_hold" || "$(ps -o command= -p "$rl_hold" 2>/dev/null)" != "sleep $rl_hold_secs" ]] || kill "$rl_hold" 2>/dev/null || true
 rm -rf "$RL_LOCKDIR"
 rl_l2="$(cd "$RLREPO" && bash -c 'source rd-workflow/scripts/lifecycle/_tasks_index.sh; tasks_index_get lockl2 launch')"
 [[ "$rl_l2" == "launching" && "$out" == *"상태 기록 미완료"* && "$out" == *"resolve-launch lockl2"* \
@@ -4049,9 +4060,22 @@ case "${RDT_DIE:-}" in
   promote-record) eval "_rdt_$(declare -f tasks_index_upsert)"   # 기동 결과 기록(launch=…)에서만 죽는다 — 다시 잡은 락 구간
                   tasks_index_upsert() { if [[ "$2" == launch=* ]]; then (( rdt_undefined > 0 )); fi; _rdt_tasks_index_upsert "$@"; } ;;
   rollback) tasks_index_remove() { echo "$rdt_undefined"; } ;;
+  int:promote) tasks_index_upsert() { _rdt_int; } ;;
+  int:rollback) tasks_index_remove() { _rdt_int; } ;;
+  int:lock) eval "_rdt_$(declare -f tasks_lock_acquire)"   # 명령 치환 안에서 락을 잡은 직후의 Ctrl-C
+            tasks_lock_acquire() { _rdt_tasks_lock_acquire "$@" && kill -INT $$; } ;;
+  int:unlock) eval "_rdt_$(declare -f tasks_lock_release)"   # 락을 쥔 채 정리를 마친 순간의 Ctrl-C (한 번만)
+              tasks_lock_release() { [[ -n "${_rdt_once:-}" ]] || { _rdt_once=1; _rdt_int; }; _rdt_tasks_lock_release; } ;;
 esac
+# _rdt_int — 셸이 기다리는 자식이 정상 종료하는 순간에 온 Ctrl-C. 터미널처럼 그룹 전체에 INT 가 가지만, 이 자식은 죽지 않고 0 으로 끝난다.
+_rdt_int() { perl -e '$SIG{INT} = "IGNORE"; kill INT => -getpgrp(); select(undef, undef, undef, 0.2)'; echo "INT 뒤 계속"; }
+[[ "${RDT_DIE:-}" != mkdir:direct_pr.sh ]] || shift() { _dpr_index_lock eg-x 시험; echo "INT 뒤 계속"; }
+[[ "${RDT_DIE:-}" != int:dpr-lock ]] || shift() { _dpr_index_lock eg-x 시험; _rdt_int; }
+[[ "${RDT_DIE:-}" != int:main ]] || shift() { _rdt_int; }   # 셋의 진입 함수가 하위 명령을 고르기 전에 부른다
 EOF_EG
 echo '[[ "${RDT_DIE:-}" != archive ]] || archive_status_precheck() { (( rdt_undefined > 0 )); }' >> "$EGREPO/rd-workflow/scripts/hooks/_guard_common.sh"
+echo '[[ "${RDT_DIE:-}" != int:archive ]] || archive_status_precheck() { _rdt_int; }' >> "$EGREPO/rd-workflow/scripts/hooks/_guard_common.sh"
+echo '[[ "${RDT_DIE:-}" != int:claim ]] || dup_claim_report() { _rdt_int; }' >> "$EGREPO/rd-workflow/scripts/lifecycle/_dup_guard.sh"
 git -C "$EGREPO" add -A && git -C "$EGREPO" commit -qm "exit-guard fixture"
 EGLC="$EGREPO/rd-workflow/scripts/lifecycle"
 eg_die() {  # <단계> <스크립트> <인자…> — 죽인 실행이 1 로 끝나고, 멈췄다고 알리고, 락을 남기지 않는지
@@ -4065,7 +4089,80 @@ bash "$EGLC/promote.sh" --short-title eg-a --size large --source-fr - >/dev/null
 eg_die promote promote.sh --short-title eg-b --size large --source-fr -
 eg_die promote-record promote.sh --short-title eg-c --size large --source-fr -
 eg_die archive archive.sh --task eg-a --no-remote
+# Ctrl-C 가 무시되지 않는지(ctrl-c-ignored-in-lifecycle-scripts). 없으면 새는 실수: bash 는 기다리던 자식이 신호로 죽지 않으면 그사이 받은
+#   INT 를 버린다 — 멈추려고 누른 Ctrl-C 뒤에 병합·push 로 넘어간다. 부른 쪽도 멈추도록 종료 상태는 130 코드가 아니라 신호 2 여야 한다.
+#   이 블록은 `&` 로 떠서 INT 가 무시된 채라 perl 로 기본 처리로 되돌려 띄운다.
+eg_int() {  # <단계> <안내|안내없음> <스크립트> <인자…>
+  local step="$1" want="$2" sh="$3" out; shift 3
+  out="$(cd "$EGREPO" && RDT_DIE="int:$step" perl -e 'my $p = fork; if (!$p) { setpgrp(0, 0); $SIG{INT} = "DEFAULT"; exec @ARGV } waitpid($p, 0); print "\n끝=", $? & 127, "\n"' bash "$EGLC/$sh" "$@" 2>&1)" || true
+  assert_eq "$([[ "$out" == *"끝=2"* ]] && echo 신호2 || echo 다른종료)|$([[ "$out" == *"INT 뒤 계속"* ]] && echo 계속 || echo 멈춤)|$([[ "$out" == *"중간에 멈췄습니다"* ]] && echo 안내 || echo 안내없음)|$([[ -e "$EGREPO/.git/rd-workflow/tasks.lock" ]] && echo 락남음 || echo 락없음)" \
+    "신호2|멈춤|$want|락없음" "$sh($step): 자식이 정상 종료하는 순간의 Ctrl-C 에도 멈춤"
+  rm -rf "$EGREPO/.git/rd-workflow/tasks.lock"   # 남은 락이 다음 사례를 막지 않게 한다
+}
+# 락 폴더를 만든 직후(주인을 적기 전)의 Ctrl-C. 없으면 새는 실수: 주인 없는 락이 남아 사람이 치울 때까지 다음 명령이 막힌다.
+mkdir "$EGREPO/.git/eg-bin"
+printf '#!/usr/bin/env bash\n"%s" "$@" || exit 1\ncase "${!#}" in */tasks.lock) [[ -e "$RDT_ON" ]] || { touch "$RDT_ON"; sleep 2; } ;; esac\n' "$(command -v mkdir)" > "$EGREPO/.git/eg-bin/mkdir"
+chmod +x "$EGREPO/.git/eg-bin/mkdir"
+eg_mkdir() {  # <스크립트> <인자…>
+  local sh="$1" out on="$EGREPO/.git/eg-on.${1##*/}"; shift
+  out="$(cd "$EGREPO" && RDT_DIE="mkdir:$sh" RDT_ON="$on" PATH="$EGREPO/.git/eg-bin:$PATH" perl -e 'my $on = shift; my $p = fork; if (!$p) { setpgrp(0, 0); $SIG{INT} = "DEFAULT"; exec @ARGV }
+    for (1 .. 3000) { last if -e $on; if (waitpid($p, 1)) { print "\n락을 잡기 전에 끝남\n"; exit } select(undef, undef, undef, 0.1) }
+    kill INT => -$p; waitpid($p, 0); print "\n끝=", $? & 127, "\n"' "$on" bash "$EGLC/$sh" "$@" 2>&1)" || true
+  assert_eq "$([[ "$out" == *"끝=2"* ]] && echo 신호2 || echo 다른종료)|$([[ "$out" == *"INT 뒤 계속"* ]] && echo 계속 || echo 멈춤)|$([[ "$out" == *"중간에 멈췄습니다"* ]] && echo 안내 || echo 안내없음)|$([[ -e "$EGREPO/.git/rd-workflow/tasks.lock" ]] && echo 락남음 || echo 락없음)" \
+    "신호2|멈춤|안내|락없음" "$sh: 락 폴더를 만든 직후의 Ctrl-C 에도 락을 남기지 않고 멈춤"
+  rm -rf "$EGREPO/.git/rd-workflow/tasks.lock"
+}
+eg_mkdir archive.sh --task eg-a --no-remote
+eg_mkdir promote.sh --short-title eg-f --size large --source-fr -
+eg_mkdir promote_rollback.sh --task eg-a
+eg_mkdir direct_pr.sh status
+# 작업 목록·light 줄기·resolve-launch 도 같은 락을 잡는다. 없으면 새는 실수: 끊은 뒤에도 worktree·브랜치 삭제로 이어지거나 락이 남는다.
+printf 'schema=1\nslug=eg-l\tfr-branch=light/eg-l\tworktree-path=/nonexistent\n' > "$EGREPO/.git/rd-workflow/light.local"
+eg_mkdir tasks_list.sh --rebuild
+eg_int unlock 안내 tasks_list.sh --rebuild
+eg_mkdir light_stream.sh list
+printf 'slug=eg-l\tfr-branch=light/eg-l\tworktree-path=/nonexistent\n' >> "$EGREPO/.git/rd-workflow/light.local"
+eg_int unlock 안내 light_stream.sh list
+( cd "$EGREPO" && bash -c 'source rd-workflow/scripts/lifecycle/_tasks_index.sh; tasks_index_upsert eg-a launch=unknown launch-backend=herdr' )
+eg_mkdir ../rd task resolve-launch eg-a --assume-ended
+eg_int unlock 안내 ../rd task resolve-launch eg-a --assume-ended
+eg_int archive 안내 archive.sh --task eg-a --no-remote
+eg_int lock 안내 archive.sh --task eg-a --no-remote
+# 원격 없이 착수한 작업을 원격이 생긴 뒤 다시 착수하면 착수 표시만 락 안에서 다시 올린다 — 종료 정리를 걸기 전의 락이다.
+git init -q --bare "$EGREPO/.git/eg-origin.git"
+git -C "$EGREPO" remote add origin "$EGREPO/.git/eg-origin.git"
+git -C "$EGREPO" push -q origin HEAD 2>/dev/null
+eg_int claim 안내 promote.sh --short-title eg-a --size large --source-fr -
+git -C "$EGREPO" remote remove origin
 eg_die rollback promote_rollback.sh --task eg-a
+eg_int promote 안내 promote.sh --short-title eg-d --size large --source-fr -
+eg_int rollback 안내 promote_rollback.sh --task eg-a
+for eg_sh in publish_queue.sh team_publish.sh direct_pr.sh; do eg_int main 안내없음 "$eg_sh" status; done
+eg_int dpr-lock 안내 direct_pr.sh status
+# submodule 을 팀 원격과 비교하며 기다리는 동안의 Ctrl-C. 비교는 셸을 130 으로 끝내는데, 부른 쪽이 신호 2 를 보지 못하면 다음 명령으로 간다.
+#   스크립트에서 비교 함수와 종료 정리 함수만 꺼내 부른다. 원격 명령 그룹이 KILL 전에 이미 끝난 경우를 늘 만든다(kill 대역).
+cat > "$EGREPO/.git/eg-lag.sh" <<'EOF_LAG'
+set -euo pipefail
+sh="$1"; lag="$2"; onexit="$3"; project_root="$4"; lc="$5"
+source "$lc/_tasks_index.sh"; source "$lc/_team_publish_common.sh"
+for fn in "$lag" "$onexit"; do eval "$(awk -v h="$fn() {" '$0 == h { p = 1 } p { print } p && $0 == "}" { exit }' "$lc/$sh")"; done
+SLUG=t _DONE=0 DRY_RUN=0 _ct_tmp="" _STEP789_DONE=1 _ARCHIVE_TMPS=()
+tp_config() { echo manual; }
+_rd_is_repo_root() { :; }
+kill() { [[ "$1" != -KILL ]] || sleep 0.5; builtin kill "$@"; }
+tp_manual_lag() { local rc=0; _tp_run_bounded 5 perl -e 'kill INT => getppid(); sleep 5' || rc=$?; return "$rc"; }
+trap 'trap - INT; kill -INT $$' INT
+trap "$onexit" EXIT
+"$lag" "$project_root" HEAD
+echo "INT 뒤 계속"
+EOF_LAG
+git -C "$EGREPO" update-index --add --cacheinfo "160000,$(git -C "$EGREPO" rev-parse HEAD),eg-sub"
+git -C "$EGREPO" commit -qm "exit-guard gitlink"
+for eg_lag in "archive.sh archive_manual_gitlink_notice _archive_on_exit" "promote.sh _promote_manual_lag_notice _promote_on_exit"; do
+  eg_out="$(perl -e '$SIG{INT} = "DEFAULT"; my $rc = system { $ARGV[0] } @ARGV; print "\n끝=", $rc & 127, "\n"' bash "$EGREPO/.git/eg-lag.sh" $eg_lag "$EGREPO" "$EGLC" 2>&1)" || true
+  assert_eq "$([[ "$eg_out" == *"비교합니다"* ]] && echo 비교함)|$([[ "$eg_out" == *"끝=2"* ]] && echo 신호2 || echo 다른종료)|$([[ "$eg_out" == *"INT 뒤 계속"* ]] && echo 계속 || echo 멈춤)|$([[ "$eg_out" == *"중간에 멈췄습니다"* ]] && echo 안내 || echo 안내없음)" \
+    "비교함|신호2|멈춤|안내" "${eg_lag%% *}: submodule 을 팀 원격과 비교하는 동안의 Ctrl-C 에도 신호 2 로 멈춤"
+done
 _blk_leave
 ) >"$_BLK_DIR/exit-guard.out" 2>"$_BLK_DIR/exit-guard.err" &
 _blk_started exit-guard

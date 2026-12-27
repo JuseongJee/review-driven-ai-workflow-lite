@@ -259,15 +259,64 @@ session_backend_call() {  # <backend> <동작> [인자…]
   "sb_${_sb_b}_${_sb_op}" "$@"
 }
 
+# 임시 파일 정리 — 세션 명령의 응답을 기다리다 끊겨도 임시 파일이 남지 않게 합니다.
+#   임시 파일을 만드는 함수는 몸통을 하위 셸 `( … )` 로 쓰고 첫 줄에서 _sl_tmp_guard 를 부릅니다. 그 셸의 EXIT trap 이 지우므로
+#   부른 셸의 trap 은 그대로이고, 돌아오는 갈래마다 지우지 않아도 됩니다. 부른 셸에 변수를 남겨야 하는 함수는 값을 stdout 으로
+#   받아 옮깁니다(sb_herdr_handoff_deliver).
+#   목록은 local 이 아닌 _SL_TMPS 에 둡니다 — 신호 trap 의 exit 때는 local 이 먼저 풀려 EXIT trap 이 읽지 못합니다.
+#   INT 는 정리한 뒤 이 하위 셸에 다시 보내 INT 로 끝냅니다. bash 3.2 는 자식이 INT 로 끝나야 자기도 INT 로 끝나므로, 하위 셸이
+#   exit 로 끝나면 부른 셸이 Ctrl-C 를 받고도 다음 줄로 넘어갈 수 있습니다. bash 3.2 에는 $BASHPID 가 없어 하위 셸의 pid 는
+#   자식 sh 의 부모로 구합니다.
+#   bash 3.2 는 앞에서 돌린 명령(sleep 등)이 막 끝난 순간에 온 INT 를 trap 이 있어도 버립니다(2026-12-27 실측: 기다림 고리에서 520회 중 6회).
+#   그래서 기다릴 때는 sleep 을 바로 부르지 않고 _sl_nap 을 씁니다 — wait 로 기다리면 버리지 않습니다(520회 중 0회).
+#   응답을 기다리는 함수는 _sl_tmp_orphan_exit 로 본 스크립트($$)가 살아 있는지도 봅니다. 본 스크립트가 끝났는데 하위 셸만 남아 다음
+#   명령(Enter 전송 등)을 보내지 않게 합니다.
+#   뒤에서 띄운 명령은 INT 를 무시하므로(job control 이 없는 셸의 `&`) 저절로 끝나지 않습니다. 띄운 뒤 pid 를 _SL_BG 에 두면 끊길 때 정리가 함께
+#   끝냅니다. 남겨 두면 hc send 처럼 기다렸다가 글을 넣는 명령이 끊은 뒤에 글을 넣습니다.
+#   _SL_GUARDED 는 정리를 건 하위 셸의 깊이($BASH_SUBSHELL)입니다. 그 안에서 다시 연 하위 셸은 trap 을 물려받지 않으므로 깊이가 다르면 정리가 없는 셸입니다.
+#   trap 이 없는 셸의 wait 는 INT 를 받아도 129 로 돌아와 다음 줄로 갑니다(bash 3.2). _sl_nap 은 정리를 건 셸에서만 부릅니다.
+_SL_TMPS=(); _SL_GUARDED=""; _SL_BG=""
+_sl_nap() { sleep "$1" >/dev/null 2>&1 & wait "$!" 2>/dev/null; }  # <초>
+# _SL_BG 의 명령이 아직 돌면 신호(기본 TERM)를 보냅니다. 이미 끝난 pid 는 남의 것일 수 있어 이 셸의 작업표에 있을 때만 보냅니다.
+_sl_bg_stop() {  # [<신호>]
+  local _p
+  [[ -n "$_SL_BG" ]] || return 0
+  for _p in $(jobs -pr); do
+    if [[ "$_p" == "$_SL_BG" ]]; then kill "${1:--TERM}" "$_p" 2>/dev/null || true; fi
+  done
+  _SL_BG=""
+}
+_sl_tmp_orphan_exit() { [[ -z "$_SL_GUARDED" ]] || kill -0 "$$" 2>/dev/null || exit 130; }
+_sl_tmp_guard() { _SL_TMPS=(); _SL_GUARDED="$BASH_SUBSHELL"; _SL_BG=""; trap '_sl_tmp_clean' EXIT; trap '_sl_tmp_on_int' INT; trap 'exit 143' TERM; trap 'exit 129' HUP; }
+_sl_tmp_on_int() { _sl_tmp_clean; trap - EXIT INT; kill -INT "$(exec /bin/sh -c 'echo $PPID')"; }
+_sl_tmp_clean() { _sl_bg_stop; [[ "${#_SL_TMPS[@]}" -eq 0 ]] || rm -rf "${_SL_TMPS[@]}" || true; }
+# 임시 파일(-d 면 디렉터리)을 만들어 변수에 경로를 담고 정리 목록에 더합니다. 실패하면 rc 1.
+_sl_tmp() {  # <변수> [-d]
+  local _t
+  _t="$(mktemp ${2:+"$2"})" || return 1
+  _SL_TMPS+=("$_t"); printf -v "$1" '%s' "$_t"
+}
+# 되풀이하는 자리에서 방금 만든 임시 파일들(목록의 마지막 것들)을 바로 지웁니다.
+_sl_tmp_drop() {  # <경로>...
+  rm -f "$@"
+  while [[ $# -gt 0 ]]; do unset "_SL_TMPS[$((${#_SL_TMPS[@]} - 1))]"; shift; done
+}
+
 # 내부 헬퍼: 이 머신에 `timeout` 명령이 없으므로 백그라운드 + 폴링으로 유한 시간을
 # 강제한다. stdout 은 $2 파일에 남기고, 리턴 값은 명령의 종료 코드(타임아웃이면 124).
 #   stderr 는 기본으로 버린다. herdr 는 오류 JSON(`{"error":{"code":..}}`)을 **stderr** 로
 #   내므로(2026-10-29 실측), 코드가 필요한 호출부는 `RD_SL_ERRFILE=<파일>` 을 앞에 붙여 받는다.
+#   정리(_sl_tmp_guard)를 걸지 않은 셸에서 부르면(예: compete send) 정리를 건 하위 셸에서 돌립니다 — 끊기면 명령을 끝내고 부른 셸도 멈추게 합니다.
 _session_launch_run_with_timeout() {  # <timeout-secs> <outfile> <cmd...>
+  if [[ "$_SL_GUARDED" != "$BASH_SUBSHELL" ]]; then
+    ( _sl_tmp_guard; _session_launch_run_with_timeout "$@" ); return $?
+  fi
   local timeout_secs="$1" outfile="$2"; shift 2
+  _sl_tmp_orphan_exit
   : > "$outfile"
   ( "$@" >"$outfile" 2>"${RD_SL_ERRFILE:-/dev/null}" ) &
-  local pid=$!
+  _SL_BG=$!
+  local pid="$_SL_BG" rc=0
   # 혼합 폴링: 처음 20회(약 1초)는 0.05초 간격, 이후는 0.2초 간격. 짧은 명령은 빨리 끝나고
   #   긴 대기는 sleep 프로세스를 초당 5개만 띄운다. 상한(초) 의미는 그대로다.
   #   부하가 높으면 sleep 을 띄우는 비용이 쌓여 횟수만으로는 상한이 몇 배로 늘어난다. 그래서
@@ -278,15 +327,18 @@ _session_launch_run_with_timeout() {  # <timeout-secs> <outfile> <cmd...>
   [[ "$max_checks" -lt 1 ]] && max_checks=1
   local i=0
   while kill -0 "$pid" 2>/dev/null; do
+    _sl_tmp_orphan_exit
     if (( i >= max_checks || SECONDS - start > timeout_secs )); then
-      kill -9 "$pid" 2>/dev/null || true
+      _sl_bg_stop -9
       wait "$pid" 2>/dev/null || true
       return 124
     fi
-    if (( i < 20 )); then sleep 0.05; else sleep 0.2; fi
+    if (( i < 20 )); then _sl_nap 0.05; else _sl_nap 0.2; fi
     i=$((i+1))
   done
-  wait "$pid"
+  wait "$pid" || rc=$?
+  _SL_BG=""
+  return "$rc"
 }
 
 # 내부 헬퍼: herdr 자체 대기(`--timeout`)에 쓰는 초 값을 환경 변수에서 읽는다 (stdout: 정수).
@@ -310,17 +362,17 @@ _session_launch_timeout_secs() {  # <env-name> <default> [<min> <max>]
 # 내부 헬퍼: hc 명령을 상한 안에서 부르고 응답 JSON 을 $2 파일에 둡니다.
 #   hc 는 성공 응답을 stdout, 구조화 오류(`{"error":{"kind":..}}`)를 stderr 로 냅니다(2026-11-03 실측).
 #   stdout 이 비었으면 stderr 를 응답으로 옮겨, 호출부가 한 파일에서 `error.kind` 를 읽게 합니다.
-_session_launch_hc_call() {  # <timeout-secs> <outfile> <hc args...>
+_session_launch_hc_call() (  # <timeout-secs> <outfile> <hc args...>
+  _sl_tmp_guard
   local timeout_secs="$1" outfile="$2" errfile rc; shift 2
-  errfile="$(mktemp)" || errfile=""
+  _sl_tmp errfile || errfile=""
   RD_SL_ERRFILE="${errfile:-/dev/null}" _session_launch_run_with_timeout "$timeout_secs" "$outfile" hc "$@"
   rc=$?
   if [[ -n "$errfile" ]]; then
     [[ -s "$outfile" ]] || cat "$errfile" > "$outfile"
-    rm -f "$errfile"
   fi
   return "$rc"
-}
+)
 
 # 내부 헬퍼: `hc get <name> --json` 을 RD_LAUNCH_TIMEOUT 상한으로 부릅니다 (응답 → $2 파일).
 #   rc 는 `hc get` 의 종료 코드이고 시간 초과는 124 입니다. 없는 이름은 rc=3 에 `error.kind=not_found` 입니다.
@@ -759,10 +811,11 @@ _session_observe_procs_raw() {  # <dir>
 }
 
 # claude 프로세스 cwd 관측. stdout: `ok` | `unknown<TAB><원인>`. outfile: 읽은 cwd 한 줄씩(상태 무관).
-session_observe_procs() {  # <outfile>
+session_observe_procs() (  # <outfile>
+  _sl_tmp_guard
   local out="$1" d rc=0 line cur="" seen=" " pid cause="" pids
   : > "$out"
-  d="$(mktemp -d)" || { printf 'unknown\tps 실행 실패\n'; return 0; }  # mktemp-scan: custom-handler
+  _sl_tmp d -d || { printf 'unknown\tps 실행 실패\n'; return 0; }
   _session_launch_run_with_timeout "${RD_LAUNCH_TIMEOUT:-5}" "$d/raw.out" _session_observe_procs_raw "$d" || rc=$?
   # lsof 가 읽은 cwd 는 시간 초과여도 남긴다.
   if [[ -f "$d/lsof.out" ]]; then
@@ -790,10 +843,9 @@ session_observe_procs() {  # <outfile>
       if kill -0 "$pid" 2>/dev/null; then cause="cwd 미관측(pid=$pid)"; break; fi
     done
   fi
-  rm -rf "$d"
   if [[ -n "$cause" ]]; then printf 'unknown\t%s\n' "$cause"; else printf 'ok\n'; fi
   return 0
-}
+)
 
 # 이름 조회 관측 (터미널 herdr). stdout: `absent` | `alive<TAB>herdr 에이전트 <이름> 생존` | `unknown<TAB><원인>`.
 #   본문은 session_backends/herdr.sh 의 sb_herdr_observe_name 입니다. session_ended_judge 는 이 이름으로 부릅니다.

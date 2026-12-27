@@ -20,7 +20,9 @@ FAIL=0
 WORK=""
 
 cleanup() { if [[ -n "$WORK" && -d "$WORK" ]]; then rm -rf "$WORK"; WORK=""; fi; }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 ok()  { PASS=$((PASS+1)); }
 bad() { FAIL=$((FAIL+1)); echo "  FAIL: $*" >&2; }

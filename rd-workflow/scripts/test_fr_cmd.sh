@@ -76,6 +76,8 @@ capture() { # capture <short-title> — fr stage raw capture 한 개
   printf -- '---\ndate: 2026-01-01\nstage: fr\nshort-title: %s\nsource: direct\n---\n\n## 원본 입력\nx\n' "$1" > "${CAPS}/2026-01-01-fr-$1.md"
 }
 run() { bash "$CMD" "$@"; }
+# bgalive <PID>: 이 셸이 띄워 아직 도는 자식인가. 끝난 자식의 PID 는 다른 시험이 새로 받을 수 있고 kill -0 은 그것과 구별하지 못해, 셸의 작업표로 가린다.
+bgalive() { [ -n "$1" ] || return 1; case $'\n'"$(jobs -pr)"$'\n' in *$'\n'"$1"$'\n'*) return 0 ;; esac; return 1; }
 # run_open_empty <인자...> — 쓰는 쪽이 열어 둔 채 아무것도 보내지 않는 FIFO 를 stdin 으로 준다(닫히지 않는 빈 파이프).
 #   stderr 는 그대로 내고 rc 를 돌려준다. 걸린 초는 OPEN_EMPTY_SECS 에 둔다 — 입력 끝(30초 뒤)을 기다렸으면 5 이상이다.
 run_open_empty() {
@@ -85,7 +87,7 @@ run_open_empty() {
   s=$SECONDS
   FRC_STDIN_WAIT=1 run "$@" < "$fifo"; rc=$?
   OPEN_EMPTY_SECS=$((SECONDS - s))
-  kill "$wpid" 2>/dev/null; wait "$wpid" 2>/dev/null
+  bgalive "$wpid" && kill "$wpid" 2>/dev/null; wait "$wpid" 2>/dev/null
   return "$rc"
 }
 validate_rc() { bash "$S/fr_relations.sh" validate --root "$R" >/dev/null 2>&1; echo $?; }

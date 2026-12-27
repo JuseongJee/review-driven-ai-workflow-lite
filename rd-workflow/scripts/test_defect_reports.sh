@@ -776,12 +776,14 @@ check "파일 무변경" "$(cat "$f")" "$snap"
 
 echo "-- 인자 오류는 무한 반복하지 않고 즉시 종료한다 (Finding 4) --"
 # macOS 에는 coreutils `timeout` 이 없으므로 백그라운드 + 폴링으로 상한을 건다.
-# 상한 초과는 124 로 보고해 무한 반복을 감지한다.
+# 상한 초과는 124 로 보고해 무한 반복을 감지한다. 정상이면 바로 끝나므로 상한은 느린 컴퓨터의 기동보다 넉넉히 둔다.
+# bgalive <PID>: 이 셸이 띄워 아직 도는 자식인가. 끝난 자식의 PID 는 다른 시험이 새로 받을 수 있고 kill -0 은 그것과 구별하지 못해, 셸의 작업표로 가린다.
+bgalive() { [ -n "$1" ] || return 1; case $'\n'"$(jobs -pr)"$'\n' in *$'\n'"$1"$'\n'*) return 0 ;; esac; return 1; }
 run_bounded() {  # $1=최대 초 ... 나머지=명령
   local secs="$1"; shift
   "$@" >/dev/null 2>&1 &
   local pid=$! i=0
-  while kill -0 "$pid" 2>/dev/null; do
+  while bgalive "$pid"; do
     if (( i >= secs * 10 )); then
       kill -9 "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; return 124
     fi
@@ -794,7 +796,7 @@ f="$(make_report "2026-08-12-3006-optarg.md")"
 for cmd in publish preview; do
   for bad_args in "--upstream" "--nope"; do
     rc=0
-    run_bounded 15 env "PATH=$FAKEBIN:$PATH" bash -c \
+    run_bounded 60 env "PATH=$FAKEBIN:$PATH" bash -c \
       "cd '$WS' && bash '$TARGET' $cmd '$f' $bad_args" || rc=$?
     label="$cmd '$bad_args'"
     if [[ "$rc" -eq 2 ]]; then ok "$label: exit 2"
@@ -825,7 +827,7 @@ leftover="$(find "$(dirname "$f")" -name '.rd-defect.*' | wc -l | tr -d ' ')"
 check "임시 파일 잔존 없음" "$leftover" "0"
 
 # --- config 부재에서 set-upstream 은 성공 skip 이다 (파일을 만들지 않는다) ---
-DR9_DIR="$(mktemp -d)" || { echo "test_defect_reports.sh: 임시 디렉터리 생성 실패 (mktemp rc≠0, TMPDIR='${TMPDIR:-}')" >&2; exit 1; }
+DR9_DIR="$(mktemp -d "$SUITE_ROOT/dr9.XXXXXX")" || { echo "test_defect_reports.sh: 임시 디렉터리 생성 실패 (mktemp rc≠0, TMPDIR='${TMPDIR:-}')" >&2; exit 1; }
 [[ -n "$DR9_DIR" && -d "$DR9_DIR" ]] || { echo "test_defect_reports.sh: 임시 디렉터리 경로 검증 실패 (TMPDIR='${TMPDIR:-}')" >&2; exit 1; }
 mkdir -p "$DR9_DIR/rd-workflow/config" "$DR9_DIR/rd-workflow/scripts"
 cp "$SCRIPT_DIR/defect_reports.sh" "$DR9_DIR/rd-workflow/scripts/"
@@ -1218,7 +1220,7 @@ echo "-- 호출 지점별로 진단이 사용자 stderr 까지 도달하고 stdo
 # 리다이렉트해 저장소 밖에 쓰는 사고가 난다 — 같은 유형의 사고 이력이 있다.
 site_tmp() {  # stdout=임시 파일 경로
   local t
-  t="$(mktemp)" || { echo "  FAIL 임시 파일 생성 실패 (mktemp rc≠0, TMPDIR='${TMPDIR:-}')" >&2; return 1; }
+  t="$(mktemp "$SUITE_ROOT/t.XXXXXX")" || { echo "  FAIL 임시 파일 생성 실패 (mktemp rc≠0, TMPDIR='${TMPDIR:-}')" >&2; return 1; }
   [[ -n "$t" && -f "$t" ]] || { echo "  FAIL 임시 파일 경로 검증 실패 (TMPDIR='${TMPDIR:-}')" >&2; return 1; }
   printf '%s' "$t"
 }

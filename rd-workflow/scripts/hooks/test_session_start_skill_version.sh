@@ -10,7 +10,9 @@ BASH_BIN="${BASH_BIN:-bash}"
 
 T="$(mktemp -d)" || { echo "test_session_start_skill_version.sh: mktemp 실패" >&2; exit 1; }
 [[ -n "$T" && -d "$T" ]] || exit 1
-trap 'rm -rf "$T"' EXIT INT TERM
+trap 'rm -rf "$T"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 FAILS=0
 ok() { echo "ok: $1"; }

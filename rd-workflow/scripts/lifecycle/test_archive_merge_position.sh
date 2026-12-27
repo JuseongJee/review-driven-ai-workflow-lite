@@ -53,6 +53,9 @@ want() {
   [[ " ${AMP_SKIP:-} " == *" $1 "* ]] && return 1
   [[ -z "${AMP_CASES:-}" || " $AMP_CASES " == *" $1 "* ]]
 }
+# 케이스 이름은 아래 `want <케이스> && …` 줄에서 읽는다. DONE=1 은 의도한 종료를 「조용한 중단」 으로 알리지 않게 한다.
+source "$RDW_SRC/scripts/fixtures/case_filter.sh"
+rd_check_case_names AMP_CASES "$(sed -nE 's/^want (t[a-z0-9]+) && .*/\1/p' "$SCRIPT_DIR/test_archive_merge_position.sh")" || { DONE=1; exit 2; }
 
 # 병렬 실행. 케이스 고르기(AMP_CASES·AMP_SKIP)도 AMP_SERIAL=1 도 없으면 이 파일을 두 묶음의 자식 프로세스로 동시에 돌리고
 # 결과를 모은다. 첫 묶음은 적힌 케이스를, 둘째 묶음은 그 밖의 케이스를 모두 돌린다 — 새 케이스는 묶음에 넣지 않아도 빠지지 않는다.

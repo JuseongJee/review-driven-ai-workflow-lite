@@ -24,7 +24,6 @@ TASKS_INDEX_NAME=light.local
 
 RD="bash rd-workflow/scripts/rd"
 TIER_LOG="rd-workflow-workspace/reports/tier-log.md"
-_LOCKED=0
 _TMP="$(mktemp -d "${TMPDIR:-/tmp}/rd-light.XXXXXX")" || { echo "rd light: 임시 디렉터리를 만들지 못했습니다." >&2; exit 1; }
 # macOS bash 3.2 는 산술식(`(( ))`·`$(( ))`·`[[ -eq ]]`·배열 첨자)의 미정의 변수로 죽을 때 종료 코드를 직전 값(대개 0)으로 둔다.
 #   그래서 끝까지 갔다는 표시(_DONE) 없이 0 으로 끝나면 실패로 바꾼다. 정상 종료는 leave 로 한다.
@@ -32,12 +31,17 @@ _DONE=0
 leave() { local rc=$?; _DONE=1; exit "$rc"; }
 _light_exit() {
   local rc=$?
-  [[ "$_LOCKED" -eq 0 ]] || tasks_lock_release
+  tasks_lock_release   # 이 셸이 쥔 락만 푼다
   rm -rf "$_TMP"
-  if [[ "$rc" -eq 0 && "$_DONE" -eq 0 ]]; then echo "light: 명령이 중간에 멈췄습니다. 끝나지 않은 것으로 보십시오(원인은 위 오류)." >&2; rc=1; fi
+  if [[ "$_INT" -eq 1 ]] || [[ "$rc" -eq 0 && "$_DONE" -eq 0 ]]; then
+    echo "light: 명령이 중간에 멈췄습니다(위에 오류가 있으면 그 오류, 없으면 종료 신호 때문입니다). 끝나지 않은 것으로 보십시오." >&2; rc=1
+  fi
   exit "$rc"
 }
 trap _light_exit EXIT
+# Ctrl-C 를 받으면 다음 단계(병합·push·삭제)로 가지 않고 INT 로 끝낸다(이유는 archive.sh 의 같은 trap).
+_INT=0
+trap '_INT=1; trap - INT; kill -INT $$' INT
 
 say() { printf 'light: %s\n' "$*"; }
 err() { printf 'light: %s\n' "$*" >&2; }
@@ -87,9 +91,8 @@ lock() {
     [[ -z "$msg" ]] || printf '%s\n' "$msg" >&2
     die "${LOCK_FAIL:-작업 락을 얻지 못했습니다(바꾼 것 없음). 잠시 뒤 같은 명령을 다시 실행하십시오.}"
   fi
-  _LOCKED=1
 }
-unlock() { tasks_lock_release; _LOCKED=0; }
+unlock() { tasks_lock_release; }
 
 row() { tasks_index_get "$1" "$2" 2>/dev/null || true; }
 put() { tasks_index_upsert "$@" || die "light 줄기 기록을 쓰지 못했습니다($(tasks_index_path)). 같은 명령을 다시 실행하십시오."; }
@@ -769,7 +772,6 @@ cmd_list() {
     while IFS= read -r s; do
       [[ -n "$s" ]] || continue
       if ! tasks_lock_acquire rd-light-list "$s" 2>/dev/null; then notes="${notes}정리를 건너뜀: ${s} — 다른 명령이 작업 락을 쓰는 중"$'\n'; continue; fi
-      _LOCKED=1
       todo=""; [[ "$(row "$s" kind)" != team ]] || todo="$(solo_fr_todo "$s")"
       if sweep_one "$s" "$only"; then notes="$notes${todo:+$todo$'\n'}"; notes="${notes}정리됨: ${s} — light 줄기의 worktree·브랜치·기록 제거"$'\n'
       elif [[ -n "$NOTE" ]]; then notes="${notes}정리 보류: ${s} — ${NOTE}"$'\n'; fi

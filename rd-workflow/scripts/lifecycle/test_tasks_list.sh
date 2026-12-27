@@ -28,14 +28,17 @@ PS_STUB_DIR=""
 #   끝난 PID 를 목록에 두면 종료 때의 TERM 이 그 번호를 새로 받은 다른 시험의 프로세스(archive.sh 등)를 끊는다(2026-12-25).
 # 대조용 대역 ps 가 이 목록을 읽으므로 환경변수로 내보낸다.
 export RD_TEST_HOLD_PIDS=""
+# bgalive <PID>: 이 셸이 띄워 아직 도는 자식인가. 끝난 자식의 PID 는 다른 시험이 새로 받을 수 있고 kill -0 은 그것과 구별하지 못해, 셸의 작업표로 가린다.
+bgalive() { [ -n "$1" ] || return 1; case $'\n'"$(jobs -pr)"$'\n' in *$'\n'"$1"$'\n'*) return 0 ;; esac; return 1; }
+#   disown 한 자식은 작업표에 나오지 않으므로 대역에는 쓰지 않는다.
 _hold_stop() {  # <PID> — 대역을 끝내고 목록에서 뺀다. 빈 값이면 아무것도 하지 않는다(kill 0 은 프로세스 그룹 전체를 끊는다).
   local p keep=""
   [[ -n "${1:-}" ]] || return 0
-  kill "$1" 2>/dev/null || true; wait "$1" 2>/dev/null || true
+  ! bgalive "$1" || kill "$1" 2>/dev/null || true; wait "$1" 2>/dev/null || true
   for p in $RD_TEST_HOLD_PIDS; do [[ "$p" == "$1" ]] || keep="$keep $p"; done
   RD_TEST_HOLD_PIDS="$keep"
 }
-trap 'for _p in $RD_TEST_HOLD_PIDS; do kill "$_p" 2>/dev/null || true; done; rm -rf "$TMP" ${PS_STUB_DIR:+"$PS_STUB_DIR"}' EXIT
+trap 'for _p in $(jobs -pr); do kill "$_p" 2>/dev/null || true; done; rm -rf "$TMP" ${PS_STUB_DIR:+"$PS_STUB_DIR"}' EXIT
 # macOS: /var → /private/var 심링크. git worktree 경로 표현을 일치시키기 위해 정규화한다.
 TMP="$(cd "$TMP" && pwd -P)"
 
@@ -726,7 +729,7 @@ _s7_recheck() {  # <재조회 출력>
     ps() { if [[ "$1" == "-o" ]]; then echo "$_now"; else printf '%s %s S\n%s %s S\n' "$_spid" "$(id -u)" "$$" "$(id -u)"; fi; }
     lsof() { printf 'p%s\nn/\n' "$$"; }
     tasks_path_occupied "$TMP/.s7b-empty"; _r=$?
-    kill "$_spid" 2>/dev/null; exit "$_r" )
+    ! bgalive "$_spid" || kill "$_spid" 2>/dev/null; exit "$_r" )
 }
 rc=0; _s7_recheck "S $(id -u)" || rc=$?
 [[ "$rc" -eq 2 ]] && pass "S7b 재조회에도 살아 있는 내 계정 pid 의 CWD 를 못 읽었으면 rc 2" || fail "S7b rc=$rc (기대 2)"
@@ -749,7 +752,7 @@ rc=0
   ps() { printf '%s %s S\n' "$_spid" "$(id -u)"; }
   lsof() { printf 'p%s\nn/proc/%s/cwd (readlink: Permission denied)\n' "$_spid" "$_spid"; }
   tasks_path_occupied "$TMP/.s7b-empty"; _r=$?
-  kill "$_spid" 2>/dev/null; exit "$_r" ) || rc=$?
+  ! bgalive "$_spid" || kill "$_spid" 2>/dev/null; exit "$_r" ) || rc=$?
 [[ "$rc" -eq 2 ]] && pass "S7d pid 는 있으나 CWD 경로를 못 읽었으면 rc 2" || fail "S7d rc=$rc (기대 2)"
 
 # S7e ps 실패 — 대조 근거가 없으면 비점유로 흘리지 않고 rc 2
@@ -777,7 +780,7 @@ else
     ps() { printf '%s 0 S\n%s %s S\n' "$_spid" "$$" "$(id -u)"; }
     lsof() { printf 'p%s\nn/\n' "$$"; }
     tasks_path_occupied "$TMP/.s7b-empty"; _r=$?
-    kill "$_spid" 2>/dev/null; exit "$_r" ) || rc=$?
+    ! bgalive "$_spid" || kill "$_spid" 2>/dev/null; exit "$_r" ) || rc=$?
   [[ "$rc" -eq 1 ]] && pass "S7g 유효 uid 가 다른(setuid) 프로세스의 CWD 를 못 읽어도 나머지가 대상 밖이면 rc 1" || fail "S7g rc=$rc (기대 1)"
 
   rc=0
@@ -785,7 +788,7 @@ else
     ps() { printf '%s 0 S\n%s %s S\n' "$_spid" "$$" "$(id -u)"; }
     lsof() { printf 'p%s\nn/\np%s\nn%s\n' "$$" "$_spid" "$TMP/.s7b-empty"; }
     tasks_path_occupied "$TMP/.s7b-empty"; _r=$?
-    kill "$_spid" 2>/dev/null; exit "$_r" ) || rc=$?
+    ! bgalive "$_spid" || kill "$_spid" 2>/dev/null; exit "$_r" ) || rc=$?
   [[ "$rc" -eq 0 ]] && pass "S7h 유효 uid 가 다른 프로세스라도 읽힌 CWD 가 대상 안이면 rc 0" || fail "S7h rc=$rc (기대 0)"
 fi
 
@@ -1065,7 +1068,7 @@ case "$MODE" in
 esac
 _tl_sweep_pending 2>"$3/sweep.err"
 echo "calls=$_n" >>"$LOG"
-[[ "$MODE" == live ]] && kill "$P" 2>/dev/null
+[[ "$MODE" == live ]] && jobs -pr | grep -qx "$P" && kill "$P" 2>/dev/null
 exit 0
 T6EOF
 bash "$TMP/t6run.sh" "$SCRIPT_DIR" lock "$T6DIR"
@@ -1214,7 +1217,7 @@ case "\$1 \$2" in
       case "\$m" in
         keep) ;;
         0) kill "\$(cat "$TB/holder.pid")" 2>/dev/null ;;
-        *) hp="\$(cat "$TB/holder.pid")"; ( /bin/sleep "\$m"; kill "\$hp" 2>/dev/null ) </dev/null >/dev/null 2>&1 & ;;  # pid 를 지금 잡아 뒤 사례의 대역을 죽이지 않음
+        *) hp="\$(cat "$TB/holder.pid")"; ( /bin/sleep "\$m"; [[ "\$(cat "$TB/holder.pid" 2>/dev/null)" != "\$hp" ]] || kill "\$hp" 2>/dev/null ) </dev/null >/dev/null 2>&1 & ;;  # pid 를 지금 잡아 뒤 사례의 대역을 죽이지 않음. 시험이 먼저 끝냈으면(holder.pid 가 없음) 보내지 않음
       esac
     fi
     exit 0 ;;
@@ -1241,11 +1244,11 @@ TBEOF
 }
 tb_rechecks() { awk '/^CLOSE$/ { f = 1; next } f && /^call$/ { n++ } END { print n + 0 }' "$TB/lsof.log"; }
 tb_holder() {  # <slug> — worktree 를 cwd 로 잡는 대역 프로세스(탭 셸 흉내)
-  ( cd "$TMP/.worktrees/$1" && exec sleep 86400 ) & TB_PID=$!; disown "$TB_PID" 2>/dev/null || true; RD_TEST_HOLD_PIDS="$RD_TEST_HOLD_PIDS $TB_PID"
+  ( cd "$TMP/.worktrees/$1" && exec sleep 86400 ) & TB_PID=$!; RD_TEST_HOLD_PIDS="$RD_TEST_HOLD_PIDS $TB_PID"
   echo "$TB_PID" > "$TB/holder.pid"
   _cwd_wait "$TB_PID" "$TMP/.worktrees/$1" || fail "tb_holder 준비($1): 대역 프로세스의 CWD 가 20초 안에 worktree 로 잡히지 않음"
 }
-tb_holder_stop() { _hold_stop "${TB_PID:-}"; TB_PID=""; }
+tb_holder_stop() { rm -f "$TB/holder.pid"; _hold_stop "${TB_PID:-}"; TB_PID=""; }
 tb_run() { PATH="$TB/bin:$PATH" bash "$SCRIPT_DIR/tasks_list.sh" 2>&1 || true; }
 tb_idle_agent='{"pane_id":"p1","tab_id":"wX:t9","name":"n","agent_status":"idle"}'
 
@@ -1330,7 +1333,7 @@ tasks_index_upsert tc1 launch-backend=herdr launch-tab=wX:t9
 tasks_index_upsert tc2 launch-backend=herdr launch-tab=wX:t8
 tasks_index_upsert tc3 launch-backend=herdr launch-tab=wX:t7
 tb_stub "$tb_idle_agent" tc1; tb_holder tc1
-( cd "$TMP/.worktrees/tc2" && exec sleep 86400 ) & tc2_pid=$!; disown "$tc2_pid" 2>/dev/null || true; RD_TEST_HOLD_PIDS="$RD_TEST_HOLD_PIDS $tc2_pid"
+( cd "$TMP/.worktrees/tc2" && exec sleep 86400 ) & tc2_pid=$!; RD_TEST_HOLD_PIDS="$RD_TEST_HOLD_PIDS $tc2_pid"
 _cwd_wait "$tc2_pid" "$TMP/.worktrees/tc2" || fail "tc2 준비: 대역 프로세스의 CWD 가 20초 안에 worktree 로 잡히지 않음"
 out="$(PATH="$TB/bin:$PATH" bash "$SCRIPT_DIR/tasks_list.sh" --close-tab-only tc1 2>&1 || true)"
 tb_holder_stop; _hold_stop "$tc2_pid"

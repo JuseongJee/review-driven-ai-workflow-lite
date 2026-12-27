@@ -23,7 +23,6 @@ BASH_BIN="/bin/bash"
 [[ -x "$BASH_BIN" ]] || BASH_BIN="$(command -v bash)"
 PASS=0
 FAIL=0
-TMPS=()
 
 # 플랫폼·rd_json_str 는 제품 헬퍼를 그대로 쓴다.
 # shellcheck disable=SC1091
@@ -41,15 +40,15 @@ U1_MARK="${TMPDIR:-/tmp}/rd-core-off.thi-u1-$$"
 U2_MARK="${TMPDIR:-/tmp}/rd-core-off.thi-u2-$$"
 W3_MARK="${TMPDIR:-/tmp}/rd-core-off.thi-w3-$$"
 cleanup() {
-  local d
-  for d in ${TMPS[@]+"${TMPS[@]}"}; do
-    if [[ -n "$d" && -d "$d" ]]; then rm -rf "$d"; fi
-  done
-  TMPS=()
+  rm -rf "$FX_ROOT"
   rmdir "$U1_MARK" "$U2_MARK" "$W3_MARK" 2>/dev/null
   [ "$RD_GUARD_BLOCK_LOG" = "/dev/null" ] || rm -f "$RD_GUARD_BLOCK_LOG"
 }
-trap cleanup EXIT INT TERM
+# 임시 폴더는 모두 이 안에 만든다. 만드는 도중에 끊겨 경로를 아직 돌려받지 못한 것도 함께 지워진다.
+FX_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/rd-thi.XXXXXX")" || { echo "test_hook_input.sh: 임시 디렉터리 생성 실패 (mktemp rc≠0, TMPDIR='${TMPDIR:-}')" >&2; exit 1; }
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 rmdir "$U1_MARK" "$U2_MARK" "$W3_MARK" 2>/dev/null
 
 ok()  { PASS=$((PASS+1)); }
@@ -58,11 +57,10 @@ skip_nobin() { echo "env-skip: $1 — rd-core 바이너리가 없는 플랫폼($
 
 # make_tmpdir — 전역 TMPD 에 새 임시 디렉터리를 만든다.
 make_tmpdir() {
-  TMPD="$(mktemp -d "${TMPDIR:-/tmp}/rd-thi-fx.XXXXXX")" || { bad "환경: 임시 디렉터리 생성 실패 (TMPDIR='${TMPDIR:-}')"; return 1; }
+  TMPD="$(mktemp -d "$FX_ROOT/rd-thi-fx.XXXXXX")" || { bad "환경: 임시 디렉터리 생성 실패 (TMPDIR='${TMPDIR:-}')"; return 1; }
   [[ -n "$TMPD" && -d "$TMPD" ]] || { bad "환경: 임시 디렉터리 경로 검증 실패 (TMPDIR='${TMPDIR:-}')"; return 1; }
   # hook 은 script_dir 을 `cd … && pwd` 로 계산하므로 `//` 가 접힌다. 기대 문자열도 같은 형태로 맞춘다.
   TMPD="$(cd "$TMPD" && pwd)" || { bad "환경: 임시 디렉터리 경로 정규화 실패"; return 1; }
-  TMPS+=("$TMPD")
 }
 
 # make_proj <바이너리 포함 1|0> — 전역 PROJ 에 임시 프로젝트를 만든다.

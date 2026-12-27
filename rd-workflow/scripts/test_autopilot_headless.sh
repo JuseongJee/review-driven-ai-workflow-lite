@@ -316,6 +316,11 @@ j_check "D2 git 밖에서는 판정 실패" "$(printf '%s\n' "$D2_OUT" | grep -q
 
 # ── 무인 발행 (FR autopilot-archive-responsibility-to-wrapper) ──
 # publish-ready outcome 을 심고, 대체 archive 명령(RD_AUTOPILOT_ARCHIVE_CMD)으로 wrapper 발행 단계를 검사한다.
+# FAKE_LIFE: 멈춘 가짜 발행의 수명(초). RD_FAKE_SLEEP 의 소수부가 실행마다 달라, 정리할 때 명령줄만 보고도 이 실행의 대역인지 가린다.
+# 정상이면 상한이 먼저 끊으므로 소요 시간에 들지 않는다. 지연이 있는 컴퓨터에서도
+# 「수명보다 먼저 끝났는가」 를 가릴 수 있게 넉넉히 둔다.
+FAKE_LIFE=180
+export RD_FAKE_SLEEP="${FAKE_LIFE}.$(printf '%05d%05d' "$(( $$ % 100000 ))" "$RANDOM")"
 cat > "${TMP}/fake_archive.sh" <<'FAKE'
 #!/usr/bin/env bash
 cp "$RD_FAKE_STDERR_FILE" "$RD_FAKE_SEEN" 2>/dev/null
@@ -345,19 +350,19 @@ case "$RD_FAKE_MODE" in
     git tag fr/2026/x
     echo 'archive: 완료. tag=fr/2026/x'
     echo 'archive: submodule libs/prod 의 발행 gitlink 를 팀 기본 브랜치와 비교합니다 (git ls-remote, 최대 20초)' >&2
-    printf '%s\n' "$$" > "$RD_FAKE_PIDFILE"; exec sleep 60 ;;
+    printf '%s\n' "$$" > "$RD_FAKE_PIDFILE"; exec sleep "$RD_FAKE_SLEEP" ;;
   done-hang)
     git -c user.name=t -c user.email=t@t commit --allow-empty -qm 'merge: x (archive)'
     echo 'archive: 완료. tag=fr/2026/x'
-    printf '%s\n' "$$" > "$RD_FAKE_PIDFILE"; exec sleep 60 ;;
+    printf '%s\n' "$$" > "$RD_FAKE_PIDFILE"; exec sleep "$RD_FAKE_SLEEP" ;;
   silent) exit 0 ;;
   already) echo 'archive: 이미 archive 완료 — nothing to do (tag=fr/2026/x)' ;;
   premerged) echo 'archive: fr/x 이미 merge 됨 — skip'; echo 'archive: push 실패' >&2; exit 1 ;;
-  hang) printf '%s\n' "$$" > "$RD_FAKE_PIDFILE"; exec sleep 60 ;;
-  hang-noterm) trap '' TERM; printf '%s\n' "$$" > "$RD_FAKE_PIDFILE"; exec sleep 60 ;;
+  hang) printf '%s\n' "$$" > "$RD_FAKE_PIDFILE"; exec sleep "$RD_FAKE_SLEEP" ;;
+  hang-noterm) trap '' TERM; date +%s > "${RD_FAKE_PIDFILE}.at"; printf '%s\n' "$$" > "$RD_FAKE_PIDFILE"; exec sleep "$RD_FAKE_SLEEP" ;;
   merge-hang)
     git -c user.name=t -c user.email=t@t commit --allow-empty -qm 'merge: x (hang)'
-    printf '%s\n' "$$" > "$RD_FAKE_PIDFILE"; exec sleep 60 ;;
+    printf '%s\n' "$$" > "$RD_FAKE_PIDFILE"; exec sleep "$RD_FAKE_SLEEP" ;;
 esac
 FAKE
 P_CASE=0
@@ -378,7 +383,6 @@ run_pub() {
   # blocklogdir: 로그 디렉터리를 만들 수 없게 git 공용 디렉터리의 rd-workflow 자리에 빈 파일을 둔다
   [[ "$setup" == blocklogdir ]] && : > "${repo}/.git/rd-workflow"
   P_PIDFILE="${TMP}/pid-${label}"; rm -f "$P_PIDFILE"
-  P_T0=$SECONDS
   RD_FAKE_ARGS="${TMP}/args-${label}"; RD_FAKE_SEEN="${TMP}/seen-${label}"
   RD_FAKE_STDERR_FILE="${TMP}/err-${label}"; P_OF="${TMP}/outcome-${label}"
   rm -f "$RD_FAKE_ARGS"
@@ -391,7 +395,6 @@ run_pub() {
     RD_FAKE_ARGS="$RD_FAKE_ARGS" RD_FAKE_SEEN="$RD_FAKE_SEEN" RD_FAKE_STDERR_FILE="$RD_FAKE_STDERR_FILE" RD_FAKE_MODE="$mode" \
     RD_FAKE_PIDFILE="$P_PIDFILE" ${xenv[@]+"${xenv[@]}"} \
     bash "$WRAPPER" 2>"$RD_FAKE_STDERR_FILE")"; P_CODE=$?
-  P_ELAPSED=$((SECONDS - P_T0))
   P_ALL="${P_OUT}
 $(cat "$RD_FAKE_STDERR_FILE")"
   P_FIRST="$(head -n1 "$P_OF")"
@@ -464,18 +467,42 @@ p_check "발행 N 발행 하지 않음 줄" "$([[ "$P_ALL" == *"발행 하지 �
 p_check "발행 N archive 미호출" "$([[ ! -e "$RD_FAKE_ARGS" ]]; echo $?)"
 
 # ── 발행 단계 시간 상한 (FR unattended-publish-step-timeout) ──
-# 대역은 모두 sleep 60 으로 끝나므로 감시가 고장 나도 케이스는 60초 안에 끝나고 경과 시간 단언이 FAIL 한다.
+# 대역은 모두 FAKE_LIFE 초짜리 sleep(RD_FAKE_SLEEP)으로 끝나므로 감시가 고장 나도 케이스는 그 안에 끝나고 단언이 FAIL 한다.
 # 단언은 고정 상한이 아니라 이 대역 수명과 비교한다 — 정상 경과가 부하로 늘어도 수명보다는 짧다.
+# bgalive <PID>: 이 셸이 띄워 아직 도는 자식인가. 끝난 자식의 PID 는 다른 시험이 새로 받을 수 있고 kill -0 은 그것과 구별하지 못해, 셸의 작업표로 가린다.
+bgalive() { [ -n "$1" ] || return 1; case $'\n'"$(jobs -pr)"$'\n' in *$'\n'"$1"$'\n'*) return 0 ;; esac; return 1; }
 reap_pidfile() {  # 케이스 끝 정리 — pid 파일의 프로세스를 KILL (남아 있을 때만)
+  # 정상이면 이미 끝난 PID 라 그 번호를 다른 시험이 새로 받았을 수 있다. 명령이 이 실행의 대역(sleep $RD_FAKE_SLEEP)일 때만 보낸다.
   local pp; pp="$(cat "$1" 2>/dev/null)"
-  [[ -n "$pp" ]] && kill -KILL "$pp" 2>/dev/null
+  [[ -n "$pp" && "$(ps -o command= -p "$pp" 2>/dev/null)" == "sleep $RD_FAKE_SLEEP" ]] && kill -KILL "$pp" 2>/dev/null
   return 0
 }
 pid_gone() {  # pid 파일의 프로세스가 없으면 0 (파일이 없으면 판정 불가 → 1)
   local pp; pp="$(cat "$1" 2>/dev/null)"
   [[ -n "$pp" ]] && ! kill -0 "$pp" 2>/dev/null
 }
-TCAP=(RD_PUBLISH_WALL_MINUTES=0.02 RD_FR_WALL_GRACE_SECONDS=1)
+# 상한(0.02분 = 2초) 안에 대역이 merge·완료 줄·pid 파일까지 마쳐야 전제가 서는데, 외부 명령이 느린 컴퓨터에서는 넘길 수 있다.
+# 그래서 wrapper 의 감시 루프가 부르는 sleep 을 이 함수로 바꿔, 대역이 준비될 때까지 다음 상한 검사를 미룬다.
+# 상한 값과 판정은 그대로이고, 준비가 2초 안에 끝나면 소요 시간도 그대로다. 대역의 `exec sleep` 은 함수를 거치지 않는다.
+#   RD_FAKE_WAIT_READY: 대역의 pid 파일을 기다린다.
+#   RD_FAKE_TERM_SENT: 상한 도달 줄(RD_FAKE_WRAPPER_ERR)이 나온 뒤에는 이 파일을 기다린다 — 시험의 TERM 이 회수 중에 닿게 한다(T5).
+sleep() {
+  local _n
+  if [[ -n "${RD_FAKE_WAIT_READY:-}" ]]; then
+    for ((_n = 0; _n < 600; _n++)); do [[ -s "$RD_FAKE_PIDFILE" ]] && break; command sleep 0.2; done
+  fi
+  if [[ -n "${RD_FAKE_TERM_SENT:-}" && "$(<"$RD_FAKE_WRAPPER_ERR")" == *도달* ]]; then
+    for ((_n = 0; _n < 600; _n++)); do [[ -e "$RD_FAKE_TERM_SENT" ]] && break; command sleep 0.2; done
+  fi
+  command sleep "$@"
+}
+export -f sleep
+wait_until() {  # wait_until <wrapper PID> <조건 명령…> — 조건이 참이 되거나 wrapper 가 끝날 때까지 기다린다 (최대 120초)
+  local wp="$1" t0=$SECONDS; shift
+  while (( SECONDS - t0 < 120 )); do "$@" && return 0; bgalive "$wp" || return 1; sleep 0.1; done
+  return 1
+}
+TCAP=(RD_PUBLISH_WALL_MINUTES=0.02 RD_FR_WALL_GRACE_SECONDS=1 RD_FAKE_WAIT_READY=1)
 
 # AN 완료 줄 뒤 manual gitlink 비교 중 상한 → 발행 성공으로 기록하고 비교가 끊겼다고 알린다
 run_pub AN push notice-hang "$PO" "" "${TCAP[@]}"
@@ -495,17 +522,16 @@ p_check "T1 사유 첫 줄(원인·출처·중단)" "$([[ "$(sed -n 2p "$P_OF")"
 p_check "T1 다음 줄 git status·--task x" "$([[ "$(grep '^다음: ' "$P_OF")" == *"git status"* && "$(grep '^다음: ' "$P_OF")" == *"--task x"* ]]; echo $?)"
 p_check "T1 stderr 상한 줄" "$([[ "$P_ALL" == *"autopilot_headless: 발행 시간 상한=0.02분 (환경변수)"* ]]; echo $?)"
 p_check "T1 pid 부재" "$(pid_gone "$P_PIDFILE"; echo $?)"
-# 상한이 듣지 않으면 가짜 발행(hang-noterm)이 수명 60초를 다 씁니다. 그래서 경과를 그 수명과 비교합니다(고정 10초는 부하에서 흔들림).
-p_check "T1 경과가 가짜 발행 수명(60초) 미만 (${P_ELAPSED}초)" "$(( P_ELAPSED < 60 ? 0 : 1 ))"
+# 상한이 듣지 않으면 가짜 발행(hang-noterm)이 수명을 다 씁니다. 그래서 가짜 발행이 멈춘 때부터 wrapper 반환까지를 그 수명과 비교합니다.
+T1_AT="$(cat "${P_PIDFILE}.at" 2>/dev/null)"; T1_ELAPSED=$(( $(date +%s) - ${T1_AT:-0} ))
+p_check "T1 경과가 가짜 발행 수명(${FAKE_LIFE}초) 미만 (${T1_ELAPSED}초)" "$(( T1_ELAPSED < FAKE_LIFE ? 0 : 1 ))"
 reap_pidfile "$P_PIDFILE"
 
 # T2 merge 뒤 멈춤 → incomplete, 이어붙이기 안내
-#   가짜 발행이 상한 안에 merge 커밋을 만들어야 전제가 선다. 1.2초(0.02분)는 부하에서 git commit 이 넘길 수 있어
-#   T2 만 3초(0.05분)로 둔다. 비용은 약 2초다.
-run_pub T2 push merge-hang "$PO" "" RD_PUBLISH_WALL_MINUTES=0.05 RD_FR_WALL_GRACE_SECONDS=1
+run_pub T2 push merge-hang "$PO" "" "${TCAP[@]}"
 p_exit_outcome "T2 merge 뒤 상한 초과" 20 blocked:publish-incomplete
 p_check "T2 --fr-branch 안내" "$([[ "$P_ALL" == *"--fr-branch fr/x"* ]]; echo $?)"
-p_check "T2 발행 줄 상한 초과" "$([[ "$P_ALL" == *"autopilot_headless: 발행 시간 상한(0.05분) 초과 — 병합됐으나"* ]]; echo $?)"
+p_check "T2 발행 줄 상한 초과" "$([[ "$P_ALL" == *"autopilot_headless: 발행 시간 상한(0.02분) 초과 — 병합됐으나"* ]]; echo $?)"
 reap_pidfile "$P_PIDFILE"
 
 # T3 발행 중 wrapper 가 TERM 을 받음 → 발행 그룹 회수, 143
@@ -517,19 +543,19 @@ T3_OF="${TMP}/outcome-T3"; printf 'publish-ready\ntask x\n' > "$T3_OF"; T3_PID="
     RD_FAKE_STDERR_FILE="${TMP}/err-T3" RD_FAKE_MODE=hang RD_FAKE_PIDFILE="$T3_PID" \
     RD_PUBLISH_WALL_MINUTES=5 RD_FR_WALL_GRACE_SECONDS=1 bash "$WRAPPER" >"${TMP}/out-T3" 2>"${TMP}/err-T3" ) &
 T3_WP=$!
-for _i in $(seq 1 50); do [[ -s "$T3_PID" ]] && break; sleep 0.1; done
+wait_until "$T3_WP" test -s "$T3_PID"
 T3_T0=$SECONDS
-kill -TERM "$T3_WP" 2>/dev/null
-# 회수가 듣지 않으면 가짜 발행(hang)이 수명 60초를 다 쓴 뒤에야 wrapper 가 끝납니다. 가짜 발행은 T3_T0 보다 최대 5초 먼저
-# 시작하므로, 수명의 절반(30초)까지만 기다리고 그때도 살아 있으면 FAIL 입니다(고정 8초·15초는 부하에서 흔들림).
-T3_CAP=30
-while (( SECONDS - T3_T0 < T3_CAP )); do kill -0 "$T3_WP" 2>/dev/null || break; sleep 0.2; done
+bgalive "$T3_WP" && kill -TERM "$T3_WP" 2>/dev/null
+# 회수가 듣지 않으면 가짜 발행(hang)이 수명을 다 쓴 뒤에야 wrapper 가 끝납니다. 가짜 발행은 T3_T0 직전에 멈췄으므로
+# 수명의 절반까지만 기다리고 그때도 살아 있으면 FAIL 입니다.
+T3_CAP=$((FAKE_LIFE / 2))
+while (( SECONDS - T3_T0 < T3_CAP )); do bgalive "$T3_WP" || break; sleep 0.2; done
 T3_ALIVE=0
-if kill -0 "$T3_WP" 2>/dev/null; then T3_ALIVE=1; kill -KILL "$T3_WP" 2>/dev/null; fi
+if bgalive "$T3_WP"; then T3_ALIVE=1; kill -KILL "$T3_WP" 2>/dev/null; fi
 wait "$T3_WP" 2>/dev/null; T3_CODE=$?
 T3_ELAPSED=$((SECONDS - T3_T0))
 P_CODE=$T3_CODE; P_OF="$T3_OF"; P_OUT="$(cat "${TMP}/out-T3" 2>/dev/null)"
-p_check "T3 wrapper 가 TERM 뒤 폴링 상한(${T3_CAP}초, 가짜 발행 수명 60초의 절반) 안에 반환 (${T3_ELAPSED}초)" "$T3_ALIVE"
+p_check "T3 wrapper 가 TERM 뒤 폴링 상한(${T3_CAP}초, 가짜 발행 수명의 절반) 안에 반환 (${T3_ELAPSED}초)" "$T3_ALIVE"
 p_check "T3 종료 코드 143" "$([[ $T3_CODE == 143 ]]; echo $?)"
 p_check "T3 outcome publish-failed" "$([[ "$(head -n1 "$T3_OF")" == blocked:publish-failed ]]; echo $?)"
 p_check "T3 사유 첫 줄 신호 TERM 수신" "$([[ "$(sed -n 2p "$T3_OF")" == "사유: 신호 TERM 수신 — archive 를 중단했습니다" ]]; echo $?)"
@@ -540,23 +566,26 @@ reap_pidfile "$T3_PID"
 # T5 상한 초과로 회수하는 중에 TERM 을 받음 → 원인은 상한 초과, 종료 코드는 143
 T5_REPO="${TMP}/pubT5"; mkdir -p "$T5_REPO"
 ( cd "$T5_REPO" && git init -q -b main && git -c user.name=t -c user.email=t@t commit --allow-empty -qm init ) || true
-T5_OF="${TMP}/outcome-T5"; printf 'publish-ready\ntask x\n' > "$T5_OF"; T5_PID="${TMP}/pid-T5"; rm -f "$T5_PID"
+T5_OF="${TMP}/outcome-T5"; printf 'publish-ready\ntask x\n' > "$T5_OF"; T5_PID="${TMP}/pid-T5"; T5_SENT="${TMP}/sent-T5"; rm -f "$T5_PID" "$T5_SENT"
 ( cd "$T5_REPO" && exec env -u RD_FINISH_POLICY RD_AUTOPILOT_HEADLESS_NO_INVOKE=1 RD_AUTOPILOT_OUTCOME_FILE="$T5_OF" \
     RD_AUTOPILOT_ARCHIVE_CMD="bash ${TMP}/fake_archive.sh" RD_FAKE_ARGS="${TMP}/args-T5" RD_FAKE_SEEN="${TMP}/seen-T5" \
     RD_FAKE_STDERR_FILE="${TMP}/ferr-T5" RD_FAKE_MODE=hang-noterm RD_FAKE_PIDFILE="$T5_PID" \
+    RD_FAKE_WAIT_READY=1 RD_FAKE_TERM_SENT="$T5_SENT" RD_FAKE_WRAPPER_ERR="${TMP}/err-T5" \
     RD_PUBLISH_WALL_MINUTES=0.02 RD_FR_WALL_GRACE_SECONDS=2 bash "$WRAPPER" >"${TMP}/out-T5" 2>"${TMP}/err-T5" ) &
 T5_WP=$!
-for _i in $(seq 1 50); do grep -q '도달' "${TMP}/err-T5" 2>/dev/null && break; sleep 0.1; done
-kill -TERM "$T5_WP" 2>/dev/null
-# T3 와 같은 이유로 가짜 발행 수명의 절반(30초)까지 기다립니다(고정 15초면 부하에서 KILL 로 끊겨 종료 코드 단언이 흔들림).
+wait_until "$T5_WP" grep -qs '도달' "${TMP}/err-T5"
+bgalive "$T5_WP" && kill -TERM "$T5_WP" 2>/dev/null
+: > "$T5_SENT"
+# T3 와 같은 상한까지 기다립니다.
 T5_T0=$SECONDS
-while (( SECONDS - T5_T0 < 30 )); do kill -0 "$T5_WP" 2>/dev/null || break; sleep 0.2; done
-if kill -0 "$T5_WP" 2>/dev/null; then kill -KILL "$T5_WP" 2>/dev/null; fi
+while (( SECONDS - T5_T0 < T3_CAP )); do bgalive "$T5_WP" || break; sleep 0.2; done
+if bgalive "$T5_WP"; then kill -KILL "$T5_WP" 2>/dev/null; fi
 wait "$T5_WP" 2>/dev/null; T5_CODE=$?
 P_CODE=$T5_CODE; P_OF="$T5_OF"; P_OUT="$(cat "${TMP}/out-T5" 2>/dev/null)"
 p_check "T5 회수 중 신호 종료 코드 143" "$([[ $T5_CODE == 143 ]]; echo $?)"
 p_check "T5 사유 첫 줄에 상한 초과와 회수 중 신호" "$([[ "$(sed -n 2p "$T5_OF")" == "사유: 발행 시간 상한(0.02분, 환경변수) 초과 · 회수 중 신호 TERM 수신 — archive 를 중단했습니다" ]]; echo $?)"
 reap_pidfile "$T5_PID"
+unset -f sleep
 
 # T4 로그 디렉터리를 만들 수 없을 때 대체 로그는 wrapper 반환 뒤에도 남는다
 run_pub T4 push refuse "$PO" blocklogdir

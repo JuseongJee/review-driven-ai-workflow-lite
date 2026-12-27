@@ -139,13 +139,14 @@ cp_target_commit() {  # <대상>
 
 # ---- herdr 상태 --------------------------------------------------------------------------
 
-# cp_agents_snapshot <출력 파일> — herdr agent list 의 이름별 상태를 「이름<TAB>상태」 줄로. 조회 실패면 rc 1.
-cp_agents_snapshot() {
+# cp_agents_snapshot — herdr agent list 의 이름별 상태를 「이름<TAB>상태」 줄로(stdout). 조회 실패면 rc 1.
+cp_agents_snapshot() (
+  _sl_tmp_guard
   local raw rc=0
-  raw="$(mktemp "${TMPDIR:-/tmp}/rd-compete-agents.XXXXXX")" || { cp_err "임시 파일을 만들지 못했습니다"; return 1; }
+  _sl_tmp raw || { cp_err "임시 파일을 만들지 못했습니다"; return 1; }
   _session_launch_run_with_timeout "${RD_LAUNCH_TIMEOUT:-5}" "$raw" herdr agent list || rc=$?
-  if [[ "$rc" -ne 0 ]]; then rm -f "$raw"; return 1; fi
-  if ! python3 -I - "$raw" > "$1" 2>/dev/null <<'PYEOF'
+  [[ "$rc" -eq 0 ]] || return 1
+  python3 -I - "$raw" 2>/dev/null <<'PYEOF'
 import json, sys
 with open(sys.argv[1], encoding="utf-8") as f:
     d = json.load(f)
@@ -154,13 +155,11 @@ for a in d["result"]["agents"]:
     if isinstance(n, str) and n and isinstance(s, str) and s and "\t" not in n + s and "\n" not in n + s:
         print(n + "\t" + s)
 PYEOF
-  then rm -f "$raw"; return 1; fi
-  rm -f "$raw"
-}
+)
 
-cp_status_of() {  # <스냅샷 파일> <에이전트 이름> → 상태(없으면 gone)
+cp_status_of() {  # <스냅샷 내용> <에이전트 이름> → 상태(없으면 gone)
   local s
-  s="$(awk -F'\t' -v n="$2" '$1 == n { print $2; exit }' "$1")"
+  s="$(awk -F'\t' -v n="$2" '$1 == n { print $2; exit }' <<<"$1")"
   printf '%s' "${s:-gone}"
 }
 
@@ -466,13 +465,13 @@ cmd_start() {
       e="$(cp_opt_lookup "$ai" "$efforts")" || e="$SL_EFFORT"
     fi
     agent="$(session_agent_name "$slug")"
-    mf="$(mktemp "${TMPDIR:-/tmp}/rd-compete-meta.XXXXXX")" || { cp_err "임시 파일을 만들지 못했습니다"; exit 1; }
     printf 'compete: %s 줄기를 띄웁니다 — 탭 %s, 모델 %s, effort %s\n' "$ai" "$slug" "${m:-CLI 기본값}" "${e:-CLI 기본값}" >&2
-    out="$(cd "$CP_MAIN" && RD_LAUNCH_META_FILE="$mf" RD_LAUNCH_RESUME_CMD="$CP_SELF resend $CP_NAME $ai" \
-      session_launch "$wt" "$slug" "$CP_STATE/task.md" "$m" herdr "$e" "$ai")" || out="failed"
-    tab="$(sed -n 's/^launch-tab=//p' "$mf" | head -1)"
-    handoff="$(sed -n 's/^launch-handoff=//p' "$mf" | tail -1)"
-    rm -f "$mf"
+    # 기동 메타 파일은 하위 셸이 만들고 지웁니다(기동을 기다리다 끊겨도 남지 않음). 세 줄: 기동 결과, 탭, 인계 상태.
+    out="$(_sl_tmp_guard; _sl_tmp mf || { cp_err "임시 파일을 만들지 못했습니다"; exit 1; }
+      o="$(cd "$CP_MAIN" && RD_LAUNCH_META_FILE="$mf" RD_LAUNCH_RESUME_CMD="$CP_SELF resend $CP_NAME $ai" \
+        session_launch "$wt" "$slug" "$CP_STATE/task.md" "$m" herdr "$e" "$ai")" || o="failed"
+      printf '%s\n%s\n%s\n' "$o" "$(sed -n 's/^launch-tab=//p' "$mf" | head -1)" "$(sed -n 's/^launch-handoff=//p' "$mf" | tail -1)")" || exit 1
+    { IFS= read -r out; IFS= read -r tab; IFS= read -r handoff; } <<<"$out"
     if [[ -z "$handoff" ]]; then if [[ "$out" == ok ]]; then handoff=sent; else handoff=unsent; fi; fi
     printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$ai" "$slug" "$br" "$wt" "$agent" "$(cp_dash "$m")" "$(cp_dash "$e")" \
       "$(cp_dash "$out")" "$(cp_dash "$handoff")" "$(cp_dash "$tab")" >> "$CP_STATE/streams.tsv"
@@ -488,8 +487,7 @@ cmd_start() {
 
 cmd_status_print() {  # 상태 표(stdout). herdr 조회가 실패하면 상태 칸은 「조회 실패」.
   local snap ok=1 ai slug br wt agent m e launch handoff tab st head pr
-  snap="$(mktemp "${TMPDIR:-/tmp}/rd-compete-snap.XXXXXX")" || { cp_err "임시 파일을 만들지 못했습니다"; return 1; }
-  cp_agents_snapshot "$snap" || ok=0
+  snap="$(cp_agents_snapshot)" || ok=0
   printf '| AI | 탭 | 모델 | herdr 상태 | 인계 | 브랜치 끝 | PR |\n| --- | --- | --- | --- | --- | --- | --- |\n'
   while IFS=$'\t' read -r ai slug br wt agent m e launch handoff tab; do
     [[ -n "$ai" ]] || continue
@@ -502,7 +500,6 @@ cmd_status_print() {  # 상태 표(stdout). herdr 조회가 실패하면 상태 
     fi
     printf '| %s | %s | %s | %s | %s | %s | %s |\n' "$ai" "$slug" "$m" "$st" "$handoff" "$head" "$pr"
   done < "$CP_STATE/streams.tsv"
-  rm -f "$snap"
 }
 
 cmd_status() { cp_init "$1"; cp_need_state; cmd_status_print; }
@@ -521,11 +518,9 @@ cmd_wait() {
   [[ "$interval" =~ ^[0-9]+$ && "$max" =~ ^[0-9]+$ ]] || { cp_err "--interval·--max 는 초 단위 정수입니다"; exit 2; }
   cp_init "$name"; cp_need_state
   local start=$SECONDS prev="" cur ai slug br wt agent rest st all blocked gone warned=""
-  CP_SNAP="$(mktemp "${TMPDIR:-/tmp}/rd-compete-snap.XXXXXX")" || { cp_err "임시 파일을 만들지 못했습니다"; exit 1; }
-  trap 'rm -f "$CP_SNAP"' EXIT
-  local snap="$CP_SNAP"
+  local snap
   while :; do
-    if cp_agents_snapshot "$snap"; then
+    if snap="$(cp_agents_snapshot)"; then
       cur=""; all=1; blocked=""; gone=""
       while IFS=$'\t' read -r ai slug br wt agent rest; do
         [[ -n "$ai" ]] || continue
@@ -569,9 +564,8 @@ cmd_send() {
   abs="$dir/$(basename "$file")"
   sroot="$(cd "$CP_STATE" && pwd -P)"
   [[ "$abs" == "$sroot"/* ]] || { cp_err "지시 파일은 상태 폴더 안에 두십시오($CP_STATE/rounds/): $abs"; exit 2; }
-  local snap rc=0 ai slug br wt agent rest st msg psecs prc out
-  snap="$(mktemp "${TMPDIR:-/tmp}/rd-compete-snap.XXXXXX")" || { cp_err "임시 파일을 만들지 못했습니다"; exit 1; }
-  if ! cp_agents_snapshot "$snap"; then rm -f "$snap"; cp_err "herdr agent list 조회에 실패해 보내지 않았습니다"; exit 1; fi
+  local snap rc=0 ai slug br wt agent rest st msg psecs prc
+  if ! snap="$(cp_agents_snapshot)"; then cp_err "herdr agent list 조회에 실패해 보내지 않았습니다"; exit 1; fi
   msg="진행 세션의 지시입니다. $abs 를 읽고 그대로 진행해 주십시오."
   psecs="${RD_COMPETE_PROMPT_TIMEOUT:-15}"
   while IFS=$'\t' read -r ai slug br wt agent rest; do
@@ -580,18 +574,15 @@ cmd_send() {
     st="$(cp_status_of "$snap" "$agent")"
     case "$st" in
       idle|done)
-        out="$(mktemp "${TMPDIR:-/tmp}/rd-compete-prompt.XXXXXX")" || { cp_err "임시 파일을 만들지 못했습니다"; rc=1; continue; }
         prc=0
-        _session_launch_run_with_timeout "$((psecs + 5))" "$out" herdr agent prompt "$agent" "$msg" \
+        _session_launch_run_with_timeout "$((psecs + 5))" /dev/null herdr agent prompt "$agent" "$msg" \
           --wait --until working --until blocked --timeout "$((psecs * 1000))" || prc=$?
-        rm -f "$out"
         if [[ "$prc" -eq 0 ]]; then printf '%s: 보냄\n' "$ai"; else printf '%s: 보냈는지 확인하지 못함(rc=%s) — %s 탭 화면을 확인하십시오\n' "$ai" "$prc" "$slug"; rc=1; fi ;;
       blocked) printf '%s: 확인 창을 기다리는 중(blocked) — 보내지 않음\n' "$ai"; rc=1 ;;
       working) printf '%s: 작업 중 — 보내지 않음(끝난 뒤 다시 보내십시오)\n' "$ai"; rc=1 ;;
       *) printf '%s: 상태가 %s — 보내지 않음\n' "$ai" "$st"; rc=1 ;;
     esac
   done < "$CP_STATE/streams.tsv"
-  rm -f "$snap"
   exit "$rc"
 }
 
@@ -774,8 +765,7 @@ cmd_merged() {
 cmd_close() {
   cp_init "$1"; cp_need_state
   local snap ok=1 rc=0 ai slug br wt agent m e launch handoff tab st
-  snap="$(mktemp "${TMPDIR:-/tmp}/rd-compete-snap.XXXXXX")" || { cp_err "임시 파일을 만들지 못했습니다"; exit 1; }
-  cp_agents_snapshot "$snap" || ok=0
+  snap="$(cp_agents_snapshot)" || ok=0
   while IFS=$'\t' read -r ai slug br wt agent m e launch handoff tab; do
     [[ -n "$ai" ]] || continue
     st="$(cp_status_of "$snap" "$agent")"
@@ -786,7 +776,6 @@ cmd_close() {
     elif herdr tab close "$tab" >/dev/null 2>&1; then printf '%s: 탭을 닫음\n' "$ai"
     else printf '%s: 탭 닫기 실패\n' "$ai"; rc=1; fi
   done < "$CP_STATE/streams.tsv"
-  rm -f "$snap"
   printf '\n남은 worktree·브랜치(지우지 않았습니다):\n'
   awk -F'\t' '{ printf "- %s (%s)\n", $4, $3 }' "$CP_STATE/streams.tsv"
   [[ -z "$(cp_meta_get merged-worktree)" ]] || printf -- '- %s (%s)\n' "$(cp_meta_get merged-worktree)" "$(cp_meta_get merged-branch)"

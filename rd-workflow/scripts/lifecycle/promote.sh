@@ -21,6 +21,15 @@ source "$SCRIPT_DIR/../_task_common.sh"
 source "$SCRIPT_DIR/../_submodule_common.sh"
 source "$SCRIPT_DIR/_dup_guard.sh"
 source "$SCRIPT_DIR/_team_publish_common.sh"
+# Ctrl-C 를 받으면 다음 단계로 가지 않고 INT 로 끝낸다(이유와 싣기 뒤에 거는 까닭은 archive.sh 의 같은 trap).
+trap 'trap - INT; kill -INT $$' INT
+# 락을 잡기 직전부터 _promote_on_exit 를 걸기 전까지, 그리고 착수 표시만 다시 올리는 동안 끊기면 자기 락을 풀고 알린다.
+_promote_lock_on_exit() {
+  local ec=$?
+  tasks_lock_release || true
+  if [[ "$ec" -eq 0 ]]; then echo "promote: 명령이 중간에 멈췄습니다. 끝나지 않은 것으로 보고 같은 명령을 다시 실행하십시오." >&2; exit 1; fi
+  return 0
+}
 
 # ===========================================================================
 # promote.sh — 재설계 (task-4-brief). 이제 이 스크립트는 **기본 브랜치에 어떤 커밋도
@@ -657,10 +666,13 @@ _promote_dup_scan_run() {  # <stems>
   _dup_lines=""; _dup_rc=0; _dup_why=""
   _t="$(mktemp "${TMPDIR:-/tmp}/rd-dup-out.XXXXXX")" || { echo "promote: 임시 파일 생성 실패" >&2; exit 1; }
   _e="$(mktemp "${TMPDIR:-/tmp}/rd-dup-err.XXXXXX")" || { rm -f "$_t"; echo "promote: 임시 파일 생성 실패" >&2; exit 1; }
-  dup_scan "$project_root" "$SLUG" "$1" start >"$_t" 2>"$_e" || _dup_rc=$?
-  _dup_lines="$(cat "$_t")"
-  _dup_why="$(head -1 "$_e")"
-  rm -f "$_t" "$_e"
+  # 임시 파일은 열자마자 지우고 fd 로만 쓴다 — 원격 조회 도중 신호로 끝나도 남지 않는다(이 자리는 종료 trap 을 걸기 전이다).
+  {
+    rm -f "$_t" "$_e"
+    dup_scan "$project_root" "$SLUG" "$1" start >&6 2>&8 || _dup_rc=$?
+    _dup_lines="$(cat <&7)"
+    _dup_why="$(head -1 <&9)"
+  } 6>"$_t" 7<"$_t" 8>"$_e" 9<"$_e"
   return 0
 }
 _promote_dup_local_run() {  # <stems> — dup_local_inprogress 를 돌려 _dup_lines·_dup_rc·_dup_why 를 채운다
@@ -670,9 +682,11 @@ _promote_dup_local_run() {  # <stems> — dup_local_inprogress 를 돌려 _dup_l
   # 진행 확인의 기준 폴더: 평소에는 기본 체크아웃, 목표 루프 작업이면 루프 체크아웃(그 루프의 감시 목록이 거기 있다).
   local _dup_root="$MAIN_WT_PATH"
   [[ -z "$GOAL_TARGET" ]] || _dup_root="$(rd_base_checkout "$project_root" 2>/dev/null)" || _dup_root="$MAIN_WT_PATH"
-  _dup_lines="$(dup_local_inprogress "$_dup_root" "$1" 2>"$_e")" || _dup_rc=$?
-  _dup_why="$(head -1 "$_e")"
-  rm -f "$_e"
+  {
+    rm -f "$_e"
+    _dup_lines="$(dup_local_inprogress "$_dup_root" "$1" 2>&8)" || _dup_rc=$?
+    _dup_why="$(head -1 <&9)"
+  } 8>"$_e" 9<"$_e"
   return 0
 }
 _promote_dup_has_claimed() {  # <발견 줄들>
@@ -866,9 +880,11 @@ if [[ "$DECISION" == "resume" ]]; then
   _mirror_blob="$(git show "${TARGET_BRANCH}:CURRENT_TASK.md" 2>/dev/null)" || _mirror_blob=""
   if printf '%s\n' "$_mirror_blob" | grep -qx -- '## Source FR'; then
     _mirror_tmp="$(mktemp)" || { echo "promote: 임시 파일 생성 실패 (mktemp rc≠0, TMPDIR='${TMPDIR:-}')" >&2; exit 1; }
-    printf '%s\n' "$_mirror_blob" > "$_mirror_tmp"
-    _mirror_sfr_list="$(source_fr_mirror_read "$_mirror_tmp")"
-    rm -f "$_mirror_tmp"
+    {
+      rm -f "$_mirror_tmp"
+      printf '%s\n' "$_mirror_blob" >&6
+      _mirror_sfr_list="$(source_fr_mirror_read /dev/fd/7)"
+    } 6>"$_mirror_tmp" 7<"$_mirror_tmp"
     if ! source_fr_mirror_set_equal "$_committed_sfr_list" "$_mirror_sfr_list"; then
       echo "promote: '${SLUG}' 의 source-fr 가 권위(task-state)와 미러(CURRENT_TASK.md)에서 다릅니다 — 판정할 수 없어 중단합니다 (상태 변경 없음)." >&2
       echo "  확인: git show ${TARGET_BRANCH}:rd-workflow-workspace/.lifecycle/task-state" >&2
@@ -939,7 +955,7 @@ case "$DECISION" in
         if [[ "$_dup_need" -eq 1 ]]; then
           if [[ "$DRY_RUN" -eq 1 ]]; then
             echo "promote: (dry-run) 착수 표시를 다시 올릴 예정입니다: fr/${SLUG}"
-          elif tasks_lock_acquire promote "$SLUG"; then
+          elif trap '_promote_lock_on_exit' EXIT; tasks_lock_acquire promote "$SLUG"; then
             # 락 안에서 로컬 ref 를 다시 읽는다 — rollback 이 그새 브랜치를 지웠으면 올리지 않는다.
             _dup_crc=0
             if git rev-parse --verify -q "$FR_REF" >/dev/null 2>&1; then
@@ -947,6 +963,7 @@ case "$DECISION" in
               [[ "$_dup_crc" -eq 0 ]] && _dup_recovered=1
             fi
             tasks_lock_release
+            trap - EXIT
             [[ "$_dup_crc" -eq 0 ]] || exit 1
           else
             echo "promote: 중복 확인 경고 — 다른 작업이 색인을 쓰는 중이라 착수 표시를 다시 시도하지 않았습니다. 잠시 뒤 같은 명령을 다시 실행하십시오." >&2
@@ -1118,6 +1135,7 @@ fi
 #    회수해야 풀린다)는 기다림으로 풀리는지가 다르므로 안내를 구분한다(2026-09 final
 #    diff review I8). `tasks_lock_acquire` 자체가 rc 2 일 때 회수 명령을 stderr 로
 #    이미 냈으므로 여기서는 그것을 참고하라고만 안내한다.
+trap '_promote_lock_on_exit' EXIT
 if tasks_lock_acquire promote "$SLUG"; then
   :
 else
@@ -1141,7 +1159,7 @@ _STEP789_DONE=""
 _DONE=0
 leave() { _DONE=1; exit 0; }
 _promote_on_exit() {
-  local ec=$? died=0 rcs
+  local ec=$? died=0 rcs _exit_tmp
   rcs="(rc=${ec})"
   if [[ "$ec" -eq 0 && "$_DONE" -eq 0 ]]; then echo "promote: 명령이 중간에 멈췄습니다(위에 오류가 있으면 그 오류, 없으면 종료 신호 때문입니다). 끝나지 않은 것으로 보십시오." >&2; ec=1; died=1; rcs=""; fi
   if [[ "$ec" -ne 0 && -z "$_STEP789_DONE" ]]; then
@@ -1155,17 +1173,22 @@ _promote_on_exit() {
   # 둔 값)를 밀어내고 그 nonzero 로 덮어쓴다** — 실측: `echo 완료` 로 정상 종료(rc=0)
   # 했는데도 이 트랩 때문에 최종 rc 가 1 이 됐다. `if` 로 감싸고 마지막에 `return 0`
   # 을 명시해 트랩 자신의 종료 상태가 실제 rc 에 영향을 주지 않게 한다.
-  # 인계 파일 기록(10단계) 도중 끊기면 대상 디렉터리에 임시 파일이 남는다 — 지운다.
-  if [[ -n "${_HANDOFF_TMP:-}" ]]; then
-    rm -f "$_HANDOFF_TMP"
-  fi
-  if [[ "${LOCK_HELD:-0}" -eq 1 ]]; then
-    tasks_lock_release
-    LOCK_HELD=0
-  fi
+  # 인계 파일 기록(10단계)·CURRENT_TASK.md 갱신·문서 이관·세션 기동 도중 끊기면 임시 파일이 남는다 — 지운다.
+  for _exit_tmp in "${_HANDOFF_TMP:-}" "${_TASK_TMP:-}" "${_CARRY_TMP:-}" "${_LAUNCH_META:-}"; do
+    if [[ -n "$_exit_tmp" ]]; then rm -f "$_exit_tmp"; fi
+  done
+  # LOCK_HELD 를 보지 않는다 — 명령 치환 안에서 락을 잡은 직후 끊기면 아직 0 이다. 남의 락은 tasks_lock_release 가 건드리지 않는다.
+  tasks_lock_release || true
+  LOCK_HELD=0
   if [[ "$died" -eq 1 ]]; then exit 1; fi
+  # 시간 상한을 둔 원격 조회(_tp_run_bounded)는 Ctrl-C 를 받으면 130 으로 끝낸다 — 부른 셸도 멈추게 INT 로 끝낸다.
+  if [[ "$ec" -eq 130 ]]; then
+    echo "promote: Ctrl-C 로 명령이 중간에 멈췄습니다." >&2
+    trap - INT; kill -INT $$
+  fi
   return 0
 }
+_HANDOFF_TMP=""; _TASK_TMP=""; _LAUNCH_META=""
 trap '_promote_on_exit' EXIT
 
 # I7 — 구형 단일 작업 흡수(spec D12)는 메인 락 안쪽, 판정 이후(= mutating 경로에서만)
@@ -1278,40 +1301,43 @@ _promote_manual_lag_notice() {
   local wt="$1" raw rec path gl mode base bp rc st br tip cnt dir qd wb
   # 이 저장소의 gitlink 만 본다(submodule 안의 중첩 submodule 은 대상이 아니다). -z 출력이라 경로를 그대로 읽는다.
   raw="$(mktemp "${TMPDIR:-/tmp}/rd-promote-lag.XXXXXX")" || return 0
-  git -C "$wt" ls-tree -r -z HEAD > "$raw" 2>/dev/null || { rm -f "$raw"; return 0; }
-  while IFS= read -r -d '' rec; do
-    [[ "$rec" == "160000 commit "* && "$rec" == *$'\t'* ]] || continue
-    path="${rec#*$'\t'}"; gl="${rec%%$'\t'*}"; gl="${gl##* }"
-    rc=0; mode="$(tp_config "$wt" "$path" mode 2>/dev/null)" || rc=$?
-    [[ "$rc" -eq 0 && "$mode" == manual ]] || continue
-    rc=0; base="$(tp_config "$wt" "$path" base 2>/dev/null)" || rc=$?
-    [[ "$rc" -eq 0 ]] || base=""
-    dir="$wt/$path"
-    _rd_is_repo_root "$dir" || continue
-    echo "promote: submodule ${path} 의 gitlink 를 팀 기본 브랜치와 비교합니다 (git ls-remote, 최대 ${RD_TP_LAG_TIMEOUT:-20}초)" >&2
-    # 명령 치환 없이 부른다 — 하위 셸이면 실패 원인(_TP_LAG_CAUSE)이 돌아오지 않는다.
-    rc=0; tp_manual_lag "$dir" "$gl" "$base" >/dev/null || rc=$?
-    if [[ "$rc" -ne 0 ]]; then
-      echo "promote: submodule ${path} 를 팀 기본 브랜치와 비교하지 못해 알림을 건너뜁니다 — ${_TP_LAG_CAUSE}" >&2
-      continue
-    fi
-    IFS=$'\t' read -r st br tip cnt <<<"$_TP_LAG_RESULT"
-    [[ "$st" != same ]] || continue
-    rc=0; bp="$(tp_config "$wt" "$path" branch_prefix 2>/dev/null)" || rc=$?
-    [[ "$rc" -eq 0 ]] || bp=""
-    qd="$(printf '%q' "$dir")"; wb="$(printf '%q' "${bp}${SLUG}")"
-    {
-      if [[ "$st" == behind ]]; then
-        echo "promote: 주의 — submodule ${path} 의 gitlink ${gl:0:7} 가 팀 기본 브랜치 origin/${br} 끝(${tip:0:7})보다 ${cnt} 커밋 뒤입니다 (반영 방식 manual)."
-      else
-        echo "promote: 주의 — submodule ${path} 의 gitlink ${gl:0:7} 는 팀 기본 브랜치 origin/${br} 에 없는 커밋입니다 (반영 방식 manual, 기본 브랜치 끝 ${tip:0:7})."
+  # 목록은 열자마자 지우고 fd 로만 쓴다 — 원격을 비교하는 도중 신호로 끝나도 남지 않는다.
+  {
+    rm -f "$raw"
+    git -C "$wt" ls-tree -r -z HEAD >&6 2>/dev/null || return 0
+    while IFS= read -r -d '' rec; do
+      [[ "$rec" == "160000 commit "* && "$rec" == *$'\t'* ]] || continue
+      path="${rec#*$'\t'}"; gl="${rec%%$'\t'*}"; gl="${gl##* }"
+      rc=0; mode="$(tp_config "$wt" "$path" mode 2>/dev/null)" || rc=$?
+      [[ "$rc" -eq 0 && "$mode" == manual ]] || continue
+      rc=0; base="$(tp_config "$wt" "$path" base 2>/dev/null)" || rc=$?
+      [[ "$rc" -eq 0 ]] || base=""
+      dir="$wt/$path"
+      _rd_is_repo_root "$dir" || continue
+      echo "promote: submodule ${path} 의 gitlink 를 팀 기본 브랜치와 비교합니다 (git ls-remote, 최대 ${RD_TP_LAG_TIMEOUT:-20}초)" >&2
+      # 명령 치환 없이 부른다 — 하위 셸이면 실패 원인(_TP_LAG_CAUSE)이 돌아오지 않는다.
+      rc=0; tp_manual_lag "$dir" "$gl" "$base" >/dev/null || rc=$?
+      if [[ "$rc" -ne 0 ]]; then
+        echo "promote: submodule ${path} 를 팀 기본 브랜치와 비교하지 못해 알림을 건너뜁니다 — ${_TP_LAG_CAUSE}" >&2
+        continue
       fi
-      echo "promote:   이 worktree 의 submodule 은 그 커밋에서 시작합니다. promote 는 gitlink 를 옮기지 않습니다."
-      # FETCH_HEAD 로 딴다 — 단일 브랜치 복제는 fetch origin <브랜치> 뒤에도 origin/<브랜치> 가 생기지 않는다.
-      echo "promote:   팀 기본 브랜치 끝에서 작업 브랜치를 따려면: git -C ${qd} fetch origin $(printf '%q' "refs/heads/$br") && git -C ${qd} switch --no-overwrite-ignore -c ${wb} FETCH_HEAD"
-    } >&2
-  done < "$raw"
-  rm -f "$raw"
+      IFS=$'\t' read -r st br tip cnt <<<"$_TP_LAG_RESULT"
+      [[ "$st" != same ]] || continue
+      rc=0; bp="$(tp_config "$wt" "$path" branch_prefix 2>/dev/null)" || rc=$?
+      [[ "$rc" -eq 0 ]] || bp=""
+      qd="$(printf '%q' "$dir")"; wb="$(printf '%q' "${bp}${SLUG}")"
+      {
+        if [[ "$st" == behind ]]; then
+          echo "promote: 주의 — submodule ${path} 의 gitlink ${gl:0:7} 가 팀 기본 브랜치 origin/${br} 끝(${tip:0:7})보다 ${cnt} 커밋 뒤입니다 (반영 방식 manual)."
+        else
+          echo "promote: 주의 — submodule ${path} 의 gitlink ${gl:0:7} 는 팀 기본 브랜치 origin/${br} 에 없는 커밋입니다 (반영 방식 manual, 기본 브랜치 끝 ${tip:0:7})."
+        fi
+        echo "promote:   이 worktree 의 submodule 은 그 커밋에서 시작합니다. promote 는 gitlink 를 옮기지 않습니다."
+        # FETCH_HEAD 로 딴다 — 단일 브랜치 복제는 fetch origin <브랜치> 뒤에도 origin/<브랜치> 가 생기지 않는다.
+        echo "promote:   팀 기본 브랜치 끝에서 작업 브랜치를 따려면: git -C ${qd} fetch origin $(printf '%q' "refs/heads/$br") && git -C ${qd} switch --no-overwrite-ignore -c ${wb} FETCH_HEAD"
+      } >&2
+    done <&7
+  } 6>"$raw" 7<"$raw"
   return 0
 }
 
@@ -1360,7 +1386,7 @@ if [[ "$NEED_CONTENT" -eq 1 ]]; then
   # reinit_noattach) 이므로 항상 baseline 에서 다시 쓴다 — "이전 작업 잔여 보존" 을
   # 걱정할 필요가 없다(그런 경우는 이미 resume/duplicate 로 걸러졌다).
   emit_current_task_baseline > "$TASK_FILE"
-  TMP="${TASK_FILE}.promote.tmp"
+  _TASK_TMP="${TASK_FILE}.promote.tmp"
   if ! awk -v bw="$TARGET_BRANCH" -v st="$STATUS_VAL" -v slug="$SLUG" '
     BEGIN { sec="" }
     /^## Branch \/ Worktree/ { print; sec="bw"; next }
@@ -1371,11 +1397,12 @@ if [[ "$NEED_CONTENT" -eq 1 ]]; then
     sec=="st" && /^[^#]/      { print st; sec=""; next }
     sec=="slug" && /^[^#]/    { print slug; sec=""; next }
     { print }
-  ' "$TASK_FILE" > "$TMP"; then
-    rm -f "$TMP"
+  ' "$TASK_FILE" > "$_TASK_TMP"; then
+    rm -f "$_TASK_TMP"
     echo "promote: CURRENT_TASK.md 갱신본 생성 실패 — 중단" >&2; exit 1
   fi
-  mv "$TMP" "$TASK_FILE"
+  mv "$_TASK_TMP" "$TASK_FILE"
+  _TASK_TMP=""
 
   SFR_LIST="$(source_fr_split "${SOURCE_FR_VAL:--}" "$TARGET_DIR")"
   SFR_BODY="$(source_fr_mirror_body "$SFR_LIST")"
@@ -1640,6 +1667,7 @@ if [[ -n "$LAUNCH_TOKEN" ]]; then
     # 인계 전달 상태(unsent·uncertain·sent) — resolve-launch 가 재전달 모드를 고르는 근거다.
     _LAUNCH_HANDOFF="$(sed -n 's/^launch-handoff=//p' "$_LAUNCH_META" | tail -n 1)"
     rm -f "$_LAUNCH_META"
+    _LAUNCH_META=""
   fi
   # 락은 유한 재시도한다 — rc=1(다른 명령이 잠깐 점유)만 0.25초 간격 최대 20회(약 5초).
   # rc=2(점유자 불확실)는 기다려도 풀리지 않으므로 즉시 중단한다. 재시도 중 stderr 는

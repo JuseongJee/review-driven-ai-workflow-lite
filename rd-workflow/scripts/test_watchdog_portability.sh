@@ -133,19 +133,19 @@ $REAP_TARGETS
 REAP_EOF
   return 0
 }
-_reap_alive() {  # 살아 있는 대상 수를 stdout 으로 낸다
-  local kind id n=0
+# 끝난 대상을 REAP_TARGETS 에서 뺀다. 끝난 번호는 기다리는 동안 다른 시험이 새로 받을 수 있어, 계속 살아 있던 대상에만 KILL 이 간다.
+_reap_prune() {
+  local kind id keep=""
   while read -r kind id; do
     [ -n "${id:-}" ] || continue
-    if [ "$kind" = G ]; then
-      if kill -0 -- -"$id" 2>/dev/null; then n=$((n + 1)); fi
-    else
-      if kill -0 "$id" 2>/dev/null; then n=$((n + 1)); fi
-    fi
+    if [ "$kind" = G ]; then kill -0 -- -"$id" 2>/dev/null || continue
+    else kill -0 "$id" 2>/dev/null || continue; fi
+    keep="$keep$kind $id
+"
   done <<REAP_EOF
 $REAP_TARGETS
 REAP_EOF
-  echo "$n"
+  REAP_TARGETS="$keep"
   return 0
 }
 reap_descendants() {
@@ -172,12 +172,15 @@ _reap_run() {
       }
       for (p in d) { print "P " p; if (grp[p]==p && p!=self) print "G " p }
     }' || true)"
+  _reap_prune   # 스냅숏에는 이미 끝난 ps 와 그 서브셸도 들어 있다
   [ -n "$REAP_TARGETS" ] || return 0
   _reap_send TERM
   for i in $(seq 1 50); do
-    [ "$(_reap_alive)" -eq 0 ] && return 0
+    _reap_prune
+    [ -n "$REAP_TARGETS" ] || return 0
     sleep 0.2 || true   # 그룹 신호로 sleep 이 먼저 끝나도 회수를 이어 간다
   done
+  _reap_prune   # 마지막 대기 동안 끝난 것도 뺀다
   _reap_send KILL
   return 0
 }
@@ -224,12 +227,28 @@ spawn_group() {  # $1: 로그 경로, 나머지: 실행할 명령
   done
 }
 
+# proc_args <PID>: 그 프로세스의 명령줄(관측 불가 시 빈 문자열). busybox ps 는 -p·-w·command 열을 지원하지 않아 전체 목록에서 고른다.
+#   -ww 는 macOS·procps 가 긴 명령줄을 자르지 않게 하는 것이고, 거부하는 ps 에서는 빼고 다시 부른다.
+proc_args() {
+  { ps -ww -eo pid=,args= 2>/dev/null || ps -eo pid,args 2>/dev/null || true; } | awk -v p="$1" '$1==p { sub(/^ *[0-9]+ +/, ""); print }'
+}
+
+# ours <PID>: 이 실행이 띄운 프로세스인가. 끝난 PID 는 다른 시험이 새로 받을 수 있어, 셸의 작업표나 이 실행만의 명령줄로 가린다.
+ours() {
+  [ -n "$1" ] || return 1
+  case $'\n'"$(jobs -pr)"$'\n' in *$'\n'"$1"$'\n'*) return 0 ;; esac
+  case "$(proc_args "$1")" in *"$RUN_TMP/"*|*" $T_MOCK"*|*" $T_DESC"*) return 0 ;; esac
+  return 1
+}
+
 # 소유권이 확인된 그룹만 종료한다. 자기 그룹·빈 그룹은 건드리지 않는다.
 reap_group() {  # $1: pgid
   local g="${1:-}"
   [ -n "$g" ] || return 0
   if [ -n "$SELF_PGID" ] && [ "$g" = "$SELF_PGID" ]; then return 0; fi
   [ "$(group_size "$g")" -gt 0 ] || return 0
+  # 구성원이 남은 그룹의 번호는 재사용되지 않는다. 리더 자리에 남의 프로세스가 있으면 그 번호를 새로 받은 남의 그룹이다.
+  if kill -0 "$g" 2>/dev/null && ! ours "$g"; then return 0; fi
   kill -9 -- -"$g" 2>/dev/null || true
   return 0
 }
@@ -237,7 +256,7 @@ reap_group() {  # $1: pgid
 reap_pidfile() {  # $1: pid 파일 — 우리가 만든 mock 이 기록한 정확한 PID
   local p
   p="$(cat "$1" 2>/dev/null || echo)"
-  [ -n "$p" ] && kill -9 "$p" 2>/dev/null
+  [ -n "$p" ] && ours "$p" && kill -9 "$p" 2>/dev/null
   return 0
 }
 
@@ -253,7 +272,7 @@ reap_owned() {  # $1: sandbox, $2: 판정 그룹 pgid
   cp="$(cat "$1/codex.pid" 2>/dev/null || echo)"
   if [ -n "$cp" ]; then
     reap_group "$cp"
-    kill -9 "$cp" 2>/dev/null || true
+    if ours "$cp"; then kill -9 "$cp" 2>/dev/null || true; fi
   fi
   reap_pidfile "$1/child.pid"
   return 0
@@ -336,6 +355,33 @@ make_sandbox() {
   echo "$sb"
 }
 
+# wait_ready <파일> — mock 이 남기는 준비 파일에 내용이 찰 때까지 기다린다(최대 120초). 호출자 파이프가 먼저 닫히면 그만둔다.
+wait_ready() {
+  local t0=$SECONDS
+  while [ ! -s "$1" ] && [ $((SECONDS - t0)) -lt 120 ] && [ ! -f "${1%/*}/.piped_done" ]; do sleep 0.1; done
+  [ -s "$1" ]
+}
+
+# make_clock_shim <sandbox> — watchdog 이 읽는 `date +%s` 를 mock 이 자손을 기록할 때까지(최대 300초) 멈춰 두는 가짜 date 를 <sandbox>/clock 에 둔다.
+# watchdog 은 mock 이 뜨기 전부터 상한을 세므로, 짧은 상한(3초)은 느린 컴퓨터에서 자손이 생기기 전에 끝난다. test_review_wait.sh 의 같은 이름 함수와 방식이 같다.
+# 300초는 아래 9·11 의 준비 대기 둘(120초씩)을 더한 것보다 길어야 한다. 짧으면 시험이 아직 기다리는 중에 watchdog 이 mock 을 끝낸다.
+make_clock_shim() {
+  local real_date; real_date="$(command -v date)"
+  mkdir -p "$1/clock"
+  cat > "$1/clock/date" <<SHIM_EOF
+#!/bin/sh
+[ "\$*" = "+%s" ] || exec "$real_date" "\$@"
+frozen=$(date +%s)
+now=\$("$real_date" +%s)
+if [ ! -s "$1/clock/start" ]; then
+  if [ ! -s "$1/child.pid" ] && [ \$((now - frozen)) -lt 300 ]; then echo "\$frozen"; exit 0; fi
+  echo "\$now" > "$1/clock/start.\$\$" && mv "$1/clock/start.\$\$" "$1/clock/start"
+fi
+echo \$((frozen + now - \$(cat "$1/clock/start")))
+SHIM_EOF
+  chmod +x "$1/clock/date"
+}
+
 drop_sandbox() { rm -rf "$1" 2>/dev/null || true; }
 
 # $1=sandbox $2=WAIT_TIMEOUT ; 나머지 인자는 앞에 붙일 env 래퍼
@@ -350,7 +396,7 @@ run_adapter() {
 # 어댑터·watchdog·cat 이 모두 그 그룹에 들어간다.
 # sentinel 은 파이프라인 **뒤에** 기록되므로 cat 종료(= 파이프 EOF)와 시점이 일치한다.
 piped_body() {  # $1=sandbox $2=WAIT_TIMEOUT
-  run_adapter "$1" "$2" env TMPDIR="$1/tmp" 2>&1 | cat > "$1/piped.log"
+  run_adapter "$1" "$2" env TMPDIR="$1/tmp" PATH="$1/clock:$PATH" 2>&1 | cat > "$1/piped.log"
   echo done > "$1/.piped_done"
 }
 
@@ -508,17 +554,16 @@ LAUNCH
 chmod +x "$sb/launch.sh"
 spawn_group "$sb/wrap.log" term_body "$sb"
 job="$JOB"; g="$GROUP_PGID"
-i=0
-while [ "$i" -lt 20 ] && [ ! -f "$sb/codex_ran" ]; do sleep 0.5; i=$((i + 1)); done
+wait_ready "$sb/codex_ran"
 if [ ! -f "$sb/codex_ran" ]; then
   bad "8. TERM 계약: codex 가 시작되지 않아 판정 불가 (sentinel 미생성)"
 else
   # mock 이 자손 pid 를 기록할 때까지 기다린다(조건 없는 고정 대기 대신).
-  n=0
-  while [ "$n" -lt 50 ] && [ "$(child_recorded "$sb/child.pid")" -lt 1 ]; do sleep 0.1; n=$((n + 1)); done
+  wait_ready "$sb/child.pid"
   pre_child="$(child_alive "$sb/child.pid")"
   apid="$(cat "$sb/adapter.pid" 2>/dev/null || echo)"
-  kill -TERM "$apid" 2>/dev/null || true
+  # 어댑터는 이 셸의 자식이 아니다. 아직 도는 판정 그룹($g)에 속할 때만 보낸다.
+  if [ -n "$g" ] && [ "$(own_pgid "${apid:-0}")" = "$g" ]; then kill -TERM "$apid" 2>/dev/null || true; fi
   wait_pipe_eof "$sb"
   closed="$([ -f "$sb/.piped_done" ] && echo 예 || echo 아니오)"
   arc="$(cat "$sb/adapter.rc" 2>/dev/null || echo 미기록)"
@@ -546,13 +591,14 @@ for kind in hang_with_child exit_with_child stubborn_child; do
     stubborn_child)  wt=3;         label="TERM 무시 자손 escalation" ;;
   esac
   sb="$(make_sandbox "$kind")" || { bad "sandbox 생성 실패: ${kind}(I8 codex 자손 lifecycle)"; exit 1; }
+  if [ "$wt" = 3 ]; then make_clock_shim "$sb"; fi
   spawn_group "$sb/wrap.log" piped_body "$sb" "$wt"
   job="$JOB"; g="$GROUP_PGID"
-  k=0
-  while [ "$k" -lt 20 ] && [ ! -f "$sb/codex_ran" ]; do sleep 0.5; k=$((k + 1)); done
+  wait_ready "$sb/codex_ran"
   if [ ! -f "$sb/codex_ran" ]; then
     bad "${i}. ${label} — codex 미실행 (sentinel 없음)"
   else
+    wait_ready "$sb/child.pid"
     pre="$(child_recorded "$sb/child.pid")"
     wait_pipe_eof "$sb"
     closed="$([ -f "$sb/.piped_done" ] && echo 예 || echo 아니오)"

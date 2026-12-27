@@ -877,7 +877,7 @@ dpr_resume_head() {
 
 # _dpr_as_fallback <종류> <사유> <slug> <기본 브랜치> <충돌 경로(줄 구분)> [<추가 값>] — 자동 병합 fallback 경고(spec D5, stderr).
 #   종류: undecidable(판정 불가) / other(대상 밖 충돌) / commit(병합 커밋 생성·검증 실패) / verifysig(서명 설정)
-#         / ignored(무시 파일 겹침 — 추가 값은 파일 목록) / index(색인 기록 실패 — 추가 값은 색인 경로)
+#         / twins(대소문자만 다른 이름 — 추가 값은 이름 목록과 해결 순서) / ignored(무시 파일 겹침 — 추가 값은 파일 목록) / index(색인 기록 실패 — 추가 값은 색인 경로)
 _dpr_as_fallback() {
   local kind="$1" why="$2" slug="$3" def="$4" paths="$5" extra="${6-}" p='archive:   '
   {
@@ -892,6 +892,9 @@ _dpr_as_fallback() {
         printf '%s이 설정에서는 rd pr sync 의 마무리 이동도 막힙니다.\n' "$p"
         dpr_verifysig_guide "$slug" "$def" | sed "s/^/${p}/"
         printf '%s설정을 끌 수 있으면 끈 뒤 bash rd-workflow/scripts/rd pr sync --task %s\n' "$p" "$slug" ;;
+      twins)
+        printf '%s대소문자만 다른 이름과 해결 방법:\n' "$p"
+        printf '%s\n' "$extra" | sed "s/^/${p}/" ;;
       ignored)
         printf '%s작업 worktree 의 무시 파일이 origin/%s 가 추적하는 경로에 있습니다:\n' "$p" "$def"
         printf '%s\n' "$extra" | grep -v '^$' | sed "s/^/${p}  /"
@@ -949,7 +952,13 @@ _dpr_publish_autosync() {
   # 4. 병합 커밋 — 첫 부모 되돌리기 커밋, 둘째 부모 origin/<기본> (dpr_published_head 의 (나) 가 인정하는 모양)
   m="$(git -C "$root" commit-tree "$tree" -p "$cl" -p "$b" -m "$(_dpr_sync_subject "$def" "$fr")" 2>/dev/null)" && [[ -n "$m" ]] || {
     _dpr_as_fallback commit "병합 커밋을 만들지 못했습니다" "$slug" "$def" "$paths"; return 0; }
-  # 5. 무시 파일 겹침 — 작업 브랜치를 병합 커밋으로 옮길 때 덮이거나 멈출 파일
+  # 5. 대소문자만 다른 이름 — 이 볼륨에서는 병합 커밋으로 옮긴 뒤 작업 트리에 수정이 남습니다
+  rc=0; clash="$(dpr_case_twins "$root" "$wt" "$tip" "$m")" || rc=$?
+  if [[ "$rc" != 0 ]]; then
+    clash="$(dpr_clash_list "$wt" '  ' "$clash"; dpr_twins_guide "$rc" "$wt" "$slug" "$def" "PR 이 올라가면 bash rd-workflow/scripts/rd pr sync --task $slug" | sed 's/^  //')"
+    _dpr_as_fallback twins "$(dpr_twins_why "$rc")" "$slug" "$def" "$paths" "$clash"; return 0
+  fi
+  #    무시 파일 겹침 — 작업 브랜치를 병합 커밋으로 옮길 때 덮이거나 멈출 파일
   clash="$(dpr_ignored_clash "$root" "$wt" "$tip" "$m")" || {
     _dpr_as_fallback ignored "작업 worktree 의 무시 파일이 병합 결과의 경로와 겹칩니다" "$slug" "$def" "$paths" "$clash"; return 0; }
   # 6. 검증 — rd 가 발행한 head 로 인정되는지
@@ -1013,11 +1022,27 @@ dpr_verifysig_guide() {
 # dpr_ff_move <wt> <head> — 작업 worktree 의 현재 브랜치를 head 로 fast-forward 합니다. rc 0 이동 / rc 1 멈춤(git 출력은 전역 _DPR_FF_OUT).
 #   --no-squash: branch.<fr>.mergeOptions=--squash 가 있으면 --ff-only 와 함께 HEAD 를 그대로 두고 rc 0 을 냅니다.
 #   그래서 옵션을 끄고, rc 0 이어도 HEAD 가 head 인지 확인합니다. 무시 파일은 덮지 않습니다(git 메시지 판별에 LC_ALL=C).
-_DPR_FF_OUT=""
+#   대소문자만 다른 이름은 push 전에 막습니다. 이미 push 한 head 를 이어 갈 때 함께 둘 수 없는 이름(dpr_case_twins rc 1)을 만나면, 멈춰도 PR 단계로 갈 길이
+#   없으므로 옮기고 경고만 냅니다. core.ignorecase 가 꺼져 있으면 어느 rc 든 켜고 다시 하면 되므로 옮기지 않고 전역 _DPR_FF_IC=1 로 알립니다.
+#   대소문자만 다른 두 이름 가운데 하나를 지우는 이동이면 git 이 함께 지운 남은 이름의 파일을 되살립니다(_dpr_twin_restore).
+_DPR_FF_OUT=""; _DPR_FF_IC=""
 dpr_ff_move() {
-  local wt="$1" head="$2"
+  local wt="$1" head="$2" twins keep rc=0
+  _DPR_FF_IC=""
+  twins="$(dpr_case_twins "$wt" "$wt" HEAD "$head")" || rc=$?
+  if [[ "$rc" != 0 ]] && _dpr_ic_off "$wt"; then
+    _DPR_FF_IC=1; _DPR_FF_OUT="$(dpr_twins_why 2):"$'\n'"$(dpr_clash_list "$wt" '  ' "$twins")"
+    return 1
+  fi
+  keep="$(_dpr_twin_keep "$wt" "$head")"
   _DPR_FF_OUT="$(LC_ALL=C git -C "$wt" merge -q --ff-only --no-squash --no-autostash --no-overwrite-ignore "$head" 2>&1)" || return 1
-  [[ "$(git -C "$wt" rev-parse HEAD 2>/dev/null)" == "$(git -C "$wt" rev-parse "$head^{commit}" 2>/dev/null)" ]] && return 0
+  [[ "$(git -C "$wt" rev-parse HEAD 2>/dev/null)" == "$(git -C "$wt" rev-parse "$head^{commit}" 2>/dev/null)" ]] && {
+    [[ -z "$twins" ]] || {
+      printf 'WARNING — 옮긴 head 에 대소문자만 다른 이름이 함께 있어 작업 worktree 에 만들지 않은 수정·삭제가 남습니다. 커밋에 넣지 마십시오:\n'
+      dpr_clash_list "$wt" '    ' "$twins"
+    } >&2
+    [[ -z "$keep" ]] || _dpr_twin_restore "$wt" "$keep"
+    return 0; }
   _DPR_FF_OUT="git merge 가 rc 0 으로 끝났지만 작업 브랜치 HEAD 가 $(git -C "$wt" rev-parse --short "$head" 2>/dev/null || printf '%s' "$head") 이 아닙니다(git status 로 확인하십시오)"
   return 1
 }
@@ -1026,7 +1051,7 @@ dpr_ff_move() {
 #   병합 커밋(부모 둘)은 fast-forward 로만 옮기고 무시 파일을 덮지 않습니다. 실패해도 원격·색인·파일은 그대로 두며 같은 발행 요청으로 이어 갑니다.
 #   되돌리기 커밋(부모 하나)은 종전대로 reset --keep 입니다.
 _dpr_move_branch() {
-  local wt="$1" head="$2" parents out short ef
+  local wt="$1" head="$2" parents out short ef o
   parents="$(git -C "$wt" rev-list --parents -n 1 "$head" 2>/dev/null)" || parents=""
   set -- $parents
   if [[ "$#" -eq 3 ]]; then
@@ -1035,9 +1060,14 @@ _dpr_move_branch() {
     short="$(git -C "$wt" rev-parse --short "$head" 2>/dev/null || printf '%s' "$head")"
     {
       printf 'archive: PR 발행 멈춤 — P8 작업 브랜치 이동: push 는 끝났지만 작업 브랜치를 병합 커밋(%s)으로 옮기지 못했습니다.\n' "$short"
-      if printf '%s\n' "$out" | grep -qE 'untracked working tree files would be overwritten|would lose untracked files' \
+      if [[ -n "$_DPR_FF_IC" ]]; then
+        { printf '%s\n' "$out"; dpr_twins_guide 2 "$wt" - - "$_DPR_PUBLISH_CMD"; } | sed 's/^/archive:   /'
+      elif printf '%s\n' "$out" | grep -qE 'untracked working tree files would be overwritten|would lose untracked files' \
          && ! printf '%s\n' "$out" | grep -q 'Your local changes to the following files would be overwritten'; then
-        printf '%s\n' "$out" | sed -n 's/^[[:space:]][[:space:]]*\([^[:space:]].*\)$/archive:     \1/p'
+        # git 오류 출력은 긴 목록을 중간에서 자르므로 겹친 파일을 직접 구합니다. 하나도 찾지 못하면 git 이 보인 줄을 씁니다.
+        o="$(dpr_ignored_clash "$wt" "$wt" HEAD "$head")" || true
+        [[ -n "$o" ]] || o="$(printf '%s\n' "$out" | sed -n 's/^[[:space:]][[:space:]]*//p')"
+        dpr_clash_list "$wt" 'archive:     ' "$o"
         printf 'archive:   이 파일들을 작업 worktree 밖으로 옮긴 뒤 같은 발행 요청을 다시 하십시오: %s\n' "$_DPR_PUBLISH_CMD"
       else
         printf '%s\n' "$out" | grep -v '^[[:space:]]*$' | head -8 | sed 's/^/archive:     /'
@@ -1066,6 +1096,8 @@ dpr_publish() {
   _dpr_load_tp || return 1
   body="$(mktemp "${TMPDIR:-/tmp}/rd-dprpb.XXXXXX")" || return 1
   errf="$(mktemp "${TMPDIR:-/tmp}/rd-dprpe.XXXXXX")" || { rm -f "$body"; return 1; }
+  # 원격 조회·push 도중 신호로 끝나면 archive.sh 의 종료 trap 이 지웁니다.
+  _ARCHIVE_TMPS+=("$body" "$errf")
   _dpr_publish_run "$slug" "$fr" "$def" "$body" "$errf" || rc=$?
   rm -f "$body" "$errf"
   return "$rc"
@@ -1233,32 +1265,186 @@ dpr_conflict_guide() {
   printf '    4) bash rd-workflow/scripts/rd publish request   (열린 PR 의 본문을 갱신하고 fast-forward 로 push 합니다)\n'
 }
 
+# dpr_twins_why <dpr_case_twins 의 rc> — 멈춘 까닭 한 문장을 줄바꿈 없이 냅니다.
+dpr_twins_why() {
+  if [[ "$1" == 2 ]]; then printf '이 볼륨은 대소문자를 구분하지 않는데 core.ignorecase 가 꺼져 있어, git 이 대소문자만 다른 이름을 서로 다른 파일로 봅니다'
+  else printf '합친 결과에 대소문자만 다른 이름이 함께 있어, 대소문자를 구분하지 않는 이 볼륨에는 함께 둘 수 없습니다'; fi
+}
+
+# dpr_twins_guide <dpr_case_twins 의 rc> <wt> <slug> <기본 브랜치> <이어 갈 행동> — 멈춘 뒤의 해결 순서를 stdout 에 냅니다(sync·발행 공용).
+dpr_twins_guide() {
+  if [[ "$1" == 2 ]]; then
+    printf '  파일은 옮기지 마십시오. 설정을 켠 뒤 이어 갑니다: git -C %s config core.ignorecase true\n' "$(dpr_shq "$2")"
+    printf '  이어 갈 명령: %s\n' "$5"
+    return 0
+  fi
+  printf '  파일을 옮겨서는 풀리지 않습니다. 이름 하나를 바꾸거나 지운 커밋이 origin/%s 에 올라온 뒤 이어 갑니다: %s\n' "$4" "$5"
+  printf '  작업 브랜치가 더한 이름이면 bash rd-workflow/scripts/rd pr reopen --task %s 뒤 작업 브랜치에서 바꿉니다.\n' "$3"
+}
+
+# dpr_clash_list <wt> <줄 머리> <목록> — 옮겨야 할 파일 목록(한 줄에 하나)을 10개까지 보입니다. 넘치면 남은 수와 전체 목록을 보는 명령을 붙입니다.
+# 전체 목록은 작업 worktree 의 git 디렉터리에 둡니다(작업 트리에 나타나지 않고 worktree 와 함께 지워짐). 쓰지 못하면 모두 보입니다.
+dpr_clash_list() {
+  local wt="$1" p="$2" n f
+  n="$(printf '%s\n' "$3" | wc -l)"; n=$((n))
+  if [[ "$n" -gt 10 ]] && f="$(git -C "$wt" rev-parse --path-format=absolute --git-path rd-pr-clash.txt 2>/dev/null)" \
+    && { printf '%s\n' "$3" >"$f"; } 2>/dev/null; then
+    printf '%s\n' "$3" | sed -n "1,10s/^/$p/p"
+    printf '%s… 외 %s개 — 전체 목록 보기: cat %s\n' "$p" "$((n - 10))" "$(dpr_shq "$f")"
+    return 0
+  fi
+  printf '%s\n' "$3" | sed "s/^/$p/"
+}
+
+# _dpr_caseless <wt> — 작업 worktree 의 볼륨이 대소문자를 구분하지 않으면 rc 0. 설정은 볼륨과 어긋날 수 있으므로 디스크에 묻습니다.
+_dpr_caseless() { [[ "$1/.git" -ef "$1/.GIT" ]]; }
+# _dpr_ic_off <wt> — 그런 볼륨인데 core.ignorecase 가 꺼져 있으면 rc 0.
+_dpr_ic_off() { _dpr_caseless "$1" && [[ "$(git -C "$1" config --type=bool core.ignorecase 2>/dev/null)" != true ]]; }
+
+# dpr_case_twins <root> <wt> <옛 head> <새 head> — 작업 worktree 를 새 head 로 옮기면 대소문자만 다른 이름 때문에 작업 트리가 어긋나는지 봅니다.
+# 그런 이름을 한 줄에 한 묶음씩(foo ↔ Foo) stdout 에 냅니다. 없으면 rc 0 이고, 대소문자를 구분하는 볼륨은 늘 rc 0 입니다. 대소문자는 git 처럼 ASCII 만 접습니다.
+#   rc 1 — 새 head 에 함께 있어 이 볼륨에 둘 다 둘 수 없는 이름(폴더는 foo/). git 은 멈추지 않고 옮긴 뒤 작업 트리에 수정이 남습니다.
+#     내용과 모드가 같은 두 파일은 한 자리를 나눠 써도 수정이 남지 않으므로 세지 않습니다. 옛 head 와 똑같은 묶음도 이동이 건드리지 않으므로 세지 않습니다.
+#   rc 2 — rc 1 은 아니지만 core.ignorecase 가 꺼져 있고, 바뀌는 경로(상위 폴더 포함)의 철자가 두 head 와 디스크의 폴더 가운데서 대소문자만 갈립니다.
+#     git 이 둘을 다른 파일로 봐 추적 파일을 덮일 파일로 알고 멈추거나, 옮긴 뒤 추적하지 않는 파일이 남습니다. 설정을 켜면 git 이 처리합니다.
+#     디스크의 폴더는 이때만 읽습니다 — 무시 파일만 든 폴더와 빈 폴더는 두 head 에 없습니다.
+# 이름은 모두 인용하지 않은 원본 바이트로 견줍니다(find 와 git 의 표기가 같도록). 줄 단위 도구에 넘기느라 줄바꿈은 0xFF 로 바꾸고, 보일 때 \n 으로 냅니다.
+# 0xFF 는 UTF-8 에 나오지 않고 대소문자를 구분하지 않는 볼륨은 그런 이름을 받지 않으므로 다른 이름과 섞이지 않습니다.
+dpr_case_twins() {
+  local root="$1" wt="$2" old="$3" new="$4" out rc=0 ic=true
+  _dpr_caseless "$wt" || return 0
+  ! _dpr_ic_off "$wt" || ic=""
+  out="$(set -o pipefail
+    { { [[ -n "$ic" ]] || ( cd "$wt" && find . -name .git -prune -o -type d -print0 ) || true; } \
+        && git -C "$root" ls-tree -r -z --full-tree "$old" && printf '\0' && git -C "$root" ls-tree -r -z --full-tree "$new"; } 2>/dev/null \
+      | LC_ALL=C tr '\n\000' '\377\n' | LC_ALL=C awk -v ic="$ic" '
+          # 철자 q 를 적어 두고, 같은 자리의 다른 철자가 있으면 v 에 묶습니다.
+          function spell(q, k) { if (!(k in a)) a[k] = q; else if (a[k] != q && !(k in v)) v[k] = a[k] " ↔ " q }
+          $0 == "" { s = 1; next }
+          { sub(/^\.\//, "\t") # find 의 폴더 줄
+            i = index($0, "\t"); m = substr($0, 1, i - 1); q = substr($0, i + 1); k = tolower(q); c = s && !($0 in o)
+            if (!ic) spell(q, k)
+            if (!s) o[$0]
+            else if (k in f) { f[k] = f[k] " ↔ " q; if (m != e[k]) x[k] }
+            else { f[k] = q; e[k] = m }
+            if (c) h[k]
+            while (match(q, /\/[^\/]*$/)) {
+              q = substr(q, 1, RSTART - 1); k = tolower(q)
+              if (((s, q) in g) && (!c || (k in h))) break
+              g[s, q]
+              if (!ic) spell(q, k)
+              if (s && !(k in d)) d[k] = q "/"
+              if (c) h[k]
+            } }
+          END {
+            for (k in f) if ((k in h) && ((k in d) || (k in x))) { print f[k] ((k in d) ? " ↔ " d[k] : ""); n = 1 }
+            if (n) exit
+            # 폴더의 철자가 갈리면 그 아래 경로는 따로 내지 않습니다.
+            for (k in v) if (k in h) { q = k; if (sub(/\/[^\/]*$/, "", q) && (q in v)) continue; print v[k]; n = 2 }
+            exit n }' \
+      | LC_ALL=C awk '{ gsub(/\377/, "\\n") } 1' | LC_ALL=C sort)" || rc=$?
+  case "$rc" in 0 | 2) ;; *) printf '(새 head 의 경로를 읽지 못했습니다)\n'; return 1 ;; esac
+  [[ -n "$out" ]] || return 0
+  printf '%s\n' "$out"
+  [[ "$rc" == 2 ]] && return 2
+  return 1
+}
+
+# _dpr_twin_keep <wt> <새 head> — 새 head 로 옮기면 지워지는 경로와 대소문자만 다른 추적 경로를 한 줄에 하나씩 냅니다(줄바꿈은 0xFF, dpr_case_twins 와 같음).
+# 대소문자를 구분하지 않는 볼륨에서는 두 이름이 디스크의 파일 하나를 나눠 쓰므로, git 이 한 이름을 지우면 남은 이름의 파일도 사라집니다.
+# 남은 이름의 내용이 새 head 에서도 같으면 git 은 그 파일을 다시 쓰지 않습니다. 옮기기 전부터 디스크에 없던 파일은 사용자가 지운 것이므로 내지 않습니다.
+_dpr_twin_keep() {
+  _dpr_caseless "$1" || return 0
+  { git -C "$1" diff -z --name-only --no-renames --diff-filter=D HEAD "$2" -- && printf '\0' && git -C "$1" ls-files -z -d && printf '\0' && git -C "$1" ls-files -z; } 2>/dev/null \
+    | LC_ALL=C tr '\n\000' '\377\n' | LC_ALL=C awk '
+        $0 == "" { s++; next }
+        !s { x[$0]; w[tolower($0)]; next }
+        s == 1 { x[$0]; next }
+        !($0 in x) && (tolower($0) in w)'
+}
+
+# _dpr_twin_gone <wt> <_dpr_twin_keep 의 출력> — 그 가운데 지금 디스크에 없는 추적 파일을 -z 로 냅니다. 한 자리를 셋 이상이 나눠 쓰면 하나만 냅니다.
+_dpr_twin_gone() {
+  { printf '%s\n\n' "$2"; git -C "$1" ls-files -z -d 2>/dev/null | LC_ALL=C tr '\n\000' '\377\n'; } \
+    | LC_ALL=C awk '$0 == "" { s = 1; next } !s { w[$0]; next } ($0 in w) && !(tolower($0) in k) { k[tolower($0)]; print }' \
+    | LC_ALL=C tr '\377\n' '\n\000'
+}
+
+# _dpr_twin_restore <wt> <_dpr_twin_keep 의 출력> — 이동 뒤 디스크에서 사라진 파일을 색인의 내용으로 되살립니다. 이동은 끝났으므로 실패해도 경고(stderr)만 냅니다.
+# 있는 파일은 덮지 않습니다(checkout-index 에 -f 를 주지 않음). 안내하는 명령도 같은 까닭으로 checkout 이 아니라 checkout-index 입니다 —
+# git checkout 은 있는 파일을 덮고 경로를 패턴으로 읽습니다([ID].txt 가 I.txt 에도 맞음).
+_dpr_twin_restore() {
+  local wt="$1" f cmds nl="'\$'\\n''" # 이름 속 줄바꿈은 작은따옴표를 닫고 $'\n' 로 이어 써서 명령을 한 줄로 둡니다.
+  _dpr_twin_gone "$wt" "$2" | git -C "$wt" checkout-index -q -u -z --stdin 2>/dev/null || true
+  cmds="$(_dpr_twin_gone "$wt" "$2" | while IFS= read -r -d '' f; do f="git -C $(dpr_shq "$wt") checkout-index -u -- $(dpr_shq "$f")"; printf '%s\n' "${f//$'\n'/$nl}"; done)"
+  [[ -n "$cmds" ]] || return 0
+  {
+    printf 'WARNING — 대소문자만 다른 이름 하나가 지워지면서 디스크에서 함께 사라진 파일을 되살리지 못했습니다. 이 삭제를 커밋에 넣지 말고, 원인(예: 필터 설정)을 푼 뒤 아래 명령으로 되살리십시오:\n'
+    dpr_clash_list "$wt" '    ' "$cmds"
+  } >&2
+}
+
+# _dpr_same_file <경로> <경로> — 디스크에서 같은 파일이면 rc 0. -ef 는 링크를 따라가므로 링크는 링크 자체의 inode 로 비교합니다. 한쪽만 링크면 다른 파일입니다.
+_dpr_same_file() {
+  local i j
+  if [[ ! -L "$1" ]]; then [[ ! -L "$2" && "$1" -ef "$2" ]]; return; fi
+  read -r i _ < <(ls -di "$1"); read -r j _ < <(ls -di "$2")
+  [[ -n "$i" && "$i" == "$j" ]]
+}
+
+# _dpr_drop_tracked <root> <wt> <옛 head> <경로 목록 파일(-z)> — 목록에서 그 자리에 있는 것이 대소문자만 다른 추적 파일인 경로를 뺀 나머지를 -z 로 냅니다.
+# 추적 파일이므로 옮길 것이 아닙니다. git 이 스스로 처리하지 못하는 경우는 dpr_case_twins 가 따로 봅니다. 대소문자는 git 처럼 ASCII 만 접습니다.
+# 디스크에서도 같은 파일일 때만 뺍니다 — 대소문자를 구분하는 볼륨에서는 이름이 비슷한 다른 파일이 덮일 수 있습니다.
+# 폴더 이름만 바뀌어도 경로가 많아지므로 옛 head 의 경로는 한 번만 읽습니다. 줄 단위 도구에 넘길 때만 경로의 줄바꿈을 0xFF 로 바꿉니다(dpr_case_twins 와 같음).
+_dpr_drop_tracked() {
+  local root="$1" wt="$2" old="$3" a t
+  if ! _dpr_caseless "$wt"; then cat "$4"; return; fi
+  { cat "$4"; printf '\0'; git -C "$root" ls-tree -r -z --name-only --full-tree "$old"; } | LC_ALL=C tr '\n\000' '\377\n' \
+    | LC_ALL=C awk '$0 == "" { s = 1; next }
+        !s { h[++n] = tolower($0); w[h[n]]; next }
+        { k = tolower($0); if (k in w) t[k] = $0 }
+        END { for (i = 1; i <= n; i++) print t[h[i]] }' \
+    | LC_ALL=C tr '\377\n' '\n\000' | while IFS= read -r -d '' a <&3 && IFS= read -r -d '' t; do
+        if [[ -n "$t" ]] && _dpr_same_file "$wt/$a" "$wt/$t"; then continue; fi
+        printf '%s\0' "$a"
+      done 3<"$4"
+}
+
+# _dpr_show_path <경로> — 경로를 한 줄로 냅니다. 줄바꿈이 든 이름은 셸에 그대로 붙여 넣을 수 있는 %q 표기($'…')로 냅니다.
+# 그 표기의 첫 글자($' 와 \)로 시작하는 이름도 %q 로 내어, 서로 다른 경로가 같은 줄이 되지 않게 합니다.
+_dpr_show_path() { case "$1" in *$'\n'* | "\$'"* | \\*) printf '%q\n' "$1" ;; *) printf '%s\n' "$1" ;; esac; }
+
 # dpr_ignored_clash <root> <wt> <옛 head> <새 head> — 옛 head 에 없고 새 head 가 추적하는 경로 A 가 작업 worktree 에서 이미 쓰이고 있으면
 # (A 자리에 무엇이 있거나, A 의 상위 경로 자리에 디렉터리가 아닌 무엇이 있으면) 옮겨야 할 파일을 stdout 에 냅니다. 있으면 rc 1, 없으면 rc 0.
-# 1단계가 작업 worktree 의 HEAD 가 옛 head 이고 무시되지 않은 미추적 파일이 없음을 확인했으므로, 그 자리에 있는 것은 무시 파일입니다.
+# 작업 worktree 의 HEAD 가 옛 head 이므로 그 자리에 있는 것은 추적하지 않는 파일입니다(대소문자만 다른 추적 파일은 뺍니다).
+# push 전에는 1단계가 무시되지 않은 미추적 파일이 없음을 확인했으므로 무시 파일이고, sync 마무리와 발행 P8 의 이동(push 뒤)에서는 그 뒤 생긴 미추적 파일도 있을 수 있어 무시 여부를 가리지 않습니다.
 # 문자열 비교 대신 파일시스템에 묻습니다 — 대소문자·유니코드 정규화를 같게 보는 볼륨에서도 git 이 실제로 부딪히는 경로를 그대로 찾습니다.
-# 경로는 -z 원본 바이트로 다루고(줄바꿈·제어 문자 포함), 화면에는 줄바꿈을 \n 으로 보입니다. 비용은 추가 경로 수 × 경로 깊이의 파일 확인입니다.
+# 경로는 -z 원본 바이트로 다루고(줄바꿈·제어 문자 포함), 화면에는 _dpr_show_path 로 보입니다. 비용은 추가 경로 수 × 경로 깊이의 파일 확인입니다.
 dpr_ignored_clash() {
   local root="$1" wt="$2" old="$3" new="$4" af hf a d f n p wr
   af="$(mktemp)" && hf="$(mktemp)" || { printf '(임시 파일을 만들지 못했습니다)\n'; return 1; }
-  if ! git -C "$root" diff -z --name-only --no-renames --diff-filter=A "$old" "$new" >"$af" 2>/dev/null; then
+  if ! git -C "$root" diff -z --name-only --no-renames --diff-filter=A "$old" "$new" -- >"$af" 2>/dev/null; then
     rm -f "$af" "$hf"; printf '(새 head 의 추가 경로를 읽지 못했습니다)\n'; return 1
   fi
   while IFS= read -r -d '' a; do
-    if [[ -e "$wt/$a" || -L "$wt/$a" ]]; then printf '%s\0' "$a" >>"$hf"; continue; fi
-    d="$a"
+    # 상위 경로를 먼저 봅니다 — 상위가 심링크면 A 는 작업 트리 밖의 파일이고, 부딪히는 곳은 그 링크입니다. 여럿이면 가장 위가 부딪히는 곳입니다.
+    d="$a"; f=""
     while [[ "$d" == */* ]]; do
       d="${d%/*}"
-      if [[ -L "$wt/$d" || ( -e "$wt/$d" && ! -d "$wt/$d" ) ]]; then
-        # 옛 head 가 추적하던 파일을 새 head 가 디렉터리로 바꾼 경우는 git 이 처리합니다.
-        git -C "$wt" cat-file -e "${old}:${d}" 2>/dev/null || printf '%s\0' "$d" >>"$hf"
-        break
-      fi
+      if [[ -L "$wt/$d" || ( -e "$wt/$d" && ! -d "$wt/$d" ) ]]; then f="$d"; fi
     done
+    if [[ -n "$f" ]]; then
+      # 옛 head 가 추적하던 파일을 새 head 가 디렉터리로 바꾼 경우는 git 이 처리합니다.
+      git -C "$wt" cat-file -e "${old}:${f}" 2>/dev/null || printf '%s\0' "$f" >>"$hf"
+    elif [[ -e "$wt/$a" || -L "$wt/$a" ]]; then
+      printf '%s\0' "$a" >>"$hf"
+    fi
   done <"$af"
+  # 그 자리에 있는 것이 대소문자만 다른 추적 파일이면 git 이 처리합니다. 가려내다 실패하면 겹침을 놓치지 않게 목록을 그대로 둡니다.
+  if [[ -s "$hf" ]] && ( set -o pipefail; _dpr_drop_tracked "$root" "$wt" "$old" "$hf" ) >"$af"; then cat "$af" >"$hf"; fi
   if [[ ! -s "$hf" ]]; then rm -f "$af" "$hf"; return 0; fi
-  # 겹친 경로마다 그 자리(또는 그 아래)의 무시 파일을 디스크의 실제 이름으로 보입니다.
-  # 자리가 디렉터리인데 그 아래 무시 파일이 없으면(추적 파일만 있거나 빈 디렉터리) git 이 처리하므로 충돌이 아닙니다.
+  # 겹친 경로마다 그 자리(또는 그 아래)의 추적하지 않는 파일을 디스크의 실제 이름으로 보입니다.
+  # 자리가 디렉터리인데 그 아래 추적하지 않는 파일이 없으면(추적 파일만 있거나 빈 디렉터리) git 이 처리하므로 충돌이 아닙니다.
   # 자리가 파일·심링크인데 목록이 비면 경로 자체를 보입니다.
   : >"$af"
   wr="$(cd "$wt" && /bin/pwd -P && printf x)" && wr="${wr%$'\n'x}" || wr=""
@@ -1270,11 +1456,11 @@ dpr_ignored_clash() {
     if [[ -d "$wt/$a" && ! -L "$wt/$a" && -n "$wr" ]]; then
       d="$(cd "$wt/$a" && /bin/pwd -P && printf x)" && d="${d%$'\n'x}" && [[ "$d" == "$wr"/* ]] && p="${d#"$wr"/}"
     fi
-    while IFS= read -r -d '' f; do printf '%s\n' "${f//$'\n'/\\n}" >>"$af"; n=1; done \
-      < <(git -C "$wt" ls-files -z --others --ignored --exclude-standard -- ":(literal)$p" 2>/dev/null)
+    while IFS= read -r -d '' f; do _dpr_show_path "$f" >>"$af"; n=1; done \
+      < <(git -C "$wt" ls-files -z --others -- ":(literal)$p" 2>/dev/null)
     [[ "$n" == 1 ]] && continue
     [[ -d "$wt/$a" && ! -L "$wt/$a" ]] && continue
-    printf '%s\n' "${a//$'\n'/\\n}" >>"$af"
+    _dpr_show_path "$a" >>"$af"
   done <"$hf"
   if [[ ! -s "$af" ]]; then rm -f "$af" "$hf"; return 0; fi
   # LC_ALL=C: macOS sort -u 는 en_US.UTF-8 에서 이름의 한글만 다른 파일을 하나로 합친다.

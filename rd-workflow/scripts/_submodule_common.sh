@@ -55,9 +55,10 @@ _rd_have_commit() {
 _rd_exp_path() { local p="$1"; printf '%s' "${p//$'\n'/\\n}"; }
 
 # _rd_exp_expand <repo_dir> <prefix> <commit> <exp> <bad> — 새 submodule 커밋의 파일 전체를 기대 경로로.
+# 임시 파일은 <exp> 와 같은 폴더에 둡니다(_rd_exp_walk 도 같음). 도중에 끊기면 rd_review_input_check 가 그 폴더를 지웁니다.
 _rd_exp_expand() {
   local rd="$1" pfx="$2" c="$3" exp="$4" bad="$5" raw rec meta path oid
-  raw="$(mktemp "${TMPDIR:-/tmp}/rd-rt-ls.XXXXXX")" || { printf 'C\t%s\n' "$pfx" >> "$bad"; return 0; }
+  raw="$(mktemp "${exp%/*}/ls.XXXXXX")" || { printf 'C\t%s\n' "$pfx" >> "$bad"; return 0; }
   if ! git -C "$rd" ls-tree -r -z --full-tree "$c" > "$raw" 2>/dev/null; then
     printf 'C\t%s\n' "$pfx" >> "$bad"; rm -f "$raw"; return 0
   fi
@@ -84,7 +85,7 @@ _rd_exp_expand() {
 # bad 줄: `O<TAB>경로`(객체 부재) / `C<TAB>경로`(명령 실패).
 _rd_exp_walk() {
   local rd="$1" pfx="$2" b="$3" h="$4" exp="$5" bad="$6" raw meta path om nm oo no full
-  raw="$(mktemp "${TMPDIR:-/tmp}/rd-rt-dt.XXXXXX")" || { printf 'C\t%s\n' "$pfx" >> "$bad"; return 0; }
+  raw="$(mktemp "${exp%/*}/dt.XXXXXX")" || { printf 'C\t%s\n' "$pfx" >> "$bad"; return 0; }
   if ! git -C "$rd" diff-tree -r --no-renames --ignore-submodules=none -z "$b" "$h" > "$raw" 2>/dev/null; then
     printf 'C\t%s\n' "${pfx:-.}" >> "$bad"; rm -f "$raw"; return 0
   fi
@@ -119,8 +120,10 @@ _rd_exp_walk() {
 
 # rd_review_input_check <base> <head> — 리뷰 대상 출력이 기대 경로를 모두 담는지 검사 (spec D6).
 # 기본 형식 구간은 즉시 0. 차단(1)이면 stderr 에 원인 분류(객체 부재/명령 실패/출력 누락)·빠진 경로·복구 명령.
-rd_review_input_check() {
-  local base="$1" head="$2" top target cmd exp bad out missing rc=0 tag p n_o=0 n_c=0 n_m=0
+# 몸통이 하위 셸이라 도중에 신호로 끝나도 그 셸의 EXIT trap 이 임시 파일을 지웁니다(부른 셸의 trap 은 그대로입니다).
+# 경로는 local 이 아닌 _RD_TMP 에 둡니다 — 신호 trap 의 exit 때는 local 이 먼저 풀려 EXIT trap 이 읽지 못합니다.
+rd_review_input_check() (
+  local base="$1" head="$2" top target cmd d="" exp bad out missing rc=0 tag p n_o=0 n_c=0 n_m=0
   local hg=0
   _rd_range_has_gitlink "$base" "$head" || hg=$?
   [[ "$hg" != "1" ]] || return 0
@@ -132,10 +135,11 @@ rd_review_input_check() {
     return 1
   fi
   top="$(git rev-parse --show-toplevel 2>/dev/null)" || { echo "review input: 저장소 루트를 찾을 수 없습니다 — 판정 불가로 차단합니다." >&2; return 1; }
-  exp="$(mktemp "${TMPDIR:-/tmp}/rd-rt-exp.XXXXXX")" || return 1
-  bad="$(mktemp "${TMPDIR:-/tmp}/rd-rt-bad.XXXXXX")" || { rm -f "$exp"; return 1; }
-  out="$(mktemp "${TMPDIR:-/tmp}/rd-rt-out.XXXXXX")" || { rm -f "$exp" "$bad"; return 1; }
-  missing="$(mktemp "${TMPDIR:-/tmp}/rd-rt-mis.XXXXXX")" || { rm -f "$exp" "$bad" "$out"; return 1; }
+  _RD_TMP=""; trap '[[ -z "$_RD_TMP" ]] || rm -rf "$_RD_TMP"' EXIT; trap 'exit 143' TERM; trap 'exit 129' HUP
+  _RD_TMP="$(mktemp -d "${TMPDIR:-/tmp}/rd-rt.XXXXXX")" || return 1
+  d="$_RD_TMP"
+  exp="$d/exp"; bad="$d/bad"; out="$d/out"; missing="$d/missing"
+  : >"$exp" && : >"$bad" || return 1
   _rd_exp_walk "$top" "" "$base" "$head" "$exp" "$bad"
   if [[ ! -s "$bad" ]]; then
     target="$(rd_review_diff_target "$base" "$head")"
@@ -192,9 +196,8 @@ rd_review_input_check() {
       echo "        출력 누락이면: git -C <상위 저장소> config -f .gitmodules --get-regexp 'submodule\\..*\\.ignore' 로 원인 설정을 찾아 해제"
     } >&2
   fi
-  rm -f "$exp" "$bad" "$out" "$missing" "$missing.raw"
   return "$rc"
-}
+)
 
 # ---------------------------------------------------------------------------
 # submodule 받기 (change-spec promote-submodule-lazy-local-init D1~D11)
@@ -229,41 +232,60 @@ _rd_sub_resolve() {
   return 1
 }
 
-# _rd_sub_remote <stderr 파일> <명령…> — 원격에 닿는 명령 하나를 실행합니다. 명령의 stdout 은 stderr 로, stderr 는 파일로 보냅니다.
-# 예산(_RD_SUB_BUDGET0)이 있으면 `_rd_run_limited` 로 남은 초 안에서 실행하고 그 명령의 경과 초만 남은 예산에서 뺍니다.
-# 반환: 명령의 종료 코드 / 124 시간 초과 / 125 예산 소진으로 실행하지 않음. 124·125 는 stderr 파일에 원인 한 줄을 적습니다.
-_rd_sub_remote() {
-  local errf="$1" rc=0 t0 b="${_RD_SUB_BUDGET0:-}"
+# _rd_sub_run <시간 상한> <명령…> — 받기 명령 하나를 실행합니다. 명령의 stdout 은 stderr 로 보내고 stderr 는 _RD_SUB_ERR 에 그대로 담습니다.
+# 상한이 있으면 `_rd_run_limited` 로 실행하고 빈 값이면 바로 실행합니다. 반환은 명령의 종료 코드입니다.
+# 임시 파일은 열자마자 지우고 fd 로만 씁니다 — 받는 도중 신호로 끝나도 남지 않습니다(_rd_run_limited 의 설명).
+_RD_SUB_ERR=""
+_rd_sub_run() {
+  local lim="$1" errf rc=0
   shift
+  _RD_SUB_ERR=$'임시 파일을 만들 수 없습니다\n'
+  errf="$(mktemp "${TMPDIR:-/tmp}/rd-sub-err.XXXXXX")" || return 1
+  {
+    rm -f "$errf"
+    if [[ -n "$lim" ]]; then _rd_run_limited "$lim" "&4" "$@" >&2 || rc=$?
+    else "$@" >&2 2>&4 4>&- 5<&- || rc=$?; fi
+    # 끝 표지를 붙여 받고 떼어 냅니다(명령 치환이 끝 개행을 지우지 않게).
+    _RD_SUB_ERR="$(cat <&5; printf x)"; _RD_SUB_ERR="${_RD_SUB_ERR%x}"
+    :
+  } 4>"$errf" 5<"$errf" || { rm -f "$errf"; return 1; }
+  return "$rc"
+}
+
+# _rd_sub_remote <명령…> — 원격에 닿는 명령 하나를 `_rd_sub_run` 으로 실행합니다.
+# 예산(_RD_SUB_BUDGET0)이 있으면 `_rd_run_limited` 로 남은 초 안에서 실행하고 그 명령의 경과 초만 남은 예산에서 뺍니다.
+# 반환: 명령의 종료 코드 / 124 시간 초과 / 125 예산 소진으로 실행하지 않음. 124·125 는 _RD_SUB_ERR 에 원인 한 줄을 담습니다.
+_rd_sub_remote() {
+  local rc=0 t0 b="${_RD_SUB_BUDGET0:-}"
   if [[ -z "$b" ]]; then
-    "$@" >&2 2>"$errf" || rc=$?
+    _rd_sub_run "" "$@" || rc=$?
     return "$rc"
   fi
   if (( ${_RD_SUB_LEFT:-0} <= 0 )); then
-    printf '원격 대기 상한(%s초)을 다 써서 시도하지 않았습니다\n' "$b" > "$errf"
+    _RD_SUB_ERR="원격 대기 상한(${b}초)을 다 써서 시도하지 않았습니다"$'\n'
     return 125
   fi
   t0=$SECONDS
-  _rd_run_limited "$_RD_SUB_LEFT" "$errf" env GIT_TERMINAL_PROMPT=0 "$@" >&2 || rc=$?
+  _rd_sub_run "$_RD_SUB_LEFT" env GIT_TERMINAL_PROMPT=0 "$@" || rc=$?
   _RD_SUB_LEFT=$(( _RD_SUB_LEFT - (SECONDS - t0) ))
   if [[ "$rc" == 124 ]]; then
-    printf '시간 초과(%s초) — 원격이 응답하지 않습니다\n' "$b" > "$errf"
+    _RD_SUB_ERR="시간 초과(${b}초) — 원격이 응답하지 않습니다"$'\n'
   fi
   return "$rc"
 }
 
-# _rd_sub_fail <표시 경로> <stderr 파일> — 실패 안내(원인 3줄 이내와 재시도 명령)를 stderr 로 냅니다.
+# _rd_sub_fail <표시 경로> — 실패 안내(원인 3줄 이내와 재시도 명령)를 stderr 로 냅니다.
 _rd_sub_fail() {
-  local disp="$1" errf="$2"
+  local disp="$1"
   {
     printf 'submodule 받기 실패: %s\n' "$disp"
-    tail -n 3 "$errf" 2>/dev/null | sed 's/^/  /'
+    printf '%s' "$_RD_SUB_ERR" | tail -n 3 | sed 's/^/  /'
     printf '  재시도: bash rd-workflow/scripts/rd submodule init %q\n' "$disp"
   } >&2
 }
 
-# _rd_sub_not_ready <super> <경로> <name> <errf> — 받기 명령이 성공해도 그 경로가 체크아웃된 submodule 저장소가
-# 아니면(git 이 submodule.<name>.update=none 등으로 받기를 건너뜀) 원인을 errf 에 쓰고 0 을 돌려줍니다.
+# _rd_sub_not_ready <super> <경로> <name> — 받기 명령이 성공해도 그 경로가 체크아웃된 submodule 저장소가
+# 아니면(git 이 submodule.<name>.update=none 등으로 받기를 건너뜀) 원인을 _RD_SUB_ERR 에 담고 0 을 돌려줍니다.
 # 저장소가 없는 경우와, 받기 실패로 남은 index 없는 저장소가 그대로인 경우를 모두 잡습니다.
 # 빈 디렉터리에서 git 명령을 부르면 상위 저장소에 적용되므로, origin 을 바꾸기 전에 이 확인을 거칩니다.
 _rd_sub_not_ready() {
@@ -272,7 +294,7 @@ _rd_sub_not_ready() {
     idx="$(git -C "$1/$2" rev-parse --path-format=absolute --git-path index 2>/dev/null)" || idx=""
     [[ -n "$idx" && -e "$idx" ]] && return 1
   fi
-  printf 'git 이 받기를 건너뛰어 submodule 이 체크아웃되지 않았습니다. submodule.%s.update=none 이면 그 설정을 지운 뒤 다시 받으십시오\n' "$3" > "$4"
+  _RD_SUB_ERR="git 이 받기를 건너뛰어 submodule 이 체크아웃되지 않았습니다. submodule.${3}.update=none 이면 그 설정을 지운 뒤 다시 받으십시오"$'\n'
   return 0
 }
 
@@ -280,7 +302,7 @@ _rd_sub_not_ready() {
 # stdout: 비워 둔 경로(최상위 기준) 줄 단위 / stderr: 안내 / 반환 0 또는 1(하나 이상 실패, 잘못된 경로 인자).
 # <src> 가 빈 값이면 원천 없음입니다. 환경 RD_SUBMODULE_REMOTE_BUDGET(초, 빈 값 = 상한 없음)이 원격 명령 시간의 합을 제한합니다.
 rd_submodule_fill() {
-  local super="$1" src="$2" mode="$3" top=0 rc=0 errf i p name disp a bad=0 direct target
+  local super="$1" src="$2" mode="$3" top=0 rc=0 i p name disp a bad=0 direct target
   local st c st_src src_init kind idx orig oid x reason rec key ok
   local -a sm_paths=() sm_names=() args=() subs=() flags=()
   shift 3
@@ -300,7 +322,6 @@ rd_submodule_fill() {
   elif [[ $# -gt 0 ]]; then
     args=("$@")
   fi
-  errf="$(mktemp "${TMPDIR:-/tmp}/rd-sub-err.XXXXXX")" || { echo "submodule 받기 실패: 임시 파일을 만들 수 없습니다" >&2; return 1; }
   while IFS= read -r -d '' rec; do
     p="${rec#*$'\n'}"
     # gitlink 가 없는 .gitmodules 항목은 후보에서 조용히 뺍니다.
@@ -360,20 +381,20 @@ rd_submodule_fill() {
         if [[ "$kind" == empty ]]; then flags=(--init --recursive); fi
       else
         reason="커밋 ${oid} 이 메인 체크아웃에 없습니다"
-        git -C "$super" submodule init -- "$p" >&2 2>"$errf" || true
+        git -C "$super" submodule init -- "$p" >&2 2>/dev/null || true
       fi
       orig="$(git -C "$super" config "submodule.${name}.url" 2>/dev/null)" || orig=""
       if (( src_init == 1 )) && [[ "$kind" == empty ]]; then
         # D2 3~4: 메인 체크아웃을 원천으로 로컬 복제. 이 명령에만 protocol.file.allow 를 줍니다.
         echo "submodule ${disp}: 메인 체크아웃에서 받습니다" >&2
-        if git -C "$super" -c protocol.file.allow=always -c "submodule.${name}.url=${src}/${p}" \
-             submodule update -- "$p" >&2 2>"$errf"; then
-          if _rd_sub_not_ready "$super" "$p" "$name" "$errf"; then
-            _rd_sub_fail "$disp" "$errf"; rc=1; continue
+        if _rd_sub_run "" git -C "$super" -c protocol.file.allow=always -c "submodule.${name}.url=${src}/${p}" \
+             submodule update -- "$p"; then
+          if _rd_sub_not_ready "$super" "$p" "$name"; then
+            _rd_sub_fail "$disp"; rc=1; continue
           fi
           if [[ -n "$orig" ]]; then
-            git -C "$super/$p" remote set-url origin "$orig" >&2 2>"$errf" || {
-              _rd_sub_fail "$disp" "$errf"; rc=1; continue; }
+            _rd_sub_run "" git -C "$super/$p" remote set-url origin "$orig" || {
+              _rd_sub_fail "$disp"; rc=1; continue; }
           fi
           ok=1
         elif ! _rd_is_repo_root "$super/$p"; then
@@ -386,14 +407,14 @@ rd_submodule_fill() {
           git -C "$super/$p" remote set-url origin "$orig" >&2 2>/dev/null || true
         fi
         printf '원격 접근이 필요합니다: %s — %s\n' "$disp" "$reason" >&2
-        if _rd_sub_remote "$errf" git -C "$super" submodule update ${flags[@]+"${flags[@]}"} -- "$p"; then
-          cat "$errf" >&2
-          if _rd_sub_not_ready "$super" "$p" "$name" "$errf"; then
-            _rd_sub_fail "$disp" "$errf"; rc=1; continue
+        if _rd_sub_remote git -C "$super" submodule update ${flags[@]+"${flags[@]}"} -- "$p"; then
+          printf '%s' "$_RD_SUB_ERR" >&2
+          if _rd_sub_not_ready "$super" "$p" "$name"; then
+            _rd_sub_fail "$disp"; rc=1; continue
           fi
           ok=1
         else
-          _rd_sub_fail "$disp" "$errf"; rc=1; continue
+          _rd_sub_fail "$disp"; rc=1; continue
         fi
       fi
     fi
@@ -406,13 +427,39 @@ rd_submodule_fill() {
       _RD_SUB_PREFIX="$saved"
     fi
   done
-  rm -f "$errf"
   return "$rc"
 }
 
 # ---------------------------------------------------------------------------
 # worktree 정리 (spec 2.4 D15~D16) — submodule 을 품은 worktree 는 `git worktree remove` 가 거부한다.
 # ---------------------------------------------------------------------------
+
+# _rd_child_running <PID> — 이 셸이 백그라운드로 띄워 아직 도는 자식이면 0. 신호를 보내기 직전에 부릅니다.
+#   bash 는 끝난 자식을 wait 전에도 거두므로 그 번호를 다른 프로그램이 새로 받을 수 있고, kill -0 은 그것과 구별하지 못합니다.
+_rd_child_running() {
+  local live
+  [[ -n "${1:-}" ]] || return 1
+  # 작업표를 읽지 못하면(명령 치환이 신호로 끊김) kill -0 으로 봅니다. 도는 자식을 끝난 것으로 보면 뒤따르는 wait 가 막힙니다.
+  live="$(jobs -pr)" || { kill -0 "$1" 2>/dev/null; return; }
+  case $'\n'"$live"$'\n' in *$'\n'"$1"$'\n'*) kill -0 "$1" 2>/dev/null; return ;; esac   # 작업표를 읽는 사이에 끝났을 수 있습니다
+  return 1
+}
+
+# _rd_lim_target <명령 PID> — _rd_run_limited 의 감시가 신호를 보내기 직전에 그 그룹이 아직 우리 명령의 것인지 봅니다. 맞으면 0.
+#   부른 셸이 중단되면 감시만 시한까지 남습니다. 그사이 끝난 명령의 번호는 다른 프로그램이 새로 받을 수 있는데, 감시는 명령의 부모가
+#   아니라 작업표로 가릴 수 없습니다. 명령은 감시보다 먼저 떴으므로, 감시보다 나중에 뜬 프로세스면 남의 것입니다(표시 오차 1초는 봐줍니다).
+#   명령은 끝나고 자손만 남은 그룹은 우리 것입니다(구성원이 있는 그룹의 번호는 새 프로세스에 가지 않습니다). ps 를 쓸 수 없으면 우리 것으로 봅니다.
+_rd_lim_target() {
+  local me
+  kill -0 -- "-$1" 2>/dev/null || return 1
+  kill -0 "$1" 2>/dev/null || return 0
+  me="$(exec sh -c 'echo $PPID')"   # 감시 서브셸 자신의 PID (bash 3.2 에는 BASHPID 가 없습니다)
+  { ps -eo pid,etime 2>/dev/null || true; } | awk -v p="$1" -v me="$me" '
+    function sec(t,  n, a, i, s) { n = split(t, a, /[-:]/); s = 0; for (i = 1; i <= n; i++) s = s * (n - i == 2 ? 24 : 60) + a[i]; return s }
+    $1 == p { x = sec($2); fp = 1 } $1 == me { y = sec($2); fm = 1 }
+    END { exit (fm && (!fp || x < y - 1)) }' || return 1
+  kill -0 -- "-$1" 2>/dev/null   # ps 를 읽는 사이에 끝났을 수 있습니다
+}
 
 # _rd_run_limited <초> <stderr 파일> <명령…> — 명령의 stdout 을 내고 종료 코드를 돌려줍니다.
 # <초> 안에 끝나지 않으면 TERM 을 보내고, 2초 유예 뒤에도 살아 있으면 KILL 합니다. 이때 124 를 돌려줍니다.
@@ -422,44 +469,65 @@ rd_submodule_fill() {
 # 명령은 자기 프로세스 그룹(set -m)으로 띄우고 신호를 그룹에 보냅니다. git 이 띄운 fetch·ssh·submodule helper 가
 # 살아남아 반환 뒤에 submodule 을 체크아웃하면, 사용자의 재시도·작업과 경쟁하기 때문입니다.
 # 시간 초과면 그룹이 모두 사라진 뒤(유예 2초, 그 뒤 KILL) 돌아옵니다.
+# <stderr 파일> 자리에 `&N` 을 주면 부른 쪽이 열어 둔 fd N 으로 보냅니다. 6~9 는 이 함수가 쓰므로 N 은 그 밖의 번호입니다.
+# 임시 파일은 열자마자 지우고 fd 로만 씁니다. 도중에 신호(Ctrl-C·TERM·KILL)로 끝나도 남지 않고, 신호 trap 을 걸지 않아 종료 상태도 그대로입니다.
 _rd_run_limited() {
-  local lim="$1" errf="$2" pid wd rc=0 flag outf had_m=0 i=0
+  local lim="$1" errf="$2" pid wd rc=0 flag outf had_m=0 i=0 to=""
   shift 2
   flag="$(mktemp "${TMPDIR:-/tmp}/rd-lim.XXXXXX")" || return 1
   outf="$(mktemp "${TMPDIR:-/tmp}/rd-lim-out.XXXXXX")" || { rm -f "$flag"; return 1; }
   [[ "$-" == *m* ]] && had_m=1
-  set -m
-  # 두 fork 는 stderr 를 /dev/null 로 둔 채 합니다. job control 에서는 부모와 자식이 함께 setpgid(자식, 자식)을 부르고,
-  # 두 호출이 겹치면 macOS 는 자식 쪽에 EPERM 을 돌려줍니다. 이때 bash 는 명령의 redirection 을 적용하기 전에
-  # 물려받은 stderr(호출부)로 「child setpgid (N to N): Operation not permitted」 를 찍습니다. 부모 쪽 호출은 성공해
-  # 명령은 자기 그룹을 갖습니다. 아래 `2>"$errf"`·`>/dev/null 2>&1` 은 fork 뒤에 적용되므로 그대로 둡니다.
+  # fd 6·7 은 시간 초과 표시의 쓰기·읽기, 8·9 는 명령 stdout 의 쓰기·읽기입니다.
+  # 블록이 끝나면 bash 가 부른 쪽의 같은 번호 fd 를 되돌립니다.
   {
-    "$@" </dev/null >"$outf" 2>"$errf" &
-    pid=$!
-    # 감시도 자기 프로세스 그룹으로 띄우고 끝낼 때 그룹째 끝냅니다. 서브셸만 끝내면 그 안의 sleep 이 시한까지 남고,
-    # 호출부 프로세스 그룹에 들어 있으면 그 그룹을 붙잡습니다(큐 발행은 archive 그룹이 빌 때까지 기다립니다).
-    ( sleep "$lim"
-      if kill -0 "$pid" 2>/dev/null; then
-        echo 1 > "$flag"; kill -TERM -- "-$pid" 2>/dev/null
-        sleep 2
-        kill -KILL -- "-$pid" 2>/dev/null
-      fi ) >/dev/null 2>&1 &
-    wd=$!
-  } 2>/dev/null
-  [[ "$had_m" == 1 ]] || set +m
-  # 신호로 끝난 작업의 셸 알림(「Terminated: 15 …」·「Killed: 9 …」)이 호출부 stderr 에 섞이지 않게 막습니다.
-  wait "$pid" 2>/dev/null || rc=$?
-  # 끝낸 감시를 여기서 거둡니다. 거두지 않으면 bash 가 나중에 「Terminated」 를 호출부 stderr 에 찍습니다.
-  # KILL 로 끝냅니다. 호출 셸이 TERM 을 무시하면 감시도 이를 상속해, TERM 으로는 아래 wait 가 시한까지 막힙니다.
-  kill -KILL -- "-$wd" 2>/dev/null || true
-  wait "$wd" 2>/dev/null || true
-  if [[ -s "$flag" ]]; then
-    rc=124
-    while kill -0 -- "-$pid" 2>/dev/null && [[ "$i" -lt 20 ]]; do sleep 0.1; i=$((i + 1)); done
-    kill -KILL -- "-$pid" 2>/dev/null || true
-  fi
-  [[ "$rc" == 124 ]] || cat "$outf"
-  rm -f "$flag" "$outf"
+    rm -f "$flag" "$outf"
+    set -m
+    # 두 fork 는 stderr 를 /dev/null 로 둔 채 합니다. job control 에서는 부모와 자식이 함께 setpgid(자식, 자식)을 부르고,
+    # 두 호출이 겹치면 macOS 는 자식 쪽에 EPERM 을 돌려줍니다. 이때 bash 는 명령의 redirection 을 적용하기 전에
+    # 물려받은 stderr(호출부)로 「child setpgid (N to N): Operation not permitted」 를 찍습니다. 부모 쪽 호출은 성공해
+    # 명령은 자기 그룹을 갖습니다. 아래 명령·감시의 redirection 은 fork 뒤에 적용되므로 그대로 둡니다.
+    {
+      if [[ "$errf" == "&"* ]]; then
+        "$@" </dev/null >&8 2>&"${errf#&}" 6>&- 7<&- 8>&- 9<&- &
+      else
+        "$@" </dev/null >&8 2>"$errf" 6>&- 7<&- 8>&- 9<&- &
+      fi
+      pid=$!
+      # 감시도 자기 프로세스 그룹으로 띄우고 끝낼 때 그룹째 끝냅니다. 서브셸만 끝내면 그 안의 sleep 이 시한까지 남고,
+      # 호출부 프로세스 그룹에 들어 있으면 그 그룹을 붙잡습니다(큐 발행은 archive 그룹이 빌 때까지 기다립니다).
+      ( sleep "$lim"
+        if kill -0 "$pid" 2>/dev/null && _rd_lim_target "$pid"; then
+          echo 1 >&6; kill -TERM -- "-$pid" 2>/dev/null
+          # 유예 약 2초. 그룹이 먼저 비면 바로 끝납니다(부모가 이 감시를 기다립니다).
+          i=0; SECONDS=0
+          while [[ "$i" -lt 20 && "$SECONDS" -lt 3 ]] && kill -0 -- "-$pid" 2>/dev/null; do sleep 0.1; i=$((i + 1)); done
+          if _rd_lim_target "$pid"; then kill -KILL -- "-$pid" 2>/dev/null; fi
+        fi ) >/dev/null 2>&1 7<&- 8>&- 9<&- &
+      wd=$!
+    } 2>/dev/null
+    [[ "$had_m" == 1 ]] || set +m
+    # 신호로 끝난 작업의 셸 알림(「Terminated: 15 …」·「Killed: 9 …」)이 호출부 stderr 에 섞이지 않게 막습니다.
+    wait "$pid" 2>/dev/null || rc=$?
+    # 끝낸 감시를 여기서 거둡니다. 거두지 않으면 bash 가 나중에 「Terminated」 를 호출부 stderr 에 찍습니다.
+    # KILL 로 끝냅니다. 호출 셸이 TERM 을 무시하면 감시도 이를 상속해, TERM 으로는 아래 wait 가 시한까지 막힙니다.
+    # 시간 초과를 집행한 감시(표시를 남김)에는 보내지 않습니다. 명령을 KILL 하자마자 스스로 끝나므로, 그 KILL 로 깨어난 여기서
+    # 보내면 방금 사라진 번호로 갑니다.
+    IFS= read -r to <&7 || true
+    if [[ -z "$to" ]] && _rd_child_running "$wd"; then kill -KILL -- "-$wd" 2>/dev/null || true; fi
+    wait "$wd" 2>/dev/null || true
+    [[ -n "$to" ]] || IFS= read -r to <&7 || true
+    if [[ -n "$to" ]]; then
+      rc=124
+      # 그룹이 남아 있을 때만 KILL 합니다. 구성원이 남은 그룹의 번호는 새 프로세스에 가지 않으므로, 거둔 명령의 번호에
+      # 프로세스가 있으면 우리 그룹은 이미 비었고 그 번호는 남의 것입니다.
+      while { _rd_child_running "$pid" || ! kill -0 "$pid" 2>/dev/null; } && kill -0 -- "-$pid" 2>/dev/null; do
+        if [[ "$i" -ge 20 ]]; then kill -KILL -- "-$pid" 2>/dev/null || true; break; fi
+        sleep 0.1; i=$((i + 1))
+      done
+    fi
+    [[ "$rc" == 124 ]] || cat <&9
+    :
+  } 6>"$flag" 7<"$flag" 8>"$outf" 9<"$outf" || { rm -f "$flag" "$outf"; return 1; }
   return "$rc"
 }
 
@@ -524,7 +592,7 @@ _rd_keeper_drop() {
 # 조회마다 대기 상한(RD_LSREMOTE_TIMEOUT 초, 기본 20)을 둡니다. 이 함수는 `rd task list` 의 공유 락 안에서도
 # 불리므로, 응답하지 않는 원격이 목록과 다른 작업의 promote·archive 를 붙잡지 않게 합니다. 초과는 조회 실패와 같습니다.
 _rd_unpushed_commits() {
-  local repo="$1" disp="${2:-$1}" keeper="${3:-}" out remote refs oid name err rc lim="${RD_LSREMOTE_TIMEOUT:-20}"
+  local repo="$1" disp="${2:-$1}" keeper="${3:-}" out remote refs oid name err why rc lim="${RD_LSREMOTE_TIMEOUT:-20}"
   local -a excl=()
   out="$(git -C "$repo" rev-list --all --not --remotes 2>/dev/null)" || return 1
   if [[ -n "$out" && -n "$keeper" ]] && _rd_keeper_borrows "$keeper"; then
@@ -533,16 +601,23 @@ _rd_unpushed_commits() {
   fi
   [[ -z "$out" || -z "$keeper" ]] || out="$(printf '%s\n' "$out" | _rd_keeper_drop "$keeper")" || return 1
   [[ -n "$out" ]] || return 0
-  err="$(mktemp "${TMPDIR:-/tmp}/rd-lsr-err.XXXXXX")" || err=/dev/null
   while IFS= read -r remote; do
     [[ -n "$remote" ]] || continue
     echo "submodule ${disp}: 원격 브랜치에 없는 커밋이 있어 원격 ${remote} 의 tag 를 조회합니다 (git ls-remote --tags, 최대 ${lim}초)" >&2
-    rc=0; refs="$(_rd_run_limited "$lim" "$err" env GIT_TERMINAL_PROMPT=0 git -C "$repo" ls-remote --tags "$remote")" || rc=$?
+    rc=0; refs=""; why=""
+    err="$(mktemp "${TMPDIR:-/tmp}/rd-lsr-err.XXXXXX")" || err=/dev/null
+    # 임시 파일은 열자마자 지우고 fd 로만 씁니다 — 조회 도중 신호로 끝나도 남지 않습니다(_rd_run_limited 의 설명).
+    {
+      [[ "$err" == /dev/null ]] || rm -f "$err"
+      refs="$(_rd_run_limited "$lim" "&4" env GIT_TERMINAL_PROMPT=0 git -C "$repo" ls-remote --tags "$remote")" || rc=$?
+      [[ "$rc" == 0 ]] || why="$(head -1 <&5)"
+      :
+    } 4>"$err" 5<"$err" || { [[ "$err" == /dev/null ]] || rm -f "$err"; rc=1; }
     if [[ "$rc" != 0 ]]; then
       if [[ "$rc" == 124 ]]; then
         echo "submodule ${disp}: 원격 ${remote} tag 조회가 ${lim}초 안에 끝나지 않아 멈췄습니다 — 이 원격의 tag 는 push 근거로 쓰지 않습니다" >&2
       else
-        echo "submodule ${disp}: 원격 ${remote} tag 조회 실패 — 이 원격의 tag 는 push 근거로 쓰지 않습니다 ($(head -1 "$err" 2>/dev/null))" >&2
+        echo "submodule ${disp}: 원격 ${remote} tag 조회 실패 — 이 원격의 tag 는 push 근거로 쓰지 않습니다 (${why})" >&2
       fi
       continue
     fi
@@ -551,7 +626,6 @@ _rd_unpushed_commits() {
       git -C "$repo" cat-file -e "${oid}^{commit}" 2>/dev/null && excl+=("$oid")
     done <<<"$refs"
   done < <(git -C "$repo" remote 2>/dev/null)
-  [[ "$err" == /dev/null ]] || rm -f "$err"
   [[ "${#excl[@]}" -gt 0 ]] || { printf '%s\n' "$out"; return 0; }
   out="$(git -C "$repo" rev-list --all --not --remotes "${excl[@]}" 2>/dev/null)" || return 1
   [[ -z "$out" || -z "$keeper" ]] || out="$(printf '%s\n' "$out" | _rd_keeper_drop "$keeper")" || return 1
@@ -561,9 +635,12 @@ _rd_unpushed_commits() {
 # rd_submodule_tree_clean <path> [--require-pushed] — 최상위와 초기화된 모든 깊이의 submodule 을 검사한다.
 # 0: clean / 1: dirty — stdout 한 줄 `<원인>\t<경로>`, 원인 ∈ changes · unrecorded-commit · unpushed.
 # 판정 불가(명령 실패)도 1 이며 `changes` 로 보고한다.
-rd_submodule_tree_clean() {
-  local wt="$1" req="${2:-}" list tl smp disp head idx st repo main="" keeper
-  list="$(mktemp "${TMPDIR:-/tmp}/rd-wt-sub.XXXXXX")" || { printf 'changes\t.\n'; return 1; }
+# 몸통이 하위 셸이라 도중에 신호로 끝나도 그 셸의 EXIT trap 이 임시 파일을 지웁니다(부른 셸의 trap 은 그대로입니다).
+# 경로는 local 이 아닌 _RD_TMP 에 둡니다 — 신호 trap 의 exit 때는 local 이 먼저 풀려 EXIT trap 이 읽지 못합니다.
+rd_submodule_tree_clean() (
+  local wt="$1" req="${2:-}" list="" tl smp disp head idx st repo main="" keeper
+  _RD_TMP=""; trap '[[ -z "$_RD_TMP" ]] || rm -rf "$_RD_TMP"' EXIT; trap 'exit 143' TERM; trap 'exit 129' HUP
+  _RD_TMP="$(mktemp "${TMPDIR:-/tmp}/rd-wt-sub.XXXXXX")" && list="$_RD_TMP" || { printf 'changes\t.\n'; return 1; }
   # 한 레코드 = toplevel \0 sm_path \0 displaypath \0 HEAD \0 (경로의 개행·탭에 안전하도록 NUL 구분)
   # 미push 판정에서 커밋을 이미 보존한 곳으로 볼 기본 체크아웃(주 worktree). <wt> 자신이면 쓰지 않는다.
   if [[ "$req" == "--require-pushed" ]]; then
@@ -572,42 +649,41 @@ rd_submodule_tree_clean() {
   fi
   if ! git -C "$wt" submodule foreach --recursive --quiet \
         'printf "%s\0%s\0%s\0%s\0" "$toplevel" "$sm_path" "$displaypath" "$(git rev-parse HEAD)"' > "$list" 2>/dev/null; then
-    rm -f "$list"; printf 'changes\t.\n'; return 1
+    printf 'changes\t.\n'; return 1
   fi
   # 최상위 저장소의 수정·미추적 파일, 그리고 스테이징만 된 gitlink 변경(--ignore-submodules=all 이 숨김)
   if ! st="$(git -C "$wt" status --porcelain --untracked-files=normal --ignore-submodules=all 2>/dev/null)" || [[ -n "$st" ]] \
      || ! git -C "$wt" diff --cached --quiet --ignore-submodules=none 2>/dev/null; then
-    rm -f "$list"; printf 'changes\t.\n'; return 1
+    printf 'changes\t.\n'; return 1
   fi
   while IFS= read -r -d '' tl && IFS= read -r -d '' smp && IFS= read -r -d '' disp && IFS= read -r -d '' head; do
     repo="$wt/$disp"
     if ! st="$(git -C "$repo" status --porcelain --untracked-files=normal --ignore-submodules=all 2>/dev/null)" || [[ -n "$st" ]] \
        || ! git -C "$repo" diff --cached --quiet --ignore-submodules=none 2>/dev/null; then
-      rm -f "$list"; printf 'changes\t%s\n' "$disp"; return 1
+      printf 'changes\t%s\n' "$disp"; return 1
     fi
     # 체크아웃 HEAD 대 상위 인덱스 gitlink
     if ! idx="$(GIT_LITERAL_PATHSPECS=1 git -C "$tl" ls-files -s -- "$smp" 2>/dev/null)"; then
-      rm -f "$list"; printf 'changes\t%s\n' "$disp"; return 1
+      printf 'changes\t%s\n' "$disp"; return 1
     fi
     idx="${idx#* }"; idx="${idx%% *}"
     if [[ -z "$idx" || "$idx" != "$head" ]]; then
-      rm -f "$list"; printf 'unrecorded-commit\t%s\n' "$disp"; return 1
+      printf 'unrecorded-commit\t%s\n' "$disp"; return 1
     fi
     if [[ "$req" == "--require-pushed" ]]; then
       # 기본 체크아웃의 같은 경로가 초기화된 submodule 저장소일 때만 keeper 로 쓴다(빈 디렉터리면 상위 저장소를 잡으므로 최상위 대조).
       keeper=""
       if [[ -n "$main" ]] && _rd_is_repo_root "$main/$disp"; then keeper="$main/$disp"; fi
       if ! st="$(_rd_unpushed_commits "$repo" "$disp" "$keeper")"; then
-        rm -f "$list"; printf 'changes\t%s\n' "$disp"; return 1
+        printf 'changes\t%s\n' "$disp"; return 1
       fi
       if [[ -n "$st" ]]; then
-        rm -f "$list"; printf 'unpushed\t%s\n' "$disp"; return 1
+        printf 'unpushed\t%s\n' "$disp"; return 1
       fi
     fi
   done < "$list"
-  rm -f "$list"
   return 0
-}
+)
 
 # rd_worktree_has_submodule <path> — 0: 초기화된 submodule 이 있음 / 1: 없음.
 # 조회 자체가 실패하면 0(있음으로 간주)입니다 — 있음 쪽이 더 많은 검사를 거치는 안전한 쪽입니다.
@@ -675,53 +751,55 @@ _rd_realdir() {
 # 대상: `ls-files --others`(무시된 파일 포함, --exclude-standard 없음) 중 `<세션>/turns/` 아래 경로.
 # 설치는 같은 폴더 임시 파일 → cmp → 하드 링크(`ln`, 대상이 있으면 실패)이고, 끝에 정확한 대상 경로가
 # 링크가 아닌 일반 파일이며 원본과 같은지 다시 봅니다 — macOS `ln` 은 대상이 디렉터리면 그 안에 링크하고 0 을 돌려줍니다.
-rd_worktree_carry_review_turns() {
-  local wt="$1" main wtr list rel src dst dir rdir tmp name n=0
+# 몸통이 하위 셸이라 도중에 신호로 끝나도 그 셸의 EXIT trap 이 임시 파일을 지웁니다(부른 셸의 trap 은 그대로입니다).
+# 경로는 local 이 아닌 _RD_TMP 에 둡니다 — 신호 trap 의 exit 때는 local 이 먼저 풀려 EXIT trap 이 읽지 못합니다.
+rd_worktree_carry_review_turns() (
+  local wt="$1" main wtr list="" rel src dst dir rdir tmp="" name n=0
   wtr="$(_rd_realdir "$wt" && printf x)" && wtr="${wtr%x}" || { _rd_carry_fail "." "worktree 경로를 열 수 없음"; return 1; }
   main="$(_rd_main_checkout "$wtr" && printf x)" && main="${main%x}" || { _rd_carry_fail "." "기본 체크아웃을 찾지 못함"; return 1; }
   [[ "$main" == "$wtr" ]] && return 0
-  list="$(mktemp "${TMPDIR:-/tmp}/rd-turns.XXXXXX")" || { _rd_carry_fail "." "임시 파일을 만들지 못함"; return 1; }
+  _RD_TMP="" _RD_TMP2=""; trap '[[ -z "$_RD_TMP$_RD_TMP2" ]] || rm -f ${_RD_TMP:+"$_RD_TMP"} ${_RD_TMP2:+"$_RD_TMP2"}' EXIT; trap 'exit 143' TERM; trap 'exit 129' HUP
+  _RD_TMP="$(mktemp "${TMPDIR:-/tmp}/rd-turns.XXXXXX")" && list="$_RD_TMP" || { _rd_carry_fail "." "임시 파일을 만들지 못함"; return 1; }
   if ! git -C "$wtr" ls-files -z --others -- "$RD_TURNS_PREFIX" > "$list" 2>/dev/null; then
-    rm -f "$list"; _rd_carry_fail "." "추적되지 않은 파일 목록을 읽지 못함"; return 1
+    _rd_carry_fail "." "추적되지 않은 파일 목록을 읽지 못함"; return 1
   fi
   while IFS= read -r -d '' rel; do
     [[ "$rel" == "$RD_TURNS_PREFIX"* ]] || continue
     [[ "${rel#"$RD_TURNS_PREFIX"}" =~ ^[^/]+/turns/ ]] || continue
     src="$wtr/$rel"; dst="$main/$rel"
     if [[ -L "$src" || ! -f "$src" ]]; then
-      rm -f "$list"; _rd_carry_fail "$rel" "원본이 일반 파일이 아님"; return 1
+      _rd_carry_fail "$rel" "원본이 일반 파일이 아님"; return 1
     fi
     # 경로 조각은 명령 치환(`basename`·`dirname`) 없이 매개변수 확장으로 나눕니다 — 명령 치환은 이름 끝 개행을 지웁니다.
     name="${rel##*/}"; dir="$main/${rel%/*}"
     if ! mkdir -p "$dir" 2>/dev/null || ! rdir="$(_rd_realdir "$dir" && printf x)"; then
-      rm -f "$list"; _rd_carry_fail "$rel" "대상 폴더를 만들 수 없음"; return 1
+      _rd_carry_fail "$rel" "대상 폴더를 만들 수 없음"; return 1
     fi
     rdir="${rdir%x}"
     if [[ "$rdir/" != "$main/"* || "$rdir/" == "$wtr/"* ]]; then
-      rm -f "$list"; _rd_carry_fail "$rel" "대상 폴더가 기본 체크아웃 밖이나 지울 worktree 를 가리킴(${rdir})"; return 1
+      _rd_carry_fail "$rel" "대상 폴더가 기본 체크아웃 밖이나 지울 worktree 를 가리킴(${rdir})"; return 1
     fi
     dst="$rdir/$name"
     if [[ -e "$dst" || -L "$dst" ]]; then
       if [[ ! -L "$dst" && -f "$dst" ]] && cmp -s "$src" "$dst"; then continue; fi
-      rm -f "$list"; _rd_carry_fail "$rel" "기본 체크아웃에 다른 내용이 있어 덮어쓰지 않음"; return 1
+      _rd_carry_fail "$rel" "기본 체크아웃에 다른 내용이 있어 덮어쓰지 않음"; return 1
     fi
-    tmp="$(mktemp "$rdir/.rd-turn.XXXXXX" 2>/dev/null)" || { rm -f "$list"; _rd_carry_fail "$rel" "임시 파일을 만들 수 없음"; return 1; }
+    _RD_TMP2="$(mktemp "$rdir/.rd-turn.XXXXXX" 2>/dev/null)" && tmp="$_RD_TMP2" || { _rd_carry_fail "$rel" "임시 파일을 만들 수 없음"; return 1; }
     if ! cp -p "$src" "$tmp" 2>/dev/null || ! cmp -s "$src" "$tmp"; then
-      rm -f "$tmp" "$list"; _rd_carry_fail "$rel" "복사 실패"; return 1
+      _rd_carry_fail "$rel" "복사 실패"; return 1
     fi
     ln "$tmp" "$dst" 2>/dev/null || true
     # 대상이 그사이 디렉터리로 생겼으면 ln 이 안쪽에 임시 이름으로 링크를 만듭니다 — 그 링크를 지웁니다.
     [[ -d "$dst" && ! -L "$dst" && -f "$dst/${tmp##*/}" ]] && rm -f "$dst/${tmp##*/}"
     rm -f "$tmp"
     if [[ -L "$dst" || ! -f "$dst" ]] || ! cmp -s "$src" "$dst"; then
-      rm -f "$list"; _rd_carry_fail "$rel" "기본 체크아웃에 다른 내용이 있어 덮어쓰지 않음"; return 1
+      _rd_carry_fail "$rel" "기본 체크아웃에 다른 내용이 있어 덮어쓰지 않음"; return 1
     fi
     n=$((n + 1))
   done < "$list"
-  rm -f "$list"
   [[ "$n" -gt 0 ]] && printf '리뷰 턴 파일 %d개를 기본 체크아웃(%s)으로 옮겼습니다\n' "$n" "$main" >&2
   return 0
-}
+)
 
 # _rd_turns_unlock <wt> — <wt> 가 턴 파일 보존 잠금(이유 머리 RD_TURNS_LOCK_REASON)으로 잠겼으면 풉니다.
 #   0: 풀었거나 그 잠금이 아님(다른 이유의 잠금은 건드리지 않고 git 이 제거를 거부하게 둡니다) / 1: 풀지 못함.
@@ -778,19 +856,22 @@ _rd_ign_live_copy() {
 # _rd_ign_collect <wt> <출력 파일> — 사용자 무시 파일의 상대 경로를 NUL 구분으로 <출력 파일> 에 씁니다(최상위 먼저, 저장소마다 git 순서).
 #   0: 조회함(없으면 빈 파일) / 1: 조회 실패(stdout: 사유). <wt> 가 기본 체크아웃 자신이면 빈 파일로 0.
 #   임시 파일 쓰기가 하나라도 실패하면 목록이 빠졌을 수 있으므로 조회 실패로 봅니다(빈 목록이면 worktree 를 지우기 때문입니다).
-_rd_ign_collect() {
-  local wt="$1" out="$2" wtr main subs st top chk disp repo ent rel name pats src_ ln_ pat path rc=0 we=0 skip ntop=0 nrec=0
+# 몸통이 하위 셸이라 도중에 신호로 끝나도 그 셸의 EXIT trap 이 임시 파일을 지웁니다(부른 셸의 trap 은 그대로입니다).
+# 경로는 local 이 아닌 _RD_TMP 에 둡니다 — 신호 trap 의 exit 때는 local 이 먼저 풀려 EXIT trap 이 읽지 못합니다.
+_rd_ign_collect() (
+  local wt="$1" out="$2" wtr main d="" subs st top chk disp repo ent rel name pats src_ ln_ pat path rc=0 we=0 skip ntop=0 nrec=0
   : > "$out" || { printf '임시 파일을 쓸 수 없음'; return 1; }
   wtr="$(_rd_realdir "$wt" && printf x)" && wtr="${wtr%x}" || { printf 'worktree 경로를 열 수 없음'; return 1; }
   main="$(_rd_main_checkout "$wtr" && printf x)" && main="${main%x}" || main=""
   [[ -n "$main" && "$main" == "$wtr" ]] && return 0
-  subs="$(mktemp "${TMPDIR:-/tmp}/rd-ign.XXXXXX")" || { printf '임시 파일을 만들 수 없음'; return 1; }
-  st="$(mktemp "${TMPDIR:-/tmp}/rd-ign.XXXXXX")" || { rm -f "$subs"; printf '임시 파일을 만들 수 없음'; return 1; }
-  top="$(mktemp "${TMPDIR:-/tmp}/rd-ign.XXXXXX")" || { rm -f "$subs" "$st"; printf '임시 파일을 만들 수 없음'; return 1; }
-  chk="$(mktemp "${TMPDIR:-/tmp}/rd-ign.XXXXXX")" || { rm -f "$subs" "$st" "$top"; printf '임시 파일을 만들 수 없음'; return 1; }
+  _RD_TMP=""; trap '[[ -z "$_RD_TMP" ]] || rm -rf "$_RD_TMP"' EXIT; trap 'exit 143' TERM; trap 'exit 129' HUP
+  _RD_TMP="$(mktemp -d "${TMPDIR:-/tmp}/rd-ign.XXXXXX")" || { printf '임시 파일을 만들 수 없음'; return 1; }
+  d="$_RD_TMP"
+  subs="$d/subs"; st="$d/st"; top="$d/top"; chk="$d/chk"
+  : > "$top" && : > "$chk" || { printf '임시 파일을 만들 수 없음'; return 1; }
   printf '.\0' > "$subs" || we=1
   if ! git -C "$wtr" submodule foreach --recursive --quiet 'printf "%s\0" "$displaypath"' >> "$subs" 2>/dev/null; then
-    rm -f "$subs" "$st" "$top" "$chk"; printf 'submodule 목록을 읽지 못함'; return 1
+    printf 'submodule 목록을 읽지 못함'; return 1
   fi
   while IFS= read -r -d '' disp; do
     repo="$wtr"; [[ "$disp" != "." ]] && repo="$wtr/$disp"
@@ -822,15 +903,15 @@ _rd_ign_collect() {
     done < "$st"
   done < "$subs"
   if [[ "$rc" -ne 0 ]]; then
-    rm -f "$subs" "$st" "$top" "$chk"; printf '무시 파일 목록을 읽지 못함'; return 1
+    printf '무시 파일 목록을 읽지 못함'; return 1
   fi
   if [[ "$we" -ne 0 ]]; then
-    rm -f "$subs" "$st" "$top" "$chk"; printf '무시 파일 목록을 임시 파일에 쓰지 못함'; return 1
+    printf '무시 파일 목록을 임시 파일에 쓰지 못함'; return 1
   fi
   if [[ -s "$top" ]]; then
     # -n: 모든 입력에 레코드(출처·줄·패턴·경로)를 내서 칸 정렬이 어긋나지 않게 합니다.
     if ! git -C "$wtr" check-ignore -v -n -z --stdin < "$top" > "$st" 2>/dev/null; then
-      rm -f "$subs" "$st" "$top" "$chk"; printf '무시 원인 패턴을 읽지 못함'; return 1
+      printf '무시 원인 패턴을 읽지 못함'; return 1
     fi
     pats="$(_rd_ign_workflow_patterns)"
     while IFS= read -r -d '' src_ && IFS= read -r -d '' ln_ && IFS= read -r -d '' pat && IFS= read -r -d '' path; do
@@ -844,26 +925,27 @@ _rd_ign_collect() {
     done < "$st"
   fi
   cat "$chk" >> "$out" || we=1
-  rm -f "$subs" "$st" "$top" "$chk"
   # check-ignore 가 입력 경로마다 레코드 하나를 내지 않았으면(-n) 일부를 판정하지 않은 것입니다.
   [[ "$nrec" -eq "$ntop" ]] || { printf '무시 원인 패턴을 모두 읽지 못함'; return 1; }
   [[ "$we" -eq 0 ]] || { printf '무시 파일 목록을 임시 파일에 쓰지 못함'; return 1; }
   return 0
-}
+)
 
 # rd_worktree_user_ignored [--list] <wt> — <wt> 에 사용자 무시 파일이 있는지 봅니다.
 #   판정: 0 없음 / 1 있음 또는 조회 실패(stdout 한 줄: `ignored<TAB><개수><TAB><앞 5개 경로, …[ 외 N개]>`, 조회 실패면 개수 `-`).
 #   --list: 사용자 무시 파일 전부를 한 줄에 하나씩(0 없음 / 1 있음 / 2 조회 실패, stderr 한 줄). 사람이 보류 사유를 확인할 때 씁니다.
 #   경로의 TAB·개행은 공백으로 바꿔 한 줄을 지킵니다.
-rd_worktree_user_ignored() {
-  local list=0 f why rc=0 n=0 rel shown preview=""
+# 몸통이 하위 셸이라 도중에 신호로 끝나도 그 셸의 EXIT trap 이 임시 파일을 지웁니다(부른 셸의 trap 은 그대로입니다).
+# 경로는 local 이 아닌 _RD_TMP 에 둡니다 — 신호 trap 의 exit 때는 local 이 먼저 풀려 EXIT trap 이 읽지 못합니다.
+rd_worktree_user_ignored() (
+  local list=0 f="" why rc=0 n=0 rel shown preview=""
   if [[ "${1:-}" == "--list" ]]; then list=1; shift; fi
-  f="$(mktemp "${TMPDIR:-/tmp}/rd-ign.XXXXXX")" || {
+  _RD_TMP=""; trap '[[ -z "$_RD_TMP" ]] || rm -rf "$_RD_TMP"' EXIT; trap 'exit 143' TERM; trap 'exit 129' HUP
+  _RD_TMP="$(mktemp "${TMPDIR:-/tmp}/rd-ign.XXXXXX")" && f="$_RD_TMP" || {
     if [[ "$list" -eq 1 ]]; then echo "rd_worktree_user_ignored: 임시 파일을 만들 수 없음" >&2; return 2; fi
     printf 'ignored\t-\t임시 파일을 만들 수 없음\n'; return 1; }
   why="$(_rd_ign_collect "$1" "$f")" || rc=$?
   if [[ "$rc" -ne 0 ]]; then
-    rm -f "$f"
     if [[ "$list" -eq 1 ]]; then echo "rd_worktree_user_ignored: ${why}" >&2; return 2; fi
     printf 'ignored\t-\t%s\n' "${why//[$'\t\n']/ }"; return 1
   fi
@@ -876,13 +958,12 @@ rd_worktree_user_ignored() {
       preview="${preview:+${preview}, }${shown}"
     fi
   done < "$f"
-  rm -f "$f"
   [[ "$n" -eq 0 ]] && return 0
   [[ "$list" -eq 1 ]] && return 1
   [[ "$n" -gt 5 ]] && preview="${preview} 외 $((n - 5))개"
   printf 'ignored\t%d\t%s\n' "$n" "$preview"
   return 1
-}
+)
 
 # rd_worktree_prepare_remove <wt> — worktree 를 지우기 전 단계. 사용자 무시 파일이 있으면 아무것도 하지 않고 멈춥니다(턴 파일 복사·
 # 잠금 해제도 하지 않음 — 보류할 worktree 의 잠금을 풀어 두면 옛 정리 함수가 지울 수 있습니다). 없으면 턴 파일을 기본 체크아웃으로
@@ -1005,6 +1086,7 @@ rd_submodule_checkout_sync() {
   local wt="$1" oid="$2" raw rec path meta sline disp="" repo blocked mismatch reason cmd upd first
   local qwt qpath rc subs ent
   raw="$(mktemp "${TMPDIR:-/tmp}/rd-sync-ls.XXXXXX")" || return 1
+  _ARCHIVE_TMPS+=("$raw")  # 도중에 끊기면 부른 archive.sh 의 EXIT trap 이 지웁니다(아래 subs 도 같음)
   git -C "$wt" ls-tree -r -z "$oid" > "$raw" 2>/dev/null || { rm -f "$raw"; return 1; }
   qwt="$(printf '%q' "$wt")"
   while IFS= read -r -d '' rec; do
@@ -1024,6 +1106,7 @@ EOF2
       [[ "$mismatch" == 1 ]] || continue
       # 갱신이 옮길 수 있는 저장소 목록: 직접 submodule 자신("") + 초기화된 모든 깊이의 중첩 저장소(NUL 구분 displaypath).
       subs="$(mktemp "${TMPDIR:-/tmp}/rd-sync-sub.XXXXXX")" || subs=""
+      [[ -z "$subs" ]] || _ARCHIVE_TMPS+=("$subs" "$subs.err" "$subs.ferr")
       if [[ -z "$subs" ]]; then
         blocked="failed"; upd="임시 파일 생성 실패"
       elif ! git -C "$wt/$path" submodule foreach --recursive --quiet 'printf "%s\0" "$displaypath"' > "$subs" 2> "$subs.err"; then

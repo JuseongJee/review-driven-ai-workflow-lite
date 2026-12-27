@@ -877,6 +877,7 @@ archive_publish_content_check() {
 
   td="$(mktemp -d)" || { echo "archive_publish_content_check: 임시 디렉터리 생성 실패 (mktemp rc≠0, TMPDIR='${TMPDIR:-}')" >&2; return 2; }
   [[ -n "$td" && -d "$td" ]] || { echo "archive_publish_content_check: 임시 디렉터리 경로 검증 실패 (TMPDIR='${TMPDIR:-}')" >&2; return 2; }
+  _ARCHIVE_TMPS+=("$td")  # 도중에 끊기면 archive.sh 의 EXIT trap 이 지웁니다
 
   # 이 함수 안의 `rm -rf "$td"` 정리 지점들에는 빈 값 방어를 따로 붙이지 않습니다 —
   # 생성 가드가 여기 한 곳이고 모든 정리가 같은 함수 안이므로, 가드를 통과하지 않고

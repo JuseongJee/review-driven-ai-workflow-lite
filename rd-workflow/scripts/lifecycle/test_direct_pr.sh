@@ -157,6 +157,7 @@ mk_direct() {
 #   $FAKE/prs.tsv    `url<TAB>state<TAB>base<TAB>head-oid<TAB>merge-oid<TAB>mergeable<TAB>review<TAB>headref`
 #                    (pr create 가 행을 더하고 head-oid 는 $FAKE_GH_ORIGIN 의 그 브랜치 OID. 테스트가 칸을 바꿈 — fake_merge 등)
 #   $FAKE/title · body   마지막 pr create·edit 의 --title · --body-file 내용
+#   FAKE_GH_HANG=<하위 명령>   그 하위 명령에서 $FAKE/hang 에 자기 PID 를 쓰고 멈춤(조회 도중 중단 시험용)
 #   FAKE_GH_FAIL=<하위 명령>   그 하위 명령(list|view|create|edit|reopen)을 rc 1 로 실패시킴
 FAKE="$TMP/fakegh"; FAKEBIN="$TMP/fakebin"
 setup_fake_gh() {
@@ -169,6 +170,7 @@ setup_fake_gh() {
 #!/usr/bin/env bash
 F="$FAKE_GH_DIR"
 printf '%s\n' "$*" >>"$F/log"
+[[ -n "${FAKE_GH_HANG:-}" && "$FAKE_GH_HANG" == "${2:-}" ]] && { echo $$ >"$F/hang"; exec /bin/sleep 600; }
 [[ "${FAKE_GH_FAIL:-}" == "${2:-}" ]] && { echo "fake gh: $1 $2 실패 주입" >&2; exit 1; }
 repo=""; head=""; state=""; base=""; title=""; bf=""; prev=""
 for a in "$@"; do
@@ -244,6 +246,9 @@ want() {
   [[ " ${DPR_SKIP_CASES:-} " == *" $1 "* ]] && return 1
   [[ -z "${DPR_TEST_CASES:-}" || " $DPR_TEST_CASES " == *" $1 "* ]]
 }
+# 사례 이름은 아래 `want <케이스> && …` 줄에서 읽습니다.
+source "$SCRIPT_DIR/../fixtures/case_filter.sh"
+rd_check_case_names DPR_TEST_CASES "$(sed -nE 's/^want (t_[a-z0-9_]+) && .*/\1/p' "$SCRIPT_DIR/test_direct_pr.sh")" || exit 2
 
 # 병렬 실행. 케이스 고르기(DPR_TEST_CASES·DPR_SKIP_CASES)도 DPR_SERIAL=1 도 없으면, 이 파일을 묶음마다 자식 프로세스로
 # 동시에 돌리고 결과를 모읍니다(test_team_publish.sh 와 같은 구조). 틀과 파생 상태(아래 snap_save)는 프로세스마다 따로 만듭니다.
@@ -254,17 +259,17 @@ want() {
 # 묶음 수를 줄이면 오히려 느려집니다. 새 케이스는 같은 준비를 쓰는 묶음에 넣습니다.
 if [[ -z "${DPR_TEST_CASES:-}${DPR_SKIP_CASES:-}${DPR_SERIAL:-}" ]]; then
   DPR_GROUPS=(
-    "t_mode_default_push t_push_mode_unchanged t_overlay_untouched t_sync_overlay_rc2 t_mode_bad_rc2 t_reject_nofr t_closed_linked_refs t_sync_tree_stage_sides t_mode_pr t_cleanup_commit t_published_cleanup t_cleanup_fail_restores t_pr_text_from_parent t_queue_pr_done t_queue_pr_p9_fail t_index_set_lock"
+    "t_mode_default_push t_push_mode_unchanged t_overlay_untouched t_sync_overlay_rc2 t_mode_bad_rc2 t_reject_nofr t_closed_linked_refs t_sync_tree_stage_sides t_mode_pr t_cleanup_commit t_published_cleanup t_cleanup_fail_restores t_pr_text_from_parent t_queue_pr_done t_queue_pr_p9_fail t_index_set_lock t_ignored_clash_case"
     "t_pr_publish t_open_pr_edited t_reject_no_remote t_reject_no_gh t_dry_run t_untracked_blocks t_remote_ahead_stops t_closed_pr_stops t_conflict_stops"
     "t_push_reject_rolls_back t_pr_create_fail_keeps t_pr_issue_warning_shown t_open_retries_pr t_open_on_hold_rc2 t_no_follow_tags t_resume_after_push t_cleanup_interrupt_hint t_list_after_push_fail"
-    "t_autosync_publish t_autosync_no_conflict t_autosync_fallback_config t_autosync_fallback_ignored t_autosync_fallback_verifysig t_autosync_resume t_autosync_queue_gate"
+    "t_autosync_publish t_autosync_no_conflict t_autosync_fallback_config t_autosync_fallback_ignored t_autosync_fallback_twins t_autosync_fallback_verifysig t_autosync_resume t_autosync_queue_gate"
     "t_open_edit_fail_retry t_check_states t_apply_merge t_apply_squash t_apply_rebase t_apply_not_merged t_apply_base_mismatch t_apply_head_mismatch t_apply_repo_mismatch"
     "t_apply_not_in_remote t_apply_tag_push_fail_retry t_queue_pr_republish_edit_fail t_rerun_after_apply t_rerun_after_push_hint t_reopen t_reopen_no_tmpdir t_reopen_merged_rc1 t_closed_rollback"
     "t_closed_pinned_head t_conflict_recover_republish t_list_pr_waiting t_list_gh_fail t_status_stdout_one_line t_evidence_squash_cleanup t_evidence_rebase_cleanup t_evidence_no_tag_inprogress t_sync_task_state_only"
-    "t_sync_gitlink_conflict t_sync_p9_pending t_published_head_long_chain t_sync_noop t_help_sync t_autosync_republish"
+    "t_sync_gitlink_conflict t_sync_p9_pending t_published_head_long_chain t_sync_noop t_help_sync t_autosync_republish t_interrupt_tmp"
     "t_sync_tree_records_only t_sync_tree_other_conflict t_sync_tree_unsupported t_published_head_chain t_published_head_rejects t_open_external_merge t_apply_empty_index_external t_apply_verified_list t_sync_reopen"
     "t_rerun_hint_sync_head t_sync_records_only t_sync_no_worktree t_sync_other_conflict t_sync_unsupported_config t_sync_dirty t_sync_not_waiting t_sync_remote_ahead t_sync_record_fail"
-    "t_sync_push_rejected t_sync_resume_after_push t_sync_resume_index t_sync_resume_local t_sync_merged_midway t_sync_ignored_file t_head_lag t_sync_finish_ff_only t_sync_finish_preserve"
+    "t_sync_push_rejected t_sync_resume_after_push t_sync_resume_index t_sync_resume_local t_sync_merged_midway t_sync_ignored_file t_sync_case_twins t_sync_case_twin_delete t_head_lag t_sync_finish_ff_only t_sync_finish_preserve"
     "t_sync_finish_other_branch t_sync_squash_mergeoptions t_sync_verifysig_stops t_sync_finish_verifysig t_sync_push_lease t_base_mismatch t_check_suggests_sync"
   )
   dpr_all="${DPR_GROUPS[*]}"; dpr_pids=(); dpr_n=${#DPR_GROUPS[@]}
@@ -1042,6 +1047,8 @@ t_queue_pr_republish_edit_fail() {
 }
 want t_queue_pr_republish_edit_fail && t_queue_pr_republish_edit_fail
 
+# bgalive <PID>: 이 셸이 띄워 아직 도는 자식인가. 끝난 자식의 PID 는 다른 시험이 새로 받을 수 있고 kill -0 은 그것과 구별하지 못해, 셸의 작업표로 가린다.
+bgalive() { [ -n "$1" ] || return 1; case $'\n'"$(jobs -pr)"$'\n' in *$'\n'"$1"$'\n'*) return 0 ;; esac; return 1; }
 # 색인 쓰기는 다른 lifecycle 명령이 tasks 락을 쥐고 있으면 기다리다 쓰지 않고 실패한다(공유 색인 갱신 손실 방지).
 t_index_set_lock() {
   local sd spid rc
@@ -1053,7 +1060,7 @@ t_index_set_lock() {
   eq "t_index_set_lock: 점유 중이면 rc 1" "$rc" "1"
   eq "t_index_set_lock: 색인 불변" "$(in_repo dpr_index_get "$SLUG" pr-url)" ""
   ok "t_index_set_lock: 점유 안내" "기록하지 못했습니다" "$(cat "$TMP/lock.err")"
-  kill "$spid" 2>/dev/null; wait "$spid" 2>/dev/null
+  bgalive "$spid" && kill "$spid" 2>/dev/null; wait "$spid" 2>/dev/null
   rm -rf "${sd:?}/tasks.lock"
   rc=0; ( cd "$R" && project_root="$R" && dpr_index_set "$SLUG" "pr-url=https://x/pull/9" ) || rc=$?
   eq "t_index_set_lock: 락이 풀리면 기록" "$(in_repo dpr_index_get "$SLUG" pr-url)" "https://x/pull/9"
@@ -1858,7 +1865,7 @@ t_sync_record_fail() {
   export RD_DPR_LOCK_WAIT=1
   run_pr sync --task "$SLUG"
   unset RD_DPR_LOCK_WAIT
-  kill "$spid" 2>/dev/null; wait "$spid" 2>/dev/null
+  bgalive "$spid" && kill "$spid" 2>/dev/null; wait "$spid" 2>/dev/null
   rm -rf "${sd:?}/tasks.lock"
   eq "t_sync_record_fail: rc 1" "$DPR_RC" "1"
   ok "t_sync_record_fail: 안내" "검증된 head 목록에 기록하지 못해 push 하지 않았습니다" "$(pr_out)"
@@ -2023,18 +2030,33 @@ t_sync_merged_midway() {
 }
 want t_sync_merged_midway && t_sync_merged_midway
 
+# clash_full [출력 파일] — 출력(기본 rd pr 의 것)이 안내한 「전체 목록 보기」 명령을 실행합니다. 안내가 없으면 빈 출력입니다.
+clash_full() { ( cd "$R" && eval "$(sed -n 's/^.*… 외 [0-9]*개 — 전체 목록 보기: //p' "${1:-$DPR_OUT}")" ) 2>&1; }
+# clash_move <목록> <디렉터리> — 목록의 파일만 작업 worktree 밖의 디렉터리로 옮깁니다.
+clash_move() {
+  local f
+  while IFS= read -r f; do
+    [[ -n "$f" ]] && mkdir -p "$2/$(dirname "$f")" && mv "$WT/$f" "$2/$f" || return 1
+  done <<<"$1"
+}
 # 기본 브랜치가 추적하기 시작한 경로에 작업 worktree 의 무시 파일이 있으면 push 전에 멈추고 파일을 덮지 않습니다.
 # 없으면 새는 실수: 상태 검사는 무시 파일을 보지 않아 깨끗하다고 보고, 마무리의 fast-forward 가 로컬에만 있던 파일을 덮습니다.
 t_sync_ignored_file() {
-  local s0 ex
+  local s0 ex i full sl sm rc z
   sync_fixture || { fail "t_sync_ignored_file: 준비 실패"; return; }
   set_pr_col 6 CONFLICTING
   # 같은 경로(rd-local.env), 접두 경로(기본 쪽 파일 slot ↔ 무시 디렉터리 안의 slot/한글), 상위 경로(기본 쪽 deep/x ↔ 무시 파일 deep) 세 가지를 함께 둡니다.
   # 한글 이름은 git 의 기본 경로 인용(core.quotePath)이 비교를 어긋나게 하지 않는지 봅니다.
+  # zz 아래 12개는 경로가 깁니다 — 목록이 4096바이트를 넘으면 git 오류 출력은 중간에서 잘립니다.
+  z="$(printf 'x%.0s' {1..200})"; z="zz/$z/$z"
+  # assets 는 작업 트리 밖 디렉터리로 가는 링크이고 그 안에 새 head 와 같은 이름의 파일이 있습니다 — 옮길 것은 링크 하나이고 밖의 파일이 아닙니다.
   ex="$(git -C "$WT" rev-parse --path-format=absolute --git-path info/exclude)" && mkdir -p "$(dirname "$ex")" "$WT/slot" \
     && printf 'rd-local.env\nslot\ndeep\n' >>"$ex" && echo "kept only locally" >"$WT/rd-local.env" && echo "secret" >"$WT/slot/한글" && echo "secret2" >"$WT/slot/문서" && echo "deep keep" >"$WT/deep" \
     && echo incoming >"$R/rd-local.env" && echo slot-file >"$R/slot" && mkdir -p "$R/deep" && echo x >"$R/deep/x" \
-    && git -C "$R" add -f rd-local.env slot deep/x && git -C "$R" commit -q -m "기본 쪽이 rd-local.env·slot·deep/x 추적" \
+    && printf 'zz\nassets\n' >>"$ex" && mkdir -p "$TMP/shared" "$R/assets" && echo shared >"$TMP/shared/f1" && ln -s "$TMP/shared" "$WT/assets" && echo incoming >"$R/assets/f1" \
+    && mkdir -p "$WT/$z" "$R/$z" \
+    && for i in 01 02 03 04 05 06 07 08 09 10 11 12; do echo "local $i" >"$WT/$z/$i" && echo incoming >"$R/$z/$i" || break; done \
+    && git -C "$R" add -f rd-local.env slot deep/x zz assets && git -C "$R" commit -q -m "기본 쪽이 rd-local.env·slot·deep/x·zz·assets 추적" \
     && git -C "$R" push -q origin main || { fail "t_sync_ignored_file: 준비 실패(무시 파일)"; return; }
   # 작업 worktree 의 복구 지점(ORIG_HEAD)은 refs_snap 에 잡히지 않으므로 따로 봅니다 — 서명 판정의 시험 병합이 덮어쓰지 않아야 합니다.
   git -C "$WT" update-ref ORIG_HEAD "$(git -C "$WT" rev-parse HEAD~1)" || { fail "t_sync_ignored_file: 준비 실패(ORIG_HEAD)"; return; }
@@ -2049,8 +2071,192 @@ t_sync_ignored_file() {
   ok "t_sync_ignored_file: 옮긴 뒤 재실행 안내" "작업 worktree 밖으로 옮긴 뒤 다시 실행하십시오" "$(pr_out)"
   eq "t_sync_ignored_file: ref 불변(원격 추적 ref 제외)" "$(refs_snap_nort)" "$s0"
   eq "t_sync_ignored_file: 파일 내용 보존" "$(cat "$WT/rd-local.env")|$(cat "$WT/slot/한글")|$(cat "$WT/deep")" "kept only locally|secret|deep keep"
+  # 겹친 파일은 17개(assets 링크·deep·rd-local.env·slot 아래 2개·zz 아래 12개)입니다. 10개만 보이고 끝나면 안내대로 옮겨도 다시 막힙니다.
+  ok "t_sync_ignored_file: 남은 수" "외 7개" "$(pr_out)"
+  no "t_sync_ignored_file: 11번째부터는 화면에 없음" "/07" "$(pr_out)"
+  full="$(clash_full)"
+  i="$(printf '%s\n' "$full" | grep -c .)"
+  eq "t_sync_ignored_file: 전체 목록 명령이 17개를 보임" "$i" "17"
+  [[ "$i" == 17 ]] || return
+  eq "t_sync_ignored_file: 링크는 링크 자체만 안내" "$(printf '%s\n' "$full" | grep '^assets')" "assets"
+  # 전체 목록의 파일만 옮기면 같은 명령이 끝까지 갑니다.
+  clash_move "$full" "$TMP/kept" || { fail "t_sync_ignored_file: 옮기기 실패"; return; }
+  sl="$(fr_tip)"
+  run_pr sync --task "$SLUG"
+  eq "t_sync_ignored_file: 전체 목록을 옮긴 뒤 rc 0" "$DPR_RC" "0"
+  # 마무리 이동에서 막힌 경우(push 뒤 파일이 다시 생김)도 같은 17개를 파일 단위로 알립니다.
+  # git 오류 출력은 긴 목록을 자르고 slot 아래 파일을 slot 한 줄로 묶습니다. slot/문서 는 무시하지 않는 미추적 파일로 바꿉니다.
+  sm="$(fr_tip)"
+  git -C "$WT" reset -q --keep "$sl" && cp -R "$TMP/kept/." "$WT/" && printf '!slot\nslot/한글\n' >>"$ex" || { fail "t_sync_ignored_file: 준비 실패(마무리)"; return; }
+  rc=0; dp_call _dp_sync_finish "$sm" >"$DPR_OUT" 2>&1 || rc=$?
+  eq "t_sync_ignored_file: 마무리 rc 1" "$rc" "1"
+  ok "t_sync_ignored_file: 마무리 멈춤 안내" "새 head 가 추적하는 경로에 있어 옮기지 않았습니다" "$(pr_out)"
+  ok "t_sync_ignored_file: 마무리 남은 수" "외 7개" "$(pr_out)"
+  eq "t_sync_ignored_file: 마무리 전체 목록이 push 전과 같음" "$(clash_full)" "$full"
+  clash_move "$full" "$TMP/kept2" || { fail "t_sync_ignored_file: 마무리 옮기기 실패"; return; }
+  rc=0; dp_call _dp_sync_finish "$sm" >"$DPR_OUT" 2>&1 || rc=$?
+  eq "t_sync_ignored_file: 마무리 재실행 rc 와 로컬 fr" "$rc|$(fr_tip)" "0|$sm"
+  eq "t_sync_ignored_file: 링크가 가리키는 밖의 파일 그대로" "$(cat "$TMP/shared/f1" 2>/dev/null)" "shared"
 }
 want t_sync_ignored_file && t_sync_ignored_file
+
+# 기본 쪽이 추적 파일 이름의 대소문자만 바꾼 경로는 겹친 파일이 아니고, 대소문자만 다른 무시 파일은 겹친 파일입니다(대소문자를 같게 보는 볼륨).
+# 없으면 새는 실수: git 은 통과하는 이름 변경을 막고 추적 파일을 옮기라고 하거나, 반대로 덮일 무시 파일을 놓칩니다.
+# 구분하는 볼륨에서는 서로 다른 파일이라 이름이 똑같은 무시 파일(Foo)만 겹칩니다.
+t_ignored_clash_case() {
+  local r="$TMP/case" old new both one b x want out rc=0 g=0
+  # head/x: 이 볼륨에서 HEAD 는 커밋이면서 있는 경로입니다 — git diff 가 둘을 가르지 못하면 목록 대신 읽기 실패 안내만 나옵니다.
+  git init -q -b main "$r" && mkdir "$r/dir" "$r/head" && echo 1 >"$r/head/x" && echo 1 >"$r/foo" && echo 1 >"$r/dir/a" && echo 1 >"$r/top" && ln -s nowhere "$r/lnk" \
+    && git -C "$r" add -A && git -C "$r" commit -q -m old || { fail "t_ignored_clash_case: 준비 실패"; return; }
+  old="$(git -C "$r" rev-parse HEAD)"; b="$(echo 2 | git -C "$r" hash-object -w --stdin)"
+  # 새 head 의 트리는 임시 색인으로 만듭니다 — foo→Foo(내용도 바뀜), dir/a→Dir/a, 깨진 링크 lnk→Lnk, 파일 top→디렉터리 Top, 새 파일 Dir/b·bar
+  export GIT_INDEX_FILE="$TMP/case.idx"
+  for x in Foo Dir/a Dir/b Top/x Top/y bar; do git -C "$r" -c core.ignorecase=false update-index --add --cacheinfo "100644,$b,$x"; done
+  git -C "$r" -c core.ignorecase=false update-index --add --cacheinfo "120000,$(git -C "$r" rev-parse HEAD:lnk),Lnk"
+  new="$(git -C "$r" commit-tree "$(git -C "$r" write-tree)" -p "$old" -m new)"
+  # foo 를 둔 채 Foo 를, dir/a 대신 Dir/a·DIR/a 를, 파일 top 대신 파일 TOP 과 top/x 를, head/x 대신 Head/x 와 파일 hEad 를 더한 head — 이름 변경이 아니고, 이동하면 한 자리를
+  # 두 이름이 나눠 써 작업 트리에 수정이 남습니다. 줄바꿈이 든 이름과 글자 그대로 \n 이 든 이름, 그 표기를 글자 그대로 쓴 이름은 서로 다른 파일이므로 따로 안내해야 합니다.
+  git -C "$r" read-tree HEAD && git -C "$r" rm -q --cached dir/a top head/x
+  for x in Foo Dir/a DIR/a TOP top/x Head/x hEad $'n\nl' 'n\nl' "\$'n\\nl'"; do git -C "$r" -c core.ignorecase=false update-index --add --cacheinfo "100644,$b,$x"; done
+  both="$(git -C "$r" commit-tree "$(git -C "$r" write-tree)" -p "$old" -m both)"
+  unset GIT_INDEX_FILE
+  if [[ -e "$r/FOO" ]]; then
+    for x in $'n\nl' 'n\nl' "\$'n\\nl'"; do echo local >"$r/$x"; done
+    out="$(dpr_ignored_clash "$r" "$r" HEAD "$both")" || rc=$?
+    eq "t_ignored_clash_case: 추적 파일 자리는 겹친 파일로 세지 않음" "$rc|$out" "1|\$'n\\nl'"$'\n'"\\\$\\'n\\\\nl\\'"$'\nn\\nl'; rc=0
+    # Dir/a·DIR/a 는 내용이 같아 한 자리를 나눠 써도 수정이 남지 않으므로 나오지 않습니다.
+    out="$(dpr_case_twins "$r" "$r" HEAD "$both")" || rc=$?
+    eq "t_ignored_clash_case: 함께 둘 수 없는 이름" "$rc|$out" $'1|Foo ↔ foo\nTOP ↔ top/\nhEad ↔ Head/'; rc=0
+    for x in $'n\nl' 'n\nl' "\$'n\\nl'"; do rm -f "$r/$x"; done
+  fi
+  printf '/dir/b\n/Bar\n' >>"$r/.git/info/exclude"; echo local >"$r/dir/b"; echo local >"$r/Bar"
+  want=$'Dir/b\nbar'
+  if [[ ! -e "$r/FOO" ]]; then printf '/Foo\n' >>"$r/.git/info/exclude"; echo local >"$r/Foo"; want=Foo; fi
+  out="$(dpr_ignored_clash "$r" "$r" HEAD "$new")" || rc=$?
+  eq "t_ignored_clash_case: 무시 파일만 겹침" "$rc|$out" "1|$want"
+  out="$(LC_ALL=C git -C "$r" merge -q --ff-only --no-overwrite-ignore "$new" 2>&1)" || g=$?
+  eq "t_ignored_clash_case: git 이 멈추는 파일과 같음" "$g|$(printf '%s\n' "$out" | sed -n 's/^	//p')" "1|$want"
+  while IFS= read -r x; do rm -f "$r/$x"; done <<<"$want"
+  rc=0; out="$(dpr_ignored_clash "$r" "$r" HEAD "$new")" || rc=$?
+  eq "t_ignored_clash_case: 무시 파일이 없으면 겹침 없음" "$rc|$out" "0|"
+  # 내용이 같은 두 이름(foo·Foo)은 옮긴 뒤 수정이 남지 않으므로 막지 않습니다. 이미 push 한 head 를 이어 갈 때는 옮기고 남는 수정을 알립니다.
+  git -C "$r" reset -q --hard "$old" && export GIT_INDEX_FILE="$TMP/case.idx" && git -C "$r" read-tree HEAD \
+    && git -C "$r" -c core.ignorecase=false update-index --add --cacheinfo "100644,$(git -C "$r" rev-parse HEAD:foo),Foo" \
+    && x="$(git -C "$r" commit-tree "$(git -C "$r" write-tree)" -p "$old" -m same)" || fail "t_ignored_clash_case: 준비 실패(같은 내용)"
+  unset GIT_INDEX_FILE
+  rc=0; out="$(dpr_case_twins "$r" "$r" HEAD "$x" && dpr_ignored_clash "$r" "$r" HEAD "$x" && dpr_ff_move "$r" "$x" 2>&1)" || rc=$?
+  eq "t_ignored_clash_case: 내용이 같은 두 이름은 통과" "$rc|$out|$(git -C "$r" status --porcelain)" "0||"
+  # 그 둘 가운데 하나를 지우는 이동 — git 이 함께 지운 남은 이름(Foo)의 파일을 되살리되, 옮기기 전에 사용자가 지운 파일은 되살리지 않습니다.
+  if [[ -e "$r/.GIT" ]]; then
+    export GIT_INDEX_FILE="$TMP/case.idx"; git -C "$r" read-tree "$x" && git -C "$r" -c core.ignorecase=false update-index --force-remove foo
+    one="$(git -C "$r" commit-tree "$(git -C "$r" write-tree)" -p "$x" -m one)"; unset GIT_INDEX_FILE
+    rc=0; out="$(dpr_ff_move "$r" "$one" 2>&1)" || rc=$?
+    eq "t_ignored_clash_case: 하나를 지워도 남은 이름은 디스크에 있음" "$rc|$out|$(git -C "$r" status --porcelain)|$(cat "$r/Foo" 2>/dev/null)" "0|||1"
+    # 되살리지 못하면(필터 실패) 없는 파일만, 있는 파일을 덮지 않는 명령으로 알립니다. git checkout 으로 안내하면 사용자의 수정이 사라집니다.
+    git -C "$r" reset -q --hard "$x"; git -C "$r" config filter.bad.clean cat; git -C "$r" config filter.bad.smudge false; git -C "$r" config filter.bad.required true; echo '/Foo filter=bad' >"$r/.git/info/attributes"
+    rc=0; out="$(dpr_ff_move "$r" "$one" 2>&1)" || rc=$?
+    eq "t_ignored_clash_case: 되살리지 못하면 덮지 않는 명령 안내" "$rc|$(git -C "$r" status --porcelain)|$(printf '%s\n' "$out" | sed 1d)" "0| D Foo|    git -C $r checkout-index -u -- Foo"
+    git -C "$r" config --remove-section filter.bad; : >"$r/.git/info/attributes"
+    git -C "$r" reset -q --hard "$x"; rm "$r/foo"
+    rc=0; out="$(dpr_ff_move "$r" "$one" 2>&1)" || rc=$?
+    eq "t_ignored_clash_case: 사용자가 지운 파일은 되살리지 않음" "$rc|$out|$(git -C "$r" status --porcelain)" "0|| D Foo"
+  fi
+  git -C "$r" reset -q --hard "$old"
+  # core.ignorecase 가 꺼져 있으면 git 은 추적 파일 foo 를 덮일 파일로 보고 멈춥니다 — 파일이 아니라 설정이 원인이라고 알려야 합니다.
+  if [[ -e "$r/.GIT" ]]; then
+    git -C "$r" config core.ignorecase false
+    rc=0; out="$(dpr_case_twins "$r" "$r" HEAD "$x")" || rc=$?
+    eq "t_ignored_clash_case: 설정이 꺼진 탓" "$rc|$out|$(dpr_ignored_clash "$r" "$r" HEAD "$x")" "2|foo ↔ Foo|"
+    rc=0; dpr_ff_move "$r" "$x" || rc=$?
+    eq "t_ignored_clash_case: 설정이 꺼진 탓이면 옮기지 않음" "$rc|$_DPR_FF_IC|$(git -C "$r" rev-parse HEAD)" "1|1|$old"
+    # 함께 둘 수 없는 이름이 있어도 설정이 꺼져 있으면 git 이 추적 파일의 폴더를 옮기라고 하므로, 이어 갈 때 설정부터 알립니다.
+    rc=0; dpr_ff_move "$r" "$both" || rc=$?
+    eq "t_ignored_clash_case: 이어 갈 때도 설정이 먼저" "$rc|$_DPR_FF_IC|$(git -C "$r" rev-parse HEAD)" "1|1|$old"
+    # 두 head 에 없고 디스크에만 있는 폴더 cache 의 철자가 새 경로 Cache/new 와 갈리면 옮긴 뒤 cache/new 가 추적하지 않는 파일로 남습니다.
+    # git 이 인용하는 문자(큰따옴표·역슬래시·한글)가 든 이름도 디스크의 이름과 같은 표기로 견줘야 합니다.
+    mkdir "$r/cache" "$r/q\"\\가" && export GIT_INDEX_FILE="$TMP/case.idx" && git -C "$r" read-tree HEAD && git -C "$r" update-index --add --cacheinfo "100644,$b,Cache/new" --add --cacheinfo "100644,$b,Q\"\\가/new" \
+      && x="$(git -C "$r" commit-tree "$(git -C "$r" write-tree)" -p "$old" -m disk)" || fail "t_ignored_clash_case: 준비 실패(디스크 폴더)"
+    unset GIT_INDEX_FILE
+    rc=0; out="$(dpr_case_twins "$r" "$r" HEAD "$x")" || rc=$?
+    eq "t_ignored_clash_case: 디스크에만 있는 폴더의 철자" "$rc|$out" $'2|cache ↔ Cache\nq"\\가 ↔ Q"\\가'
+    git -C "$r" config core.ignorecase true
+  fi
+  # 줄바꿈이나 0x01 이 든 추적 파일과 줄바꿈으로 끝나는 추적 링크(a…)도 무시 파일로 세지 않고, 같은 모양의 무시 파일(c…)은 계속 냅니다.
+  if [[ -e "$r/.GIT" ]]; then
+    for x in $'a\nb' $'a\001b'; do echo 1 >"$r/$x"; done
+    ln -s nowhere "$r/"$'a\n'; git -C "$r" add -- $'a\nb' $'a\001b' $'a\n' && git -C "$r" commit -q -m names; printf '/c*\n' >>"$r/.git/info/exclude"; for x in $'c\nd' $'c\001d'; do echo local >"$r/$x"; done; ln -s local "$r/"$'c\n'
+    export GIT_INDEX_FILE="$TMP/case.idx"; git -C "$r" read-tree HEAD
+    for x in $'A\n' $'C\n'; do git -C "$r" -c core.ignorecase=false update-index --add --cacheinfo "120000,$(git -C "$r" rev-parse HEAD:lnk),$x"; done
+    for x in $'A\nb' $'A\001b' $'C\nd' $'C\001d'; do git -C "$r" -c core.ignorecase=false update-index --add --cacheinfo "100644,$(git -C "$r" rev-parse HEAD:top),$x"; done
+    x="$(git -C "$r" commit-tree "$(git -C "$r" write-tree)" -p HEAD -m names2)"; unset GIT_INDEX_FILE
+    rc=0; out="$(dpr_ignored_clash "$r" "$r" HEAD "$x")" || rc=$?
+    eq "t_ignored_clash_case: 줄바꿈·0x01 이 든 이름" "$rc|$out" "1|\$'C\\n'"$'\n'"\$'C\\nd'"$'\nC\001d'
+    for x in $'c\n' $'c\nd' $'c\001d'; do rm -f "$r/$x"; done; git -C "$r" reset -q --hard "$old"
+  fi
+  rc=0; out="$(dpr_ff_move "$r" "$both" 2>&1)" || rc=$?
+  if [[ ! -e "$r/.GIT" ]]; then eq "t_ignored_clash_case: 구분하는 볼륨은 경고 없음" "$rc|$out|$(git -C "$r" status --porcelain)" "0||"
+  else ok "t_ignored_clash_case: 이동 뒤 남는 수정 경고" "    Foo ↔ foo" "$rc|$out"; fi
+}
+want t_ignored_clash_case && t_ignored_clash_case
+
+# twins_main <이름...> — 기본 쪽 원격에만 파일을 더한 커밋을 올립니다. 내용은 이름과 같습니다. 이름이 대소문자만 달라 $R 의 작업 트리에 둘 수 없으므로 임시 색인으로 만듭니다.
+twins_main() {
+  local x c om; om="$(og main)" && export GIT_INDEX_FILE="$TMP/twins.idx" && git -C "$R" read-tree "$om" || { unset GIT_INDEX_FILE; return 1; }
+  for x in "$@"; do git -C "$R" -c core.ignorecase=false update-index --add --cacheinfo "100644,$(printf '%s\n' "$x" | git -C "$R" hash-object -w --stdin),$x"; done
+  c="$(git -C "$R" commit-tree "$(git -C "$R" write-tree)" -p "$om" -m "기본 쪽 $*")"; unset GIT_INDEX_FILE
+  [[ -n "$c" ]] && git -C "$R" push -q origin "$c:refs/heads/main"
+}
+
+# 기본 쪽에 대소문자만 다른 두 이름이 있으면 push 전에 멈추고 그 두 이름을 알립니다. 하나를 지운 커밋이 올라오면 같은 명령이 끝까지 갑니다.
+# 없으면 새는 실수: sync 가 성공으로 끝났는데 작업 트리에 만들지 않은 삭제가 남고, git commit -a 에 그 삭제가 들어갑니다.
+t_sync_case_twins() {
+  local s0 om c
+  sync_fixture || { fail "t_sync_case_twins: 준비 실패"; return; }
+  set_pr_col 6 CONFLICTING; om="$(og main)"
+  twins_main twin/Name twin/name || { fail "t_sync_case_twins: 준비 실패(두 이름)"; return; }
+  s0="$(refs_snap_nort)"
+  run_pr sync --task "$SLUG"
+  if [[ ! -e "$WT/.GIT" ]]; then eq "t_sync_case_twins: 구분하는 볼륨은 통과" "$DPR_RC|$(git -C "$WT" status --porcelain)" "0|"; return; fi
+  eq "t_sync_case_twins: rc 1" "$DPR_RC" "1"
+  ok "t_sync_case_twins: 두 이름 안내" "    twin/Name ↔ twin/name" "$(pr_out)"
+  ok "t_sync_case_twins: 해결 안내" "이름 하나를 바꾸거나 지운 커밋이 origin/main 에 올라온 뒤" "$(pr_out)"
+  no "t_sync_case_twins: 파일을 옮기라고 하지 않음" "작업 worktree 밖으로 옮긴" "$(pr_out)"
+  eq "t_sync_case_twins: ref 불변(원격 추적 ref 제외)" "$(refs_snap_nort)" "$s0"
+  # 하나만 담은 커밋을 그 위에 올립니다(두 이름 커밋의 자식).
+  c="$(og main)" && git -C "$R" push -q --force origin "$om:refs/heads/main" && twins_main twin/name \
+    && c="$(git -C "$R" commit-tree "$(og main)^{tree}" -p "$c" -m "이름 하나 지움")" && git -C "$R" push -q --force origin "$c:refs/heads/main" || { fail "t_sync_case_twins: 준비 실패(하나 지움)"; return; }
+  run_pr sync --task "$SLUG"
+  eq "t_sync_case_twins: 하나를 지운 뒤 rc 와 작업 트리" "$DPR_RC|$(git -C "$WT" status --porcelain)|$(cat "$WT/twin/name" 2>/dev/null)" "0||twin/name"
+  # 설정이 꺼져 있으면 폴더의 철자만 갈려도 옮긴 뒤 추적하지 않는 파일이 남습니다 — push 전에 멈추고 설정을 켜라고 알립니다.
+  set_pr_col 4 "$(og "$FRB")"; git -C "$R" config core.ignorecase false
+  twins_main Twin/other || { fail "t_sync_case_twins: 준비 실패(설정 꺼짐)"; return; }
+  s0="$(refs_snap_nort)"
+  run_pr sync --task "$SLUG"
+  eq "t_sync_case_twins: 설정이 꺼지면 rc 1 과 ref 불변" "$DPR_RC|$(refs_snap_nort)" "1|$s0"
+  ok "t_sync_case_twins: 철자가 갈린 폴더 안내" "    twin ↔ Twin" "$(pr_out)"
+  ok "t_sync_case_twins: 설정 명령 안내" "config core.ignorecase true" "$(pr_out)"
+}
+want t_sync_case_twins && t_sync_case_twins
+
+# 내용이 같은 두 이름을 받은 뒤 기본 쪽이 하나를 지우면, sync 가 끝난 작업 트리는 깨끗하고 남은 이름의 파일이 있습니다.
+# 없으면 새는 실수: git 이 두 이름이 나눠 쓰던 파일을 지워 sync 가 성공으로 끝났는데 남은 이름이 삭제로 보이고, git commit -a 에 그 삭제가 들어갑니다.
+t_sync_case_twin_delete() {
+  local one two c
+  sync_fixture || { fail "t_sync_case_twin_delete: 준비 실패"; return; }
+  set_pr_col 6 CONFLICTING
+  twins_main twin/name || { fail "t_sync_case_twin_delete: 준비 실패(한 이름)"; return; }
+  one="$(og main)"; export GIT_INDEX_FILE="$TMP/twins.idx"
+  git -C "$R" read-tree "$one" && git -C "$R" -c core.ignorecase=false update-index --add --cacheinfo "100644,$(git -C "$R" rev-parse "$one:twin/name"),twin/Name"
+  c="$(git -C "$R" write-tree)"; unset GIT_INDEX_FILE
+  two="$(commit_on "$one" -- "$c" "두 이름")"
+  git -C "$R" push -q origin "$two:refs/heads/main" && sync_ok && set_pr_col 4 "$(og "$FRB")" \
+    && c="$(commit_on "$two" -- "$one^{tree}" "이름 하나 지움")" && git -C "$R" push -q origin "$c:refs/heads/main" \
+    || { fail "t_sync_case_twin_delete: 준비 실패(두 이름)"; return; }
+  run_pr sync --task "$SLUG"
+  eq "t_sync_case_twin_delete: rc·작업 트리·남은 파일" "$DPR_RC|$(git -C "$WT" status --porcelain)|$(cat "$WT/twin/name" 2>/dev/null)" "0||twin/name"
+  no "t_sync_case_twin_delete: 경고 없음" "WARNING" "$(pr_out)"
+}
+want t_sync_case_twin_delete && t_sync_case_twin_delete
 
 t_sync_p9_pending() {
   local s0 sent0
@@ -2505,6 +2711,19 @@ t_autosync_fallback_ignored() {
 }
 want t_autosync_fallback_ignored && t_autosync_fallback_ignored
 
+# 발행 자동 병합도 대소문자만 다른 두 이름이 있으면 병합 커밋을 올리지 않고 그 이름을 알립니다.
+t_autosync_fallback_twins() {
+  local out
+  mk_direct pr; setup_fake_gh
+  as_record_conflict && twins_main Twin twin/x || { fail "t_autosync_fallback_twins: 준비 실패"; return; }
+  run_ar; out="$(ar_out)"
+  if [[ ! -e "$WT/.GIT" ]]; then eq "t_autosync_fallback_twins: 구분하는 볼륨은 자동 병합" "$AR_RC|$(nparents "$(og "$FRB")")" "0|3"; return; fi
+  eq "t_autosync_fallback_twins: 되돌리기 커밋만 올리고 작업 트리는 깨끗함" "$AR_RC|$(nparents "$(og "$FRB")")|$(git -C "$WT" status --porcelain)" "0|2|"
+  ok "t_autosync_fallback_twins: 두 이름 안내" "archive:     Twin ↔ twin/" "$out"
+  ok "t_autosync_fallback_twins: 이어 갈 명령" "올라온 뒤 이어 갑니다: PR 이 올라가면 bash rd-workflow/scripts/rd pr sync --task demo" "$out"
+}
+want t_autosync_fallback_twins && t_autosync_fallback_twins
+
 t_autosync_fallback_verifysig() {
   local out
   mk_direct pr; setup_fake_gh
@@ -2521,9 +2740,13 @@ t_autosync_fallback_verifysig() {
 want t_autosync_fallback_verifysig && t_autosync_fallback_verifysig
 
 t_autosync_resume() {
-  local tip0 m out1 out2 hooks n0
+  local tip0 m out1 out2 hooks n0 z i full
   mk_direct pr; setup_fake_gh
   as_record_conflict && as_main_add main-only.txt main && as_main_add cache.bin main || { fail "t_autosync_resume: 준비 실패"; return; }
+  # zz 아래 12개는 경로가 깁니다 — 목록이 4096바이트를 넘으면 git 오류 출력은 중간에서 잘립니다.
+  z="$(printf 'x%.0s' {1..200})"; z="zz/$z/$z"
+  mkdir -p "$R/$z" && for i in 01 02 03 04 05 06 07 08 09 10 11 12; do echo incoming >"$R/$z/$i" || break; done \
+    && git -C "$R" add zz && git -C "$R" commit -q -m "기본 쪽 zz" && git -C "$R" push -q origin main || { fail "t_autosync_resume: 준비 실패(zz)"; return; }
   # 클라이언트 pre-push 훅: 호출마다 한 줄을 남깁니다(같은 OID push 는 원격 훅에 보이지 않음). 기존 훅이 있으면 먼저 부릅니다.
   hooks="$(git -C "$R" rev-parse --git-path hooks)"; [[ "$hooks" == /* ]] || hooks="$R/$hooks"
   mkdir -p "$hooks"
@@ -2540,7 +2763,8 @@ t_autosync_resume() {
   git -C "$WT" reset -q --keep "$tip0" && in_repo dpr_index_set "$SLUG" "pr-url=" "pr-sent=" && : >"$FAKE/prs.tsv" \
     || { fail "t_autosync_resume: 준비 실패(끊김 재현)"; return; }
   code_conflict || { fail "t_autosync_resume: 준비 실패(코드 충돌)"; return; }
-  as_exclude cache.bin && printf 'local\n' >"$WT/cache.bin" || { fail "t_autosync_resume: 준비 실패(무시 파일)"; return; }
+  as_exclude cache.bin && as_exclude zz && printf 'local\n' >"$WT/cache.bin" && mkdir -p "$WT/$z" \
+    && for i in 01 02 03 04 05 06 07 08 09 10 11 12; do echo "local $i" >"$WT/$z/$i" || break; done || { fail "t_autosync_resume: 준비 실패(무시 파일)"; return; }
   : >"$TMP/pushes.log"
   n0="$(gh_count 'pr create')"
   run_ar; out1="$(ar_out)"
@@ -2551,7 +2775,12 @@ t_autosync_resume() {
   ok "t_autosync_resume: 첫 재발행 파일 이름" "cache.bin" "$out1"
   ok "t_autosync_resume: 첫 재발행 다시 요청 안내" "같은 발행 요청을 다시 하십시오" "$out1"
   no "t_autosync_resume: 첫 재발행 재개 충돌 경고 없음" "이어 간 head 가" "$out1"
-  mv "$WT/cache.bin" "$TMP/cache.bin.moved"
+  # 10개만 보이거나 git 의 잘린 목록을 그대로 옮기면 안내대로 옮겨도 발행이 다시 멈춥니다.
+  ok "t_autosync_resume: 첫 재발행 남은 수" "archive:     … 외 3개" "$out1"
+  no "t_autosync_resume: 첫 재발행 11번째부터는 화면에 없음" "$z/10" "$out1"
+  full="$(clash_full "$AR_OUT")"
+  eq "t_autosync_resume: 전체 목록 명령이 13개를 보임" "$(printf '%s\n' "$full" | grep -c .)" "13"
+  clash_move "$full" "$TMP/moved" || { fail "t_autosync_resume: 옮기기 실패"; return; }
   run_ar; out2="$(ar_out)"
   eq "t_autosync_resume: 둘째 재발행 rc 0" "$AR_RC" "0"
   eq "t_autosync_resume: 재개는 push 하지 않음" "$(cat "$TMP/pushes.log")" ""
@@ -2617,6 +2846,36 @@ t_autosync_republish() {
   eq "t_autosync_republish: 원격 fr 은 부모 둘" "$(nparents "$m")" "3"
 }
 want t_autosync_republish && t_autosync_republish
+
+# GitHub 조회 도중 신호로 끝나도 임시 파일이 남지 않습니다 — 발행(archive.sh)·rd pr open·rd pr sync.
+#   가짜 gh 는 자기 그룹에 있어 TERM 이 닿지 않습니다. 감시의 상한 sleep(대역이 PID 를 적음)을 끝내면 감시가 gh 를 끝내고 스스로 끝납니다.
+t_interrupt_tmp() {
+  local what sub bp i p d
+  for what in archive open sync; do
+    if [[ "$what" == archive ]]; then mk_direct pr; setup_fake_gh; else publish_pr; fi
+    sub=list; [[ "$what" == sync ]] && sub=view
+    d="$TMP/int-$what"; mkdir -p "$d/bin" "$d/tmp"
+    printf '#!/bin/sh\necho $$ >>"%s"\nexec /bin/sleep "$@"\n' "$d/lim" >"$d/bin/sleep"; chmod +x "$d/bin/sleep"
+    set -m
+    ( cd "$WT" && export TMPDIR="$d/tmp" PATH="$d/bin:$PATH" FAKE_GH_HANG="$sub" || exit 1
+      if [[ "$what" == archive ]]; then exec bash rd-workflow/scripts/lifecycle/archive.sh; fi
+      exec bash rd-workflow/scripts/rd pr "$what" --task "$SLUG" ) >/dev/null 2>&1 &
+    bp=$!
+    set +m
+    for ((i = 0; i < 1200; i++)); do [[ ! -s "$FAKE/hang" || ! -s "$d/lim" ]] && kill -0 "$bp" 2>/dev/null || break; sleep 0.1; done
+    kill -TERM -- "-$bp" 2>/dev/null; wait "$bp" 2>/dev/null
+    # archive.sh 는 기본 worktree 에서 자신을 자식으로 다시 실행하므로, 그 자식의 종료 trap 까지 끝나기를 기다립니다.
+    for ((i = 0; i < 1200; i++)); do kill -0 -- "-$bp" 2>/dev/null || break; sleep 0.1; done
+    eq "t_interrupt_tmp: $what 조회 도중 TERM — 임시 파일이 남지 않음" "$([[ -s "$FAKE/hang" ]] && echo 조회함) $(ls -A "$d/tmp")" "조회함 "
+    if [[ -s "$d/lim" ]]; then while read -r p; do kill -KILL "$p" 2>/dev/null; done <"$d/lim"; fi
+    if [[ -s "$FAKE/hang" ]]; then
+      p="$(cat "$FAKE/hang")"
+      for ((i = 0; i < 600; i++)); do kill -0 "$p" 2>/dev/null || break; sleep 0.1; done
+      if kill -KILL "$p" 2>/dev/null; then fail "t_interrupt_tmp: $what 의 멈춘 gh 를 감시가 끝내지 않음"; fi
+    fi
+  done
+}
+want t_interrupt_tmp && t_interrupt_tmp
 
 echo
 echo "결과: PASS=$PASS FAIL=$FAIL (소요 $((SECONDS - T0))초)"

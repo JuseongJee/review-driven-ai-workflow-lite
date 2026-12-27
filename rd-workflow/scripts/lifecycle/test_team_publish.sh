@@ -326,6 +326,9 @@ want() {
   [[ " ${TP_SKIP_CASES:-} " == *" $1 "* ]] && return 1
   [[ -z "${TP_TEST_CASES:-}" || " $TP_TEST_CASES " == *" $1 "* ]]
 }
+# 사례 이름은 이 파일의 `want t_…` 호출에서 읽습니다(한 함수 안에서 `if want …` 로 나뉜 케이스도 있음).
+source "$SCRIPT_DIR/../fixtures/case_filter.sh"
+rd_check_case_names TP_TEST_CASES "$(grep -oE 'want t_[a-z0-9_]+' "$SCRIPT_DIR/test_team_publish.sh" | sed 's/^want //')" || exit 2
 
 # 병렬 실행. 케이스 고르기(TP_TEST_CASES·TP_SKIP_CASES)도 TP_SERIAL=1 도 없으면, 이 파일을 묶음마다 자식 프로세스로
 # 동시에 돌리고 결과를 모읍니다. 틀은 프로세스마다 따로 만들므로 같은 틀을 쓰는 케이스를 한 묶음에 둡니다.

@@ -14,7 +14,9 @@ fail() { echo "FAIL: $1${2:+ — $2}"; FAILS=$((FAILS + 1)); }
 T="$(mktemp -d)" || { echo "test_hook_sentinel.sh: mktemp 실패" >&2; exit 1; }
 [[ -n "$T" && -d "$T" ]] || exit 1
 cleanup() { chmod -R u+rwx "$T" 2>/dev/null; rm -rf "$T"; }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 HAVE_PY=0; command -v python3 >/dev/null 2>&1 && HAVE_PY=1
 HOOKS="session_start pre_commit_archive_gate headless_background_gate implementation_gate self_worktree_delete_gate"

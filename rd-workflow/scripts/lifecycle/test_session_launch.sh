@@ -1198,13 +1198,15 @@ out="$(_bl)"; err="$(cat "$TMP/b.err")"
 [[ "$err" == *"최대 30초 동안 다시 시도합니다"* ]] && pass "busy: B1 재시도 시작 줄" || fail "busy: B1 시작 줄 없음: $err"
 [[ "$err" == *"2회 다시 시도했습니다"* ]] && pass "busy: B1 재시도 요약 줄" || fail "busy: B1 요약 줄 없음: $err"
 
+# bgalive <PID>: 이 셸이 띄워 아직 도는 자식인가. 끝난 자식의 PID 는 다른 시험이 새로 받을 수 있고 kill -0 은 그것과 구별하지 못해, 셸의 작업표로 가린다.
+bgalive() { [ -n "$1" ] || return 1; case $'\n'"$(jobs -pr)"$'\n' in *$'\n'"$1"$'\n'*) return 0 ;; esac; return 1; }
 # B2 상한 도달 — 무한 재시도는 테스트 안의 제한(120초)으로 FAIL 시킨다. 제한은 끝나지 않는 것을 거르는 장치라 정상이면 닿지 않는다.
 mk_seq_stub busy
 # 백그라운드 서브셸은 이 파일의 set -e 를 이어받아 첫 rc≠0 에서 끝나므로 끈다(명령 치환은 이어받지 않는다).
 ( set +e; RD_LAUNCH_BUSY_RETRY_SECS=1 _bl > "$TMP/b2.out" ) &
 _b2pid=$!; _b2i=0
-while kill -0 "$_b2pid" 2>/dev/null && (( _b2i < 600 )); do sleep 0.2; _b2i=$((_b2i + 1)); done
-if kill -0 "$_b2pid" 2>/dev/null; then
+while bgalive "$_b2pid" && (( _b2i < 600 )); do sleep 0.2; _b2i=$((_b2i + 1)); done
+if bgalive "$_b2pid"; then
   kill -9 "$_b2pid" 2>/dev/null || true; wait "$_b2pid" 2>/dev/null || true
   fail "busy: B2 상한 안에 끝나지 않음(120초)"
 else
@@ -1700,7 +1702,7 @@ make_hc_launch_stub wait; got="$(hc_launch alpha RD_LAUNCH_START_TIMEOUT=6)"; er
 
 # T4b) 조회가 느려도(40초) 안내한 상한(60초)을 넘겨 기다리지 않는다. 고치기 전에는 조회마다 상한
 #      전체(RD_LAUNCH_TIMEOUT)를 써서 대기 구간이 상한을 넘었다. 실제로 기다리지 않도록 처리 조회와
-#      1초 sleep 을 가짜 시계(SECONDS 증가)로 바꾼다 — 조회는 min(40초, 그 조회의 상한)만큼 흐르고,
+#      1초 쉬기(_sl_nap)를 가짜 시계(SECONDS 증가)로 바꾼다 — 조회는 min(40초, 그 조회의 상한)만큼 흐르고,
 #      상한보다 짧으면 시간 초과(124)다. 실행 약 5초(대부분 JSON 해석) — 안내와 실제 대기가 어긋나는
 #      회귀를 잡는 유일한 케이스.
 #      대기 길이는 가짜 시계가 더한 초(F)만 센다. SECONDS 차이로 재면 실제 경과(부하에서 JSON 해석이
@@ -1712,7 +1714,7 @@ got="$(env HERDR_ENV= HC_TERMINAL_ID=t6 RD_CHILD_SESSION= PATH="$STUB:$PATH" RD_
   bash -c 'source "$1"
     eval "_t4b_orig$(declare -f _session_launch_hc_call)"
     F=0
-    sleep() { if [[ "$1" == 1 ]]; then SECONDS=$(( SECONDS + 1 )); [[ -n "${W0:-}" ]] && F=$(( F + 1 )); else command sleep "$@"; fi; }
+    _sl_nap() { if [[ "$1" == 1 ]]; then SECONDS=$(( SECONDS + 1 )); [[ -n "${W0:-}" ]] && F=$(( F + 1 )); else sleep "$@"; fi; }
     _session_launch_hc_call() {
       if [[ "$3" == get && "$4" == alpha ]]; then
         [[ -n "${W0:-}" ]] || W0=$SECONDS
@@ -2274,6 +2276,57 @@ make_stub 0 1 0 '{"error":{"code":"agent_not_ready","message":"blocked during st
 grep -qF '승인 뒤 인계 전달: bash rd-workflow/scripts/rd task resolve-launch alpha' "$TMP/t86a.err" \
    && grep -qF '승인 뒤 인계 전달: XRESUME' "$TMP/t86b.err" \
   && pass "T8-6 재전달 안내는 기본이 rd task resolve-launch 이고 RD_LAUNCH_RESUME_CMD 로 바뀐다" || fail "T8-6: a=$(cat "$TMP/t86a.err") b=$(cat "$TMP/t86b.err")"
+
+# T9) herdr 응답을 기다리다 TERM 으로 끊겨도 임시 파일이 남지 않는다(하위 셸의 EXIT trap — _sl_tmp_guard).
+#   기동은 agent start 에서, 인계는 agent prompt 에서 가짜 herdr 가 멈춘다. 인계는 부른 셸에 SL_* 를 남기는 함수라 따로 본다.
+#   macOS 의 템플릿 없는 mktemp 는 TMPDIR 을 따르지 않으므로 대역 mktemp 가 사례 폴더에 만든다.
+for _w in "agent start" "agent prompt"; do
+  d="$TMP/int-${_w#agent }"; mkdir -p "$d/bin" "$d/tmp"
+  printf '#!/bin/sh\n[ $# -eq 0 ] || exec "%s" "$@"\nexec "%s" "%s/tmp/t.XXXXXX"\n' "$(command -v mktemp)" "$(command -v mktemp)" "$d" > "$d/bin/mktemp"
+  printf '#!/bin/sh\ncase "$1 $2" in\n  "%s") echo $$ > "%s/mark"; exec sleep 600 ;;\n  "tab create") echo '\''{"result":{"tab":{"tab_id":"t1"},"pane":{"pane_id":"p1"}}}'\'' ;;\nesac\n' "$_w" "$d" > "$d/bin/herdr"
+  chmod +x "$d/bin"/*
+  set -m
+  PATH="$d/bin:$PATH" HERDR_ENV=1 RD_CHILD_SESSION= bash -c 'source "$1"
+    if [[ "$2" == "agent start" ]]; then session_launch /tmp/wt alpha REQUEST.md m1 herdr "" claude; else session_handoff_deliver alpha /tmp/wt REQUEST.md herdr first claude; fi; :' \
+    _ "$SCRIPT_DIR/session_launch.sh" "$_w" >/dev/null 2>&1 &
+  _bp=$!
+  set +m
+  for ((_i = 0; _i < 1200; _i++)); do [[ ! -s "$d/mark" ]] || break; sleep 0.1; done
+  kill -TERM -- "-$_bp" 2>/dev/null || true; wait "$_bp" 2>/dev/null || true
+  for ((_i = 0; _i < 600; _i++)); do kill -0 -- "-$_bp" 2>/dev/null || break; sleep 0.1; done
+  [[ -s "$d/mark" && -z "$(ls -A "$d/tmp")" ]] \
+    && pass "T9 $_w 대기 중 TERM: 임시 파일이 남지 않는다" || fail "T9 $_w: 멈춤=$(cat "$d/mark" 2>/dev/null) 남음=$(ls -A "$d/tmp" | tr '\n' ' ')"
+done
+
+# T10) 응답을 기다리다 Ctrl-C 로 끊으면 기다리던 명령도 함께 끝난다. 없으면 새는 실수: 뒤에서 띄운 명령은 INT 를 무시하므로 보이지 않게 남고,
+#   hc send 처럼 기다렸다가 글을 넣는 명령이면 끊은 뒤에 글이 들어간다. hc attach --observe 는 스스로 끝나지 않는다.
+#   herdr agent wait 는 정리를 걸지 않은 셸에서 실행기를 바로 부르는 경우다(compete send 와 같은 모양) — trap 없는 셸의 wait 는 INT 를 받고도 다음 줄로 간다.
+#   이 시험이 INT 가 무시된 채 떠도 되도록 perl 로 기본 처리로 되돌려 띄운다.
+for _w in "herdr agent prompt" "herdr agent wait" "hc attach --observe"; do
+  d="$TMP/ctrlc-${_w// /-}"; mkdir -p "$d/bin" "$d/tmp"
+  printf '#!/bin/sh\n[ $# -eq 0 ] || exec "%s" "$@"\nexec "%s" "%s/tmp/t.XXXXXX"\n' "$(command -v mktemp)" "$(command -v mktemp)" "$d" > "$d/bin/mktemp"
+  printf '#!/bin/sh\ncase "${0##*/} $1 $2" in "%s") echo $$ > "%s/mark"; exec sleep 600 ;; esac\n' "$_w" "$d" > "$d/bin/${_w%% *}"
+  chmod +x "$d/bin"/*
+  set -m
+  PATH="$d/bin:$PATH" HERDR_ENV=1 RD_CHILD_SESSION= perl -e '$SIG{INT} = "DEFAULT"; exec @ARGV' bash -c 'source "$1"
+    case "$2" in
+      *prompt) session_handoff_deliver alpha /tmp/wt REQUEST.md herdr first claude ;;
+      *wait) _session_launch_run_with_timeout 60 /dev/null herdr agent wait alpha ;;
+      *) sb_hc_paint t7 5 ;;
+    esac; : > "$3/next"' \
+    _ "$SCRIPT_DIR/session_launch.sh" "$_w" "$d" >/dev/null 2>&1 &
+  _bp=$!
+  set +m
+  for ((_i = 0; _i < 1200; _i++)); do [[ ! -s "$d/mark" ]] && kill -0 "$_bp" 2>/dev/null || break; sleep 0.1; done
+  kill -INT -- "-$_bp" 2>/dev/null || true; _rc=0; wait "$_bp" 2>/dev/null || _rc=$?
+  for ((_i = 0; _i < 300; _i++)); do kill -0 -- "-$_bp" 2>/dev/null || break; sleep 0.1; done
+  # 남았는지는 kill -0 으로 보고, ps 를 쓸 수 있으면 번호를 새로 받은 남의 프로세스를 거른다.
+  _left=""
+  if kill -0 "$(cat "$d/mark" 2>/dev/null)" 2>/dev/null; then _left="$(ps -o command= -p "$(cat "$d/mark")" 2>/dev/null)" || _left="sleep 600"; fi
+  [[ -s "$d/mark" && "$_rc" == 130 && "$_left" != "sleep 600" && ! -e "$d/next" && -z "$(ls -A "$d/tmp")" ]] \
+    && pass "T10 $_w 대기 중 Ctrl-C: 기다리던 명령까지 끝나고 다음으로 가지 않는다" || fail "T10 $_w: rc=$_rc 남은 명령=$_left 다음=$(ls "$d" | grep next) 임시=$(ls -A "$d/tmp" | tr '\n' ' ')"
+  [[ "$_left" != "sleep 600" ]] || kill -KILL -- "-$_bp" 2>/dev/null || true
+done
 
 printf 'session_launch: PASS=%d FAIL=%d\n' "$PASS" "$FAIL"
 [[ "$FAIL" -eq 0 ]]

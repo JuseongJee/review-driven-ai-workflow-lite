@@ -109,25 +109,89 @@ gl_lock_check() {
   return 3
 }
 
+# 검사를 끊었을 때의 정리. 기준 명령은 자기 프로세스 그룹에서 돌아(_rd_run_limited) 터미널의 Ctrl-C 가 닿지 않습니다. 그대로 두면 검사가 뒤에서
+#   계속 돌고, 끊긴 기준이 「실패」 로 기록되고, 임시 worktree 가 저장소에 등록된 채 남습니다.
+#   그래서 기준 명령을 뒤에서 띄워 wait 로 기다리고, 신호를 받으면 그 그룹을 끝낸 뒤 이 검사가 만든 worktree 와 임시 폴더(_GL_TMP)만 지우고
+#   같은 신호로 끝납니다. 신호 trap 은 검사하는 동안에만 겁니다.
+_GL_TMP=""
+_gl_check_trap() {
+  local s
+  for s in INT TERM HUP; do trap "_gl_check_abort $s" "$s"; done
+}
+_gl_check_abort() {  # <신호>
+  local p
+  trap '' INT TERM HUP
+  echo "rd goal: 검사를 멈춥니다 — 돌던 기준 명령을 끝내고(최대 20초) 임시 체크아웃을 지웁니다. 이번 검사의 결과는 기록하지 않습니다." >&2
+  # 이 스크립트가 뒤에서 띄우는 것은 _gl_check_cmd 뿐입니다. 이미 끝난 pid 는 남의 것일 수 있어 작업표에서 아직 도는 것만 봅니다.
+  for p in $(jobs -pr); do kill -TERM "$p" 2>/dev/null; wait "$p" 2>/dev/null; done
+  _gl_check_clean
+  trap - "$1"; kill "-$1" $$
+}
+# 이 검사가 만든 worktree 등록과 임시 폴더만 지웁니다. 만드는 도중 끊긴 worktree 는 잠겨 있거나 git 이 worktree 로 보지 않을 수 있어
+#   -f 를 두 번 주고, 그래도 남은 등록은 gitdir 가 이 체크아웃의 전체 경로(_GL_TMP 는 심볼릭 링크를 푼 경로)와 같은 것만 지웁니다.
+_gl_check_clean() {
+  local common g
+  [[ -n "$_GL_TMP" ]] || return 0
+  git -C "$project_root" worktree remove -f -f "$_GL_TMP/co" >/dev/null 2>&1 || true
+  common="$(git -C "$project_root" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || common=""
+  for g in "$common"/worktrees/*/gitdir; do
+    [[ -n "$common" && -f "$g" && "$(cat "$g")" == "$_GL_TMP/co/.git" ]] || continue
+    rm -rf "${g%/gitdir}"
+  done
+  rm -rf "$_GL_TMP"
+  _GL_TMP=""
+}
+# _gl_check_cmd <초> <명령> <로그> — 검사용 체크아웃에서 명령 하나를 돌리고 종료 코드를 돌려줍니다.
+#   하위 셸은 TERM 을 받으면 명령의 그룹에 TERM 을 보내고, 정리할 시간을 20초까지 준 뒤 KILL 합니다(self_test.sh 처럼 끊기면 정리하는 시험이 있음).
+#   하위 셸은 job control 을 켜고 띄웁니다. 끄고 띄우면 기준 명령까지 INT 를 무시해, INT 로 끝나야 할 시험이 계속 돌아 통과로 적힙니다(bash 3.2).
+#   그래서 터미널의 INT 는 하위 셸에 닿지 않고, 이 셸의 _gl_check_abort 가 TERM 으로 넘깁니다.
+_gl_check_cmd() {
+  local rc=0
+  set -m
+  { ( _gl_job_stop() {
+      local p ps end=$((SECONDS + 20))
+      trap '' INT TERM HUP
+      ps="$(jobs -pr)"
+      for p in $ps; do kill -TERM -- "-$p" 2>/dev/null; done
+      for p in $ps; do
+        while kill -0 -- "-$p" 2>/dev/null && [[ "$SECONDS" -lt "$end" ]]; do sleep 0.1; done
+        kill -KILL -- "-$p" 2>/dev/null
+      done
+      exit 143
+    }
+    trap _gl_job_stop TERM
+    set +m
+    exec 2>&4 4>&-
+    cd "$_GL_TMP/co" && unset project_root TASK_STATE_PATH && export RD_GOAL_NAME="$GL_NAME" RD_GOAL_CHECK=1 \
+      && _rd_run_limited "$1" "$_GL_TMP/err" bash -c "exec 2>&1
+$2" ) >"$3" & } 4>&2 2>/dev/null   # fork 하는 동안만 stderr 를 막는 이유는 _rd_run_limited 의 주석과 같습니다
+  set +m
+  wait "$!" || rc=$?
+  return "$rc"
+}
+
 # gl_run_checks <커밋> <라벨|""> — 그 커밋을 임시 worktree 에 풀고 기준 명령을 돌린다. 표와 요약을 stdout 에 낸다.
-#   GL_MET·GL_TOTAL(goal)·GL_GPASS·GL_GTOTAL(guard)·GL_FAILED(실패 id) 를 채운다. rc 0 모두 통과 / 1 실패 있음 / 2 환경 오류.
+#   GL_MET·GL_TOTAL(goal)·GL_GPASS·GL_GTOTAL(guard)·GL_FAILED(실패 id) 를 채운다.
+#   검사 기록은 기준을 모두 검사하고 신호 trap 을 푼 뒤 한 번에 적는다. 하나씩 적으면 도중에 끊긴 기록을 완성된 기준선으로 읽어 남은 기준을 검사하지
+#   않고, trap 을 풀기 전에 적으면 정리하는 도중 끊었을 때 「기록하지 않습니다」 라고 알린 결과가 남는다.
+#   rc 0 모두 통과 / 1 실패 있음 / 2 환경 오류.
 gl_run_checks() {
-  local commit="$1" label="$2" tmp co setup setup_ok=1 id kind expect to cmd desc res detail crc log tag now re
+  local commit="$1" label="$2" tmp co setup setup_ok=1 id kind expect to cmd desc res detail crc log tag now re rows=""
   GL_MET=0; GL_TOTAL=0; GL_GPASS=0; GL_GTOTAL=0; GL_FAILED=""
-  tmp="$(mktemp -d "${TMPDIR:-/tmp}/rd-goal-check.XXXXXX")" || { echo "rd goal: 임시 디렉터리 생성 실패 (TMPDIR='${TMPDIR:-}')" >&2; return 2; }
-  co="$tmp/co"
+  _gl_check_trap
+  _GL_TMP="$(mktemp -d "${TMPDIR:-/tmp}/rd-goal-check.XXXXXX")" || { _GL_TMP=""; trap - INT TERM HUP; echo "rd goal: 임시 디렉터리 생성 실패 (TMPDIR='${TMPDIR:-}')" >&2; return 2; }
+  _GL_TMP="$(cd "$_GL_TMP" && pwd -P)"
+  tmp="$_GL_TMP"; co="$tmp/co"
   if ! git -C "$project_root" worktree add -q --detach "$co" "$commit" >/dev/null 2>"$tmp/wt.err"; then
     echo "rd goal: 검사용 체크아웃을 만들지 못했습니다 — $(head -1 "$tmp/wt.err")" >&2
-    rm -rf "$tmp"; return 2
+    _gl_check_clean; trap - INT TERM HUP; return 2
   fi
   mkdir -p "$GL_D/logs"
   tag="${label:-adhoc}"; tag="${tag//[:\/ ]/-}"
   now="$(gl_now)"
   setup="$(gl_get setup-cmd)"
   if [[ -n "$setup" ]]; then
-    ( cd "$co" && unset project_root TASK_STATE_PATH && export RD_GOAL_NAME="$GL_NAME" RD_GOAL_CHECK=1 \
-        && _rd_run_limited 1800 "$tmp/err" bash -c "exec 2>&1
-$setup" ) >"$GL_D/logs/${tag}-setup.log" || setup_ok=0
+    _gl_check_cmd 1800 "$setup" "$GL_D/logs/${tag}-setup.log" || setup_ok=0
   fi
   printf '검사 대상: %s%s\n' "$(gl_short "$commit")" "${label:+ (기록: $label)}"
   while IFS=$'\t' read -r id kind expect to cmd desc || [[ -n "${id:-}" ]]; do
@@ -137,9 +201,7 @@ $setup" ) >"$GL_D/logs/${tag}-setup.log" || setup_ok=0
       detail="setup-failed"; : >"$log"
     else
       crc=0
-      ( cd "$co" && unset project_root TASK_STATE_PATH && export RD_GOAL_NAME="$GL_NAME" RD_GOAL_CHECK=1 \
-          && _rd_run_limited "$to" "$tmp/err" bash -c "exec 2>&1
-$cmd" ) >"$log" || crc=$?
+      _gl_check_cmd "$to" "$cmd" "$log" || crc=$?
       if [[ "$crc" -eq 124 ]]; then detail="timeout(${to}s)"
       else
         case "$expect" in
@@ -155,11 +217,12 @@ $cmd" ) >"$log" || crc=$?
     else GL_GTOTAL=$((GL_GTOTAL + 1)); [[ "$res" == pass ]] && GL_GPASS=$((GL_GPASS + 1)); fi
     [[ "$res" == pass ]] || GL_FAILED="${GL_FAILED}${GL_FAILED:+ }${id}"
     printf '  %-5s %-5s %-4s %s%s\n' "$id" "$kind" "$res" "${desc:-}" "${detail:+ — $detail (로그: $log)}"
-    [[ -z "$label" ]] || gl_append checks.tsv "${now}"$'\t'"${label}"$'\t'"${commit}"$'\t'"${id}"$'\t'"${res}"$'\t'"${detail}"
+    rows="${rows}${rows:+$'\n'}${now}"$'\t'"${label}"$'\t'"${commit}"$'\t'"${id}"$'\t'"${res}"$'\t'"${detail}"
   done <"$GL_D/criteria.tsv"
-  git -C "$project_root" worktree remove --force "$co" >/dev/null 2>&1 || true
-  rm -rf "$tmp"
+  _gl_check_clean
   git -C "$project_root" worktree prune >/dev/null 2>&1 || true
+  trap - INT TERM HUP
+  [[ -z "$label" || -z "$rows" ]] || gl_append checks.tsv "$rows"
   if [[ "$GL_GTOTAL" -gt 0 ]]; then
     printf '기준 %d개 중 %d개 충족 (보호 검사 %d개 중 %d개 통과)\n' "$GL_TOTAL" "$GL_MET" "$GL_GTOTAL" "$GL_GPASS"
   else
@@ -657,7 +720,7 @@ gl_cmd_finish() {
     if [[ -z "$tipres" ]]; then
       if gl_lock_check 2>/dev/null; then
         printf '루프 브랜치 끝 %s 의 검사 기록이 없어 정리 보고에 쓸 검사를 지금 돌립니다\n' "$(gl_short "$L")"
-        gl_run_checks "$L" "finish" >/dev/null 2>&1 || true
+        gl_run_checks "$L" "finish" >/dev/null || true
         tipres="$(gl_results_of "$L")"
       else
         tipnote="완료 기준 파일이 잠근 뒤 바뀌어 루프 브랜치 끝을 검사하지 못했습니다. 위 표의 검사 칸이 「검사 없음」 인 것은 그 때문입니다."
@@ -725,21 +788,23 @@ gl_cmd_launch() {
   if [[ -n "${RD_CHILD_SESSION:-}" ]]; then
     printf '이 세션은 다른 세션이 띄운 자식 세션이라 루프 탭을 띄우지 않습니다.\n'; gl_launch_manual "$wt" "$say"; printf 'LAUNCH none\n'; return 0
   fi
-  out="$(mktemp "${TMPDIR:-/tmp}/rd-goal-launch.XXXXXX")" || gl_die "임시 파일 생성 실패"
-  err="$out.err"
+  # herdr 응답을 기다리다 끊겨도 남지 않게 이 스크립트의 종료 trap 이 지웁니다(이 명령 뒤에는 바로 끝납니다).
+  _RD_TMP=""; trap '[[ -z "$_RD_TMP" ]] || rm -f "$_RD_TMP" "$_RD_TMP.err"' EXIT
+  _RD_TMP="$(mktemp "${TMPDIR:-/tmp}/rd-goal-launch.XXXXXX")" || gl_die "임시 파일 생성 실패"
+  out="$_RD_TMP"; err="$out.err"
   # 루프 탭은 줄기를 띄워야 하므로 promote 의 기동과 달리 RD_CHILD_SESSION 을 넘기지 않는다(spec D10).
   _rd_run_limited "${RD_LAUNCH_TIMEOUT:-10}" "$err" herdr tab create --workspace "${HERDR_WORKSPACE_ID:-}" --no-focus \
     --cwd "$wt" --label "goal-$GL_NAME" >"$out" || rc=$?
   if [[ "$rc" -ne 0 ]]; then
     printf '루프 탭을 만들지 못했습니다 (herdr tab create rc=%s: %s)\n' "$rc" "$(head -1 "$err" 2>/dev/null)"; gl_launch_manual "$wt" "$say"
-    rm -f "$out" "$err"; printf 'LAUNCH failed tab-create\n'; return 1
+    printf 'LAUNCH failed tab-create\n'; return 1
   fi
   pane="$(grep -o '"pane_id":"[^"]*"' "$out" 2>/dev/null | head -1 | sed -E 's/.*"pane_id":"([^"]*)".*/\1/')"
   tab="$(grep -o '"tab_id":"[^"]*"' "$out" 2>/dev/null | head -1 | sed -E 's/.*"tab_id":"([^"]*)".*/\1/')"
   if [[ -z "$pane" ]]; then
     [[ -z "$tab" ]] || _rd_run_limited 5 "$err" herdr tab close "$tab" >/dev/null || true
     printf '루프 탭의 pane 을 응답에서 찾지 못했습니다.\n'; gl_launch_manual "$wt" "$say"
-    rm -f "$out" "$err"; printf 'LAUNCH failed pane\n'; return 1
+    printf 'LAUNCH failed pane\n'; return 1
   fi
   deadline=$((SECONDS + 30))
   while :; do
@@ -753,15 +818,14 @@ gl_cmd_launch() {
   if [[ "$rc" -ne 0 ]]; then
     if [[ "$rc" -eq 124 ]] || grep -q 'agent_not_ready' "$out" "$err" 2>/dev/null; then
       printf '루프 탭(goal-%s)이 떴지만 시작 단계에서 확인을 기다립니다 — herdr 화면에서 승인한 뒤 아래 말을 그 탭에 입력하십시오.\n입력할 말: %s\n' "$GL_NAME" "$say"
-      rm -f "$out" "$err"; printf 'LAUNCH failed agent-not-ready\n'; return 1
+      printf 'LAUNCH failed agent-not-ready\n'; return 1
     fi
     [[ -z "$tab" ]] || _rd_run_limited 5 "$err" herdr tab close "$tab" >/dev/null || true
     printf '루프 탭의 세션을 시작하지 못했습니다 (herdr agent start rc=%s)\n' "$rc"; gl_launch_manual "$wt" "$say"
-    rm -f "$out" "$err"; printf 'LAUNCH failed agent-start\n'; return 1
+    printf 'LAUNCH failed agent-start\n'; return 1
   fi
   rc=0
   _rd_run_limited 20 "$err" herdr agent prompt "$an" "$say" >/dev/null || rc=$?
-  rm -f "$out" "$err"
   if [[ "$rc" -ne 0 ]]; then
     printf '루프 탭(%s)은 떴지만 첫 입력을 보내지 못했습니다 — 그 탭에 아래 말을 입력하십시오.\n입력할 말: %s\n' "$an" "$say"
     printf 'LAUNCH failed prompt\n'; return 1

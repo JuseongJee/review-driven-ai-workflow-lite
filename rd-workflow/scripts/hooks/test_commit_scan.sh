@@ -23,7 +23,6 @@ BASH_BIN="/bin/bash"
 [[ -x "$BASH_BIN" ]] || BASH_BIN="$(command -v bash)"
 PASS=0
 FAIL=0
-TMPS=()
 
 # 바깥 환경의 CDPATH 가 판정에 끼지 않게 한다. 필요한 케이스가 직접 정한다.
 unset CDPATH
@@ -42,15 +41,15 @@ export RD_GUARD_BLOCK_LOG
 # 이 테스트가 만든 표시 디렉터리만 지운다.
 W4_MARK="${TMPDIR:-/tmp}/rd-core-off.tcs-w4-$$"
 cleanup() {
-  local d
-  for d in ${TMPS[@]+"${TMPS[@]}"}; do
-    if [[ -n "$d" && -d "$d" ]]; then rm -rf "$d"; fi
-  done
-  TMPS=()
+  rm -rf "$FX_ROOT"
   rmdir "$W4_MARK" 2>/dev/null
   [ "$RD_GUARD_BLOCK_LOG" = "/dev/null" ] || rm -f "$RD_GUARD_BLOCK_LOG"
 }
-trap cleanup EXIT INT TERM
+# 임시 폴더는 모두 이 안에 만든다. 만드는 도중에 끊겨 경로를 아직 돌려받지 못한 것도 함께 지워진다.
+FX_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/rd-tcs.XXXXXX")" || { echo "test_commit_scan.sh: 임시 디렉터리 생성 실패 (mktemp rc≠0, TMPDIR='${TMPDIR:-}')" >&2; exit 1; }
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 rmdir "$W4_MARK" 2>/dev/null
 
 ok()  { PASS=$((PASS+1)); }
@@ -60,10 +59,9 @@ skip_nobin() { echo "env-skip: $1 — rd-core 바이너리가 없는 플랫폼($
 # make_tmpdir — 전역 TMPD 에 새 임시 디렉터리를 물리 경로로 만든다.
 # 바이너리는 경로를 물리 경로로 풀므로 기대 문자열도 같은 형태여야 한다(macOS 임시 폴더는 /var 가 /private/var 의 링크).
 make_tmpdir() {
-  TMPD="$(mktemp -d "${TMPDIR:-/tmp}/rd-tcs-fx.XXXXXX")" || { bad "환경: 임시 디렉터리 생성 실패 (TMPDIR='${TMPDIR:-}')"; return 1; }
+  TMPD="$(mktemp -d "$FX_ROOT/rd-tcs-fx.XXXXXX")" || { bad "환경: 임시 디렉터리 생성 실패 (TMPDIR='${TMPDIR:-}')"; return 1; }
   [[ -n "$TMPD" && -d "$TMPD" ]] || { bad "환경: 임시 디렉터리 경로 검증 실패 (TMPDIR='${TMPDIR:-}')"; return 1; }
   TMPD="$(cd -P "$TMPD" && pwd -P)" || { bad "환경: 임시 디렉터리 경로 정규화 실패"; return 1; }
-  TMPS+=("$TMPD")
 }
 
 # make_proj <rsync 제외 패턴 | ''> — 전역 PROJ 에 임시 프로젝트를 만든다.

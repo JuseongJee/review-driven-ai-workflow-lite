@@ -15,10 +15,11 @@ _rd_backup_dir_from_env=0; [[ -n "${STATE_MIGRATION_BACKUP_DIR:-}" ]] && _rd_bac
 
 # --- task-state I/O (v2 2b) ---
 # _state_common.sh는 project_root 검증 직후 source — $PWD fallback 불사용, project_root 보장 후 진입
-source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../_state_common.sh"
-
-# 이 파일과 같은 디렉터리의 awk 프로그램을 찾기 위한 절대 경로.
+# RD_GUARD_DIR: 이 파일과 같은 디렉터리의 awk 프로그램을 찾기 위한 절대 경로. archive.sh 가 락을 쥔 채 이 파일을 source 하므로 그 인자에
+#   치환을 바로 쓰지 않는다 — 그 순간 Ctrl-C 로 끊기면 락 해제가 빠진다(archive.sh 의 INT trap 주석).
 RD_GUARD_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$RD_GUARD_DIR/../_state_common.sh"
+
 # is_review_session_resolved 가 실패 사유를 남기는 자리. 반환값 계약은 0/1 그대로이고
 # 호출자는 메시지를 만들 때만 이 값을 읽는다 (bash 3.2 — declare -g 를 쓰지 않는다).
 RD_REVIEW_UNRESOLVED_REASON=""

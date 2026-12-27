@@ -282,9 +282,14 @@ else
   echo "  (skip: git < 2.28 — reference-transaction 훅 없음)"
 fi
 
-# SIGINT 가 무시된 채 상속된 셸(비대화형 백그라운드 실행 등)은 INT trap 을 설치할 수 없어 INT 사례가 거짓 FAIL 한다. 한 번 감지한다.
-_int_ignored=0; [[ "$(bash -c 'kill -INT $$; echo survived' 2>/dev/null)" == survived ]] && _int_ignored=1
-env_skip() { printf 'env-skip: test_fr_register %s — SIGINT 가 무시된 채 상속된 셸(비대화형 백그라운드 실행 등)\n' "$1" >&2; }
+# SIGINT 가 무시된 채 상속된 셸(비대화형 백그라운드 실행 — self_test.sh 가 스텝을 띄울 때 등)은 INT trap 을 설치할 수 없어 INT 사례가 거짓 FAIL 한다.
+#   그때는 INT 사례의 bash 를 perl 로 SIGINT 를 기본 처리로 되돌린 뒤 exec 한다(INT_RUN). 그래도 안 되면(perl 없음 등) 이유를 적고 건너뛴다.
+INT_RUN=(env); _int_ignored=0
+if [[ "$(bash -c 'kill -INT $$; echo survived' 2>/dev/null)" == survived ]]; then
+  INT_RUN=(perl -e '$SIG{INT} = "DEFAULT"; exec @ARGV or exit 127')
+  "${INT_RUN[@]}" bash -c 'trap "exit 0" INT; kill -INT $$; exit 1' 2>/dev/null || { INT_RUN=(env); _int_ignored=1; }
+fi
+env_skip() { printf 'env-skip: test_fr_register %s — SIGINT 를 기본 처리로 되돌려 띄울 수 없는 환경(INT trap 을 걸 수 없음)\n' "$1" >&2; }
 echo "== trap 보존: 실제 INT/TERM 전달 시 기존 핸들러·EXIT 체인·종료 코드 =="
 if [[ "$_gmaj" -gt 2 || ( "$_gmaj" -eq 2 && "$_gmin" -ge 28 ) ]]; then
   R="$T/r10"; mk_repo "$R"; W="$T/r10-wt"; ( cd "$R" && git worktree add -q -b fr/s "$W" main ); HK="$R/.git/hooks/reference-transaction"
@@ -301,12 +306,12 @@ if [[ "$_gmaj" -gt 2 || ( "$_gmaj" -eq 2 && "$_gmin" -ge 28 ) ]]; then
   else
     mk_hook prepared INT 1
     add_fr "$W" st2; before_idx="$(cat "$R/$IDX")"
-    out="$(cd "$W" && TMPDIR="$TMPD" bash -c "echo \$\$ > $PIDF; trap 'echo SENTINEL-EXIT' EXIT; source rd-workflow/scripts/_fr_register_common.sh; fr_register_run st2" 2>&1)"; rc=$?
+    out="$(cd "$W" && TMPDIR="$TMPD" "${INT_RUN[@]}" bash -c "echo \$\$ > $PIDF; trap 'echo SENTINEL-EXIT' EXIT; source rd-workflow/scripts/_fr_register_common.sh; fr_register_run st2" 2>&1)"; rc=$?
     [[ "$rc" == 130 && "$out" == *"reason=interrupted"*"SENTINEL-EXIT"* && "$(cat "$R/$IDX")" == "$before_idx" && ! -e "$R/$ITEMS/$D-st2.md" ]] && pass "INT: 우리 보고 → 기존 EXIT 실행, rollback, rc 정확히 130" || fail "INT 체인 — rc=$rc $out"
     # INT 에 기존 핸들러가 return 만 하는 경우 → 본문 실행 뒤 우리 코드 130
     add_fr "$W" st3; before_idx="$(cat "$R/$IDX")"
-    out="$(cd "$W" && TMPDIR="$TMPD" bash -c "echo \$\$ > $PIDF; trap 'echo SENTINEL-INT-RETURN' INT; source rd-workflow/scripts/_fr_register_common.sh; fr_register_run st3" 2>&1)"; rc=$?
-    [[ "$rc" == 130 && "$out" == *"reason=interrupted"*"SENTINEL-INT-RETURN"* && ! -e "$R/$ITEMS/$D-st3.md" ]] && pass "INT: return 하는 기존 핸들러 → 본문 1회 실행 뒤 rc 130" || fail "INT return 체인 — rc=$rc $out"
+    out="$(cd "$W" && TMPDIR="$TMPD" "${INT_RUN[@]}" bash -c "echo \$\$ > $PIDF; trap 'echo SENTINEL-INT-RETURN' INT; source rd-workflow/scripts/_fr_register_common.sh; fr_register_run st3" 2>&1)"; rc=$?
+    [[ "$rc" == 130 && "$out" == *"reason=interrupted"*"SENTINEL-INT-RETURN"* && "$(printf '%s\n' "$out" | grep -cx 'SENTINEL-INT-RETURN')" == 1 && ! -e "$R/$ITEMS/$D-st3.md" ]] && pass "INT: return 하는 기존 핸들러 → 본문 1회 실행 뒤 rc 130" || fail "INT return 체인 — rc=$rc $out"
   fi
   tmp_clean "신호 체인"
   rm -f "$HK"
@@ -333,7 +338,7 @@ out="$(cd "$R" && bash -c 'source rd-workflow/scripts/_fr_register_common.sh; _f
 
 echo "== trap 보존 / 비정상 종료 시 EXIT rollback =="
 R="$T/r8"; mk_repo "$R"; in_fr "$R" fr/e; add_fr "$R" e1
-out="$(cd "$R" && bash -c 'trap "echo SENTINEL-EXIT" EXIT; trap "echo SENTINEL-INT" INT; source rd-workflow/scripts/_fr_register_common.sh; fr_register_run e1 >/dev/null; trap -p EXIT; trap -p INT' 2>/dev/null)"
+out="$(cd "$R" && "${INT_RUN[@]}" bash -c 'trap "echo SENTINEL-EXIT" EXIT; trap "echo SENTINEL-INT" INT; source rd-workflow/scripts/_fr_register_common.sh; fr_register_run e1 >/dev/null; trap -p EXIT; trap -p INT' 2>/dev/null)"
 if [[ "$_int_ignored" == 1 ]]; then
   [[ "$out" == *"trap -- 'echo SENTINEL-EXIT' EXIT"* && "$out" == *"SENTINEL-EXIT" ]] && pass "정상 return 뒤 기존 EXIT trap 원문 복원 + 기존 EXIT 본문 실행" || fail "trap 보존(EXIT) — $out"
   env_skip "정상 return 뒤 기존 INT trap 원문 복원"

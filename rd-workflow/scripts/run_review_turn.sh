@@ -1714,8 +1714,8 @@ rr_term_grace() {
 rr_terminate_adapter() {
   local max_ticks i=0
   max_ticks=$(( $(rr_term_grace) * 2 ))
-  kill -TERM "$rr_pid" 2>/dev/null || true
-  while kill -0 "$rr_pid" 2>/dev/null; do
+  if _rc_child_running "$rr_pid"; then kill -TERM "$rr_pid" 2>/dev/null || true; fi
+  while _rc_child_running "$rr_pid"; do
     if [[ "$i" -ge "$max_ticks" ]]; then
       kill -KILL "$rr_pid" 2>/dev/null || true
       rr_grace_expired=1
@@ -1769,7 +1769,7 @@ rr_spawn_and_wait() {
   pid="$rr_pid"
   wait "$pid" || rc=$?
   # 신호가 wait 을 끊었으면 정리(trap)가 끝난 뒤 실제 수거를 마친다.
-  while [[ -n "$rr_sig" ]] && kill -0 "$pid" 2>/dev/null; do
+  while [[ -n "$rr_sig" ]] && _rc_child_running "$pid"; do
     wait "$pid" || rc=$?
   done
   rr_finish
@@ -1826,23 +1826,23 @@ parallel_on_signal() {
 }
 
 # 중단 정리: 그때까지 띄운 어댑터 pid 모두에 TERM, 대기 상한 뒤 KILL, 수거, pane 닫기, 신호 종료 코드로 끝낸다.
-# 대상은 이 실행이 띄운 pid 뿐이다(이름 매칭·프로세스 그룹 전체 kill 을 쓰지 않는다).
+# 대상은 이 실행이 띄워 아직 도는 pid 뿐이다(먼저 끝난 자리의 번호에는 보내지 않는다. 이름 매칭·프로세스 그룹 전체 kill 을 쓰지 않는다).
 parallel_abort() {
   local pid i=0 max_ticks alive
   max_ticks=$(( $(rr_term_grace) * 2 ))
   echo "중단 신호 ${PAR_SIG} 수신 — 병렬 리뷰어 정리 중 (최대 $(rr_term_grace)초)" >&2
   for pid in ${PAR_PID[@]+"${PAR_PID[@]}"}; do
-    if [[ -n "$pid" ]]; then kill -TERM "$pid" 2>/dev/null || true; fi
+    if _rc_child_running "$pid"; then kill -TERM "$pid" 2>/dev/null || true; fi
   done
   while :; do
     alive=0
     for pid in ${PAR_PID[@]+"${PAR_PID[@]}"}; do
-      if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then alive=1; fi
+      if _rc_child_running "$pid"; then alive=1; fi
     done
     [[ "$alive" -eq 1 ]] || break
     if [[ "$i" -ge "$max_ticks" ]]; then
       for pid in ${PAR_PID[@]+"${PAR_PID[@]}"}; do
-        if [[ -n "$pid" ]]; then kill -KILL "$pid" 2>/dev/null || true; fi
+        if _rc_child_running "$pid"; then kill -KILL "$pid" 2>/dev/null || true; fi
       done
       echo "    병렬 리뷰어 정리 결과: 대기 초과 후 어댑터를 강제 종료했습니다 — 리뷰 도구 프로세스가 남았을 수 있습니다." >&2
       break

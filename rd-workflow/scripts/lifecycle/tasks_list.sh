@@ -17,6 +17,20 @@ cd "$project_root"
 source "$SCRIPT_DIR/_lifecycle_common.sh"
 source "$SCRIPT_DIR/../_submodule_common.sh"
 
+# Ctrl-C 를 받으면 다음 단계(worktree·브랜치 삭제)로 가지 않고 INT 로 끝낸다(이유와 싣기 뒤에 거는 까닭은 archive.sh 의 같은 trap).
+#   어떻게 끝나든 이 셸이 쥔 락은 푼다. 끝까지 갔다는 표시(_DONE) 없이 0 으로 끝나면 실패로 바꾼다(promote_rollback.sh 의 같은 표시).
+_DONE=0; _INT=0
+_tl_on_exit() {
+  local rc=$?
+  tasks_lock_release || true
+  if [[ "$_INT" -eq 1 ]] || [[ "$rc" -eq 0 && "$_DONE" -eq 0 ]]; then
+    echo "tasks_list: 명령이 중간에 멈췄습니다(위에 오류가 있으면 그 오류, 없으면 종료 신호 때문입니다). 끝나지 않은 것으로 보십시오." >&2; exit 1
+  fi
+  return 0
+}
+trap _tl_on_exit EXIT
+trap '_INT=1; trap - INT; kill -INT $$' INT
+
 REBUILD=0
 # --close-tab-only <slug> — 지연 정리가 탭을 닫는 작업을 이 하나로 한정한다. /fr do 마감(fr_do/close.sh)이 쓴다
 #   (그 줄기 탭만 닫음, 사용자 결정 2026-12-05). 다른 작업의 worktree·브랜치 정리는 그대로 하고, 탭은 건드리지 않는다.
@@ -1000,7 +1014,7 @@ if [[ "$ANY" -eq 0 ]]; then
   [[ -z "$LIGHT_OUT" ]] || printf '%s\n' "$LIGHT_OUT"
   _tl_queue_summary
   _tl_issue_claims_report
-  exit 0
+  _DONE=1; exit 0
 fi
 
 if [[ -n "$MAIN_ROWS" ]]; then
@@ -1026,3 +1040,4 @@ _tl_pr_review_rows
 _tl_light_section
 _tl_queue_summary
 _tl_issue_claims_report
+_DONE=1

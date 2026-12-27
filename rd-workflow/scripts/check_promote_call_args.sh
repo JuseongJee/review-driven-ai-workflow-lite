@@ -40,7 +40,10 @@ if [[ "$found_targets" -eq 0 ]]; then
 fi
 
 TMP="$(mktemp)" || { echo "check_promote_call_args: 임시 파일을 만들 수 없습니다." >&2; exit 2; }
-trap 'rm -f "$TMP"' EXIT INT TERM
+trap 'rm -f "$TMP"' EXIT
+# 신호를 받으면 끝낸다. 임시 파일만 지우고 계속하면 모은 위반이 사라져 "위반 0건" 으로 통과한다.
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 rc=0
 # 점검 대상은 "사람이 읽고 그대로 실행하는 안내 예시" 다 (change spec D2-3 의 활성 자료).

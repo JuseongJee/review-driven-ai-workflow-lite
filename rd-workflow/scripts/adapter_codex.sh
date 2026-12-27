@@ -278,7 +278,7 @@ cleanup() {
   cleanup_state=1
   # watchdog 종료 및 reap
   if [ -n "$watchdog_pid" ]; then
-    kill "$watchdog_pid" 2>/dev/null || true
+    if _rc_child_running "$watchdog_pid"; then kill "$watchdog_pid" 2>/dev/null || true; fi
     wait "$watchdog_pid" 2>/dev/null || true
     watchdog_pid=""
   fi
@@ -314,25 +314,25 @@ cleanup() {
   local gs=0
   if [ -n "$codex_pgid" ]; then
     gs=0; rw_group_alive "$codex_pgid" || gs=$?
-    if [ "$gs" -ne 1 ]; then
+    if [ "$gs" -ne 1 ] && ! rw_pgid_reused "$codex_pgid"; then
       kill -- -"$codex_pgid" 2>/dev/null || true
       # TERM 뒤 최대 KILL_GRACE 까지만 기다린다 — 그룹이 먼저 사라지면 바로 다음 단계로 간다.
       gs=0; rw_group_wait_gone "$codex_pgid" "$KILL_GRACE" || gs=$?
-      if [ "$gs" -ne 1 ]; then
+      if [ "$gs" -ne 1 ] && ! rw_pgid_reused "$codex_pgid"; then
         kill -9 -- -"$codex_pgid" 2>/dev/null || true
         # KILL 이 반영되기까지 몇 ms 걸린다 — 최대 2초 기다려 뒤의 발행 판정과 경쟁하지 않게 한다.
         rw_group_wait_gone "$codex_pgid" 2 || true
       fi
     fi
-  elif [ -z "$codex_pgid" ] && [ -n "$codex_pid" ] && kill -0 "$codex_pid" 2>/dev/null; then
+  elif [ -z "$codex_pgid" ] && [ -n "$codex_pid" ] && _rc_child_running "$codex_pid"; then
     # 그룹이 확인되지 않은 경우의 폴백 — 단일 프로세스만 종료한다
     kill "$codex_pid" 2>/dev/null || true
     _w=0; _lim=$(( KILL_GRACE * 10 ))
-    while kill -0 "$codex_pid" 2>/dev/null && [ "$_w" -lt "$_lim" ]; do sleep 0.1 || true; _w=$(( _w + 1 )); done
-    if kill -0 "$codex_pid" 2>/dev/null; then
+    while _rc_child_running "$codex_pid" && [ "$_w" -lt "$_lim" ]; do sleep 0.1 || true; _w=$(( _w + 1 )); done
+    if _rc_child_running "$codex_pid"; then
       kill -9 "$codex_pid" 2>/dev/null || true
       _w=0
-      while kill -0 "$codex_pid" 2>/dev/null && [ "$_w" -lt 20 ]; do sleep 0.1 || true; _w=$(( _w + 1 )); done
+      while _rc_child_running "$codex_pid" && [ "$_w" -lt 20 ]; do sleep 0.1 || true; _w=$(( _w + 1 )); done
     fi
   fi
   if [ -n "$codex_pid" ]; then
@@ -650,8 +650,8 @@ wait "$codex_pid" || codex_rc=$?
 # codex process group 을 kill 하므로, 마커는 항상 `wait "$codex_pid"` 가 복귀하기
 # **이전에** 이미 존재한다. 즉 여기서 watchdog 을 먼저 죽여도 그 마커는 그대로 남아
 # 아래 fd 6 판정에서 정상적으로 읽힌다 — 닫히는 것은 이미 다 쓴 watchdog 의 tick 루프뿐이다.
-kill "$watchdog_pid" 2>/dev/null || true
-wait "$watchdog_pid" 2>/dev/null || true
+# 타임아웃을 집행한 watchdog 은 스스로 끝나므로 신호 없이 기다린다. 마커도 여기서 읽는다.
+rw_watchdog_reap "$watchdog_pid"
 watchdog_pid=""
 codex_pid=""
 
@@ -695,16 +695,15 @@ fi
 # 타임아웃 판정: **마커 내용**으로 판정한다 (kill -0 생존 추정 금지).
 # 마커 파일은 codex spawn 전에 만들어져 시작부터 존재하므로 존재는 신호가 아니다.
 # 읽기도 경로가 아니라 **spawn 전에 열어 둔 fd 6** 에서 한다 — 실행 중 codex 가 마커
-# 경로를 바꿔치기해도 부모는 원래 inode 를 읽는다. fd 는 한 번도 읽지 않았으므로 offset
-# 은 0 이고, watchdog 의 쓰기는 codex 종료보다 먼저 일어나므로 여기서 이미 보인다.
+# 경로를 바꿔치기해도 부모는 원래 inode 를 읽는다. watchdog 의 쓰기는 codex 종료보다 먼저
+# 일어나므로, 위의 rw_watchdog_reap 이 이미 읽어 RW_MARKER_LINE 에 두었다.
 timed_out=0
 timeout_reason=""
 timeout_cap=""
 timeout_observer=""
 timeout_marker_line=""
 if [ "$marker_read_fd_open" -eq 1 ]; then
-  # `read` 는 EOF(빈 마커)에서 비영을 돌려주므로 errexit 대비 가드가 필수다.
-  { IFS= read -r timeout_marker_line <&6 || true; }
+  timeout_marker_line="$RW_MARKER_LINE"
   # 마커 내용은 "<사유> <유효상한> <관측기상태>" — tr 로 공백을 전부 지우면 필드가
   # 뭉개지므로 CR 만 제거하고, 필드 분리는 read 로 한다(공백 구분자 그대로 유지).
   timeout_marker_line="$( { printf '%s' "$timeout_marker_line" 2>/dev/null || true; } | tr -d '\r' )"

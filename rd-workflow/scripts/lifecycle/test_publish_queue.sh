@@ -68,6 +68,14 @@ pqf() {
   local repo="$1"; shift
   (cd "$repo" && project_root="$repo" bash -c 'source "$1"; shift; eval "$@"' _ "$PQ" "$@")
 }
+# freeze_clock <epoch 초> — 뒤에 띄우는 큐 명령이 보는 지금 시각(date +%s)을 그 값에 멈춘다. 시각 차이로 갈리는 판정을 부하와 상관없이
+#   경계 앞뒤 1초로 본다. 함수를 export 하므로 순차 사례는 끝에서 unfreeze_clock 으로 되돌린다(병렬 사례는 서브셸이라 새지 않는다).
+freeze_clock() {
+  export PQ_CLOCK="$1"
+  date() { if [[ "${1:-}" == +%s ]]; then printf '%s\n' "$PQ_CLOCK"; else command date "$@"; fi; }
+  export -f date
+}
+unfreeze_clock() { unset -f date; unset PQ_CLOCK; }
 # 요청 파일 만들기: mkreq <repo> <slug> k=v...
 mkreq() {
   local repo="$1" slug="$2"; shift 2
@@ -92,6 +100,8 @@ printf '#!/usr/bin/env bash\nprintf "hc %%s\\n" "$*" >>"%s"\nexit 1\n' "$CALLS" 
 chmod +x "$BIN/hc"
 # 감시 생존 표시가 낡았다고 보는 시한. 시험 전체가 이 안에 끝나므로 mk_work 의 생존 표시는 시험 내내 새롭다.
 export RD_PQ_POLL=0.1 RD_PQ_CALLER_CHECK=0.2 RD_PQ_WATCH_STALE=3600
+# 원격 명령의 제품 상한(기본 30초·60초)은 시간 초과를 보는 사례만 줄여 쓴다. 나머지는 부하에서 상한이 먼저 걸리지 않게 늘린다.
+export RD_DUP_CHECK_TIMEOUT=300 RD_MERGE_FETCH_TIMEOUT=300
 set_agents() {  # set_agents <pane_id>...
   local out="" p
   for p in "$@"; do out="${out:+$out,}{\"pane_id\":\"$p\",\"tab_id\":\"t\",\"name\":\"n\",\"agent_status\":\"working\"}"; done
@@ -261,6 +271,16 @@ test_slot_state_must_hold() {
   pq "$M" next
   [[ "$RC" -eq 3 ]] && pass "ACTIVE 가 없는 요청을 가리키면 next rc 3" || fail "슬롯-없는요청 next: rc=$RC out=$OUT"
 }
+# 이미 거둔 PID 는 다른 시험이 새로 받았을 수 있어 신호를 보내지 않는다. 살아 있는지는 kill -0 이 아니라 이 셸의 작업표로 가린다.
+bgalive() { case $'\n'"$(jobs -pr)"$'\n' in *$'\n'"$1"$'\n'*) return 0 ;; esac; return 1; }
+bgend() { bgalive "$1" && kill "$1" 2>/dev/null; wait "$1" 2>/dev/null; }
+# bgclean: 사례 셸의 EXIT trap. 사례가 wait 에 이르지 못하고 끊겨도 띄운 프로세스를 남기지 않는다.
+bgclean() {
+  local p
+  # 표식을 기다리는 archive 대역은 자식의 자식이라 신호가 닿지 않으므로, 표식을 만들어 스스로 끝나게 한다.
+  if [[ -n "${PQ_ARCH_WAIT:-}" ]]; then touch "$PQ_ARCH_WAIT"; wait; return; fi
+  for p in $(jobs -pr); do bgend "$p"; done
+}
 # --- 큐 락 (Review Focus 2)
 test_stale_lock_reclaimed() {
   local dead d
@@ -282,7 +302,7 @@ test_live_lock_blocks() {
   sleep 600 & local lp=$!
   mkdir "$d/.lock"; printf '%s\n' "$lp" >"$d/.lock/pid"
   OUT="$(cd "$R" && project_root="$R" RD_PQ_LOCK_TRIES=2 bash "$PQ" cancel f 2>&1)"; RC=$?
-  kill "$lp" 2>/dev/null; wait "$lp" 2>/dev/null
+  bgend "$lp"
   rm -rf "$d/.lock"
   [[ "$RC" -eq 1 && "$(pqf "$R" "pq_get f state")" == "requested" ]] && pass "살아 있는 락은 회수하지 않음(rc 1)" || fail "살아 있는 락: rc=$RC out=$OUT"
 }
@@ -302,7 +322,7 @@ test_lock_reclaim_rechecks_pid() {
   sleep 600 & lp=$!
   mkdir "$d/.lock"; printf '%s\n' "$lp" >"$d/.lock/pid"
   rc=0; pqf "$R" "_pq_lock_reclaim '$d' '$dead'" || rc=$?
-  kill "$lp" 2>/dev/null; wait "$lp" 2>/dev/null
+  bgend "$lp"
   if [[ "$rc" -eq 1 && -d "$d/.lock" && ! -d "$d/.lock.reclaim" ]]; then
     pass "읽은 뒤 락 pid 가 살아 있는 pid 로 바뀌면 회수하지 않음(가드 반납)"
   else
@@ -311,14 +331,19 @@ test_lock_reclaim_rechecks_pid() {
   rm -rf "$d/.lock"
 }
 test_lock_without_pid() {
-  local d rc; d="$(pqf "$R" pq_dir)"
-  mkdir "$d/.lock"
-  rc=0; pqf "$R" "_pq_lock_reclaim '$d' ''" || rc=$?
-  [[ "$rc" -eq 1 && -d "$d/.lock" ]] && pass "pid 없는 새 락은 회수하지 않음(mkdir 직후 구간)" || fail "새 pid 없는 락: rc=$rc"
-  touch -t 200001010000 "$d/.lock"
+  local d rc m; d="$(pqf "$R" pq_dir)"
   mkreq "$R" h state=requested
+  # 락의 나이는 멈춘 시계로 정한다 — 실제 시계로 재면 mkdir 뒤 판정까지 10초를 넘긴 기계에서 정상 회수를 실패로 읽는다.
+  mkdir "$d/.lock"; touch -t 200001010000 "$d/.lock"
+  m="$(stat -c %Y "$d/.lock" 2>/dev/null || stat -f %m "$d/.lock")"
+  freeze_clock $((m+10))
+  rc=0; pqf "$R" "_pq_lock_reclaim '$d' ''" || rc=$?
+  [[ "$rc" -eq 1 && -d "$d/.lock" ]] && pass "pid 없는 락은 10초까지 회수하지 않음(mkdir 직후 구간)" || fail "새 pid 없는 락: rc=$rc"
+  freeze_clock $((m+11))
   OUT="$(cd "$R" && project_root="$R" RD_PQ_LOCK_TRIES=3 bash "$PQ" cancel h 2>&1)"; RC=$?
   [[ "$RC" -eq 0 && "$(pqf "$R" "pq_get h state")" == cancelled && ! -d "$d/.lock" ]] && pass "10초 넘게 pid 가 없는 락은 회수" || fail "오래된 pid 없는 락: rc=$RC out=$OUT"
+  unfreeze_clock
+  rm -rf "$d/.lock"   # 위 단언이 실패해도 다음 사례가 남은 락에 걸리지 않게 한다
 }
 test_unlock_not_owner() {
   local d rc; d="$(pqf "$R" pq_dir)"
@@ -609,7 +634,7 @@ test_gitlink_fetch_timeout() {
   # AC0: 객체가 어디에도 없고 submodule 원격이 응답하지 않으면 상한 안에 rc 3, 하위 프로세스 종료, fetch 는 경로당 한 번.
   local r h0 h1 res t0 el pk="$TMP/gl4.pid" ck="$TMP/gl4.cnt" dk="$TMP/gl4.done"
   mc_gl_repo gl4; r="$TMP/gl4"
-  git -C "$r/sub" config remote.origin.uploadpack "echo \$\$ > '$pk'; echo x >> '$ck'; sleep 30 && echo x > '$dk'; git-upload-pack"
+  git -C "$r/sub" config remote.origin.uploadpack "echo \$\$ > '$pk'; echo x >> '$ck'; sleep 300 && echo x > '$dk'; git-upload-pack"
   mg -C "$r" branch ours; mg -C "$r" branch theirs
   git -C "$r" checkout -q ours; mg -C "$r" update-index --cacheinfo "160000,1111111111111111111111111111111111111111,sub"; mg -C "$r" commit -q -m o
   git -C "$r" checkout -q theirs; mg -C "$r" update-index --cacheinfo "160000,2222222222222222222222222222222222222222,sub"; mg -C "$r" commit -q -m t
@@ -624,7 +649,7 @@ test_gitlink_fetch_timeout() {
   el=$((SECONDS - t0)); ERR="$(cat "$r.err")"
   h1="$(git -C "$r" rev-parse master)"
   [[ "$res" == "rc1=3 "* ]] && pass "fetch 시간 초과 → pick rc 3 (G4)" || fail "G4 rc: $res err=$ERR"
-  # 「무한 대기 없음」 은 벽시계 문턱이 아니라 늦춘 원격의 완료 표식으로 판정한다. 원격은 30초 sleep 뒤에야
+  # 「무한 대기 없음」 은 벽시계 문턱이 아니라 늦춘 원격의 완료 표식으로 판정한다. 원격은 300초 sleep 뒤에야
   # 표식(dk)을 쓰므로, pick 이 돌아온 시점에 표식이 없으면 그 sleep 을 기다리지 않은 것이다. 표식은 sleep 이
   # 끝까지 돈 경우(&&)에만 쓴다 — sleep 만 중단되고 셸이 살아남아도 표식이 생기지 않는다. 벽시계 문턱(종전 15초)은
   # 부하가 큰 공유 머신에서 넘어 FAIL 했다. 경과(el)는 진단용으로 실패 메시지에만 남긴다. 정밀한 「상한 + 4초」 는
@@ -756,8 +781,9 @@ test_next_parallel_single_grant() {
   local M i n=0 gr; M="$(mk_repo nx3)"
   mkreq "$M" a state=requested seq=1
   mkreq "$M" b state=requested seq=2
-  ( cd "$M" && project_root="$M" bash "$PQ" next >/dev/null 2>&1 ) &
-  ( cd "$M" && project_root="$M" bash "$PQ" next >/dev/null 2>&1 ) &
+  # exec 가 없으면 사례가 끊겼을 때 bgclean 이 서브셸만 끝내고 큐 명령이 남는다.
+  ( cd "$M" && project_root="$M" exec bash "$PQ" next >/dev/null 2>&1 ) &
+  ( cd "$M" && project_root="$M" exec bash "$PQ" next >/dev/null 2>&1 ) &
   wait
   for i in a b; do [[ "$(pqf "$M" "pq_get $i state")" == granted ]] && n=$((n+1)); done
   [[ "$n" -eq 1 ]] && pass "동시 next 두 개 → granted 정확히 하나" || fail "동시 허가: granted ${n}건"
@@ -842,9 +868,18 @@ mkstate() {
 # sleep 30 이 먼저 끝나 「죽은 pid」 로 판정되거나 8초 대기가 먼저 끝나는 FAIL 이 반복됐다.
 logn() { [[ -f "$PQ_ARCH_LOG" ]] && wc -l <"$PQ_ARCH_LOG" | tr -d ' ' || echo 0; }
 deadpid() { local p; ( exit 0 ) & p=$!; wait "$p" 2>/dev/null; echo "$p"; }
-# waitfor <식>: 최대 30초 동안 식이 참이 되길 기다린다.
-waitfor() { local i; for i in $(seq 1 300); do eval "$1" && return 0; sleep 0.1; done; return 1; }
+# waitfor <식>: 최대 약 300초 동안 식이 참이 되길 기다린다.
+waitfor() { local i; for i in $(seq 1 3000); do eval "$1" && return 0; sleep 0.1; done; return 1; }
 getk() { pqf "$W" "pq_get '$1' $2"; }
+# pq_run_bg <표식> <출력 파일> [하위 명령]: 터미널처럼 새 프로세스 그룹에서 INT 기본 처리로 run(또는 그 명령)을 띄우고 표식이 생기길 기다린다.
+#   그룹 번호는 부른 쪽의 rp.
+pq_run_bg() {
+  set -m
+  ( cd "$W" && project_root="$W" exec perl -e '$SIG{INT} = "DEFAULT"; exec @ARGV' bash "$PQ" "${3:-run}" ) >"$2" 2>&1 &
+  rp=$!
+  set +m
+  waitfor "[[ -e '$1' ]]"
+}
 
 test_run_without_grant() {
   setup_run rn1 ra
@@ -1038,6 +1073,13 @@ test_partial_orphan_recover_published() {
   mkreq "$M" nx state=requested seq=99999999999999
   git -C "$M" merge -q --no-ff -m "merge fr/ps2" fr/ps2 && git -C "$M" tag fr/t/ps2 && git -C "$M" push -q origin master fr/t/ps2 2>/dev/null
   git -C "$M" worktree remove --force "$W"
+  # 원격이 응답하지 않으면 발행 여부를 단정하지 않고 상태·슬롯을 그대로 둔다. 원격이 돌아오면 아래 recover 가 성공으로 바꾼다.
+  printf '#!/bin/sh\nexec sleep 600\n' >"$TMP/po2-stall"; chmod +x "$TMP/po2-stall"
+  git -C "$M" config remote.origin.uploadpack "$TMP/po2-stall"
+  RD_LSREMOTE_TIMEOUT=2 pq "$M" recover ps2
+  git -C "$M" config --unset remote.origin.uploadpack
+  [[ "$RC" -eq 1 && "$OUT" == *"응답하지 않았습니다"*"발행됐는지 확인하지 못했습니다"*"rd publish recover ps2"* && "$OUT" != *"발행되지 않았습니다"* && "$(pqf "$M" "pq_get ps2 state")" == partial && "$(pqf "$M" pq_slot_get)" == ps2 ]] \
+    && pass "응답 없는 원격의 orphan recover → 발행 여부를 단정하지 않음, 상태·슬롯 유지" || fail "응답 없는 원격 orphan recover: rc=$RC out=$OUT"
   pq "$M" recover ps2
   if [[ "$RC" -eq 0 && "$(pqf "$M" "pq_get ps2 state")" == done && -z "$(pqf "$M" pq_slot_get)" ]]; then
     pass "worktree 없는 발행 완료 partial recover → done, 슬롯 반납"
@@ -1113,11 +1155,14 @@ test_partial_orphan_publish_choice() {
 }
 test_recover_alive_pid() {
   setup_run rn7 rg
-  bash -c 'sleep 600; : publish_queue.sh' & local lp=$!
+  # 명령줄에 publish_queue.sh 가 있는 생존 프로세스. 내장 read 로 기다려 자식이 없으므로 lp 만 끝내면 된다
+  # (sleep 을 자식으로 두면 프로세스 목록을 못 읽는 환경에서 pkill 이 실패해 sleep 이 남는다). <> 는 EOF 를 막는다.
+  mkfifo "$TMP/rn7.fifo"
+  bash -c 'read -r -t 600 _; : publish_queue.sh' <>"$TMP/rn7.fifo" & local lp=$!
   mkstate rg running "run-pid=$lp"
   pq "$W" recover rg
   local rc=$RC st; st="$(getk rg state)"
-  pkill -P "$lp" 2>/dev/null; kill "$lp" 2>/dev/null; wait "$lp" 2>/dev/null
+  bgend "$lp"
   [[ "$rc" -eq 1 && "$st" == running ]] && pass "run-pid 생존 → recover 거부, running 유지" || fail "생존 pid: rc=$rc state=$st"
 }
 test_recover_not_merged() {
@@ -1140,7 +1185,7 @@ test_recover_orphan_archive() {
   mkstate rj running "run-pid=$(deadpid)" "archive-pgid=$pg"
   pq "$W" recover rj
   local rc=$RC st; st="$(getk rj state)"
-  kill "$lp" 2>/dev/null; wait "$lp" 2>/dev/null
+  bgend "$lp"
   [[ "$rc" -eq 1 && "$st" == running ]] && pass "archive 그룹 생존 → recover 거부" || fail "고아 archive: rc=$rc state=$st out=$OUT"
 }
 test_recover_lock_owner() {
@@ -1151,7 +1196,7 @@ test_recover_lock_owner() {
   mkdir "$ld"; printf 'pid=%s\ncmd=archive\nslug=rk\nstarted-at=x\n' "$lp" >"$ld/owner"
   pq "$W" recover rk
   local rc=$RC st; st="$(getk rk state)"
-  rm -rf "$ld"; kill "$lp" 2>/dev/null; wait "$lp" 2>/dev/null
+  rm -rf "$ld"; bgend "$lp"
   [[ "$rc" -eq 1 && "$st" == running ]] && pass "tasks 락 owner(archive, 생존) → recover 거부" || fail "락 owner: rc=$rc state=$st out=$OUT"
 }
 test_exec_refused_after_recover() {
@@ -1200,6 +1245,78 @@ test_exec_refused_non_running_state() {
 }
 
 # --- run 실패 사유 (D8.4)
+# 발행 중 Ctrl-C (ctrl-c-ignored-in-lifecycle-scripts). 없으면 새는 실수: archive 는 별도 프로세스 그룹이라 터미널의 INT 가 닿지 않는다 —
+#   run 만 죽고 archive 가 병합·push 까지 이어 간다. 사례는 `&` 로 떠서 INT 가 무시된 채라 perl 로 기본 처리로 되돌려 띄운다.
+test_run_interrupted() {
+  setup_run rnint rint
+  mkstate rint granted
+  # INT 를 못 받은 archive 는 표식(rnint.go)을 본 뒤 push 로 넘어간다.
+  printf '#!/usr/bin/env bash\ntrap "echo 멈춤안내" EXIT\ntouch "%s"\nuntil [[ -e "%s" ]]; do sleep 0.1; done\ntouch "%s"\n' \
+    "$TMP/rnint.on" "$TMP/rnint.go" "$TMP/rnint.pushed" >"$TMP/rnint.arch"
+  chmod +x "$TMP/rnint.arch"
+  export RD_PQ_ARCHIVE="$TMP/rnint.arch"
+  local rp rc=0 pg
+  pq_run_bg "$TMP/rnint.on" "$TMP/rnint.out"
+  pg="$(getk rint archive-pgid)"
+  kill -INT -- "-$rp"
+  wait "$rp" 2>/dev/null || rc=$?
+  kill -0 -- "-$pg" 2>/dev/null && pg="남음" || pg="없음"
+  touch "$TMP/rnint.go"
+  [[ "$pg" == 남음 ]] && waitfor '[[ -e "$TMP/rnint.pushed" ]]'
+  if [[ "$rc" -eq 130 && "$pg" == 없음 && ! -e "$TMP/rnint.pushed" && "$(getk rint state)" == failed && -z "$(pqf "$W" pq_slot_get)" ]] \
+     && grep -q 멈춤안내 "$TMP/rnint.out"; then
+    pass "run 중 Ctrl-C → archive 도 멈추고 안내를 내며, failed·슬롯 반납, 신호로 끝남"
+  else
+    fail "run 중 Ctrl-C: rc=$rc archive=$pg pushed=$([[ -e "$TMP/rnint.pushed" ]] && echo yes || echo no) state=$(getk rint state) out=$(cat "$TMP/rnint.out")"
+  fi
+}
+# 발행을 띄우기 전(재검증)과 발행이 끝난 뒤(원격 태그 조회)의 Ctrl-C. 그 git 이 도는 동안 터미널 그룹에 INT 를 보낸다.
+#   없으면 새는 실수: 띄우지도 않은 요청이 「발행 중」 으로 남아 다음 발행을 막는 것, 끝난 발행을 실패로 적는 것.
+test_run_interrupted_around() {
+  local st hold rp rc want got n=0
+  mkdir -p "$TMP/rnia.bin"
+  printf '#!/usr/bin/env bash\ncase "$*" in *"$PQ_HOLD"*) [[ -e "$PQ_HOLD_ON" ]] || { touch "$PQ_HOLD_ON"; sleep 2; } ;; esac\nexec "%s" "$@"\n' "$(command -v git)" >"$TMP/rnia.bin/git"
+  chmod +x "$TMP/rnia.bin/git"
+  while IFS='|' read -r st hold want; do
+    n=$((n+1)); rc=0
+    setup_run "rnia$n" "ria$n"
+    mkstate "ria$n" "$st"
+    PATH="$TMP/rnia.bin:$PATH" PQ_HOLD="$hold" PQ_HOLD_ON="$TMP/rnia$n.on" pq_run_bg "$TMP/rnia$n.on" "$TMP/rnia$n.out"
+    kill -INT -- "-$rp"
+    wait "$rp" 2>/dev/null || rc=$?
+    got="rc=$rc state=$(getk "ria$n" state) slot=$(pqf "$W" pq_slot_get) archive=$(logn)"
+    [[ "$got" == "rc=130 ${want//@/ria$n}" ]] && pass "$st 에서 run, git $hold 도중 Ctrl-C → $want" || fail "$st, git $hold 도중 Ctrl-C: $got out=$(cat "$TMP/rnia$n.out")"
+  done <<'EOF_IA'
+granted|status --porcelain|state=granted slot=@ archive=0
+partial|status --porcelain|state=partial slot=@ archive=0
+granted|ls-remote --tags|state=done slot= archive=1
+EOF_IA
+}
+# 승인·허가·취소가 요청 파일을 바꾼 직후(mv)와 큐 락 폴더를 만든 직후(mkdir)의 Ctrl-C.
+#   없으면 새는 실수: 「허가됨」 인데 슬롯이 없거나 「취소됨」 인데 슬롯을 쥔 채 남아, 발행도 다음 허가도 막히는 것, 주인 없는 큐 락이 남는 것.
+test_grant_interrupted() {
+  local cmd tool st rp rc want got n=0
+  mkdir -p "$TMP/rngi.bin"
+  for tool in mv mkdir; do
+    printf '#!/usr/bin/env bash\n"%s" "$@" || exit 1\ncase "$PQ_TOOL ${!#}" in "mv "*.req|"mkdir "*/.lock) [[ -e "$PQ_TOOL_ON" ]] || { touch "$PQ_TOOL_ON"; sleep 2; } ;; esac\nexit 0\n' "$(command -v "$tool")" >"$TMP/rngi.bin/$tool"
+    chmod +x "$TMP/rngi.bin/$tool"
+  done
+  while IFS='|' read -r cmd tool st want; do
+    n=$((n+1)); rc=0
+    setup_run "rngi$n" "rgi$n"
+    mkstate "rgi$n" "$st"
+    PATH="$TMP/rngi.bin:$PATH" PQ_TOOL="$tool" PQ_TOOL_ON="$TMP/rngi$n.on" pq_run_bg "$TMP/rngi$n.on" "$TMP/rngi$n.out" "$cmd"
+    kill -INT -- "-$rp"
+    wait "$rp" 2>/dev/null || rc=$?
+    got="rc=$rc state=$(getk "rgi$n" state) slot=$(pqf "$W" pq_slot_get) lock=$([[ -e "$(pqf "$W" pq_dir)/.lock" ]] && echo 남음 || echo 없음) $(grep -oE '승인했습니다|허가했습니다|취소했습니다|중간에 멈췄습니다' "$TMP/rngi$n.out")"
+    [[ "$got" == "rc=130 ${want//@/rgi$n}" ]] && pass "$cmd 의 $tool 직후 Ctrl-C → $want" || fail "$cmd 의 $tool 직후 Ctrl-C: $got out=$(cat "$TMP/rngi$n.out")"
+  done <<'EOF_GI'
+approve|mv|user-approval|state=granted slot=@ lock=없음 승인했습니다
+next|mv|requested|state=granted slot=@ lock=없음 허가했습니다
+cancel|mv|granted|state=cancelled slot= lock=없음 취소했습니다
+cancel|mkdir|granted|state=granted slot=@ lock=없음 중간에 멈췄습니다
+EOF_GI
+}
 test_run_failed_reason_last_line() {
   setup_run rn16 rp
   mkstate rp granted
@@ -1215,10 +1332,11 @@ test_run_failed_reason_last_line() {
   fi
 }
 
-# --- wait·watch (D9·D13). 백그라운드 프로세스는 --timeout 으로 스스로 끝나고, 사례 끝에서 한 번 더 정리한다.
+# --- wait·watch (D9·D13). 백그라운드 프로세스는 --timeout 으로 스스로 끝나고 사례가 wait 로 거둔다. 거두기 전에 사례가 끊기면 bgclean 이 끝낸다.
 bgrun() {  # <repo> <out> <args...>: 큐 명령을 백그라운드로 실행하고 pid 를 BGPID 에 담는다.
+  # exec 로 BGPID 가 곧 큐 명령이 되게 한다. bgend 가 프로세스 목록 없이 그 PID 만으로 끝낸다.
   local repo="$1" out="$2"; shift 2
-  ( cd "$repo" && project_root="$repo" bash "$PQ" "$@" >"$out" 2>&1 ) &
+  ( cd "$repo" && project_root="$repo" exec bash "$PQ" "$@" >"$out" 2>&1 ) &
   BGPID=$!
 }
 # runlim <초> <repo> <args...>: 상한 안에 끝나지 않으면 죽이고 RC=124. 출력은 $OUT.
@@ -1226,15 +1344,14 @@ runlim() {
   local lim="$1" repo="$2" f i p; shift 2
   f="$(mktemp "$TMP/rl.XXXXXX")" || { RC=125; OUT="mktemp 실패"; return 1; }
   bgrun "$repo" "$f" "$@"; p=$BGPID
-  for i in $(seq 1 $((lim*10))); do kill -0 "$p" 2>/dev/null || break; sleep 0.1; done
-  if kill -0 "$p" 2>/dev/null; then bgend "$p"; RC=124; else wait "$p"; RC=$?; fi
+  for i in $(seq 1 $((lim*10))); do bgalive "$p" || break; sleep 0.1; done
+  if bgalive "$p"; then bgend "$p"; RC=124; else wait "$p"; RC=$?; fi
   OUT="$(cat "$f")"
 }
-bgend() { local p="$1"; kill "$p" 2>/dev/null; pkill -P "$p" 2>/dev/null; wait "$p" 2>/dev/null; }
 test_wait_wakes_on_grant() {
   local W2 M2 rc; W2="$(mk_work wt1 wa)"; M2="$TMP/wt1"
   mkreq "$W2" wa state=requested seq=1 "worktree='$W2'" fr-branch=fr/wa
-  bgrun "$W2" "$TMP/wt1.out" wait --timeout 60; local p=$BGPID
+  bgrun "$W2" "$TMP/wt1.out" wait --timeout 600; local p=$BGPID
   sleep 0.5
   pq "$M2" next
   wait "$p"; rc=$?
@@ -1246,13 +1363,12 @@ test_wait_wakes_on_grant() {
   if core_text "wait 허가 보고의 run 안내"; then
     [[ "$(cat "$TMP/wt1.out")" == *"허가됨: wa — 작업 worktree($W2)에서 rd publish run"* ]] && pass "wait 허가 보고에 그 worktree 의 rd publish run" || fail "wait 허가 문구: out=$(cat "$TMP/wt1.out")"
   fi
-  bgend "$p"
 }
 test_wait_timeout() {
   local W2 rc out; W2="$(mk_work wt2 wb)"
   mkreq "$W2" wb state=requested seq=1
   # --timeout 을 지키지 않으면 runlim 이 죽여 rc 124 가 된다. 상한은 hang 방지라 부하에서 걸리지 않게 넉넉히 둔다
-  runlim 60 "$W2" wait --timeout 1; rc=$RC; out="$OUT"
+  runlim 600 "$W2" wait --timeout 1; rc=$RC; out="$OUT"
   if [[ "$rc" -eq 4 && "$out" == *"큐 확인을 요청"* ]]; then
     pass "wait --timeout 1 → rc 4, 호출 세션 확인 안내"
   else
@@ -1263,7 +1379,7 @@ test_wait_caller_lost() {
   local W2 rc; W2="$(mk_work wt3 wc)"
   pqf "$W2" "tasks_index_upsert wc caller-id=wX:p9" >/dev/null
   mkreq "$W2" wc state=requested seq=1 bypass-gitlink=gx bypass-basis=bx
-  bgrun "$W2" "$TMP/wt3.out" wait --timeout 60; local p=$BGPID
+  bgrun "$W2" "$TMP/wt3.out" wait --timeout 600; local p=$BGPID
   wait "$p"; rc=$?
   if [[ "$rc" -eq 11 && "$(getk_in "$W2" wc state)" == user-approval && "$(cat "$TMP/wt3.out")" == *"rd publish approve"* ]]; then
     pass "wait 중 호출 세션 소실 → rc 11, user-approval, 승인 안내"
@@ -1271,7 +1387,6 @@ test_wait_caller_lost() {
     fail "wait 소실: rc=$rc state=$(getk_in "$W2" wc state) out=$(cat "$TMP/wt3.out")"
   fi
   [[ "$(cat "$TMP/wt3.out")" == *"--allow-gitlink-drop (사유: gx) · 근거: bx"* ]] && pass "표시:wait 소실" || fail "표시:wait 소실: $(cat "$TMP/wt3.out")"
-  bgend "$p"
 }
 getk_in() { pqf "$1" "pq_get '$2' $3"; }
 # 감시 생존 표시 (publish-wait-no-watch-liveness)
@@ -1289,14 +1404,14 @@ test_wait_watch_gone() {
   local W rc out; W="$(mk_work rw3 pw-c)"
   mkreq "$W" pw-c state=requested seq=1
   set_beat_at "$W" 1000
-  runlim 60 "$W" wait --timeout 60; rc=$RC; out="$OUT"
+  runlim 600 "$W" wait --timeout 300; rc=$RC; out="$OUT"
   if [[ "$rc" -eq 5 && "$out" == *"호출 세션의 감시가 없습니다"* && "$(getk_in "$W" pw-c state)" == requested ]]; then
     pass "wait 중 감시 낡음 → rc 5, 경고, 요청은 requested 그대로"
   else
     fail "wait 감시 낡음: rc=$rc state=$(getk_in "$W" pw-c state) out=$out"
   fi
   # 같은 공백으로 다시 띄운 wait 는 곧바로 끝나지 않고 기다린다
-  runlim 60 "$W" wait --timeout 1; rc=$RC
+  runlim 600 "$W" wait --timeout 1; rc=$RC
   [[ "$rc" -eq 4 ]] && pass "같은 감시 공백은 다시 띄운 wait 가 기다림" || fail "같은 공백 재대기: rc=$rc out=$OUT"
 }
 test_watch_no_default_timeout() {
@@ -1310,7 +1425,7 @@ test_watch_no_default_timeout() {
 }
 test_watch_on_request() {
   local M2 rc; M2="$(mk_repo wt4)"
-  bgrun "$M2" "$TMP/wt4.out" watch --timeout 60; local p=$BGPID
+  bgrun "$M2" "$TMP/wt4.out" watch --timeout 600; local p=$BGPID
   sleep 0.5
   mkreq "$M2" r1 state=requested seq=1
   wait "$p"; rc=$?
@@ -1319,7 +1434,6 @@ test_watch_on_request() {
   else
     fail "watch 요청: rc=$rc out=$(cat "$TMP/wt4.out")"
   fi
-  bgend "$p"
 }
 test_watch_on_result() {
   local M2 rc d; M2="$(mk_repo wt5)"; d="$(pqf "$M2" pq_dir)"
@@ -1329,7 +1443,7 @@ test_watch_on_result() {
   mkreq "$M2" stale state=done seq=0; age_req "$d/stale.req"; mkdir -p "$d/done" && : >"$d/done/stale"
   mkreq "$M2" a state=running seq=1
   pqf "$M2" "pq_slot_set a"
-  bgrun "$M2" "$TMP/wt5.out" watch --timeout 60; local p=$BGPID
+  bgrun "$M2" "$TMP/wt5.out" watch --timeout 600; local p=$BGPID
   sleep 0.5
   mkreq "$M2" a state=done
   pqf "$M2" pq_slot_clear
@@ -1351,7 +1465,6 @@ test_watch_on_result() {
   [[ "$lst" != *"stale"* && "$one" == *"stale"*"성공"* ]] && pass "보관을 기다리는 오래된 done 은 status 목록에서 빼고 status <slug> 로 보임" || fail "목록: $lst / slug: $one"
   rm -f "$d/done/stale"; pq "$M2" status
   [[ ! -f "$d/stale.req" ]] && compgen -G "$d/done/stale/*.req" >/dev/null && pass "막힌 보관이 풀리면 다음 정리가 원본을 보관" || fail "다음 정리: top=$([[ -f "$d/stale.req" ]] && echo 남음) done=$(ls "$d/done/stale" 2>&1)"
-  bgend "$p"
 }
 test_watch_result_between_watches() {
   local M2 rc1 rc2 out1 out2; M2="$(mk_repo wt6)"
@@ -1361,8 +1474,8 @@ test_watch_result_between_watches() {
   pqf "$M2" pq_slot_clear
   # runlim 은 hang 방지용이다. 결과는 watch 자체 상한(--timeout)이 정하므로, 모든 사례를 한꺼번에 띄우는
   # 부하에서 걸리지 않게 넉넉히 둔다(5초는 부하 16, 20초는 부하 40 이상에서 먼저 걸렸다)
-  runlim 60 "$M2" watch --timeout 3; rc1=$RC; out1="$OUT"
-  runlim 60 "$M2" watch --timeout 1; rc2=$RC; out2="$OUT"
+  runlim 600 "$M2" watch --timeout 3; rc1=$RC; out1="$OUT"
+  runlim 600 "$M2" watch --timeout 1; rc2=$RC; out2="$OUT"
   if [[ "$rc1" -eq 0 && "$out1" == *a* && "$out1" == *"성공"* && "$rc2" -eq 4 ]]; then
     pass "감시 사이에 끝난 결과를 다음 watch 가 즉시 보고하고 두 번 보고하지 않음"
   else
@@ -1482,7 +1595,7 @@ test_recover_ps_fail() {
   mkstate rq running "run-pid=$lp"
   OUT="$(cd "$W" && PATH="$TMP/psfail:$PATH" project_root="$W" bash "$PQ" recover rq 2>&1)"; RC=$?
   local st slot; st="$(getk rq state)"; slot="$(pqf "$W" pq_slot_get)"
-  kill "$lp" 2>/dev/null; wait "$lp" 2>/dev/null
+  bgend "$lp"
   [[ "$RC" -eq 3 && "$st" == running && "$slot" == rq ]] && pass "생존 pid 의 ps 실패 → recover 판정 불가(3), 슬롯 유지" || fail "ps 실패 recover: rc=$RC state=$st slot=$slot out=$OUT"
 }
 test_exec_ps_fail() {
@@ -1589,7 +1702,7 @@ test_user_approval_bypass_shown() {
   pqf "$W" "tasks_index_upsert pq-u caller-id=wX:p9" >/dev/null
   pq "$W" request --allow-gitlink-drop "$BP_R1" --force-skip-review-check 수동리뷰 --basis "$BP_BASIS"
   [[ "$RC" -eq 11 && "$OUT" == *"$want"* ]] && pass "표시:소실 request" || fail "표시:소실 request: rc=$RC out=$OUT"
-  pq "$W" watch --timeout 60   # 사용자 승인 사건이 있으면 바로 끝난다. runlim 상한은 병렬 부하에서 먼저 걸려 쓰지 않는다
+  pq "$W" watch --timeout 600   # 사용자 승인 사건이 있으면 바로 끝난다. runlim 상한은 병렬 부하에서 먼저 걸려 쓰지 않는다
   [[ "$OUT" == *"사용자 승인 대상"*"$want"* ]] && pass "표시:소실 watch" || fail "표시:소실 watch: rc=$RC out=$OUT"
   pq "$W" approve pq-u
   [[ "$RC" -eq 0 && "$OUT" == *"$want"* ]] && pass "표시:approve" || fail "표시:approve: rc=$RC out=$OUT"
@@ -1728,26 +1841,40 @@ test_request_dup_own_rebased() {
 
 # 원격 중복 확인의 시간 초과(FR publish-request-remote-dup-check-timeout spec D1~D3). 원격 응답 지연은 remote.origin.uploadpack 으로
 #   만들고(2026-12-10 의 실제 증상과 같은 조건), 상한은 RD_DUP_CHECK_TIMEOUT 으로 둡니다.
-# 다시 시도가 확인을 마쳐야 하는 사례(Q6·Q9)는 상한을 DQ_RETRY_LIM 으로 넉넉히 둡니다. 상한은 첫 조회와 다시 시도에 같은 값이 걸리고,
-#   이 파일은 사례를 한꺼번에 병렬로 돌려 부하가 몰리면 다시 시도한 조회가 1초를 넘깁니다(FR publish-queue-q9-load-timeout).
-#   첫 조회는 상한에서 끊기므로 상한을 늘린 만큼 사례만 길어집니다. 두 번 모두 시간 초과여야 하는 사례(Q7)는 1초로 둡니다.
-DQ_RETRY_LIM=10
-# dq_slow <work> <mode> — first: 첫 호출만 30초 늦춤 / always: 매번 늦춤 / fail: 호출마다 <work>.calls 에 한 줄 쓰고 곧바로 실패.
-#   늦추는 시간은 상한(DQ_RETRY_LIM 포함)보다 길어야 시간 초과가 납니다.
+# 다시 시도가 확인을 마쳐야 하는 사례(Q6·Q9)는 상한 시계를 dq_retry_clock 으로 바꿉니다. 상한은 첫 조회와 다시 시도에 같은 값이 걸리므로,
+#   짧으면 부하에서 다시 시도까지 끊기고(FR publish-queue-q9-load-timeout) 길면 첫 조회를 그만큼 기다립니다.
+DQ_RETRY_LIM=599
+# dq_retry_clock <work> — 상한 시계(`sleep <DQ_RETRY_LIM>`)의 첫 호출은 늦춘 원격이 뜬 뒤 1초에 끝내고, 그 뒤 호출은 상한 그대로 둡니다.
+#   sleep 함수를 export 하므로 쓴 뒤 `unset -f sleep` 으로 되돌립니다.
+dq_retry_clock() {
+  export DQ_MARK="$1.slow-mark" DQ_RETRY_LIM
+  sleep() {
+    local i=0
+    if [[ "$1" == "$DQ_RETRY_LIM" ]] && mkdir "$DQ_MARK.clk" 2>/dev/null; then
+      while [[ ! -e "$DQ_MARK" && "$i" -lt 1200 ]]; do command sleep 0.1; i=$((i + 1)); done
+      set -- 1
+    fi
+    command sleep "$@"
+  }
+  export -f sleep
+}
+# dq_slow <work> <mode> — first: 첫 호출만 600초 늦춤 / always: 매번 늦춤 / fail: 호출마다 <work>.calls 에 한 줄 쓰고 곧바로 실패.
+#   늦춘 원격은 상한에 걸려 회수되므로 사례가 그만큼 길어지지 않습니다.
 #   git 은 이 명령 끝에 원격 경로를 붙여 셸로 돌리므로 마지막 명령은 인자를 받아도 되는 것(git-upload-pack·false)으로 둡니다.
 dq_slow() {
   local W="$1" mk="$1.slow-mark" ck="$1.calls"
   case "$2" in
-    first) git -C "$W" config remote.origin.uploadpack "if [ ! -e '$mk' ]; then : >'$mk'; sleep 30; fi; git-upload-pack" ;;
-    always) git -C "$W" config remote.origin.uploadpack "sleep 30; git-upload-pack" ;;
+    first) git -C "$W" config remote.origin.uploadpack "if [ ! -e '$mk' ]; then : >'$mk'; sleep 600; fi; git-upload-pack" ;;
+    always) git -C "$W" config remote.origin.uploadpack "sleep 600; git-upload-pack" ;;
     fail) git -C "$W" config remote.origin.uploadpack "echo x >>'$ck'; false" ;;
   esac
 }
 test_request_dup_timeout_retry() {
   local W; W="$(dq_work rq36 dq-h)"
   local -x RD_DUP_CHECK_TIMEOUT="$DQ_RETRY_LIM"
-  dq_slow "$W" first
+  dq_slow "$W" first; dq_retry_clock "$W"
   pq "$W" request
+  unset -f sleep
   [[ "$RC" -eq 0 && "$OUT" == *"한 번 다시 시도합니다"* && "$OUT" != *"확인 없이 요청합니다"* && "$OUT" == *"요청했습니다"* ]] \
     && pass "Q6 첫 조회만 시간 초과 → 다시 시도해 확인을 마치고 경고 없이 요청" || fail "Q6: rc=$RC out=$OUT"
   [[ "$(pqf "$W" "pq_get dq-h state")" == requested && -z "$(pqf "$W" "pq_get dq-h dup-unverified")" ]] \
@@ -1778,8 +1905,9 @@ test_request_dup_timeout_then_found() {
   local W o; W="$(dq_work rq38 dq-j)"; o="$(dq_other rq38)"
   local -x RD_DUP_CHECK_TIMEOUT="$DQ_RETRY_LIM"
   printf -- '- status: done\n' >"$o/$DQ_FR"; git -C "$o" commit -q -am "fr done" && git -C "$o" push -q origin master 2>/dev/null
-  dq_slow "$W" first
+  dq_slow "$W" first; dq_retry_clock "$W"
   pq "$W" request
+  unset -f sleep
   [[ "$RC" -eq 1 && "$OUT" == *"한 번 다시 시도합니다"* && "$OUT" == *"다른 구현이 있습니다"* ]] \
     && pass "Q9 시간 초과 뒤 다시 시도에서 다른 곳의 발행을 찾음 → rc 1·거절" || fail "Q9: rc=$RC out=$OUT"
   [[ -z "$(pqf "$W" "pq_get dq-j state" 2>/dev/null)" ]] && pass "Q9 .req 없음" || fail "Q9 .req 있음: $(pqf "$W" "pq_get dq-j state")"
@@ -1957,29 +2085,29 @@ test_auto_wait_lost() {
   local W rc; W="$(mk_auto aw1 aw-a)"
   pqf "$W" "tasks_index_upsert aw-a caller-id=wX:p9" >/dev/null
   mkreq "$W" aw-a state=requested seq=1 "head=$(git -C "$W" rev-parse HEAD)"
-  bgrun "$W" "$TMP/aw1.out" wait --timeout 60; local p=$BGPID
-  wait "$p"; rc=$?; bgend "$p"
+  bgrun "$W" "$TMP/aw1.out" wait --timeout 600; local p=$BGPID
+  wait "$p"; rc=$?
   [[ "$rc" -eq 12 && "$(getk_in "$W" aw-a state)" == cancelled && "$(cat "$TMP/aw1.out")" == *"archive.sh --auto-publish"* ]] && pass "auto·대기 중 소실 → rc 12, cancelled" || fail "auto wait 소실: rc=$rc state=$(getk_in "$W" aw-a state) out=$(cat "$TMP/aw1.out")"
   W="$(mk_auto aw2 aw-b)"
   pqf "$W" "tasks_index_upsert aw-b caller-id=wX:p9" >/dev/null
   mkreq "$W" aw-b state=requested seq=1 "head=$(git -C "$W" rev-parse HEAD)" bypass-gitlink=gx bypass-basis=bx
-  bgrun "$W" "$TMP/aw2.out" wait --timeout 60; p=$BGPID
-  wait "$p"; rc=$?; bgend "$p"
+  bgrun "$W" "$TMP/aw2.out" wait --timeout 600; p=$BGPID
+  wait "$p"; rc=$?
   [[ "$rc" -eq 11 && "$(getk_in "$W" aw-b state)" == user-approval && "$(getk_in "$W" aw-b bypass-basis)" == bx ]] && pass "auto·대기 중 소실+저장된 우회 → rc 11, user-approval, 우회 보존" || fail "auto wait 우회: rc=$rc out=$(cat "$TMP/aw2.out")"
   W="$(mk_auto aw3 aw-c)"
   pqf "$W" "tasks_index_upsert aw-c caller-id=wX:p9" >/dev/null
   mkreq "$W" aw-c state=requested seq=1 "head=$(git -C "$W" rev-parse HEAD)"
   printf 'dirty\n' >"$W/dirty.txt"
-  bgrun "$W" "$TMP/aw3.out" wait --timeout 60; p=$BGPID
-  wait "$p"; rc=$?; bgend "$p"
+  bgrun "$W" "$TMP/aw3.out" wait --timeout 600; p=$BGPID
+  wait "$p"; rc=$?
   [[ "$rc" -eq 11 && "$(getk_in "$W" aw-c state)" == user-approval && "$(cat "$TMP/aw3.out")" == *"미커밋 변경"* ]] && pass "auto·대기 중 소실+요청 뒤 미커밋 변경 → rc 11 + 사유" || fail "auto wait dirty: rc=$rc out=$(cat "$TMP/aw3.out")"
   # 대기 중 소유자가 원격에서 auto 를 끔 → 소실 때 사용자 승인으로 가며 그 사유(정책 경고)를 함께 보입니다.
   W="$(mk_auto aw4 aw-d)"
   pqf "$W" "tasks_index_upsert aw-d caller-id=wX:p9" >/dev/null
   mkreq "$W" aw-d state=requested seq=1 "head=$(git -C "$W" rev-parse HEAD)"
   set_origin_cfg "$TMP/aw4" '{"publish_approval":"user"}' >/dev/null 2>&1
-  bgrun "$W" "$TMP/aw4.out" wait --timeout 60; p=$BGPID
-  wait "$p"; rc=$?; bgend "$p"
+  bgrun "$W" "$TMP/aw4.out" wait --timeout 600; p=$BGPID
+  wait "$p"; rc=$?
   [[ "$rc" -eq 11 && "$(getk_in "$W" aw-d state)" == user-approval && "$(cat "$TMP/aw4.out")" == *"publish_approval=auto 가"*"호출 세션이 사라졌습니다"* ]] \
     && pass "auto·대기 중 원격에서 auto 끔+소실 → rc 11, user-approval, 정책 경고와 승인 안내" || fail "auto wait 정책 철회: rc=$rc out=$(cat "$TMP/aw4.out")"
 }
@@ -2108,12 +2236,13 @@ test_scan_archived() {
 #   보관본 안내는 같은 slug 의 새 요청이 아니라 그 보관본을 가리킴.
 test_scan_archive_boundary() {
   local M d st st2 now; M="$(mk_repo sc7)"; d="$(pqf "$M" pq_dir)"; st="$(stage_dir sc7)"; st2="$(stage_dir sc7b)"
-  now="$(date +%s)"
+  # 시계를 멈춰 경계를 1초 단위로 본다. 실제 시계로 두면 준비가 늦어진 만큼 결과가 나이를 먹어 훑기 전에 보관 대상이 된다.
+  now="$(date +%s)"; freeze_clock "$now"
   printf '%s\n' "$((now-10000))" >"$d/watchd-since"
   mkreq "$M" a state=done seq=7 "reason=첫결과"
-  set_done_at "$d/a.req" "$((now-3500))"
+  set_done_at "$d/a.req" "$((now-3599))"
   pq "$M" scan --stage-dir "$st"
-  set_done_at "$d/a.req" "$((now-3700))"
+  set_done_at "$d/a.req" "$((now-3600))"
   pq "$M" status
   pq "$M" scan --stage-dir "$st"
   [[ "$(count_lines "$st/lines" '^발행 결과 a:')" == 1 ]] && grep -qxF '@seen a/0000000001.req' "$st/queue" && pass "보관 전에 담은 결과는 보관 뒤 다시 훑어도 한 줄, 보관본은 표시만" || fail "경계 중복: lines=$(cat "$st/lines") queue=$(cat "$st/queue")"
@@ -2148,9 +2277,9 @@ test_scan_archive_boundary() {
   printf '%s\n' "$((now-10000))" >"$d4/watchd-since"
   mkreq "$M4" e state=done seq=7
   mkreq "$M4" g state=done seq=2
-  set_done_at "$d4/e.req" "$((now-3500))"; set_done_at "$d4/g.req" "$((now-3500))"
+  set_done_at "$d4/e.req" "$((now-3599))"; set_done_at "$d4/g.req" "$((now-3599))"
   pq "$M4" scan --stage-dir "$s7"
-  set_done_at "$d4/e.req" "$((now-3700))"; set_done_at "$d4/g.req" "$((now-3700))"
+  set_done_at "$d4/e.req" "$((now-3600))"; set_done_at "$d4/g.req" "$((now-3600))"
   pq "$M4" status
   mkreq "$M4" g state=failed seq=3 "reason=newer"
   pq "$M4" scan-commit --stage-dir "$s7"
@@ -2262,7 +2391,7 @@ test_watch_same_seq_change_race() {
 }
 # 찌르기: 스크립트 폴더를 사본으로 만들고(lifecycle 은 복사, 나머지는 링크) 실패 코드로 끝나는 대역 watchd.py 를 둔다.
 test_poke_after_request() {
-  local FK="$TMP/pokefake" W e n o1 o2 r1 r2 i calls="$TMP/poke.calls"
+  local FK="$TMP/pokefake" W e n o1 o2 r1 r2 calls="$TMP/poke.calls"
   mkdir -p "$FK/watchd"
   for e in "$SCRIPT_DIR/.."/*; do
     n="$(basename "$e")"; case "$n" in lifecycle|watchd) continue ;; esac
@@ -2278,10 +2407,19 @@ test_poke_after_request() {
   o1="$(cd "$W" && project_root="$W" RD_WATCHD_DISABLE=1 bash "$FK/lifecycle/publish_queue.sh" request 2>&1)"; r1=$?
   sleep 0.5
   [[ ! -s "$calls" ]] && pass "RD_WATCHD_DISABLE=1 이면 찌르지 않음" || fail "DISABLE 인데 찌름: $(cat "$calls")"
-  o2="$(cd "$W" && project_root="$W" RD_WATCHD_DISABLE= bash "$FK/lifecycle/publish_queue.sh" request 2>&1)"; r2=$?
-  for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do grep -qx poke "$calls" && break; sleep 0.2; done
+  # 제품은 찌르기를 0.1초씩 20번(약 2초) 기다리고 끊는다. 부하로 대역이 늦게 떠도 끊기지 않게 그 기다림만 3초씩으로 늘린다.
+  o2="$(sleep() { [[ "$1" == 0.1 ]] && set -- 3; command sleep "$@"; }; export -f sleep
+    cd "$W" && project_root="$W" RD_WATCHD_DISABLE= bash "$FK/lifecycle/publish_queue.sh" request 2>&1)"; r2=$?
+  waitfor 'grep -qx poke "$calls"'
   grep -qx poke "$calls" && pass "request 뒤 watchd.py poke 를 부름" || fail "poke 안 불림: $(cat "$calls")"
   [[ "$r1" -eq "$r2" && "$o1" == "$o2" && "$r2" -eq 10 ]] && pass "poke 가 실패해도 request 의 종료 코드·출력 그대로" || fail "poke 영향: rc $r1/$r2 out1=$o1 out2=$o2"
+  # 끝난 poke 의 번호는 다른 프로그램이 새로 받을 수 있으므로 종료 신호를 보내지 않는다. 이미 없는 대상에 보낸 신호만 적는다.
+  #   부하로 대역이 늦게 떠도 상한에 끊기지 않게 기다림을 0.5초씩으로 늘린다.
+  RD_WATCHD_DISABLE= project_root="$W" bash -c 'source "$1"; dead="$2"
+    sleep() { [[ "$1" == 0.1 ]] && set -- 0.5; command sleep "$@"; }
+    kill() { [[ "$1" == -0 ]] || builtin kill -0 "${@: -1}" 2>/dev/null || echo "$*" >>"$dead"; builtin kill "$@"; }
+    _pq_poke; wait' _ "$FK/lifecycle/publish_queue.sh" "$TMP/poke.dead" >/dev/null 2>&1
+  [[ "$(grep -cx poke "$calls")" -eq 2 && ! -s "$TMP/poke.dead" ]] && pass "끝난 poke 의 번호에 신호를 보내지 않음" || fail "끝난 poke 에 보낸 신호: $(cat "$TMP/poke.dead" 2>/dev/null) calls=$(cat "$calls")"
 }
 
 # --- 탭 정리 (publish-watch-close-finished-tab)
@@ -2309,7 +2447,7 @@ test_tidy_watch() {
   [[ "$out" == "rc=1" && ! -f "$TIDY_DIR/calls" && "$(cut -f1 "$d/tidy")" == ta ]] \
     && pass "세션이 작업 중이면 정리를 부르지 않고 대기에 남김" || fail "작업 중: out=$out calls=$(cat "$TIDY_DIR/calls" 2>&1) tidy=$(cat "$d/tidy")"
   rm -f "$TIDY_DIR/busy.ta"
-  out="$(RD_PQ_TIDY_POLL=0 pqf "$M" "source '$TMP/tidy_stub.sh'; pq_cmd_watch --timeout 30; echo rc=\$?")"
+  out="$(RD_PQ_TIDY_POLL=0 pqf "$M" "source '$TMP/tidy_stub.sh'; pq_cmd_watch --timeout 300; echo rc=\$?")"
   if [[ "$out" == *"탭 정리 ta:"$'\n'"  탭 닫음: ta"$'\n'"  정리됨: ta — worktree"* && "$out" != *other* && "$out" != *"ta-2"* \
         && "$out" == *"rd publish watch 를 다시"*"rc=0" && "$(cat "$TIDY_DIR/calls")" == ta ]] && ! _tidy_has_line "$d" ta; then
     pass "입력 대기가 되면 감시가 정리를 한 번 부르고 그 작업의 줄만 사건으로 내고 끝남"
@@ -2381,7 +2519,7 @@ test_tidy_real_call() {
   out="$(PATH="$b:$PATH" pqf "$W" '_pq_tidy_pass; echo rc=$?')"
   [[ "$out" == "rc=1" && ! -f "$TMP/td4.calls" ]] && pass "세션 상태가 unknown 이면 정리를 부르지 않고 대기에 남김" || fail "unknown 주기: out=$out calls=$(cat "$TMP/td4.calls" 2>&1)"
   printf '{"result":{"agents":[{"tab_id":"tT","pane_id":"p1","agent_status":"idle"}]}}' >"$f"
-  out="$(RD_PQ_TIDY_POLL=0 PATH="$b:$PATH" pqf "$W" 'pq_cmd_watch --timeout 30; echo rc=$?')"
+  out="$(RD_PQ_TIDY_POLL=0 PATH="$b:$PATH" pqf "$W" 'pq_cmd_watch --timeout 300; echo rc=$?')"
   [[ "$out" == *"탭 정리 tw:"$'\n'"  탭 닫음: tw"$'\n'"  정리됨: tw — "* && "$out" == *"rc=0" && "$(cat "$TMP/td4.calls")" == "$M|task list --close-tab-only tw" ]] \
     && pass "입력 대기가 되면 기본 체크아웃에서 rd task list --close-tab-only <slug> 를 한 번 부르고 그 출력을 사건으로 냄" || fail "실제 정리 호출: out=$out calls=$(cat "$TMP/td4.calls" 2>&1)"
 }
@@ -2400,6 +2538,75 @@ test_tidy_cmd() {
   out="$(pqf "$M" "source '$TMP/tidy_stub.sh'; pq_cmd_tidy tn --timeout 0; echo rc=\$?")"
   [[ "$out" == *"탭 정리 tn:"*"rc=0" && "$(cat "$TIDY_DIR/calls")" == tn ]] \
     && pass "herdr 탭을 기록하지 않은 작업은 기다리지 않고 바로 정리를 부름" || fail "tidy 비 herdr: out=$out calls=$(cat "$TIDY_DIR/calls")"
+}
+
+# 공유 데몬 경로에서 호출 세션이 탭 정리를 빠뜨리면 한 번 알린다(publish-tidy-skipped-stop-hook). 없으면 새는 실수: 정리가 남은
+#   성공이 「→ 없음」 으로 전달되고 다시 알리는 것이 없음 / 정리 중·정리됨·/fr do 줄기·탭 없는 작업에도 알림 / 같은 알림이 되풀이됨.
+scan_once() {  # <repo> <묶음 이름> <재알림 초> — 훑고 확정한다. 줄은 $OUT, 훑기 rc 는 $RC
+  local dir rc; dir="$(stage_dir "$2")"
+  RD_PQ_TIDY_REMIND="$3" pq "$1" scan --stage-dir "$dir"; rc=$RC
+  pq "$1" scan-commit --stage-dir "$dir"
+  OUT="$(cat "$dir/lines" 2>/dev/null)"; RC=$rc
+}
+test_tidy_due() {
+  local M d out
+  M="$(mk_repo td6)"; d="$(pqf "$M" pq_dir)"; export TIDY_DIR="$TMP/td6.tidy"; mkdir -p "$TIDY_DIR" "$M/rd-workflow-workspace/.lifecycle/fr-do"
+  pqf "$M" 'for n in ta tr tf tg tk; do tasks_index_upsert $n launch=ok launch-backend=herdr launch-tab=tT state=cleanup-pending; done
+    tasks_index_upsert tn launch=ok state=cleanup-pending
+    for n in ta tr tf tg tk tn; do pq_set $n state=done seq=1; done
+    pq_lock; _pq_tidy_add tr; pq_unlock' >/dev/null
+  printf 'tf\ta\n' >"$M/rd-workflow-workspace/.lifecycle/fr-do/active.tsv"
+  scan_once "$M" td61 9999
+  out="$(printf '%s\n' "$OUT" | grep 'rd publish tidy' | sed 's/^발행 결과 \([^:]*\):.*rd publish tidy \([^ ]*\) .*/\1=\2/' | tr '\n' ' ')"
+  [[ "$out" == "ta=ta tg=tg tk=tk " && "$(grep -c '^발행 결과' <<<"$OUT")" == 6 ]] \
+    && pass "성공 줄: 정리가 남은 작업에만 할 일을 적고 정리 중·/fr do 줄기·탭 없는 작업에는 적지 않음" || fail "성공 줄 할 일: $OUT"
+  scan_once "$M" td62 9999
+  [[ -z "$OUT" && "$RC" -eq 0 ]] && pass "기다리는 동안은 줄 없이 rc 0(데몬이 저장소를 빼지 않음)" || fail "재알림 전: rc=$RC out=$OUT"
+  # tk 는 정리를 불렀지만 보류로 행이 남은 작업, tg 는 다른 정리가 끝내 색인에서 빠진 작업이다.
+  pqf "$M" "source '$TMP/tidy_stub.sh'; pq_cmd_tidy tk; tasks_index_remove tg" >/dev/null
+  scan_once "$M" td63 0
+  [[ "$(grep -c . <<<"$OUT")" == 1 && "$OUT" == "탭 정리 안 됨 ta: "*"rd publish tidy ta "*"[요청 1]" ]] \
+    && pass "정리를 부른 기록이 없는 작업만 다시 알림(부른 작업·이미 정리된 작업은 알리지 않음)" || fail "재알림: $OUT due=$(cat "$d/tidy-due" 2>&1)"
+  scan_once "$M" td64 0
+  [[ -z "$OUT" && "$RC" -eq 3 && ! -s "$d/tidy-due" ]] && pass "한 번 알린 뒤에는 되풀이하지 않고 rc 3" || fail "되풀이: rc=$RC out=$OUT"
+}
+# 전달·확정이 어긋난 때와 보관된 성공. 없으면 새는 실수: 방금 부른 정리를 부르지 않았다고 알림 / 전달이 밀린 사이 정리된 작업을 알림 /
+#   같은 slug 로 새로 띄운 작업의 탭을 정리하라고 안내함.
+test_tidy_due_late() {
+  local M d n out now s1 s2
+  M="$(mk_repo td7)"; d="$(pqf "$M" pq_dir)"; export TIDY_DIR="$TMP/td7.tidy"; mkdir -p "$TIDY_DIR"
+  s1="$(stage_dir td7r1)"; s2="$(stage_dir td7r2)"
+  # tb 는 첫 훑기 전에, tk 는 전달과 확정 사이에 정리를 불렀지만 보류로 행이 남은 작업이다. 둘 다 부른 것으로 본다.
+  #   tg 는 전달이 밀린 사이 정리하고 같은 slug 로 새로 띄운 작업(정리 대기 아님)이다. 밀린 성공 줄의 정리 명령을 걷어낸다.
+  #   ta 는 전달이 밀린 사이 한 시간이 지나 보관된다(watchd-since 전에 끝나 보관본에서는 다시 만들 수 없다). 줄을 잃지 않는다.
+  pqf "$M" "source '$TMP/tidy_stub.sh'"'; for n in tk ta tb tg; do tasks_index_upsert $n launch=ok launch-backend=herdr launch-tab=tT state=cleanup-pending; pq_set $n state=done seq=3; done; pq_cmd_tidy tb' >/dev/null
+  pq "$M" scan --stage-dir "$s1"; out="$(grep -o 'rd publish tidy t.' "$s1/lines" | cut -d' ' -f4 | tr '\n' ' ')"
+  pqf "$M" "tasks_index_upsert tg state=" >/dev/null; set_done_at "$d/ta.req" "$(($(date +%s)-5000))"
+  pq "$M" scan --stage-dir "$s1"
+  [[ "$out" == "ta tg tk " && "$(cut -d: -f1 "$s1/lines" | sort | tr '\n' ' ')" == "발행 결과 ta 발행 결과 tb 발행 결과 tg 발행 결과 tk " && "$(grep '^@' "$s1/queue")" == "@seen ta/"*.req ]] \
+    && [[ "$(grep -o 'rd publish tidy t.' "$s1/lines" | cut -d' ' -f4 | tr '\n' ' ')" == "ta tk " ]] \
+    && pass "밀린 성공 줄은 보관돼도 한 줄씩 남고 정리 명령만 지금 상태에 맞춤" || fail "밀린 성공 줄: 처음=$out lines=$(cat "$s1/lines") queue=$(cat "$s1/queue")"
+  pqf "$M" "source '$TMP/tidy_stub.sh'; pq_cmd_tidy tk" >/dev/null
+  pq "$M" scan-commit --stage-dir "$s1"
+  [[ "$(cut -f1 "$d/tidy-due")" == ta ]] && pass "첫 훑기 전, 전달과 확정 사이에 부른 정리도 부른 것으로 봄" || fail "확정 전 정리: due=$(cat "$d/tidy-due" 2>&1)"
+  # 전달하지 못한 재알림은 다음 훑기가 지금 상태로 다시 만든다 — 그사이 정리된 작업의 줄은 빠진다.
+  RD_PQ_TIDY_REMIND=0 pq "$M" scan --stage-dir "$s2"; out="$(cut -d: -f1 "$s2/lines" 2>/dev/null)"
+  RD_PQ_TIDY_REMIND=0 pq "$M" scan --stage-dir "$s2"
+  [[ "$out" == "탭 정리 안 됨 ta" && "$(cut -d: -f1 "$s2/lines")" == "$out" ]] && pass "전달 전에 다시 훑어도 재알림은 한 줄" || fail "재알림 중복: $(cat "$s2/lines" 2>&1)"
+  pqf "$M" "tasks_index_remove ta" >/dev/null
+  RD_PQ_TIDY_REMIND=0 pq "$M" scan --stage-dir "$s2"
+  [[ ! -s "$s2/lines" ]] && pass "전달 전에 정리된 작업의 재알림은 다음 훑기에서 빠짐" || fail "낡은 재알림: $(cat "$s2/lines")"
+  pq "$M" scan-commit --stage-dir "$s2"
+  # 한 시간이 지나 보관된 성공도 할 일을 적고 다시 알림 대상에 올린다.
+  now="$(date +%s)"; printf '%s\n' "$((now-10000))" >"$d/watchd-since"
+  #   같은 slug 로 새로 띄운 작업(tw, 정리 대기 아님)의 탭은 지난 성공의 정리 대상이 아니다.
+  pqf "$M" "tasks_index_upsert ta launch=ok launch-backend=herdr launch-tab=tT state=cleanup-pending; tasks_index_upsert tw launch=ok launch-backend=herdr launch-tab=tN" >/dev/null
+  for n in ta tw; do mkreq "$M" "$n" state=done seq=2 notified=; set_done_at "$d/$n.req" "$((now-5000))"; done
+  scan_once "$M" td7a 9999
+  [[ "$OUT" == *"발행 결과 tw: "* && "$OUT" != *"rd publish tidy tw"* ]] && pass "같은 slug 로 새로 띄운 작업의 탭을 지난 성공의 정리 대상으로 적지 않음" || fail "새 작업 오안내: $OUT"
+  OUT="$(grep -v ' tw: ' <<<"$OUT")"
+  [[ "$OUT" == "발행 결과 ta: "*"보관본 "*"rd publish tidy ta "*"[요청 2]" && "$(cut -f1,2 "$d/tidy-due")" == $'ta\t2' ]] \
+    && pass "보관된 뒤 전달한 성공도 할 일을 적고 다시 알림 대상에 올림" || fail "보관본 할 일: $OUT due=$(cat "$d/tidy-due" 2>&1)"
 }
 
 # hc(herdr app) 작업도 발행 성공 뒤 탭 정리 대기에 오른다. 세션 상태는 실제 판정(_pq_tidy_busy → 백엔드 tidy_state)으로 보고
@@ -2501,11 +2708,22 @@ PAR_CASES="$PAR_CASES test_run_no_worktree test_run_no_worktree_fail_restores"
 PAR_CASES="$PAR_CASES test_args_rejected test_request_reset_check test_request_reset_nofr"
 # 한글 이름 비교 사례(publish-hangul-compare-locale) — 같은 이유로 따로 덧붙임
 PAR_CASES="$PAR_CASES test_blocking_registration_hangul"
+# 탭 정리 빠뜨림 알림 사례(publish-tidy-skipped-stop-hook) — 같은 이유로 따로 덧붙임
+PAR_CASES="$PAR_CASES test_tidy_due test_tidy_due_late"
+# 발행 중 Ctrl-C 사례(ctrl-c-ignored-in-lifecycle-scripts) — 같은 이유로 따로 덧붙임. ps 로 프로세스 그룹을 확인한다
+PAR_CASES="$PAR_CASES test_run_interrupted test_run_interrupted_around test_grant_interrupted"
+# 고른 이름이 목록에 없거나 목록의 이름이 정의되지 않았으면 여기서 끝낸다. 그대로 돌리면 확인 0건이 ALL PASS 로 끝난다.
+KNOWN=0
+for t in $SEQ_CASES $PAR_CASES; do
+  want "$t" && KNOWN=1
+  declare -F "$t" >/dev/null || { echo "test_publish_queue.sh: 사례 목록에 있으나 정의되지 않은 사례: $t" >&2; exit 2; }
+done
+[[ "$KNOWN" -eq 1 ]] || { echo "test_publish_queue.sh: 사례 목록에 없는 PQ_TEST_ONLY 값: $PQ_TEST_ONLY" >&2; exit 2; }
 # 실제 ps 를 한 번 실행해 쓸 수 있는지 정한다(샌드박스 등에서는 실패).
 PQ_PS_OK=0
 ps -o pgid= -p $$ >/dev/null 2>&1 && PQ_PS_OK=1
 # ps 로 프로세스 그룹을 확인해야 하는 사례. 병렬 사례만 담는다(순차 루프는 표식이 stderr 에 닿지 않음).
-PQ_NEEDS_PS="test_run_no_worktree test_run_no_worktree_fail_restores test_run_twice test_partial_other_checkout test_run_success test_partial_retry test_partial_reverify_keeps_slot test_recover_alive_pid test_recover_orphan_archive test_exec_records_pgid_then_recover_refused test_run_failed_reason_last_line test_real_archive_partial_recovery test_partial_orphan_publish_choice test_request_bypass_passes test_run_bypass_hint"
+PQ_NEEDS_PS="test_run_interrupted test_run_interrupted_around test_run_no_worktree test_run_no_worktree_fail_restores test_run_twice test_partial_other_checkout test_run_success test_partial_retry test_partial_reverify_keeps_slot test_recover_alive_pid test_recover_orphan_archive test_exec_records_pgid_then_recover_refused test_run_failed_reason_last_line test_real_archive_partial_recovery test_partial_orphan_publish_choice test_request_bypass_passes test_run_bypass_hint"
 # pq_env_skip <사례>: ps 불가 환경이고 목록에 있으면 건너뜀 표식을 내고 0 을 반환한다.
 pq_env_skip() {
   [[ "$PQ_PS_OK" -eq 0 ]] || return 1
@@ -2514,17 +2732,27 @@ pq_env_skip() {
   printf 'S\n' >>"$TMP/cnt"
   return 0
 }
+# 사례가 끝까지 돌면 끝 표식을 남긴다. 도중에 끊긴 사례(exit·정의 안 된 변수·신호)는 FAIL 줄도 없어 표식이 없는 것으로만 알 수 있다.
+run_case() { "$1"; : >"$TMP/end.$1"; }
+STARTED=""
+for t in $SEQ_CASES; do want "$t" && STARTED="$STARTED $t"; done
 for t in $SEQ_CASES $PAR_CASES; do
   case " $SEQ_CASES " in *" $t "*) continue ;; esac
   want "$t" || continue
   pq_env_skip "$t" && continue
-  "$t" >"$TMP/out.$t" 2>&1 &
+  STARTED="$STARTED $t"
+  ( trap bgclean EXIT; run_case "$t" ) >"$TMP/out.$t" 2>&1 &
 done
 (
-  for t in $SEQ_CASES; do want "$t" && "$t"; done
+  trap bgclean EXIT
+  for t in $SEQ_CASES; do want "$t" && run_case "$t"; done
 ) >"$TMP/out.0seq" 2>&1 &
 wait
 for f in "$TMP/out.0seq" "$TMP"/out.test_*; do [[ -f "$f" ]] && cat "$f"; done
+# 순차 사례는 한 셸에서 이어 돌므로 하나가 끊기면 뒤 사례도 함께 나온다. 첫 줄이 끊긴 사례다.
+for t in $STARTED; do
+  [[ -f "$TMP/end.$t" ]] || fail "사례가 끝까지 돌지 않음: $t"
+done
 [[ -z "${PQ_TEST_ONLY:-}" ]] && check_no_input_injection
 PASS="$(grep -c '^P$' "$TMP/cnt")"; FAIL="$(grep -c '^F$' "$TMP/cnt")"; SKIP="$(grep -c '^S$' "$TMP/cnt")"
 

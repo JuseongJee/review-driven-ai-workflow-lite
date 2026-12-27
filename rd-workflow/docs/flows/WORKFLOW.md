@@ -343,6 +343,8 @@ fr branch lifecycle 관련 스크립트 요약:
 ### 관련 `workflow.json` 설정 키
 
 - `fr_do_max_streams`(기본 `4`) — `/fr do` 대화형의 동시 줄기 수 상한. `scripts/fr_do/pick.sh` 가 읽고, 없거나 1 미만·정수가 아니면 `4` 를 씁니다.
+- `fr_do_max_added_rounds`(기본 `10`) — 인자 없이 시작한 대화형 `/fr do` 가 도중에 추가된 FR 을 이어서 띄우는 최대 추가 회차. 처음 고른 줄기는 세지 않습니다. `0` 이면 추가된 FR 을 같은 회차에 띄우지 않습니다. 추가된 FR 을 이어서 띄우는 것은 `fr_do_auto_register` 가 `true` 일 때만입니다. 없거나 0 이상의 정수가 아니면 `10` 을 씁니다.
+- `fr_do_time_limit_hours`(기본 `8`) — 대화형 `/fr do` 가 새 줄기를 스스로 더 띄우는 시간(시간 단위, 첫 줄기를 띄우기 직전부터). 지나면 새 줄기를 띄우지 않고, 도는 줄기는 마감까지 갑니다. 없거나 0보다 큰 수가 아니면 `8` 을 씁니다. 두 키는 절차를 수행하는 AI 세션이 첫 줄기를 띄우기 직전에 읽고(`claude_skills/fr/do.md` 2절 띄우기 5단계의 `제약`), `--headless` 와 목표 루프에는 적용되지 않습니다.
 - `fr_do_auto_register`·`fr_do_auto_push`·`defect_report_auto_publish`(기본 꺼짐 — 키가 없거나 `true` 가 아니면 꺼짐) — `/fr do` 줄기 마감의 FR 후보 자동 등록(`claude_skills/fr/do.md` 3절 4단계), 회차 끝 기본 브랜치 push(같은 파일 3절 9단계), 결함 보고 자동 발행(`docs/guides/workflow-defect-reporting.md` 「2. 전달 시작」). 절차를 수행하는 AI 세션이 읽고, 켤지는 `/tpl update` 의 M024 가 묻습니다.
 - `stale_behind_threshold`(기본 `20`) — `rd task list` 가 작업을 "묵은 작업"(`⚠ N커밋 뒤처짐`)으로 표시하는 기준. 판정은 기본 브랜치 대비 그 fr 브랜치가 뒤처진 커밋 수(`git rev-list --count <fr-branch>..<default-branch>`)입니다. `tasks_list.sh` 가 이 키를 읽고, 없거나 파싱할 수 없으면 `20` 을 씁니다.
 - `worktree_root`(기본값 `.worktrees`) — `promote.sh` 가 worktree 를 만드는 기본 위치. 상대 경로는 main worktree 기준이고(`<main worktree>/<worktree_root>/<slug>`), 절대 경로와 `~/...` 도 씁니다. 부모 디렉터리가 없으면 만듭니다(새로 만들 때 안내 한 줄). `--worktree-path` 로 넘긴 명시 경로가 이 키보다 우선하며, 그 경우는 부모가 이미 있어야 합니다. 저장소 밖으로 옮기면 `.gitignore` 의 `.worktrees/` 항목이 더는 의미가 없으므로, 새 위치가 저장소 안이면 그 경로를 직접 무시 목록에 넣어야 합니다.

@@ -112,35 +112,39 @@ tp_notice_default() {
 _tp_gitlink_changes() {
   local root="$1" a="$2" b="$3" mode="${4-}" tmpf meta path o n m1 m2 rest rc=0 i hit out=""
   tmpf="$(mktemp "${TMPDIR:-/tmp}/rd-tpdt.XXXXXX")" || return 2
-  git -C "$root" diff-tree -r -z --no-renames --ignore-submodules=none "$a" "$b" >"$tmpf" 2>/dev/null || { rm -f "$tmpf"; return 2; }
-  while IFS= read -r -d '' meta && IFS= read -r -d '' path; do
-    [[ "$meta" == :* ]] || continue
-    # :oldmode newmode oldoid newoid status
-    m1="${meta%% *}"; rest="${meta#* }"; m2="${rest%% *}"; rest="${rest#* }"
-    o="${rest%% *}"; rest="${rest#* }"; n="${rest%% *}"
-    [[ "$m1" == ":160000" || "$m2" == "160000" ]] || continue
-    if [[ "$mode" == paths ]]; then
-      _TP_GL_SET[${#_TP_GL_SET[@]}]="$path"; continue
-    fi
-    if [[ "$mode" == only ]]; then
-      hit=0
-      for ((i = 0; i < ${#_TP_GL_SET[@]}; i++)); do
-        [[ "${_TP_GL_SET[$i]}" == "$path" ]] && { hit=1; break; }
-      done
-      [[ "$hit" == 1 ]] || continue
-    fi
-    case "$path" in
-      *$'\n'*|*$'\t'*)
-        printf 'tp_targets: gitlink 경로에 탭·개행이 있어 반영 대상을 판정할 수 없습니다: %q\n' "$path" >&2
-        rc=2; break ;;
-    esac
-    # 한쪽만 gitlink 인 형식 변경(submodule ↔ 일반 파일·심볼릭 링크)은 gitlink 가 아닌 쪽을 「없음」(0)으로 봅니다.
-    # 그 쪽 OID 는 blob 이라 반영할 포인터가 아닙니다.
-    [[ "$m1" == ":160000" ]] || o="${o//?/0}"
-    [[ "$m2" == "160000" ]] || n="${n//?/0}"
-    out="${out}${path}"$'\t'"${o}"$'\t'"${n}"$'\n'
-  done <"$tmpf"
-  rm -f "$tmpf"
+  # 임시 파일은 열자마자 지우고 fd 로만 씁니다 — 도중에 신호로 끝나도 남지 않습니다(_tp_run_bounded 의 설명).
+  {
+    rm -f "$tmpf"
+    git -C "$root" diff-tree -r -z --no-renames --ignore-submodules=none "$a" "$b" >&6 2>/dev/null || return 2
+    while IFS= read -r -d '' meta && IFS= read -r -d '' path; do
+      [[ "$meta" == :* ]] || continue
+      # :oldmode newmode oldoid newoid status
+      m1="${meta%% *}"; rest="${meta#* }"; m2="${rest%% *}"; rest="${rest#* }"
+      o="${rest%% *}"; rest="${rest#* }"; n="${rest%% *}"
+      [[ "$m1" == ":160000" || "$m2" == "160000" ]] || continue
+      if [[ "$mode" == paths ]]; then
+        _TP_GL_SET[${#_TP_GL_SET[@]}]="$path"; continue
+      fi
+      if [[ "$mode" == only ]]; then
+        hit=0
+        for ((i = 0; i < ${#_TP_GL_SET[@]}; i++)); do
+          [[ "${_TP_GL_SET[$i]}" == "$path" ]] && { hit=1; break; }
+        done
+        [[ "$hit" == 1 ]] || continue
+      fi
+      case "$path" in
+        *$'\n'*|*$'\t'*)
+          printf 'tp_targets: gitlink 경로에 탭·개행이 있어 반영 대상을 판정할 수 없습니다: %q\n' "$path" >&2
+          rc=2; break ;;
+      esac
+      # 한쪽만 gitlink 인 형식 변경(submodule ↔ 일반 파일·심볼릭 링크)은 gitlink 가 아닌 쪽을 「없음」(0)으로 봅니다.
+      # 그 쪽 OID 는 blob 이라 반영할 포인터가 아닙니다.
+      [[ "$m1" == ":160000" ]] || o="${o//?/0}"
+      [[ "$m2" == "160000" ]] || n="${n//?/0}"
+      out="${out}${path}"$'\t'"${o}"$'\t'"${n}"$'\n'
+    done <&7
+    :
+  } 6>"$tmpf" 7<"$tmpf" || { rm -f "$tmpf"; return 2; }
   # 판정 불가면 앞서 모은 줄도 내지 않습니다(일부만 보이면 빈 대상과 같은 오판을 부릅니다).
   [[ "$rc" != 0 ]] || printf '%s' "$out"
   return "$rc"
@@ -192,13 +196,12 @@ _tp_valid_base() {
 # _tp_tip_default_branch <root> <tip> — 기본 브랜치를 작업 트리 설정 없이 정합니다(spec D2-1 2순위).
 # tip 의 workflow.json default_branch → 비면 설정 파일 없이 get_default_branch 의 나머지 체인(origin/HEAD → main/master 유일).
 _tp_tip_default_branch() {
-  local root="$1" tip="$2" b empty rc=0
+  local root="$1" tip="$2" b rc=0
   b="$(_tp_tip_file "$root" "$tip" rd-workflow/config/workflow.json \
     | sed -n 's/.*"default_branch"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -1 || true)"
   if [[ -n "$b" ]]; then printf '%s\n' "$b"; return 0; fi
-  empty="$(mktemp -d "${TMPDIR:-/tmp}/rd-tpdb.XXXXXX")" || return 1
-  b="$(cd "$root" && project_root="$empty" get_default_branch 2>/dev/null)" || rc=1
-  rmdir "$empty" 2>/dev/null
+  # /dev/null 아래에는 파일이 있을 수 없어 설정 파일·작업 상태가 없는 폴더로 읽힙니다.
+  b="$(cd "$root" && project_root=/dev/null get_default_branch 2>/dev/null)" || rc=1
   [[ "$rc" == 0 && -n "$b" ]] || return 1
   printf '%s\n' "$b"
 }
@@ -366,15 +369,18 @@ tp_record_upsert() {
 }
 
 # tp_gh <timeout-sec> <args...> — gh 를 시간 상한 안에서 부릅니다. stdout·stderr·rc 를 그대로 돌려줍니다.
-# gh 없음 rc 127, 시간 초과 rc 124.
+# gh 없음 rc 127, 시간 초과 rc 124. 오류를 받는 임시 파일은 열자마자 지우고 fd 로만 씁니다 — 조회 도중 신호로 끝나도 남지 않습니다.
 tp_gh() {
   local lim="${1:?timeout}" errf rc=0
   shift
   command -v gh >/dev/null 2>&1 || { printf 'gh 를 찾을 수 없습니다\n' >&2; return 127; }
   errf="$(mktemp "${TMPDIR:-/tmp}/rd-tpgh.XXXXXX")" || return 1
-  _rd_run_limited "$lim" "$errf" gh "$@" || rc=$?
-  cat "$errf" >&2
-  rm -f "$errf"
+  {
+    rm -f "$errf"
+    _rd_run_limited "$lim" "&4" gh "$@" || rc=$?
+    cat <&5 >&2
+    :
+  } 4>"$errf" 5<"$errf" || { rm -f "$errf"; return 1; }
   return "$rc"
 }
 
@@ -382,20 +388,23 @@ tp_gh() {
 # 판정 ∈ MERGED|CHANGES_REQUESTED|CLOSED|OPEN|ERROR. 요약은 CHANGES_REQUESTED 면 최근 검토 의견 3건(`작성자: 첫 줄`, ` / ` 로 이음),
 # ERROR 면 오류 첫 줄. 항상 rc 0(판정은 첫 칸에 있음).
 tp_pr_state() {
-  local url="${1:?url}" lim="${RD_PR_CHECK_TIMEOUT:-15}" out errf rc=0 msg
+  local url="${1:?url}" lim="${RD_PR_CHECK_TIMEOUT:-15}" out errf rc=0 msg=""
   errf="$(mktemp "${TMPDIR:-/tmp}/rd-tpst.XXXXXX")" || { printf 'ERROR\t\t\t\t임시 파일을 만들 수 없습니다\n'; return 0; }
-  out="$(tp_gh "$lim" pr view "$url" --json state,mergeCommit,reviewDecision,headRefOid,commits,latestReviews 2>"$errf")" || rc=$?
+  {
+    rm -f "$errf"
+    out="$(tp_gh "$lim" pr view "$url" --json state,mergeCommit,reviewDecision,headRefOid,commits,latestReviews 2>&7)" || rc=$?
+    [[ "$rc" == 0 ]] || msg="$(head -1 <&8 | tr '\t\r' '  ')"
+    :
+  } 7>"$errf" 8<"$errf" || { rm -f "$errf"; printf 'ERROR\t\t\t\t임시 파일을 열 수 없습니다\n'; return 0; }
   if [[ "$rc" != 0 ]]; then
     case "$rc" in
       124) msg="gh 조회가 ${lim}초 안에 끝나지 않았습니다 (시간 초과)" ;;
       127) msg="gh 를 찾을 수 없습니다" ;;
-      *)   msg="$(head -1 "$errf" | tr '\t\r' '  ')"; [[ -n "$msg" ]] || msg="gh 가 종료 코드 ${rc} 로 실패했습니다" ;;
+      *)   [[ -n "$msg" ]] || msg="gh 가 종료 코드 ${rc} 로 실패했습니다" ;;
     esac
-    rm -f "$errf"
     printf 'ERROR\t\t\t\t%s\n' "$msg"
     return 0
   fi
-  rm -f "$errf"
   printf '%s' "$out" | python3 -I -c '
 import json, sys
 def err(m):
@@ -539,7 +548,8 @@ EOF_LC
 #   fetch 는 대상 브랜치의 원격 추적 ref 하나만 갱신합니다 — --no-tags(태그를 따라 받지 않음), --no-write-fetch-head(FETCH_HEAD 를
 #   덮지 않음), --no-recurse-submodules(fetch.recurseSubmodules 설정이 있어도 중첩 submodule 을 받지 않음),
 #   --refmap=(remote.origin.fetch 의 다른 매핑을 함께 갱신하지 않음).
-# _tp_run_bounded <상한 초> <stderr 파일> <명령…> — 명령을 상한 안에서 돌리고 stdout 을 냅니다. 시간 초과는 rc 124.
+# _tp_run_bounded <상한 초> <명령…> — 명령을 상한 안에서 돌리고 stdout 을 냅니다. 시간 초과는 rc 124(stdout 없음).
+#   명령 stderr 의 첫 줄은 _TP_RB_ERR 에 둡니다. 명령 치환으로 부르면 하위 셸이라 돌아오지 않습니다.
 #   원격 명령은 자기 프로세스 그룹으로 띄웁니다. git 이 띄운 전송 하위 프로세스(ssh·upload-pack·remote helper)는 부모가 먼저
 #   끝나 init 으로 옮겨져도 그 그룹에 남으므로, 그룹째 끝내면 ps 로 트리를 찾지 않아도 모두 끝납니다.
 #   감시는 부른 쪽 그룹에 두고(job control 을 끄고 띄움) 다음 경우 원격 명령 그룹을 끝냅니다.
@@ -549,22 +559,32 @@ EOF_LC
 #     (3) 원격 명령이 먼저 끝남 → 호출부가 감시에 TERM, 감시가 남은 하위 프로세스가 있으면 끝냅니다.
 #   터미널의 Ctrl-C 는 부른 쪽 그룹에만 닿습니다. 실행 중에만 INT trap 을 걸어 감시와 원격 명령 그룹을 끝내고 130 으로 끝냅니다.
 #   정상 반환이면 부른 쪽의 INT trap 을 되돌립니다.
+#   명령 출력을 받는 임시 파일은 열자마자 지우고 fd 로만 씁니다. 신호(KILL 포함)로 끝나도 남지 않고, 정리하려고 TERM trap 을
+#   걸어 종료 상태를 바꾸지 않아도 됩니다. 만들고 지우는 사이의 짧은 순간에 끊기면 남을 수 있습니다.
 #   _rd_run_limited 는 감시도 새 그룹으로 띄워 (2)·Ctrl-C 가 닿지 않으므로 여기서 쓰지 않습니다.
-_TP_RB_PID=""; _TP_RB_WD=""
+_TP_RB_PID=""; _TP_RB_WD=""; _TP_RB_ERR=""; _TP_RB_TDONE=""   # TDONE: 감시가 끝까지 기다려 이미 끝난 타이머의 pid
 # _tp_rb_end_group <KILL 전 대기 초> — 원격 명령 그룹에 TERM, 대기 뒤 KILL. 그룹이 비었으면 아무것도 하지 않습니다.
 #   유예 타이머는 감시가 마지막으로 띄운 작업이라, 유예 중 감시가 TERM 을 받으면 trap 이 `$!` 로 그 타이머를 끝냅니다.
 #   그래야 부른 쪽 그룹에 sleep 이 남아 발행 큐의 그룹 대기를 붙잡지 않습니다.
+#   TERM 만으로 그룹이 비는 일이 흔하므로 KILL 앞에서 다시 봅니다 — 끝난 번호는 다른 프로세스가 새로 받을 수 있습니다.
+#   확인과 신호 사이에 끝나 신호가 실패해도 `|| true` 로 넘깁니다. set -e 인 셸이면 여기서 1 로 끝나 130·124 가 사라집니다.
 _tp_rb_end_group() {
   local w
   [[ -n "$_TP_RB_PID" ]] || return 0
   kill -0 -- "-$_TP_RB_PID" 2>/dev/null || return 0
-  kill -TERM -- "-$_TP_RB_PID" 2>/dev/null
-  if [[ "$1" != 0 ]]; then sleep "$1" & w=$!; wait "$w"; fi
-  kill -KILL -- "-$_TP_RB_PID" 2>/dev/null
+  kill -TERM -- "-$_TP_RB_PID" 2>/dev/null || true
+  if [[ "$1" != 0 ]]; then sleep "$1" & w=$!; wait "$w" || true; _TP_RB_TDONE="$w"; fi
+  ! kill -0 -- "-$_TP_RB_PID" 2>/dev/null || kill -KILL -- "-$_TP_RB_PID" 2>/dev/null || true
+  return 0
+}
+# _tp_rb_end_wd — 감시에 TERM 을 보냅니다. 이미 끝났으면 보내지 않습니다(이 셸의 작업표로 가립니다 — 감시는 이 셸의 자식입니다).
+_tp_rb_end_wd() {
+  [[ -n "$_TP_RB_WD" ]] || return 0
+  case $'\n'"$(jobs -pr)"$'\n' in *$'\n'"$_TP_RB_WD"$'\n'*) kill -TERM "$_TP_RB_WD" 2>/dev/null || true ;; esac
   return 0
 }
 _tp_rb_on_int() {
-  [[ -z "$_TP_RB_WD" ]] || kill -TERM "$_TP_RB_WD" 2>/dev/null
+  _tp_rb_end_wd
   _tp_rb_end_group 0
   trap - INT
   # 원래대로라면 INT 로 끝났을 셸을 130(128+SIGINT)으로 끝냅니다. 부른 쪽의 EXIT trap(락 해제 등)은 그대로 돕니다.
@@ -572,48 +592,58 @@ _tp_rb_on_int() {
   exit 130
 }
 _tp_run_bounded() {
-  local lim="$1" errf="$2" rc=0 outf flag had_m=0 old_int
-  shift 2
-  flag="$(mktemp "${TMPDIR:-/tmp}/rd-tpb.XXXXXX")" || return 1
-  outf="$(mktemp "${TMPDIR:-/tmp}/rd-tpb-out.XXXXXX")" || { rm -f "$flag"; return 1; }
+  local lim="$1" rc=0 wrc=0 d had_m=0 old_int
+  shift
+  _TP_RB_ERR="임시 파일을 만들 수 없습니다"
+  d="$(mktemp -d "${TMPDIR:-/tmp}/rd-tpb.XXXXXX")" || return 1
   [[ "$-" == *m* ]] && had_m=1
-  old_int="$(trap -p INT)"
-  set -m
-  # fork 는 stderr 를 /dev/null 로 둔 채 합니다. 부모·자식의 setpgid 가 겹치면 bash 가 redirection 적용 전에 호출부
-  #   stderr 로 「child setpgid … Operation not permitted」 를 찍습니다(부모 쪽 호출은 성공 — _rd_run_limited 의 설명).
-  { "$@" </dev/null >"$outf" 2>"$errf" & } 2>/dev/null
-  _TP_RB_PID=$!
-  set +m
-  ( s=""
-    # 끝낼 타이머는 `$!`(마지막으로 띄운 sleep — 시한 sleep 또는 유예 타이머)로 고르고 KILL 로 끝냅니다. 띄운 직후 TERM 이
-    #   오면 trap 이 pid 를 변수에 담기 전에 돌 수 있고, exec 전의 자식은 물려받은 trap 처리기로 TERM 을 삼킵니다.
-    #   아직 아무것도 띄우지 않았으면 `$!` 는 물려받은 원격 명령 pid 라 건드리지 않습니다(그룹은 아래 _tp_rb_end_group 이 끝냅니다).
-    trap '[[ "$!" == "$_TP_RB_PID" ]] || kill -KILL "$!" 2>/dev/null; _tp_rb_end_group 0; exit 0' TERM
-    sleep "$lim" & s=$!
-    wait "$s"
-    if kill -0 "$_TP_RB_PID" 2>/dev/null; then
-      echo 1 > "$flag"
-      _tp_rb_end_group 2
-    fi ) >/dev/null 2>&1 &
-  _TP_RB_WD=$!
-  [[ "$had_m" == 1 ]] && set -m
-  trap '_tp_rb_on_int' INT
-  wait "$_TP_RB_PID" 2>/dev/null || rc=$?
-  # 감시를 끝냅니다 — 감시의 TERM trap 이 남은 하위 프로세스(상한 뒤 TERM 을 무시한 것 포함)를 그룹째 KILL 합니다.
-  kill -TERM "$_TP_RB_WD" 2>/dev/null || true
-  wait "$_TP_RB_WD" 2>/dev/null || true
-  if [[ -n "$old_int" ]]; then eval "$old_int"; else trap - INT; fi
-  _TP_RB_PID=""; _TP_RB_WD=""
-  [[ -s "$flag" ]] && rc=124
-  [[ "$rc" == 124 ]] || cat "$outf"
-  rm -f "$flag" "$outf"
+  # fd 6·7 은 명령의 stdout·stderr 쓰기, 8·9 는 그 읽기입니다. 블록이 끝나면 bash 가 부른 쪽의 같은 번호 fd 를 되돌립니다.
+  {
+    rm -rf "${d:?}"
+    _TP_RB_ERR=""
+    old_int="$(trap -p INT)"
+    set -m
+    # fork 는 stderr 를 /dev/null 로 둔 채 합니다. 부모·자식의 setpgid 가 겹치면 bash 가 redirection 적용 전에 호출부
+    #   stderr 로 「child setpgid … Operation not permitted」 를 찍습니다(부모 쪽 호출은 성공 — _rd_run_limited 의 설명).
+    { "$@" </dev/null >&6 2>&7 6>&- 7>&- 8<&- 9<&- & } 2>/dev/null
+    _TP_RB_PID=$!
+    set +m
+    ( s=""; to=0
+      # 끝낼 타이머는 `$!`(마지막으로 띄운 sleep — 시한 sleep 또는 유예 타이머)로 고르고 KILL 로 끝냅니다. 띄운 직후 TERM 이
+      #   오면 trap 이 pid 를 변수에 담기 전에 돌 수 있고, exec 전의 자식은 물려받은 trap 처리기로 TERM 을 삼킵니다.
+      #   아직 아무것도 띄우지 않았으면 `$!` 는 물려받은 원격 명령 pid 라 건드리지 않습니다(그룹은 아래 _tp_rb_end_group 이 끝냅니다).
+      #   이미 끝난 타이머(_TP_RB_TDONE)에도 보내지 않습니다.
+      # 상한에 닿았는지는 종료 코드(124)로 알립니다. 유예 중에 TERM 을 받아 끝나도 같습니다.
+      trap '[[ "$!" == "$_TP_RB_PID" || "$!" == "$_TP_RB_TDONE" ]] || kill -KILL "$!" 2>/dev/null || true; _tp_rb_end_group 0; exit "$to"' TERM
+      sleep "$lim" & s=$!
+      wait "$s" || true
+      _TP_RB_TDONE="$s"
+      if kill -0 "$_TP_RB_PID" 2>/dev/null; then
+        to=124
+        _tp_rb_end_group 2
+      fi
+      exit "$to" ) >/dev/null 2>&1 &
+    _TP_RB_WD=$!
+    [[ "$had_m" == 1 ]] && set -m
+    trap '_tp_rb_on_int' INT
+    wait "$_TP_RB_PID" 2>/dev/null || rc=$?
+    # 감시를 끝냅니다 — 감시의 TERM trap 이 남은 하위 프로세스(상한 뒤 TERM 을 무시한 것 포함)를 그룹째 KILL 합니다.
+    _tp_rb_end_wd
+    wait "$_TP_RB_WD" 2>/dev/null || wrc=$?
+    if [[ -n "$old_int" ]]; then eval "$old_int"; else trap - INT; fi
+    _TP_RB_PID=""; _TP_RB_WD=""
+    [[ "$wrc" == 124 ]] && rc=124
+    IFS= read -r _TP_RB_ERR <&9 || true
+    [[ "$rc" == 124 ]] || cat <&8
+    :
+  } 6>"$d/out" 7>"$d/err" 8<"$d/out" 9<"$d/err" || { rm -rf "${d:?}"; return 1; }
   return "$rc"
 }
 
 _TP_LAG_CAUSE=""
 _TP_LAG_RESULT=""
 tp_manual_lag() {
-  local dir="${1:?dir}" oid="${2:?oid}" br="${3-}" lim errf out rc=0 tip="" cnt
+  local dir="${1:?dir}" oid="${2:?oid}" br="${3-}" lim out rc=0 tip="" cnt
   _TP_LAG_CAUSE=""; _TP_LAG_RESULT=""
   declare -F rd_git_noprompt_env >/dev/null 2>&1 \
     || source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/_merge_precheck.sh" \
@@ -623,41 +653,40 @@ tp_manual_lag() {
   if ! _rd_is_repo_root "$dir"; then _TP_LAG_CAUSE="submodule 이 초기화되지 않았습니다"; return 1; fi
   if ! git -C "$dir" remote get-url origin >/dev/null 2>&1; then _TP_LAG_CAUSE="팀 원격 origin 이 없습니다"; return 1; fi
   if ! git -C "$dir" cat-file -e "${oid}^{commit}" 2>/dev/null; then _TP_LAG_CAUSE="gitlink 커밋 ${oid:0:7} 이 submodule 에 없습니다"; return 1; fi
-  errf="$(mktemp "${TMPDIR:-/tmp}/rd-tplag.XXXXXX")" || { _TP_LAG_CAUSE="임시 파일을 만들 수 없습니다"; return 1; }
   rd_git_noprompt_env "$dir"
+  # 조회는 명령 치환(하위 셸) 안이라, 실패하면 stdout 대신 오류 첫 줄을 내어 out 으로 받습니다.
   if [[ -z "$br" ]]; then
-    out="$(_tp_run_bounded "$lim" "$errf" "${RD_GIT_NOPROMPT_ENV[@]}" git -C "$dir" ls-remote --symref origin HEAD)" || rc=$?
+    out="$(_tp_run_bounded "$lim" "${RD_GIT_NOPROMPT_ENV[@]}" git -C "$dir" ls-remote --symref origin HEAD || { rc=$?; printf '%s' "$_TP_RB_ERR"; exit "$rc"; })" || rc=$?
     if [[ "$rc" -eq 0 ]]; then
       br="$(printf '%s\n' "$out" | awk -F'\t' '$2 == "HEAD" && $1 ~ /^ref: refs\/heads\// { sub(/^ref: refs\/heads\//, "", $1); print $1; exit }')"
       tip="$(printf '%s\n' "$out" | awk -F'\t' '$2 == "HEAD" && $1 !~ /^ref:/ { print $1; exit }')"
     fi
   else
-    out="$(_tp_run_bounded "$lim" "$errf" "${RD_GIT_NOPROMPT_ENV[@]}" git -C "$dir" ls-remote origin "refs/heads/${br}")" || rc=$?
+    out="$(_tp_run_bounded "$lim" "${RD_GIT_NOPROMPT_ENV[@]}" git -C "$dir" ls-remote origin "refs/heads/${br}" || { rc=$?; printf '%s' "$_TP_RB_ERR"; exit "$rc"; })" || rc=$?
     [[ "$rc" -ne 0 ]] || tip="$(printf '%s\n' "$out" | LC_ALL=C awk -F'\t' -v r="refs/heads/${br}" '$2 == r { print $1; exit }')"
   fi
   if [[ "$rc" -ne 0 ]]; then
     if [[ "$rc" -eq 124 ]]; then _TP_LAG_CAUSE="${lim}초 안에 끝나지 않았습니다"
-    else _TP_LAG_CAUSE="$(sed -n 1p "$errf" 2>/dev/null)"; [[ -n "$_TP_LAG_CAUSE" ]] || _TP_LAG_CAUSE="git 종료 코드 $rc"; fi
-    rm -f "$errf"; return 1
+    else _TP_LAG_CAUSE="$out"; [[ -n "$_TP_LAG_CAUSE" ]] || _TP_LAG_CAUSE="git 종료 코드 $rc"; fi
+    return 1
   fi
   if [[ -z "$br" || -z "$tip" ]]; then
     _TP_LAG_CAUSE="팀 원격의 기본 브랜치${br:+ ${br}} 를 찾지 못했습니다"
-    rm -f "$errf"; return 1
+    return 1
   fi
   if ! git -C "$dir" cat-file -e "${tip}^{commit}" 2>/dev/null; then
     rc=0
-    _tp_run_bounded "$lim" "$errf" "${RD_GIT_NOPROMPT_ENV[@]}" git -C "$dir" fetch -q --no-tags --no-write-fetch-head --no-recurse-submodules --refmap= origin "+refs/heads/${br}:refs/remotes/origin/${br}" >/dev/null || rc=$?
+    _tp_run_bounded "$lim" "${RD_GIT_NOPROMPT_ENV[@]}" git -C "$dir" fetch -q --no-tags --no-write-fetch-head --no-recurse-submodules --refmap= origin "+refs/heads/${br}:refs/remotes/origin/${br}" >/dev/null || rc=$?
     if [[ "$rc" -ne 0 ]]; then
       if [[ "$rc" -eq 124 ]]; then _TP_LAG_CAUSE="${lim}초 안에 끝나지 않았습니다"
-      else _TP_LAG_CAUSE="$(sed -n 1p "$errf" 2>/dev/null)"; [[ -n "$_TP_LAG_CAUSE" ]] || _TP_LAG_CAUSE="git 종료 코드 $rc"; fi
-      rm -f "$errf"; return 1
+      else _TP_LAG_CAUSE="$_TP_RB_ERR"; [[ -n "$_TP_LAG_CAUSE" ]] || _TP_LAG_CAUSE="git 종료 코드 $rc"; fi
+      return 1
     fi
     # 조회와 받기 사이에 원격이 움직였으면 받은 끝을 씁니다.
     git -C "$dir" cat-file -e "${tip}^{commit}" 2>/dev/null \
       || tip="$(git -C "$dir" rev-parse -q --verify "refs/remotes/origin/${br}^{commit}" 2>/dev/null)" || tip=""
-    if [[ -z "$tip" ]]; then _TP_LAG_CAUSE="origin/${br} 를 받았지만 끝 커밋을 읽지 못했습니다"; rm -f "$errf"; return 1; fi
+    if [[ -z "$tip" ]]; then _TP_LAG_CAUSE="origin/${br} 를 받았지만 끝 커밋을 읽지 못했습니다"; return 1; fi
   fi
-  rm -f "$errf"
   if [[ "$oid" == "$tip" ]]; then
     _TP_LAG_RESULT="same"$'\t'"$br"$'\t'"$tip"$'\t'"0"
   else

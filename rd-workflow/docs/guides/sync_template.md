@@ -330,7 +330,7 @@ bash "$C/rd-workflow/scripts/sync_template.sh" classify --no-save
 bash "$C/rd-workflow/scripts/sync_template.sh" migrate post
 ```
 
-- 감지 항목은 M004 → M013 → M011 → M014 → M017 → M020 → M021 → M025 → M023 → M024 순서로 실행합니다. 그다음 안내 항목(M006·M007·M010·M011·M012·M016·M017·M018·M019·M020)을 냅니다.
+- 감지 항목은 M004 → M013 → M011 → M014 → M017 → M020 → M021 → M025 → M023 → M024 순서로 실행합니다. 그다음 안내 항목(M006·M007·M010·M011·M012·M016·M017·M018·M019·M020·M026)을 냅니다.
 - 안내(`NOTICE`)는 1단계에 기록한 이전 VERSION 의 날짜가 그 항목의 기준 날짜 이하일 때만 나옵니다. 이전 VERSION 을 모르면 안내를 모두 내고 `NOTICE<TAB>-<TAB>이전 VERSION 을 몰라 안내를 모두 보였습니다` 를 덧붙입니다.
 - exit 0 은 정상이고, exit 1 은 `FAIL` 이 하나 이상 있다는 뜻입니다.
 

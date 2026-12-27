@@ -415,7 +415,7 @@ o_prepare() {  # o_prepare <slug> [worktree 경로 — 없으면 promote 기본 
 # O1 — worktree 안에 CWD 를 둔 프로세스(세션 대역)가 살아 있으면 archive 가 지우지 않는다.
 o_prepare occ
 OCC_PID=""
-_occ_kill() { [[ -z "$OCC_PID" ]] || { kill "$OCC_PID" 2>/dev/null || true; wait "$OCC_PID" 2>/dev/null || true; OCC_PID=""; RD_TEST_HOLD_PIDS=""; }; }
+_occ_kill() { [[ -z "$OCC_PID" ]] || { if jobs -pr | grep -qx "$OCC_PID"; then kill "$OCC_PID" 2>/dev/null || true; fi; wait "$OCC_PID" 2>/dev/null || true; OCC_PID=""; RD_TEST_HOLD_PIDS=""; }; }
 trap '_occ_kill; _suite_on_exit' EXIT
 ( cd "$REPO/.worktrees/occ" && exec sleep 300 ) &
 OCC_PID=$!
@@ -769,23 +769,25 @@ lock_tags_before="$(git -C "$REPO" tag --list | sort)"
 # rc 2(불확실)로 갈라져 우리가 보려는 rc 1(정상 점유) 경로를 타지 않는다.
 # `exec` 로 owner pid($$)와 sleep pid 를 같게 해, 정리 kill 이 고아 sleep 을 남기지 않는다
 # (2026-11-01 관찰: 고아 sleep 60 이 stderr 를 쥐어 스텝 종료가 8초 늦음).
+# 서브셸도 `exec` 로 바꿔 $! 까지 같은 pid 로 둔다 — 정리가 신호를 한 번만, 아직 도는 자식에게만 보낸다.
 LOCK_HOLDER_PIDFILE="$(mktemp)" || { echo "test_archive_worktree.sh: 임시 파일 생성 실패 (mktemp rc≠0, TMPDIR='${TMPDIR:-}')" >&2; exit 1; }
 [[ -n "$LOCK_HOLDER_PIDFILE" && -e "$LOCK_HOLDER_PIDFILE" ]] || { echo "test_archive_worktree.sh: 임시 파일 경로 검증 실패 (TMPDIR='${TMPDIR:-}')" >&2; exit 1; }
 _ast_cleanup+=("$LOCK_HOLDER_PIDFILE")
-( cd "$REPO" && bash -c '
+( cd "$REPO" && exec bash -c '
     source rd-workflow/scripts/lifecycle/_tasks_index.sh
     tasks_lock_acquire promote otherslug || exit 1
     echo $$ > "$1"
-    exec sleep 60
+    exec sleep 300
   ' _ "$LOCK_HOLDER_PIDFILE" ) &
 LOCK_HOLDER_PID=$!
-lock_wait=0
-while [[ ( ! -d "$LOCK_DIR" || ! -s "$LOCK_HOLDER_PIDFILE" ) && "$lock_wait" -lt 50 ]]; do sleep 0.1; lock_wait=$((lock_wait+1)); done
+# 점유자가 락을 쥘 때까지 기다린다(최대 120초, 점유자가 먼저 끝나면 그만둔다). 쥐지 못했으면 아래 단언은 다른 상황을 보므로 준비 실패를 따로 알린다.
+lock_t0=$SECONDS
+while [[ ! -s "$LOCK_HOLDER_PIDFILE" ]] && (( SECONDS - lock_t0 < 120 )) && jobs -pr | grep -qx "$LOCK_HOLDER_PID"; do sleep 0.1; done
+[[ -s "$LOCK_HOLDER_PIDFILE" && -d "$LOCK_DIR" ]] || fail "F7 준비: 점유자가 락을 쥐지 못함"
 
 lock_rc=0
 lock_out="$( cd "$REPO/.worktrees/lockcase" && bash "$ARCHIVE_SH" --no-remote --force-skip-review-check "테스트" --allow-status-mismatch "테스트" 2>&1 )" || lock_rc=$?
-kill "$(cat "$LOCK_HOLDER_PIDFILE" 2>/dev/null)" 2>/dev/null || true
-kill "$LOCK_HOLDER_PID" 2>/dev/null || true
+if jobs -pr | grep -qx "$LOCK_HOLDER_PID"; then kill "$LOCK_HOLDER_PID" 2>/dev/null || true; fi
 wait "$LOCK_HOLDER_PID" 2>/dev/null || true
 # 죽은 점유자의 락은 자동 회수되지 않는다(설계) — 테스트가 직접 치운다.
 rm -f "$LOCK_DIR/owner"; rmdir "$LOCK_DIR" 2>/dev/null || true

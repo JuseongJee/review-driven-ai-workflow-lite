@@ -5,6 +5,7 @@ set -uo pipefail
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SRC_DIR="${RD_HANDOFF_TEST_SRC_DIR:-$script_dir}"
+. "$script_dir/fixtures/case_filter.sh"
 
 # 케이스는 서로 다른 세션 폴더를 쓰므로 묶음(아래 job_* 함수) 여러 개를 서브셸에서 동시에 돌린다 — 실행기(run_review_turn.sh)
 # 한 번이 프로세스 수백 개라 차례로 돌리면 파일 하나에 몇 분이 걸린다. 같은 임시 저장소를 쓰는 케이스는 한 묶음에 둔다.
@@ -24,7 +25,8 @@ TMP="$(mktemp -d)" || { echo "test_review_turn_handoff.sh: 임시 디렉터리 �
 JOB_NAMES=(); JOB_PIDS=()
 cleanup() {
   local p
-  for p in ${JOB_PIDS[@]+"${JOB_PIDS[@]}"}; do [[ -z "$p" ]] || kill "$p" 2>/dev/null; done
+  # 먼저 끝난 묶음의 PID 는 다른 시험이 새로 받았을 수 있어, 셸의 작업표에서 아직 도는 것만 끝낸다.
+  for p in $(jobs -pr); do kill "$p" 2>/dev/null; done
   chmod -R u+w "$TMP" 2>/dev/null; rm -rf "$TMP"
 }
 trap cleanup EXIT
@@ -823,7 +825,9 @@ has x "리뷰어 모델·effort: codex" "C10 선택 줄"
 grep -q '근거: .*rules\[' "$LASTD/last_err.txt"; [[ $? -eq 0 ]] && pass "C10 tier 규칙이 맞으면 근거가 rules[N]" || fail "C10 tier 규칙이 맞으면 근거가 rules[N] ($(grep '리뷰어 모델·effort' "$LASTD/last_err.txt"))"
 }
 
-for j in job_basic job_decision job_limit_override job_repo job_repo23 job_misc job_cycle job_family; do
+JOBS="job_basic job_decision job_limit_override job_repo job_repo23 job_misc job_cycle job_family"
+rd_check_case_names RD_TEST_JOBS "$JOBS" || exit 2
+for j in $JOBS; do
   if [[ -z "${RD_TEST_JOBS:-}" || " ${RD_TEST_JOBS} " == *" $j "* ]]; then job "$j"; fi
 done
 collect

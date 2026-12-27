@@ -317,6 +317,24 @@ rw_group_wait_gone() {  # $1=pgid $2=최대 초 → 0=있음 / 1=없음 / 2=판�
   done
 }
 
+# 그룹 번호를 남의 프로세스가 새로 받았는가. 이 셸이 띄운 리더의 그룹에만 쓴다(watchdog 서브셸은 부모가 아니라 쓸 수 없다).
+#   구성원이 남은 그룹의 번호는 커널이 새 프로세스에 주지 않는다. 거둔 리더의 번호에 프로세스가 있으면 우리 그룹은 비었고 지금 그룹은 남의 것이다.
+rw_pgid_reused() {  # $1=pgid(= 리더 pid) → 0=남의 것 / 1=아님
+  ! _rc_child_running "$1" && kill -0 "$1" 2>/dev/null
+}
+
+# 리더를 거둔 부모가 watchdog 을 끝내고 거둔다. 마커 한 줄을 fd 6 에서 읽어 전역 RW_MARKER_LINE 에 둔다(없으면 빈 값).
+#   타임아웃을 집행한 watchdog(마커가 있음)에는 신호를 보내지 않고 기다린다. 리더를 KILL 하자마자 스스로 끝나므로, 그 KILL 로
+#   깨어난 부모가 신호를 보내면 방금 사라진 번호로 간다. 기다리는 시간은 watchdog 의 유예(RW_KILL_GRACE)까지다.
+RW_MARKER_LINE=""
+rw_watchdog_reap() {  # $1=watchdog pid
+  RW_MARKER_LINE=""
+  IFS= read -r RW_MARKER_LINE 2>/dev/null <&6 || true
+  if [ -z "$RW_MARKER_LINE" ] && _rc_child_running "$1"; then kill "$1" 2>/dev/null || true; fi
+  wait "$1" 2>/dev/null || true
+  [ -n "$RW_MARKER_LINE" ] || IFS= read -r RW_MARKER_LINE 2>/dev/null <&6 || true
+}
+
 # process group 종료 증거 판정. stdout 한 단어, 항상 rc 0.
 #   alive      — ps 가 성공했고 pgid 가 같은 구성원이 있다.
 #   verified   — pgid 가 있고 ps 가 성공(rc 0 + 비어 있지 않은 출력)했고 구성원이 없다.
@@ -408,6 +426,19 @@ rw_watchdog_loop() {
   # 보장하기 위한 카운터. TICK 이 1이면 최대 약 10초 관측 공백 후 판정을 포기한다.
   WD_DATE_FAIL_LIMIT=10
 
+  # 대상이 이미 끝났으면 0. 어댑터가 KILL 로 죽으면 이 watchdog 만 남는데, 그때 신호를 보내면 그사이 대상의 번호를 새로 받은
+  # 다른 프로그램이 끊긴다. 내장 kill 로 보고, 그룹은 실패할 때만 ps 로 확인한다(권한 거부는 끝난 것이 아니다).
+  wd_target_gone() {
+    local gs=0
+    if [ -n "$RW_TARGET_PGID" ]; then
+      kill -0 -- -"$RW_TARGET_PGID" 2>/dev/null && return 1
+      rw_group_alive "$RW_TARGET_PGID" || gs=$?
+      [ "$gs" -eq 1 ]
+    else
+      [ -n "$RW_TARGET_PID" ] && ! kill -0 "$RW_TARGET_PID" 2>/dev/null
+    fi
+  }
+
   # 타임아웃 확정: 마커를 tmp+mv 로 원자 생성하고 대상을 종료한다.
   # idle·cap 두 사유가 이 한 경로로 합류하는 것이 계약이다.
   # 마커 내용은 "<사유> <유효상한> <관측기상태>" 세 토큰이다 — 첫 토큰이 사유이므로
@@ -419,6 +450,8 @@ rw_watchdog_loop() {
   # $wd_observer_ok 를 그대로 실어 보내 부모가 사실대로 보고하게 한다.
   wd_timeout_exit() {
     local reason="$1" observer_state
+    # 주기를 시작할 때 본 대상이 로그를 읽는 사이에 끝났을 수 있다. 스스로 끝난 것이므로 마커도 쓰지 않는다.
+    if wd_target_gone; then exit 0; fi
     observer_state="$( [ "$wd_observer_ok" -eq 1 ] && echo ok || echo failed )"
     # 마커는 **spawn 전에 열어 둔 마커 fd** 로 쓴다 — 경로를 다시 해석하지 않으므로
     # 실행 중 도구가 마커 경로를 symlink 로 바꿔도 sandbox 밖으로 새지 않고, 안정 이름
@@ -445,7 +478,12 @@ rw_watchdog_loop() {
       # 이 어댑터가 fd + `read -t` 로 타이머를 만든 바로 그 이유다. 이미 열려 있는
       # 타이머 fd 를 그대로 쓴다. `read -t` 의 시간 만료 반환값은 bash 3.2 에서 1,
       # 5.x 에서 142 이므로 값을 보지 않고 가드만 한다.
-      read -t "${RW_KILL_GRACE:-3}" -r _rw_discard <&"$RW_TIMER_FD" || true
+      # 부모가 이 watchdog 이 끝나기를 기다리므로(rw_watchdog_reap) 1초마다 보고 대상이 끝났으면 유예를 마친다.
+      _wd_i=0
+      while [ "$_wd_i" -lt "${RW_KILL_GRACE:-3}" ] && ! wd_target_gone; do
+        read -t 1 -r _rw_discard <&"$RW_TIMER_FD" || true
+        _wd_i=$(( _wd_i + 1 ))
+      done
 
       # 종료 대상 선택은 **TERM 을 보낸 것과 같은 분기**를 쓴다. pgid 조회가 실패했는데
       # (rw_acquire_pgid 는 빈 값을 돌려줄 수 있다) 그룹 분기만 두면, 리더가 TERM 을
@@ -555,9 +593,12 @@ rw_watchdog_loop() {
 
   while :; do
     # 타이머 fd 에는 아무도 쓰지 않는다 — 이 read 는 순수 TICK 타이머다. 항상 타임아웃으로만
-    # 깨어나며(반환값은 성공/실패만 판정, 위 주석 참조), watchdog 의 유일한 종료 경로는
-    # 부모의 `kill "$watchdog_pid"`(타이머 fd 가 닫히며 read 가 즉시 실패로 깨어남) 뿐이다.
+    # 깨어난다(반환값은 성공/실패만 판정, 위 주석 참조). 정상 턴에서는 부모가
+    # `kill "$watchdog_pid"` 로 끝낸다.
     read -t "$RW_TICK" -u "$RW_TIMER_FD" _dummy && exit 0
+
+    # 대상이 이미 끝났으면 상한까지 돌지 않고 여기서 끝낸다.
+    if wd_target_gone; then exit 0; fi
 
     wd_cur="$(wd_now)"
     if [ -z "$wd_cur" ]; then

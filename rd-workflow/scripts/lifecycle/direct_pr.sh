@@ -38,6 +38,10 @@ EOF
 
 _DP_RETRY_CHECK=""
 
+# 원격 조회·push 를 하는 동안 두는 임시 파일. 만들자마자 더하고, 도중에 신호로 끝나면 종료 trap(파일 끝)이 지웁니다. 정상 경로는 쓰고 난 자리에서 지웁니다.
+# 하위 셸($(…))에서 부르는 함수는 여기에 더할 수 없으므로 임시 파일을 열자마자 지우고 fd 로만 씁니다.
+_DP_TMPS=()
+
 # _dp_fail <rc> <첫 줄> [추가 줄...] — 첫 줄과 추가 줄을 stdout 에 내고 rc 를 돌려줍니다.
 _dp_fail() {
   local rc="$1" l
@@ -81,20 +85,23 @@ _dp_target() {
 # _dp_pr_view <url> — gh pr view 결과를 `state|merge-oid|head-oid|base|mergeable|review|url` 한 줄로.
 # 조회 실패는 rc 1 이고 stdout 에 gh 오류 첫 줄.
 _dp_pr_view() {
-  local url="$1" lim="${RD_PR_CHECK_TIMEOUT:-15}" out errf rc=0 msg
+  local url="$1" lim="${RD_PR_CHECK_TIMEOUT:-15}" out errf rc=0 msg=""
   errf="$(mktemp "${TMPDIR:-/tmp}/rd-dpv.XXXXXX")" || { printf '임시 파일을 만들 수 없습니다\n'; return 1; }
-  out="$(tp_gh "$lim" pr view "$url" --json state,mergeCommit,headRefOid,baseRefName,mergeable,reviewDecision,url 2>"$errf")" || rc=$?
+  {
+    rm -f "$errf"
+    out="$(tp_gh "$lim" pr view "$url" --json state,mergeCommit,headRefOid,baseRefName,mergeable,reviewDecision,url 2>&7)" || rc=$?
+    [[ "$rc" == 0 ]] || msg="$(head -1 <&8 | tr '\t\r' '  ')"
+    :
+  } 7>"$errf" 8<"$errf" || { rm -f "$errf"; printf '임시 파일을 열 수 없습니다\n'; return 1; }
   if [[ "$rc" != 0 ]]; then
     case "$rc" in
       124) msg="gh 조회가 ${lim}초 안에 끝나지 않았습니다 (시간 초과)" ;;
       127) msg="gh 를 찾을 수 없습니다" ;;
-      *)   msg="$(head -1 "$errf" | tr '\t\r' '  ')"; [[ -n "$msg" ]] || msg="gh 가 종료 코드 ${rc} 로 실패했습니다" ;;
+      *)   [[ -n "$msg" ]] || msg="gh 가 종료 코드 ${rc} 로 실패했습니다" ;;
     esac
-    rm -f "$errf"
     printf '%s\n' "$msg"
     return 1
   fi
-  rm -f "$errf"
   printf '%s' "$out" | python3 -I -c '
 import json, sys
 try:
@@ -215,7 +222,9 @@ dp_open() {
   parent="$(git -C "$ROOT" rev-parse --verify -q "${_DPR_CLEANUP_OID}^")" || { _dp_fail 2 "rd pr open: 되돌리기 커밋의 부모를 읽을 수 없습니다"; return $?; }
 
   body="$(mktemp "${TMPDIR:-/tmp}/rd-dpob.XXXXXX")" || return 1
+  _DP_TMPS+=("$body")
   errf="$(mktemp "${TMPDIR:-/tmp}/rd-dpoe.XXXXXX")" || { rm -f "$body"; return 1; }
+  _DP_TMPS+=("$errf")
   rc=0
   # P2 — 기존 PR 조회 (merge 됨·닫힘·대상 브랜치 다름이면 멈춤)
   if ! _dpr_p2_lookup "$SLUG" "$FR" "$def" "$repo" "$errf"; then
@@ -471,15 +480,11 @@ EOF_DPR
 # `--no-recurse-submodules` 는 fetch.recurseSubmodules 설정이 있어도 submodule 의 ref 를 건드리지 않게 합니다.
 # 실패 rc 1, git 오류 첫 줄을 stdout 에 냅니다. sync·check·외부 push 진단의 fetch 는 모두 이 함수를 지납니다.
 _dp_fetch_branches() {
-  local b errf rc=0
-  errf="$(mktemp "${TMPDIR:-/tmp}/rd-dpfb.XXXXXX")" || { printf '임시 파일을 만들 수 없습니다\n'; return 1; }
+  local b err
   for b in "$@"; do
-    if ! git -C "$ROOT" fetch -q --no-tags --refmap= --no-recurse-submodules origin "+refs/heads/${b}:refs/remotes/origin/${b}" 2>"$errf"; then
-      printf '%s\n' "$(head -1 "$errf")"; rc=1; break
-    fi
+    err="$(git -C "$ROOT" fetch -q --no-tags --refmap= --no-recurse-submodules origin "+refs/heads/${b}:refs/remotes/origin/${b}" 2>&1)" || {
+      printf '%s\n' "${err%%$'\n'*}"; return 1; }
   done
-  rm -f "$errf"
-  return "$rc"
 }
 
 # _dp_wt_state <worktree> <기대 HEAD> — 작업 worktree 가 기대 HEAD 에 있고 깨끗하면 rc 0, 아니면 rc 1,
@@ -678,6 +683,12 @@ _dp_sync_finish() {
   out="$_DPR_FF_OUT"
   tasks_lock_release >/dev/null 2>&1 || true
   [[ "$rc" == 0 ]] && return 0
+  if [[ -n "$_DPR_FF_IC" ]]; then
+    printf 'rd pr sync: push 와 색인 기록은 끝났습니다 (원격 fr·pr-head = %s)\n' "$sc"
+    printf '%s\n' "$out" | sed 's/^/  /'
+    dpr_twins_guide 2 "$WT" "$SLUG" "$_DPS_DEF" "$_DPS_RETRY"
+    return 1
+  fi
   # 서명 확인 설정(7단계 사전 판정 뒤에 켠 이어 가기 경로)은 보존 브랜치 절차로 풀리지 않습니다.
   if dpr_sig_refused "$out"; then
     printf 'rd pr sync: push 와 색인 기록은 끝났습니다 (원격 fr·pr-head = %s)\n' "$sc"
@@ -691,7 +702,10 @@ _dp_sync_finish() {
     && [[ "$out" == *"untracked working tree files would be overwritten"* || "$out" == *"would lose untracked files"* ]]; then
     printf 'rd pr sync: push 와 색인 기록은 끝났습니다 (원격 fr·pr-head = %s)\n' "$sc"
     printf '  작업 worktree 의 추적하지 않는 파일(무시 파일 포함)이 새 head 가 추적하는 경로에 있어 옮기지 않았습니다. 파일은 그대로입니다:\n'
-    printf '%s\n' "$out" | grep '^[[:space:]]' | head -10 | sed 's/^[[:space:]]*/    /'
+    # git 오류 출력은 긴 목록을 중간에서 자르고 디렉터리는 한 줄로 묶으므로 겹친 파일을 직접 구합니다. 하나도 찾지 못하면 git 이 보인 줄을 씁니다.
+    o="$(_dp_sync_ignored_clash "$l" "$cand")" || true
+    [[ -n "$o" ]] || o="$(printf '%s\n' "$out" | sed -n 's/^[[:space:]][[:space:]]*//p')"
+    dpr_clash_list "$WT" '    ' "$o"
     printf '  이 파일들을 작업 worktree 밖으로 옮긴 뒤 같은 명령을 다시 실행하십시오: %s\n' "$_DPS_RETRY"
     return 1
   fi
@@ -751,6 +765,7 @@ dp_sync() {
   fi
   _dp_sync_ctx || { _dp_fail 2 "rd pr sync: 기본 브랜치를 정할 수 없습니다 — rd-workflow/config/workflow.json 에 default_branch 를 설정하십시오"; return $?; }
   ef="$(mktemp "${TMPDIR:-/tmp}/rd-dpse.XXXXXX")" || { _dp_fail 1 "rd pr sync: 임시 파일을 만들 수 없습니다"; return $?; }
+  _DP_TMPS+=("$ef")
   rc=0; _dp_sync_run "$ef" || rc=$?
   rm -f "$ef"
   return "$rc"
@@ -867,10 +882,16 @@ EOF_DPS
   # 7단계 — 병합 커밋 → 검증 → 목록 기록 → push
   cand="$(git -C "$ROOT" commit-tree "$tree" -p "$l" -p "$b" -m "$(_dpr_sync_subject "$_DPS_DEF" "$FR")" 2>/dev/null)" || {
     _dp_fail 1 "rd pr sync: 병합 커밋을 만들지 못했습니다 — 아무것도 바꾸지 않았습니다" "  재시도: $_DPS_RETRY"; return $?; }
+  # 대소문자만 다른 이름 때문에 마무리 이동 뒤 작업 트리가 어긋나거나 이동이 막히면 push 전에 멈춥니다.
+  rc=0; out="$(dpr_case_twins "$ROOT" "$WT" "$l" "$cand")" || rc=$?
+  if [[ "$rc" != 0 ]]; then
+    _dp_fail 1 "rd pr sync: $(dpr_twins_why "$rc") — 아무것도 바꾸지 않았습니다:" \
+      "$(dpr_clash_list "$WT" '    ' "$out")" "$(dpr_twins_guide "$rc" "$WT" "$SLUG" "$_DPS_DEF" "$_DPS_RETRY")"; return $?
+  fi
   # 새 head 가 추적하기 시작하는 경로(또는 그 경로의 상·하위)에 작업 worktree 의 무시 파일이 있으면 마무리 이동이 멈추거나 덮습니다 — push 전에 멈춥니다.
   out="$(_dp_sync_ignored_clash "$l" "$cand")" || {
     _dp_fail 1 "rd pr sync: 작업 worktree 의 무시 파일이 $_DPS_DEF 가 추적하는 경로에 있습니다 — 덮어쓰지 않도록 아무것도 바꾸지 않았습니다:" \
-      "$(printf '%s\n' "$out" | head -10 | sed 's/^/    /')" "  이 파일들을 작업 worktree 밖으로 옮긴 뒤 다시 실행하십시오: $_DPS_RETRY"; return $?; }
+      "$(dpr_clash_list "$WT" '    ' "$out")" "  이 파일들을 작업 worktree 밖으로 옮긴 뒤 다시 실행하십시오: $_DPS_RETRY"; return $?; }
   if ! dpr_published_head "$ROOT" "$cand" "$SLUG" "refs/remotes/origin/${_DPS_DEF}" >/dev/null 2>&1; then
     _dp_fail 1 "rd pr sync: 만든 병합 커밋이 검증을 통과하지 못해 push 하지 않았습니다" "  재시도: $_DPS_RETRY"; return $?
   fi
@@ -901,7 +922,20 @@ dp_main() {
   esac
 }
 
+# _dp_on_exit — 도중에 끊기면 임시 파일을 지우고, 이 프로세스가 쥔 작업 색인 락을 풉니다(정상 경로는 쓰고 난 자리에서 이미 풀었습니다).
+_dp_on_exit() {
+  [[ "${#_DP_TMPS[@]}" -eq 0 ]] || rm -f "${_DP_TMPS[@]}"
+  if [[ "$(_tasks_lock_owner_field "${_TASKS_SD_COMMON:-}/rd-workflow/tasks.lock/owner" pid 2>/dev/null)" == "$$" ]]; then
+    tasks_lock_release
+    printf 'rd pr: 명령이 중간에 멈췄습니다. 끝나지 않은 것으로 보고 같은 명령을 다시 실행하십시오.\n' >&2
+  fi
+  return 0
+}
+
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+  # Ctrl-C 를 받으면 다음 단계로 가지 않고 INT 로 끝냅니다(이유는 archive.sh 의 같은 trap).
+  trap 'trap - INT; kill -INT $$' INT
+  trap '_dp_on_exit' EXIT
   dp_main ${1+"$@"}
   exit $?
 fi

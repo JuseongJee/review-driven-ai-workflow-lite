@@ -82,6 +82,7 @@ _selftest_git_template || echo "[self_test] 경고: 임시 저장소의 git 자�
 # 자기 안에서 이 값을 풀고 자기 임시 홈을 쓴다.
 export RD_WATCHD_DISABLE=1
 # run_step 의 stderr 감시 디렉터리 — 첫 실제 실행 스텝에서 한 번만 만들고 종료 때 지웁니다.
+# 검사 함수의 임시 폴더(check.*)도 이 안에 만듭니다. 도중에 끊겨 함수 끝의 삭제에 닿지 못해도 종료 때 함께 지워집니다.
 # `set -u` 하에서 trap 이 참조하므로 등록 전에 정의합니다.
 _SELFTEST_WDIR=""
 # 압축 출력의 실행 로그 경로. 비어 있으면 전문 출력이다. 값은 배너 직전에 정한다.
@@ -104,21 +105,117 @@ _SELFTEST_PAR_LIVE=""
 #   신호로 끝날 때도 trap 의 $? 가 0 일 수 있어 같은 안내가 나온다(신호의 종료 상태는 그대로다). 그래서 안내는 원인을 하나로 단정하지 않는다.
 #   스텝을 돌리는 하위 셸은 이 trap 을 물려받지 않는다. 결과를 남기지 않고 죽은 하위 셸은 _selftest_par_emit 이 FAIL 로 센다.
 _SELFTEST_DONE=0
+# INT 로 멈추면 1. 정리를 마친 뒤 INT 로 죽어 부른 셸이 Ctrl-C 를 알게 한다.
+_SELFTEST_GOT_INT=0
+# 멈춤 신호를 받은 시험이 자기 정리(임시 폴더, 자식 프로세스)를 마치기를 기다리는 시한(초). 시험 가운데 자손을 10초까지 기다리는 것이 있다.
+_SELFTEST_STOP_WAIT=20
+
+# 프로세스 목록을 읽을 수 없으면(macOS 샌드박스는 ps 를 막는다) 1. 자손을 찾을 수 없으므로 스텝과 검사 함수가
+#   부르는 bash 를 아래 함수로 감싸, 시험이 자기 PID 를 파일에 적고 시작하게 한다. 끝나면 비운다 — 끝난 PID 에 신호를 보내지 않는다.
+if ! ps -o pid= -p $$ >/dev/null 2>&1; then
+  bash() {
+    local f rc=0
+    [[ -n "$_SELFTEST_WDIR" ]] || { command bash "$@"; return $?; }
+    f="${_SELFTEST_WDIR}/${STEP_INDEX}.${BASH_SUBSHELL}.${RANDOM}.pid"
+    command bash -c 'echo $$ > "$1"; shift; exec bash "$@"' _ "$f" "$@" || rc=$?
+    : > "$f"
+    return "$rc"
+  }
+fi
+
+# ps 스냅샷($1)에서 프로세스 $2(공백 구분)의 자손을 부모부터 한 줄에 하나씩 `<PID>|<시작 시각>|<명령>` 으로 낸다. 좀비는 뺀다.
+_selftest_descendants() {
+  printf '%s\n' "$1" | awk -v roots="$2" '
+    { pid = $1; if ($3 ~ /^Z/) next
+      id[pid] = pid "|" $4 "_" $5 "_" $6 "_" $7 "_" $8 "|" $9; kids[$2] = kids[$2] " " pid }
+    END { n = split(roots, q, " ")
+      for (i = 1; i <= n; i++) { m = split(kids[q[i]], c, " "); for (j = 1; j <= m; j++) { q[++n] = c[j]; print id[c[j]] } } }'
+}
+_selftest_ps() { LC_ALL=C ps -A -o pid=,ppid=,stat=,lstart=,comm= 2>/dev/null || true; }
+
+# 스텝을 돌리던 중에 끝날 때 시험 본체와 그 자손까지 끝낸다. 하위 셸만 끝내면 시험이 고아로 남아 끝까지 돈다.
+# 자기 프로세스에서 부모 관계로 찾은 PID 만 다룬다. 프로세스 그룹은 부른 쪽과 같아 그룹째 끝내지 않는다.
+# TERM 을 먼저 보내 시험이 자기 정리를 하게 하고, 시한 뒤에도 남은 것만 KILL 한다. 기다리는 동안 PID 가 재사용될 수
+# 있으므로 시작 시각까지 같은 것만 같은 프로세스로 본다.
+_selftest_stop_steps() {
+  local snap ids x left pids t0=$SECONDS
+  snap="$(_selftest_ps)"
+  ids="$(_selftest_descendants "$snap" "$$")" || ids=""
+  if [[ -z "$ids" ]]; then
+    _selftest_stop_steps_no_ps
+    return 0
+  fi
+  echo "[self_test] 멈춥니다. 돌던 시험이 정리를 마치기를 최대 ${_SELFTEST_STOP_WAIT}초 기다립니다." >&2 2>/dev/null || true
+  _SELFTEST_RPID=""  # 수집기도 아래에서 함께 끝낸다. 기다린 뒤에는 PID 가 재사용됐을 수 있어 다시 신호를 보내지 않는다.
+  disown -a 2>/dev/null || true  # 하위 셸마다 bash 가 내는 「Terminated」 줄을 막는다
+  # 부모부터 보낸다 — 자식이 먼저 죽으면 부모 시험이 다음 사례를 시작한다. 수집기(tee)는 시험이 끝나면 스스로 끝난다.
+  # 먼저 끝내면 정리 중인 시험이 stderr 에 쓰다가 죽는다.
+  while IFS= read -r x; do
+    case "$x" in *"|tee"|*"/tee") ;; *) kill -TERM "${x%%|*}" 2>/dev/null || true ;; esac
+  done <<< "$ids"
+  while :; do
+    snap="$(_selftest_ps)"
+    # 처음 본 것 가운데 아직 살아 있는 것. 부모가 먼저 끝나면 부모 관계가 끊기므로 PID 와 시작 시각으로 찾는다.
+    left="$(printf '%s\n--\n%s\n' "$ids" "$snap" | awk '
+      !body { if ($0 == "--") body = 1; else { split($0, f, "|"); want[f[1] "|" f[2]] = 1 }; next }
+      $3 !~ /^Z/ && (($1 "|" $4 "_" $5 "_" $6 "_" $7 "_" $8) in want) { print $1 }')" || left=""
+    [[ -n "$left" ]] || return 0
+    (( SECONDS - t0 < _SELFTEST_STOP_WAIT )) || break
+    sleep 0.2
+  done
+  pids="$left $(_selftest_descendants "$snap" "${left//$'\n'/ }" | cut -d'|' -f1)"
+  echo "[self_test] ${_SELFTEST_STOP_WAIT}초 안에 끝나지 않은 프로세스를 강제로 끝냅니다(임시 폴더가 남을 수 있습니다): ${pids//$'\n'/ }" >&2 2>/dev/null || true
+  for x in $pids; do kill -KILL "$x" 2>/dev/null || true; done
+  return 0
+}
+
+# ps 를 쓸 수 없을 때: 적어 둔 시험 본체에만 신호를 보낸다. 시험이 띄운 자식은 찾을 수 없어 그 사실을 알린다.
+_selftest_stop_steps_no_ps() {
+  local x pids="" left t0=$SECONDS
+  for x in ${_SELFTEST_PAR_LIVE:-}; do kill "${x#*:}" 2>/dev/null || true; done
+  _SELFTEST_RPID=""  # 수집기는 시험이 끝나면 스스로 끝난다
+  disown -a 2>/dev/null || true
+  if [[ -n "$_SELFTEST_WDIR" ]]; then
+    for x in "$_SELFTEST_WDIR"/*.pid; do [[ ! -s "$x" ]] || pids="$pids $(< "$x")"; done
+  fi
+  echo "[self_test] 멈춥니다. 돌던 시험이 정리를 마치기를 최대 ${_SELFTEST_STOP_WAIT}초 기다립니다. 프로세스 목록을 읽을 수 없는 환경이라 시험이 띄운 자식 프로세스는 남을 수 있습니다." >&2 2>/dev/null || true
+  for x in $pids; do kill -TERM "$x" 2>/dev/null || true; done
+  while :; do
+    left=""
+    for x in $pids; do ! kill -0 "$x" 2>/dev/null || left="$left $x"; done
+    pids="$left"
+    [[ -n "$pids" ]] || return 0
+    (( SECONDS - t0 < _SELFTEST_STOP_WAIT )) || break
+    sleep 0.2
+  done
+  echo "[self_test] ${_SELFTEST_STOP_WAIT}초 안에 끝나지 않은 프로세스를 강제로 끝냅니다(임시 폴더가 남을 수 있습니다):${pids}" >&2 2>/dev/null || true
+  for x in $pids; do kill -KILL "$x" 2>/dev/null || true; done
+}
+
 _selftest_on_exit() {
-  local rc=$? _p
-  # 병렬 실행이 도중에 끝나면 아직 도는 스텝 하위 셸을 끝낸다(정상 종료 때는 모두 회수돼 비어 있다).
-  for _p in ${_SELFTEST_PAR_LIVE:-}; do kill "${_p#*:}" 2>/dev/null || true; done
+  local rc=$?
+  # 스텝 도중에 끝나면 두 값 가운데 하나가 남아 있다(정상 종료 때는 모두 회수돼 비어 있다).
+  if [[ -n "${_SELFTEST_PAR_LIVE:-}${_SELFTEST_RPID:-}" ]]; then
+    # 정리 도중의 두 번째 신호나 닫힌 화면(PIPE) 때문에 시험을 남기고 죽지 않게 한다.
+    trap '' INT TERM HUP PIPE
+    exec 8>&- 9>&-  # 이 셸이 쥔 stderr 파이프의 쓰기 끝. 닫아야 수집기가 끝난다.
+    _selftest_stop_steps
+  fi
   [[ "${_SELFTEST_OWN_GBL:-}" == 1 ]] && rm -f "$RD_GUARD_BLOCK_LOG"
   [[ -n "${_SELFTEST_OWN_CXD:-}" ]] && rm -rf "$_SELFTEST_OWN_CXD"
   if [[ -n "${_SELFTEST_RPID:-}" ]]; then
     kill "$_SELFTEST_RPID" 2>/dev/null || true
     wait "$_SELFTEST_RPID" 2>/dev/null || true
   fi
-  [[ -n "${_SELFTEST_WDIR:-}" ]] && rm -rf "$_SELFTEST_WDIR"
+  [[ -n "${_SELFTEST_WDIR:-}" ]] && { rm -rf "$_SELFTEST_WDIR" || true; }  # 남은 프로세스가 쓰는 중이라 실패해도 아래 종료 처리를 한다
+  if [[ "$_SELFTEST_GOT_INT" -eq 1 ]]; then trap - EXIT INT; kill -INT $$; fi
   if [[ "$rc" -eq 0 && "$_SELFTEST_DONE" -eq 0 ]]; then echo "[self_test] 중간에 멈췄습니다(위에 오류가 있으면 그 오류, 없으면 종료 신호 때문입니다). 시험을 통과한 것이 아닙니다." >&2; exit 1; fi
   return 0
 }
 trap _selftest_on_exit EXIT
+# bash 는 기다리던 자식이 INT 로 죽지 않으면 자기가 받은 INT 를 버린다. 그래서 INT 만 따로 받는다(직렬 실행은 돌던 스텝이 끝난 뒤 멈춘다).
+# TERM·HUP 에는 trap 을 걸지 않는다 — 걸면 직렬 실행에서 돌던 스텝이 끝날 때까지 신호가 미뤄진다. EXIT trap 만으로 바로 정리한다.
+trap '_SELFTEST_GOT_INT=1; exit 130' INT
 SELFTEST_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 
 SELFTEST_GROUPS_ALL="hooks review lifecycle publish skills build"
@@ -1371,7 +1468,7 @@ _selftest_is_dev_repo() { [[ -f "${1}/scripts/build_template.sh" || -d "${1}/_RO
 # 실패 원인이 섞인다. 경로 계산의 정확성만 고립해 본다.
 root_dir_layout_check() {
   local rc=0 tmp got want
-  tmp="$(mktemp -d)" || { echo "root_dir_layout_check: 임시 디렉터리 생성 실패 (mktemp rc≠0, TMPDIR='${TMPDIR:-}')" >&2; return 1; }
+  tmp="$(mktemp -d "${_SELFTEST_WDIR}/check.XXXXXX")" || { echo "root_dir_layout_check: 임시 디렉터리 생성 실패 (mktemp rc≠0, TMPDIR='${TMPDIR:-}')" >&2; return 1; }
   [[ -n "$tmp" && -d "$tmp" ]] || { echo "root_dir_layout_check: 임시 디렉터리 경로 검증 실패 (TMPDIR='${TMPDIR:-}')" >&2; return 1; }
 
   # (a) 정본 레이아웃: <repo>/_ROOT_FILES/rd-workflow/scripts + <repo>/scripts/build_template.sh
@@ -1450,7 +1547,7 @@ _mktemp_consumer_scope_check() {  # $1=임시 루트
 
 mktemp_dev_steps_installed_layout_check() {
   local rc=0 tmp f out
-  tmp="$(mktemp -d)" || { echo "mktemp_dev_steps_installed_layout_check: 임시 디렉터리 생성 실패 (mktemp rc≠0, TMPDIR='${TMPDIR:-}')" >&2; return 1; }
+  tmp="$(mktemp -d "${_SELFTEST_WDIR}/check.XXXXXX")" || { echo "mktemp_dev_steps_installed_layout_check: 임시 디렉터리 생성 실패 (mktemp rc≠0, TMPDIR='${TMPDIR:-}')" >&2; return 1; }
   [[ -n "$tmp" && -d "$tmp" ]] || { echo "mktemp_dev_steps_installed_layout_check: 임시 디렉터리 경로 검증 실패 (TMPDIR='${TMPDIR:-}')" >&2; return 1; }
   mkdir -p "${tmp}/proj/rd-workflow/scripts"
   for f in mktemp_guard_scan_dev_shell mktemp_guard_scan_dev_file mktemp_guard_scan_canon_snippet; do
@@ -1481,7 +1578,7 @@ mktemp_dev_steps_installed_layout_check() {
 # 사본이 없으면 호스트로 돌아가지 않고 실패, 빌드 전 정본 트리에서만 정본 .gitignore.
 template_gitignore_layout_check() {
   local rc=0 tmp out
-  tmp="$(mktemp -d)" || { echo "template_gitignore_layout_check: 임시 디렉터리 생성 실패 (mktemp rc≠0, TMPDIR='${TMPDIR:-}')" >&2; return 1; }
+  tmp="$(mktemp -d "${_SELFTEST_WDIR}/check.XXXXXX")" || { echo "template_gitignore_layout_check: 임시 디렉터리 생성 실패 (mktemp rc≠0, TMPDIR='${TMPDIR:-}')" >&2; return 1; }
   [[ -n "$tmp" && -d "$tmp" ]] || { echo "template_gitignore_layout_check: 임시 디렉터리 경로 검증 실패 (TMPDIR='${TMPDIR:-}')" >&2; return 1; }
   tmp="$(cd "$tmp" && pwd)"
   mkdir -p "${tmp}/proj/rd-workflow/scripts/fixtures" "${tmp}/dev/_ROOT_FILES/rd-workflow/scripts"
@@ -1521,7 +1618,7 @@ _selftest_run_in_consumer_layout() {
   # shellcheck source=/dev/null
   source "${SCRIPT_DIR}/_template_gitignore.sh" || return 1
   tg="$(rd_template_gitignore "$SCRIPT_DIR")" || return 1
-  tmp="$(mktemp -d)" || { echo "_selftest_run_in_consumer_layout: 임시 디렉터리 생성 실패 (mktemp rc≠0, TMPDIR='${TMPDIR:-}')" >&2; return 1; }
+  tmp="$(mktemp -d "${_SELFTEST_WDIR}/check.XXXXXX")" || { echo "_selftest_run_in_consumer_layout: 임시 디렉터리 생성 실패 (mktemp rc≠0, TMPDIR='${TMPDIR:-}')" >&2; return 1; }
   [[ -n "$tmp" && -d "$tmp" ]] || { echo "_selftest_run_in_consumer_layout: 임시 디렉터리 경로 검증 실패 (TMPDIR='${TMPDIR:-}')" >&2; return 1; }
   mkdir -p "${tmp}/proj" || { rm -rf "$tmp"; return 1; }
   cp -R "${SCRIPT_DIR}/.." "${tmp}/proj/rd-workflow" || { echo "  rd-workflow/ 를 임시 호스트로 복사하지 못했습니다" >&2; rm -rf "$tmp"; return 1; }
@@ -1580,7 +1677,7 @@ _hook_settings_targets() {  # 출력: "<REQUIRED|OPTIONAL> <path>"
 # 명령을 수정하지 않고 파일시스템을 대역으로 세우므로 prefix·따옴표를 우회할 수 없다.
 hook_path_reachability_check() {
   local rc=0 kind settings probe_base
-  probe_base="$(mktemp -d)" || { echo "hook_path_reachability_check: 임시 디렉터리 생성 실패 (mktemp rc≠0, TMPDIR='${TMPDIR:-}')" >&2; return 1; }
+  probe_base="$(mktemp -d "${_SELFTEST_WDIR}/check.XXXXXX")" || { echo "hook_path_reachability_check: 임시 디렉터리 생성 실패 (mktemp rc≠0, TMPDIR='${TMPDIR:-}')" >&2; return 1; }
   [[ -n "$probe_base" && -d "$probe_base" ]] || { echo "hook_path_reachability_check: 임시 디렉터리 경로 검증 실패 (TMPDIR='${TMPDIR:-}')" >&2; return 1; }
   while read -r kind settings; do
     if [[ ! -f "$settings" ]]; then
@@ -2046,69 +2143,6 @@ fr_relations_validate_check() {
   return $rc
 }
 
-# ④ 전용 헬퍼 — 임시 설치본을 세우고 현재 구현과 변형(행 단위 계수) 구현의 판정을 대조한다.
-_hook_p6_regression_fixture() {
-  local rc=0 self="${SCRIPT_DIR}/self_test.sh" fx code out ln
-  fx="$(mktemp -d)" || { echo "_hook_p6_regression_fixture: 임시 디렉터리 생성 실패 (mktemp rc≠0, TMPDIR='${TMPDIR:-}')" >&2; return 1; }
-  [[ -n "$fx" && -d "$fx" ]] || { echo "_hook_p6_regression_fixture: 임시 디렉터리 경로 검증 실패 (TMPDIR='${TMPDIR:-}')" >&2; return 1; }
-  mkdir -p "${fx}/.claude" "${fx}/rd-workflow/scripts/hooks"
-  cp "$self" "${fx}/rd-workflow/scripts/self_test.sh"
-  printf '#!/usr/bin/env bash\n' > "${fx}/rd-workflow/scripts/hooks/keep.sh"
-  printf '#!/usr/bin/env bash\n' > "${fx}/rd-workflow/scripts/hooks/other.sh"
-
-  # 정상 한 줄 항목 1개 + `"command"` 와 콜론이 분리된 항목 1개 (유효 JSON).
-  cat > "${fx}/.claude/settings.json" <<'P6EOF'
-{
-  "hooks": { "PreToolUse": [ { "matcher": "Bash", "hooks": [
-    { "type": "command", "command": "bash \"${CLAUDE_PROJECT_DIR:-.}\"/rd-workflow/scripts/hooks/keep.sh" },
-    { "type": "command",
-      "command"
-        : "bash \"${CLAUDE_PROJECT_DIR:-.}\"/rd-workflow/scripts/hooks/other.sh" }
-  ] } ] }
-}
-P6EOF
-
-  # 현재 구현: 검출해야 한다 (비영 종료 + 규약 P6 진단).
-  out="$(RD_SELFTEST_CHECKER_ONLY=hook_path_reachability_check \
-        bash "${fx}/rd-workflow/scripts/self_test.sh" 2>&1)"
-  code=$?
-  if [[ "$code" -eq 0 ]]; then
-    echo "  P6 회귀: 키/콜론 줄바꿈을 검출하지 못함 (rc=0)" >&2; rc=1
-  elif ! printf '%s' "$out" | grep -q '규약 P6'; then
-    echo "  P6 회귀: 비영 종료했으나 규약 P6 진단이 없음" >&2
-    printf '%s\n' "$out" | sed 's/^/    /' >&2
-    rc=1
-  fi
-
-  # 변형(행 단위 계수)으로 되돌린 사본: 통과해 버려야 한다 — 위 검출의 판별력 증명.
-  ln="$(grep -n '^_hook_count_command_keys() {' "${fx}/rd-workflow/scripts/self_test.sh" | cut -d: -f1)"
-  if [[ -z "$ln" ]]; then
-    echo "  P6 회귀: 변형 대상 함수를 찾지 못함 (_hook_count_command_keys)" >&2; rc=1
-  else
-    # 대체 줄은 quoted heredoc 으로 둔다 — awk -v / sed 는 백슬래시를 재해석해 패턴을 망가뜨린다.
-    cat > "${fx}/repl.txt" <<'P6RPL'
-  { grep -o '"command"[[:space:]]*:' "$1" || true; } | wc -l | tr -d '[:space:]'
-P6RPL
-    {
-      head -n "$ln" "${fx}/rd-workflow/scripts/self_test.sh"
-      cat "${fx}/repl.txt"
-      tail -n "+$((ln + 2))" "${fx}/rd-workflow/scripts/self_test.sh"
-    } > "${fx}/mutated.sh"
-    cp "${fx}/mutated.sh" "${fx}/rd-workflow/scripts/self_test.sh"
-    RD_SELFTEST_CHECKER_ONLY=hook_path_reachability_check \
-      bash "${fx}/rd-workflow/scripts/self_test.sh" >/dev/null 2>&1
-    code=$?
-    if [[ "$code" -ne 0 ]]; then
-      echo "  P6 회귀: 변형 사본도 실패해 판별력을 증명하지 못함 (rc=$code)" >&2
-      echo "  (행 단위 계수에서는 통과해야 이 fixture 가 P6 대조를 겨냥한다는 뜻이다)" >&2
-      rc=1
-    fi
-  fi
-
-  [[ -n "$fx" ]] && rm -rf "$fx"
-  return $rc
-}
-
 # checker 단독 실행 진입점 — 역검증이 개별 checker 의 반환값을 격리 확인할 때 쓴다.
 # 예: RD_SELFTEST_CHECKER_ONLY=hook_path_reachability_check bash rd-workflow/scripts/self_test.sh
 #
@@ -2134,6 +2168,7 @@ if [[ -n "${RD_SELFTEST_CHECKER_ONLY:-}" ]]; then
   # 바로 호출하면 첫 실패 하위 명령에서 그 종료 코드로 스크립트가 즉시 죽어 checker 의 반환값과
   # 진단 출력이 사라진다. 전체 실행 경로(`run_step` 의 `if "$@"`)는 이미 errexit 가 유예된 문맥이므로,
   # 이 진입점도 같은 문맥으로 맞춘다.
+  _SELFTEST_WDIR="$(mktemp -d)" || { _SELFTEST_WDIR=""; echo "[self_test] 임시 디렉터리를 만들 수 없습니다 (TMPDIR='${TMPDIR:-}')" >&2; exit 2; }
   set +e
   "$RD_SELFTEST_CHECKER_ONLY"
   _checker_rc=$?
@@ -2214,6 +2249,7 @@ run_step review consumer "reasoning effort override (test_review_effort_override
 run_step review consumer "리뷰 턴 계측 계약 (test_review_metrics.sh)" bash "${SCRIPT_DIR}/test_review_metrics.sh"
 run_step review consumer "리뷰 턴 신호·보존 안내 (test_review_turn_signal.sh)" bash "${SCRIPT_DIR}/test_review_turn_signal.sh"
 run_step review consumer "중간에 죽은 시험·리뷰 스크립트의 종료 코드 (test_exit_guard.sh)" bash "${SCRIPT_DIR}/test_exit_guard.sh"
+run_step review consumer "self_test 를 끊으면 시험 본체까지 끝남 (test_self_test_stop.sh)" bash "${SCRIPT_DIR}/test_self_test_stop.sh"
 run_step review consumer "Author 턴 뒤 상태 자동 전환 (test_review_turn_handoff.sh)" bash "${SCRIPT_DIR}/test_review_turn_handoff.sh"
 run_step review consumer "리뷰 판정 턴 (test_review_judge_turn.sh)" bash "${SCRIPT_DIR}/test_review_judge_turn.sh"
 run_step review consumer "병렬 첫 리뷰 턴 (test_review_parallel_turn.sh)" bash "${SCRIPT_DIR}/test_review_parallel_turn.sh"
@@ -2299,7 +2335,7 @@ run_step skills consumer "sync_template 타입 가드 테스트 (test_sync_templ
 # 많아(workspace 를 수십 개 만들어) 누수가 쌓이면 self-test 를 돌릴수록 디스크를 먹는다.
 defect_reports_test_check() {
   local t="${SCRIPT_DIR}/test_defect_reports.sh" tmproot rc=0 left
-  tmproot="$(mktemp -d)" || { echo "defect_reports_test_check: 임시 디렉터리 생성 실패 (mktemp rc≠0, TMPDIR='${TMPDIR:-}')" >&2; return 1; }
+  tmproot="$(mktemp -d "${_SELFTEST_WDIR}/check.XXXXXX")" || { echo "defect_reports_test_check: 임시 디렉터리 생성 실패 (mktemp rc≠0, TMPDIR='${TMPDIR:-}')" >&2; return 1; }
   [[ -n "$tmproot" && -d "$tmproot" ]] || { echo "defect_reports_test_check: 임시 디렉터리 경로 검증 실패 (TMPDIR='${TMPDIR:-}')" >&2; return 1; }
   TMPDIR="$tmproot" bash "$t" || rc=1
   left="$(ls -A "$tmproot" 2>/dev/null | wc -l | tr -d ' ')"

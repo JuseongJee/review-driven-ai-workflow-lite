@@ -95,9 +95,12 @@ EOF_T
 # 읽어 `[host/]owner/repo#N` 을 줄마다 냅니다. `--closes` 면 PR 본문 Closes 줄에 쓸 참조(적힌 URL 그대로 등)를 냅니다. 한 FR 이라도 형식이 어긋나거나 상세를 읽지 못하면(파일 없음 포함)
 # 아무것도 내지 않고 rc 2 이며,
 # 어느 FR 의 어느 조각이 틀렸는지 stderr 에 한 줄로 알립니다(Issue 를 잘못 참조하는 줄을 내지 않습니다).
-_tp_issue_refs() {
-  local root="${1:?root}" mode="${2:-}" p out refs="" bad=0 err
-  err="$(mktemp "${TMPDIR:-/tmp}/rd-tp-iref.XXXXXX")" || return 2
+# 몸통이 하위 셸이라 도중에 신호로 끝나도 그 셸의 EXIT trap 이 임시 파일을 지웁니다(부른 셸의 trap 은 그대로입니다).
+# 경로는 local 이 아닌 _RD_TMP 에 둡니다 — 신호 trap 의 exit 때는 local 이 먼저 풀려 EXIT trap 이 읽지 못합니다.
+_tp_issue_refs() (
+  local root="${1:?root}" mode="${2:-}" p out refs="" bad=0 err=""
+  _RD_TMP=""; trap '[[ -z "$_RD_TMP" ]] || rm -rf "$_RD_TMP"' EXIT; trap 'exit 143' TERM; trap 'exit 129' HUP
+  _RD_TMP="$(mktemp "${TMPDIR:-/tmp}/rd-tp-iref.XXXXXX")" && err="$_RD_TMP" || return 2
   while IFS= read -r p; do
     [[ -n "$p" ]] || continue
     if out="$(bash "$_TP_SD/issue_queue.sh" issue-refs "$root/$p" $mode 2>"$err" </dev/null)"; then
@@ -109,11 +112,10 @@ _tp_issue_refs() {
   done <<EOF_I
 $(_tp_source_frs "$root" --all)
 EOF_I
-  rm -f "$err"
   [[ "$bad" == 0 ]] || return 2
   [[ -n "$refs" ]] && printf '%s\n' "$refs"
   return 0
-}
+)
 
 # _TP_PR_HEADS_DEFAULT — PR 템플릿 파일을 읽지 못할 때 쓰는 배포 템플릿의 `## ` 제목(줄마다 하나).
 _TP_PR_HEADS_DEFAULT='Summary
@@ -227,7 +229,9 @@ _tp_q() {
 #     - root 가 비거나 기본 체크아웃(git common dir 의 부모)을 구하지 못하면 종전 문구(이동·--task 없음)입니다.
 #   호스트 없는 참조(o/r#N)는 PR 저장소의 호스트를 가리키므로 PR URL 의 호스트를 붙여 --repo 에 적습니다.
 #   PR 호스트를 알 수 없으면 명령 대신 Issue URL 로 지정하라고 안내합니다(gh 가 다른 호스트를 고르지 않게).
-tp_closed_choices() {
+# 몸통이 하위 셸이라 도중에 신호로 끝나도 그 셸의 EXIT trap 이 임시 파일을 지웁니다(부른 셸의 trap 은 그대로입니다).
+# 경로는 local 이 아닌 _RD_TMP 에 둡니다 — 신호 trap 의 exit 때는 local 이 먼저 풀려 EXIT trap 이 읽지 못합니다.
+tp_closed_choices() (
   local slug="$1" url="$2" root="${3:-}" urls u r ph="" rc=0 err="" w common="" base="" frv=""
   case "$url" in http://?*/*|https://?*/*) ph="${url#*://}"; ph="${ph%%/*}" ;; esac
   if [[ -n "$root" ]]; then
@@ -248,7 +252,8 @@ tp_closed_choices() {
   printf '    2) 다시 올리기: gh pr reopen %s\n' "$url"
   urls=""
   if [[ -n "$root" ]]; then
-    err="$(mktemp "${TMPDIR:-/tmp}/rd-tp-cc.XXXXXX")" || err=/dev/null
+    _RD_TMP=""; trap '[[ -z "$_RD_TMP" ]] || rm -rf "$_RD_TMP"' EXIT; trap 'exit 143' TERM; trap 'exit 129' HUP
+    _RD_TMP="$(mktemp "${TMPDIR:-/tmp}/rd-tp-cc.XXXXXX")" && err="$_RD_TMP" || err=/dev/null
     urls="$(_tp_issue_refs "$root" 2>"$err")" || rc=$?
   fi
   if [[ "$rc" != 0 ]]; then
@@ -273,9 +278,8 @@ tp_closed_choices() {
   else
     printf '    3) 연결된 Issue 선점 풀기: gh issue edit <Issue URL> --remove-assignee @me (연결된 Issue 가 있을 때)\n'
   fi
-  [[ -n "$err" && "$err" != /dev/null ]] && rm -f "$err"
   return 0
-}
+)
 
 # ---------------------------------------------------------------------------
 # 원격 · gh 보조
@@ -369,6 +373,7 @@ _tp_do_pr() {
   fi
 
   errf="$(mktemp "${TMPDIR:-/tmp}/rd-tpo.XXXXXX")" || { T_RESULT[$i]="실패 — 임시 파일을 만들 수 없습니다"; return 1; }
+  _TP_TMPS+=("$errf")
   if ! git -C "$sub" fetch -q origin 2>"$errf"; then
     T_RESULT[$i]="실패 — git fetch origin 실패: $(head -1 "$errf")"; rm -f "$errf"; return 1
   fi
@@ -514,6 +519,7 @@ _tp_do_push() {
   local i="$1" root="$2"
   local p="${T_PATH[$i]}" head="${T_HEAD[$i]}" base="${T_BASE[$i]}" sub="$root/${T_PATH[$i]}" r errf
   errf="$(mktemp "${TMPDIR:-/tmp}/rd-tpp.XXXXXX")" || { T_RESULT[$i]="실패 — 임시 파일을 만들 수 없습니다"; return 1; }
+  _TP_TMPS+=("$errf")
   if ! git -C "$sub" fetch -q origin 2>"$errf"; then
     T_RESULT[$i]="실패 — git fetch origin 실패: $(head -1 "$errf")"; rm -f "$errf"; return 1
   fi
@@ -601,12 +607,18 @@ _tp_record_commit() {
 # (ignore·skip-worktree 로 미커밋 판정에 안 걸려도) rc 3 — 두 판정이 다른 설정을 보지 않게 부르는 쪽이 거부합니다.
 # rc 0 성공 / 1 읽기 실패(원인 _TP_CFG_ERR) / 3 worktree 설정이 tip 과 다름(_TP_CFGROOT 는 tip 설정으로 채워 둠).
 _TP_CFGROOT=""; _TP_CFG_ERR=""
+# _TP_TMPS — open·check 가 도중에 끊기면 종료 trap 이 지울 임시 파일. 만들자마자 더하고, 정상 경로는 쓰고 난 자리에서 지웁니다.
+_TP_TMPS=()
+_tp_on_exit() {
+  [[ -z "$_TP_CFGROOT" ]] || rm -rf "$_TP_CFGROOT"
+  [[ "${#_TP_TMPS[@]}" -eq 0 ]] || rm -f "${_TP_TMPS[@]}"
+}
 _tp_tip_config() {
   local root="$1" tip="$2" wcfg same
   _TP_CFG_ERR=""
   if [[ -z "$_TP_CFGROOT" ]]; then
+    trap '_tp_on_exit' EXIT
     _TP_CFGROOT="$(mktemp -d "${TMPDIR:-/tmp}/rd-tpcfg.XXXXXX")" || { _TP_CFGROOT=""; _TP_CFG_ERR="임시 디렉터리를 만들 수 없습니다"; return 1; }
-    trap 'rm -rf "${_TP_CFGROOT:-/nonexistent}"' EXIT
   fi
   wcfg="$root/rd-workflow/config/workflow.json"
   tp_tip_config_root "$root" "$tip" "$_TP_CFGROOT" \
@@ -658,6 +670,7 @@ _tp_target_base_or_fail() {
   local pfx="$1" root="$2" tip="$3" frv="$4" errf rc=0
   _TP_TBASE=""; _TP_RHEAD=""
   errf="$(mktemp "${TMPDIR:-/tmp}/rd-tptb.XXXXXX")" || { printf '%s: 임시 파일을 만들 수 없습니다\n' "$pfx"; return 2; }
+  _TP_TMPS+=("$errf")
   _TP_TBASE="$(tp_target_base "$root" "$tip" "$frv" 2>"$errf")" || rc=$?
   cat "$errf" >&2
   if [[ "$rc" == 0 && -n "$_TP_TBASE" ]]; then
@@ -796,6 +809,7 @@ tp_cmd_open() {
 
   if [[ "$has_pr" == 1 ]]; then
     bodyf="$(mktemp "${TMPDIR:-/tmp}/rd-tp-body.XXXXXX")" || { printf 'rd pr open: 임시 파일을 만들 수 없습니다\n'; return 1; }
+    _TP_TMPS+=("$bodyf")
     # Closes 줄 경고(github-issue 형식)도 결과 출력이므로 stdout 으로 옮깁니다.
     if ! tp_extract_pr_body "$root" 2>&1 >"$bodyf"; then
       rm -f "$bodyf"
@@ -848,6 +862,7 @@ tp_cmd_open() {
       return 1
     fi
     errf="$(mktemp "${TMPDIR:-/tmp}/rd-tpa.XXXXXX")" || { rm -f "$bodyf"; printf 'rd pr open: 임시 파일을 만들 수 없습니다\n'; return 1; }
+    _TP_TMPS+=("$errf")
     for ((i = 0; i < n; i++)); do
       [[ "${T_MODE[$i]}" == pr ]] || continue
       host="$(_tp_url_host "${T_ORIGIN[$i]}")"
@@ -919,12 +934,13 @@ tp_cmd_open() {
   # --- 마무리: Status · 기록 커밋 ---
   rc=0
   if [[ "$fails" == 0 && "$pr_ok" == 1 && "$status" != "PR 검토 중" ]]; then
-    if ! ( cd "$root" && bash "${_TP_SD}/rd" task set-status "PR 검토 중" ) >/dev/null 2>"${TMPDIR:-/tmp}/rd-tp-ss.$$"; then
-      printf 'rd pr open: Status 를 PR 검토 중 으로 옮기지 못했습니다 — %s\n' "$(head -1 "${TMPDIR:-/tmp}/rd-tp-ss.$$")"
+    errf="${TMPDIR:-/tmp}/rd-tp-ss.$$"; _TP_TMPS+=("$errf")
+    if ! ( cd "$root" && bash "${_TP_SD}/rd" task set-status "PR 검토 중" ) >/dev/null 2>"$errf"; then
+      printf 'rd pr open: Status 를 PR 검토 중 으로 옮기지 못했습니다 — %s\n' "$(head -1 "$errf")"
       printf '  직접 실행: bash rd-workflow/scripts/rd task set-status "PR 검토 중"\n'
       rc=1
     fi
-    rm -f "${TMPDIR:-/tmp}/rd-tp-ss.$$"
+    rm -f "$errf"
   fi
   rec_after="absent"; [[ -f "$root/$RD_TEAM_PR_RECORD" ]] && rec_after="$(cksum <"$root/$RD_TEAM_PR_RECORD")"
   committed=1
@@ -1064,6 +1080,7 @@ _tp_check_report() {
     frv="$(state_read_field "fr-branch" 2>/dev/null)" || frv=""
     # 기준점·리뷰한 끝을 정하지 못하면 --apply 가 rc 2 로 멈추므로 대상 판정 실패와 같이 원인·복구를 보입니다.
     terr="$(mktemp "${TMPDIR:-/tmp}/rd-tpck.XXXXXX")" || terr=/dev/null
+    [[ "$terr" == /dev/null ]] || _TP_TMPS+=("$terr")
     rhead=""
     if ! base_commit="$(tp_target_base "$root" "$tip" "$frv" 2>"$terr")" || [[ -z "$base_commit" ]]; then
       base_commit=""; cause="$(tp_base_fail_line "$terr")"
@@ -1154,6 +1171,7 @@ _tp_apply_rollback() {
   local -a paths=() unexp=()
   for ((i = 0; i < _TP_N; i++)); do paths+=("${C_PATH[$i]}"); done
   errf="$(mktemp "${TMPDIR:-/tmp}/rd-tprb.XXXXXX")" || errf=/dev/null
+  [[ "$errf" == /dev/null ]] || _TP_TMPS+=("$errf")
   printf '되돌립니다 — 상위 index·submodule·기록 파일을 HEAD 상태로 돌립니다\n'
   git -C "$root" reset -q HEAD -- "${paths[@]}" "$RD_TEAM_PR_RECORD" >/dev/null 2>"$errf" \
     || { bad=1; printf '  실패: git reset — %s\n' "$(head -1 "$errf")"; }
@@ -1210,6 +1228,7 @@ _tp_apply_finish() {
   local root="$1" slug="$2" fr_val="$3" errf f
   local -a files=()
   errf="$(mktemp "${TMPDIR:-/tmp}/rd-tpst4.XXXXXX")" || { printf 'rd pr check --apply: 임시 파일을 만들 수 없습니다\n'; return 1; }
+  _TP_TMPS+=("$errf")
   # 4a — 이미 아카이브 보류여도 같은 값으로 다시 불러 미러(CURRENT_TASK.md)를 다시 씁니다.
   if ! ( cd "$root" && bash "${_TP_SD}/rd" task set-status "아카이브 보류" ) >/dev/null 2>"$errf"; then
     printf '포인터 이동 완료 — 다시 rd pr check --apply 를 실행하면 Status 정리부터 이어 갑니다\n'
@@ -1416,6 +1435,7 @@ EOF_PD
 
   # --- 선행 조건: merge 결과 객체 · 보존 판정 (0단계) ---
   errf="$(mktemp "${TMPDIR:-/tmp}/rd-tpck.XXXXXX")" || { _tp_apply_fail "임시 파일을 만들 수 없습니다"; return 1; }
+  _TP_TMPS+=("$errf")
   for ((i = 0; i < _TP_N; i++)); do
     [[ -n "${C_M[$i]}" ]] || continue
     p="${C_PATH[$i]}"
@@ -1462,6 +1482,7 @@ EOF_PD
 
   # --- 1단계: checkout · 기록 / 2단계: pathspec 커밋. 실패하면 3단계(되돌림) ---
   errf="$(mktemp "${TMPDIR:-/tmp}/rd-tpck.XXXXXX")" || { _tp_apply_fail "임시 파일을 만들 수 없습니다"; return 1; }
+  _TP_TMPS+=("$errf")
   for ((i = 0; i < _TP_N; i++)); do
     p="${C_PATH[$i]}"
     # 파일을 만들지 못해도 git checkout 이 0 으로 끝나는 경우가 있습니다(2026-11-16 실측: 쓰기 금지 디렉터리).
@@ -1544,6 +1565,8 @@ tp_main() {
 }
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+  # Ctrl-C 를 받으면 다음 단계로 가지 않고 INT 로 끝냅니다(이유는 archive.sh 의 같은 trap).
+  trap 'trap - INT; kill -INT $$' INT
   tp_main ${1+"$@"}
   exit $?
 fi

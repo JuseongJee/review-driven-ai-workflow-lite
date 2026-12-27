@@ -646,8 +646,7 @@ chk $? "137(SIGKILL): 잔존 process group 가능성을 밝힘"
 grep -q '확인하기 전에 재실행하지 마십시오' "$TMP/last_err.txt"
 chk $? "137(SIGKILL): 프로세스 종료 확인 전 재실행 금지 안내"
 
-# 자손 정리 — 소유가 확인된 pid 만 종료한다
-[ -n "$kill_child" ] && kill -9 "$kill_child" 2>/dev/null || true
+# 자손(sleep 30)은 스스로 끝나므로 신호를 보내지 않는다. 이 셸의 자식이 아니라, 끝난 뒤 번호를 새로 받은 남의 프로세스와 구별할 수 없다.
 
 echo "=== 원인·세션 판정 함수 ==="
 (

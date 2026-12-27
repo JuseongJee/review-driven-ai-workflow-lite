@@ -89,12 +89,13 @@ fi
 rm -rf "$(tasks_shared_dir)/tasks.lock"
 
 # 8b) owner 를 쓰기 전의 락(다른 프로세스가 mkdir 직후)은 바로 불확실로 보지 않고 다시 봐서
-#     owner 가 생기면 그 점유자로 판정한다. 백그라운드 서브셸의 $$ 는 이 셸 pid 라 살아 있다.
+#     owner 가 생기면 그 점유자로 판정한다. owner 는 제품이 owner 없는 락을 한 번 본 뒤 다시 보기 전(sleep 0.1)에 쓴다 —
+#     백그라운드에서 시간을 맞춰 쓰면 느린 컴퓨터에서 제품의 재확인(약 1초)이 먼저 끝난다.
 mkdir -p "$(tasks_shared_dir)/tasks.lock"
-( sleep 0.3; printf 'pid=%s\ncmd=promote\nslug=late\nstarted-at=x\n' "$$" >"$(tasks_shared_dir)/tasks.lock/owner" ) &
-_late=$!
+_late_owner="$(tasks_shared_dir)/tasks.lock/owner"
+sleep() { printf 'pid=%s\ncmd=promote\nslug=late\nstarted-at=x\n' "$$" >"$_late_owner"; command sleep "$@"; }
 rc=0; tasks_lock_acquire archive eps 2>"$TMP/err3" || rc=$?
-wait "$_late" || true
+unset -f sleep
 [[ "$rc" -eq 1 ]] && grep -q "slug=late" "$TMP/err3" \
   && pass "owner 를 쓰는 중인 락은 불확실로 보지 않고 점유자로 판정한다" \
   || fail "owner 를 쓰는 중인 락: rc=$rc err=$(cat "$TMP/err3")"
@@ -224,7 +225,8 @@ _w_start() {  # <max 또는 빈값> — 대기 호출자. 종료코드를 $SYNC/
 }
 _w_await() {  # 외부 상한 안에 끝나지 않으면 죽이고 실패
   if _wait_file "$SYNC/w.rc"; then wait "$_W_PID" 2>/dev/null || true; return 0; fi
-  kill "$_W_PID" 2>/dev/null || true; wait "$_W_PID" 2>/dev/null || true
+  # 이미 끝난 호출자의 PID 는 남의 것일 수 있어 셸의 작업표에 아직 있을 때만 끝낸다
+  if jobs -pr | grep -qx "$_W_PID"; then kill "$_W_PID" 2>/dev/null || true; fi; wait "$_W_PID" 2>/dev/null || true
   return 1
 }
 
@@ -300,6 +302,20 @@ fi
 [[ ! -e "$_MARKER" ]] && pass "T4c 중단 경로 반환 뒤에도 표지가 남지 않는다" || fail "T4c 중단 경로에 표지가 남음"
 _h_stop
 rm -rf "$_LOCKDIR" "$_MARKER"
+
+# T6 원격이 응답하지 않으면 발행 증거 판정이 상한에서 돌아온다. 없으면 새는 실수: 발행 명령이 끝나지 않는다.
+#   태그가 둘이어도 한 번만 기다리고, 발행됨으로도 진행 중으로도 단정하지 않는다. 멈춘 원격은 600초를 쉬는 upload-pack 대역이다.
+( export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@e.com GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@e.com
+  git init -q --bare "$TMP/t6.git" && git init -q -b main "$TMP/t6" && cd "$TMP/t6" && git commit -q --allow-empty -m a \
+    && git tag -a fr/1/hang -m x && git tag -a fr/2/hang -m x && git remote add origin "$TMP/t6.git" && git push -q origin main --tags && git fetch -q ) >/dev/null 2>&1 \
+  || fail "T6 저장소 준비 실패"
+_t6() { ( cd "$TMP/t6" && project_root="$TMP/t6" tasks_publish_evidence hang HEAD main remote 2>"$TMP/t6.err" ); }
+[[ "$(_t6)" == cleanup-pending ]] && pass "T6 응답하는 원격의 태그로 발행을 확인한다" || fail "T6 정상 원격: $(cat "$TMP/t6.err")"
+printf '#!/bin/sh\nexec sleep 600\n' >"$TMP/t6.hang"; chmod +x "$TMP/t6.hang"
+git -C "$TMP/t6" config remote.origin.uploadpack "$TMP/t6.hang"
+_t6_out="$(RD_LSREMOTE_TIMEOUT=2 _t6)"
+[[ "$_t6_out" == needs-verify && "$(grep -c '확인하지 못했습니다 — 원격(origin)이 2초' "$TMP/t6.err")" == 1 ]] \
+  && pass "T6 응답 없는 원격은 상한에서 멈추고 확인하지 못했다고 한 번 알린다" || fail "T6 멈춘 원격: out=$_t6_out err=$(cat "$TMP/t6.err")"
 
 printf 'tasks_index: PASS=%d FAIL=%d\n' "$PASS" "$FAIL"
 [[ "$FAIL" -eq 0 ]]

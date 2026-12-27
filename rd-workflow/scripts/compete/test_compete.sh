@@ -150,9 +150,21 @@ for a in claude codex; do
   git -C "$REPO/.worktrees/t4-$a" commit -q -am "$a 안"
 done
 BUSYF="$TMP/rd-compete-test-busy.sh"
-printf '#!/usr/bin/env bash\nsleep 2\nprintf "FAKE-END\\n" >> "%s"\n' "$MLOG" > "$BUSYF"
+# 다른 테스트의 대역: 뜬 것을 알리고, measure 가 기다린다고(ps 불가면 기다리지 못한다고) 알린 뒤 1초 더 돌다가 끝난다.
+#   고정 시간만 돌면 느린 컴퓨터에서 measure 가 보기 전에 끝나거나 measure 보다 늦게 뜬다. measure 가 기다리지 않고 시작해도 끝난다.
+cat > "$BUSYF" <<EOF
+: > "$TMP/busy.on"
+for ((i = 0; i < 1200; i++)); do
+  if [[ -s "$MLOG" ]] || grep -qE '도는 중이라 기다립니다|읽지 못해' "$TMP/c3.err"; then break; fi
+  sleep 0.1
+done
+sleep 1
+printf 'FAKE-END\n' >> "$MLOG"
+EOF
+: > "$TMP/c3.err"
 bash "$BUSYF" & busy_pid=$!
-sleep 0.3
+for ((i = 0; i < 1200; i++)); do [[ ! -e "$TMP/busy.on" ]] || break; sleep 0.1; done
+[[ -e "$TMP/busy.on" ]] || fail "C3 준비: 다른 테스트의 대역이 뜨지 않음"
 out="$(cpx "$BIN:$PATH" measure t4 --targets base,claude,codex --label first 2>"$TMP/c3.err")"; rc=$?
 wait "$busy_pid" 2>/dev/null
 seq="$(tr '\n' ' ' < "$MLOG")"

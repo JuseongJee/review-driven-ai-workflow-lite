@@ -26,8 +26,10 @@ _RD_MERGE_FR_INDEX="rd-workflow-workspace/backlog/FUTURE_REQUESTS.md"
 # _rd_merge_index_sim <repo-dir> <ours> <theirs>
 #   인덱스의 base·ours·theirs blob 으로 merge_fr_index.sh 를 미리 돌린다 (D3-1·D3-2).
 #   rc 0 병합 가능 / 1 병합 불가(stderr 사유 한 줄) / 3 판정 불가(병합기 없음·임시 디렉터리 실패)
-_rd_merge_index_sim() {
-  local dir="$1" ours="$2" theirs="$3" merger bases n d why="" rc=0
+#   몸통이 하위 셸이라 도중에 신호로 끝나도 그 셸의 EXIT trap 이 임시 디렉터리를 지운다(부른 셸의 trap 은 그대로다).
+_rd_merge_index_sim() (
+  dir="$1" ours="$2" theirs="$3" d="" why="" rc=0
+  _RD_TMP=""; trap '[[ -z "$_RD_TMP" ]] || rm -rf "$_RD_TMP"' EXIT; trap 'exit 143' TERM; trap 'exit 129' HUP
   merger="${_RD_MERGE_PRECHECK_DIR:+$_RD_MERGE_PRECHECK_DIR/merge_fr_index.sh}"
   [[ -n "$merger" && -f "$merger" ]] || { echo "rd_merge_conflicts: 인덱스 병합기를 찾지 못했습니다 (${merger:-<경로 없음>})" >&2; return 3; }
   bases="$(git -C "$dir" merge-base --all "$ours" "$theirs" 2>/dev/null)" || bases=""
@@ -35,7 +37,8 @@ _rd_merge_index_sim() {
   if [[ "$n" -ne 1 ]]; then
     why="merge-base 가 하나가 아닙니다 (${n}개)"
   else
-    d="$(mktemp -d)" || { echo "rd_merge_conflicts: 임시 디렉터리 생성 실패 (mktemp rc≠0, TMPDIR='${TMPDIR:-}')" >&2; return 3; }
+    _RD_TMP="$(mktemp -d)" || { echo "rd_merge_conflicts: 임시 디렉터리 생성 실패 (mktemp rc≠0, TMPDIR='${TMPDIR:-}')" >&2; return 3; }
+    d="$_RD_TMP"
     if ! git -C "$dir" show "$bases:$_RD_MERGE_FR_INDEX" >"$d/base" 2>/dev/null; then why="base 판의 인덱스를 꺼낼 수 없습니다"
     elif ! git -C "$dir" show "$ours:$_RD_MERGE_FR_INDEX" >"$d/ours" 2>/dev/null; then why="ours 판의 인덱스를 꺼낼 수 없습니다"
     elif ! git -C "$dir" show "$theirs:$_RD_MERGE_FR_INDEX" >"$d/theirs" 2>/dev/null; then why="theirs 판의 인덱스를 꺼낼 수 없습니다"
@@ -46,12 +49,11 @@ _rd_merge_index_sim() {
         [[ -n "$why" ]] || why="병합기 rc $rc"
       fi
     fi
-    rm -rf "$d"
   fi
   [[ -z "$why" ]] && return 0
   echo "rd_merge_conflicts: FUTURE_REQUESTS.md 는 자동 병합할 수 없습니다 — $why" >&2
   return 1
-}
+)
 
 # ---------------------------------------------------------------- 제한 실행기 (spec D1-2)
 
@@ -144,7 +146,7 @@ rd_git_noprompt_env() {
 #   상한은 RD_MERGE_FETCH_TIMEOUT(초, 기본 60)이고 _rd_run_limited 가 건다.
 #   호출 위치: rd_merge_gitlink_pick, archive.sh 의 _archive_gitlink_is_ancestor.
 rd_gl_fetch_once() {
-  local d="${1:-}" p="${2:-}" miss="${3:-}" pre="${4:-}" dir lim errf frc=0
+  local d="${1:-}" p="${2:-}" miss="${3:-}" pre="${4:-}" dir lim errf frc=0 why=""
   local -a cmd
   [[ -n "$d" && -n "$p" ]] || return 1
   printf '%s\n' "$RD_GL_FETCHED" | grep -qxF -- "$p" && return 1
@@ -157,15 +159,20 @@ rd_gl_fetch_once() {
   rd_git_noprompt_env "$dir"
   cmd=("${RD_GIT_NOPROMPT_ENV[@]}" git -C "$dir" fetch --quiet --no-recurse-submodules)
   errf="$(mktemp "${TMPDIR:-/tmp}/rd-gl-fetch.XXXXXX")" || errf=/dev/null
-  _rd_run_limited "$lim" "$errf" "${cmd[@]}" >/dev/null || frc=$?
+  # 임시 파일은 열자마자 지우고 fd 로만 쓴다 — 받는 도중 신호로 끝나도 남지 않는다(_rd_run_limited 의 설명).
+  {
+    [[ "$errf" == /dev/null ]] || rm -f "$errf"
+    _rd_run_limited "$lim" "&4" "${cmd[@]}" >/dev/null || frc=$?
+    [[ "$frc" -eq 0 ]] || why="$(sed -n 1p <&5)"
+    :
+  } 4>"$errf" 5<"$errf" || { [[ "$errf" == /dev/null ]] || rm -f "$errf"; frc=1; why="임시 파일을 열 수 없습니다"; }
   if [[ "$frc" -eq 0 ]]; then
     printf '%s submodule %s fetch 완료\n' "$pre" "$p" >&2
   elif [[ "$frc" -eq 124 ]]; then
     printf '%s submodule %s fetch 가 %s초 안에 끝나지 않아 중단했습니다\n' "$pre" "$p" "$lim" >&2
   else
-    printf '%s submodule %s fetch 실패 — %s\n' "$pre" "$p" "$(sed -n 1p "$errf" 2>/dev/null)" >&2
+    printf '%s submodule %s fetch 실패 — %s\n' "$pre" "$p" "$why" >&2
   fi
-  [[ "$errf" == /dev/null ]] || rm -f "$errf"
   [[ "$frc" -eq 0 ]] || return 1
   [[ -z "$miss" ]] && return 0
   git -C "$dir" cat-file -e "${miss}^{commit}" 2>/dev/null
@@ -280,37 +287,41 @@ rd_merge_conflicts() {
   esac
   tmp="$(mktemp)" || { echo "rd_merge_conflicts: 임시 파일 생성 실패 (mktemp rc≠0, TMPDIR='${TMPDIR:-}')" >&2; return 3; }
   [[ -n "$tmp" && -f "$tmp" ]] || { echo "rd_merge_conflicts: 임시 파일 경로 검증 실패 (TMPDIR='${TMPDIR:-}')" >&2; return 3; }
-  git -C "$dir" merge-tree --write-tree --name-only --no-messages -z "$ours" "$theirs" >"$tmp" 2>/dev/null || rc=$?
-  case "$rc" in
-    0) rm -f "$tmp"; return 0 ;;
-    1) ;;
-    *) rm -f "$tmp"; return 3 ;;
-  esac
-  if [[ "$gl" -eq 1 ]]; then
-    glbase="$(rd_merge_single_base "$dir" "$ours" "$theirs")" || gl=0
-  fi
-  while IFS= read -r -d '' p; do
-    if [[ "$first" -eq 1 ]]; then first=0; tree="$p"; continue; fi
-    [[ -n "$p" ]] || continue
-    if [[ "$p" == *$'\n'* ]]; then keep="${keep}${p//$'\n'/\\n}"$'\n'; continue; fi
-    [[ "$p" == "$_RD_MERGE_FR_INDEX" ]] && idx=1
-    auto=0
-    while IFS= read -r a; do [[ "$p" == "$a" ]] && auto=1; done <<EOF2
+  # 임시 파일은 열자마자 지우고 fd 로만 쓴다 — 아래 반복문이 submodule 을 원격에서 받다가 신호로 끝나도 남지 않는다.
+  {
+    rm -f "$tmp"
+    git -C "$dir" merge-tree --write-tree --name-only --no-messages -z "$ours" "$theirs" >&6 2>/dev/null || rc=$?
+    case "$rc" in
+      0) return 0 ;;
+      1) ;;
+      *) return 3 ;;
+    esac
+    if [[ "$gl" -eq 1 ]]; then
+      glbase="$(rd_merge_single_base "$dir" "$ours" "$theirs")" || gl=0
+    fi
+    while IFS= read -r -d '' p; do
+      if [[ "$first" -eq 1 ]]; then first=0; tree="$p"; continue; fi
+      [[ -n "$p" ]] || continue
+      if [[ "$p" == *$'\n'* ]]; then keep="${keep}${p//$'\n'/\\n}"$'\n'; continue; fi
+      [[ "$p" == "$_RD_MERGE_FR_INDEX" ]] && idx=1
+      auto=0
+      while IFS= read -r a; do [[ "$p" == "$a" ]] && auto=1; done <<EOF2
 $RD_MERGE_AUTO_RESOLVE_PATHS
 EOF2
-    [[ "$auto" -eq 1 ]] && continue
-    if [[ "$gl" -eq 1 ]] && go="$(_rd_merge_gl_entry "$dir" "$ours" "$p")" && gt="$(_rd_merge_gl_entry "$dir" "$theirs" "$p")"; then
-      gb="$(_rd_merge_gl_entry "$dir" "$glbase" "$p")" || gb=""
-      # 직접 부른다(명령 치환 아님): fetch 기록 RD_GL_FETCHED 를 이 셸에 남긴다.
-      if [[ -n "$gb" ]]; then
-        rd_merge_gitlink_pick "$dir" "$p" "$go" "$gt" "$gb" </dev/null && continue
-      else
-        rd_merge_gitlink_pick "$dir" "$p" "$go" "$gt" </dev/null && continue
+      [[ "$auto" -eq 1 ]] && continue
+      if [[ "$gl" -eq 1 ]] && go="$(_rd_merge_gl_entry "$dir" "$ours" "$p")" && gt="$(_rd_merge_gl_entry "$dir" "$theirs" "$p")"; then
+        gb="$(_rd_merge_gl_entry "$dir" "$glbase" "$p")" || gb=""
+        # 직접 부른다(명령 치환 아님): fetch 기록 RD_GL_FETCHED 를 이 셸에 남긴다.
+        if [[ -n "$gb" ]]; then
+          rd_merge_gitlink_pick "$dir" "$p" "$go" "$gt" "$gb" </dev/null && continue
+        else
+          rd_merge_gitlink_pick "$dir" "$p" "$go" "$gt" </dev/null && continue
+        fi
       fi
-    fi
-    keep="${keep}${p}"$'\n'
-  done <"$tmp"
-  rm -f "$tmp"
+      keep="${keep}${p}"$'\n'
+    done <&7
+    :
+  } 6>"$tmp" 7<"$tmp" || { rm -f "$tmp"; return 3; }
   [[ -n "$tree" ]] || return 3
   if [[ "$idx" -eq 1 ]]; then
     _rd_merge_index_sim "$dir" "$ours" "$theirs" || src=$?

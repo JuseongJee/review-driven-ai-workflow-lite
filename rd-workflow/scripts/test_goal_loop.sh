@@ -11,7 +11,8 @@ _gt_cleanup=()
 SIDE_NAMES=(); SIDE_PIDS=()
 _gt_on_exit() {
   local ec=$? d
-  for d in ${SIDE_PIDS[@]+"${SIDE_PIDS[@]}"}; do [[ -z "$d" ]] || kill "$d" 2>/dev/null; done
+  # 먼저 끝난 곁줄기의 PID 는 다른 시험이 새로 받았을 수 있어, 셸의 작업표에서 아직 도는 것만 끝낸다.
+  for d in $(jobs -pr); do kill "$d" 2>/dev/null; done
   for d in ${_gt_cleanup[@]+"${_gt_cleanup[@]}"}; do [[ -z "$d" ]] || rm -rf "$d"; done
   [[ "$DONE" == 1 ]] || echo "  FAIL: 스위트가 결과줄 없이 rc=${ec} 로 중단됐습니다 (조용한 중단 — 마지막 PASS 줄 다음을 보십시오)" >&2
 }
@@ -178,6 +179,49 @@ gout "$LW" round begin; gout "$LW" round end --no-runnable
 ok $(( $? == 0 )) "실행 가능한 FR 이 없으면 멈춤(no-runnable-fr)" "rc=$g_rc out=$g_out"
 }
 
+side_interrupt() {
+echo "== T11 기준 검사 도중 Ctrl-C =="
+# 없으면 새는 실수: 기준 명령은 자기 프로세스 그룹이라 터미널의 INT 가 닿지 않는다 — 끊긴 기준을 「실패」 로 적고 바퀴를 시작하며, 명령은 뒤에서 계속 돈다.
+#   TERM 이면 임시 폴더와 저장소에 등록된 worktree 가 남는다. 시험이 INT 가 무시된 채 떠도 되도록 perl 로 기본 처리로 되돌려 띄운다.
+#   끊기 전에 통과한 C1 만 적히면 다음 바퀴 시작이 그것을 완성된 기준선으로 읽어 C2 를 건너뛴다. finish 는 표를 버리면서 멈춘다는 안내까지 버리기 쉽다.
+local d="$T/interrupt" sig want cmd phase p rc c i wts left other
+mkdir -p "$d/tmp"
+printf 'C1\tgoal\texit:0\t60\ttrue\t먼저 통과하는 기준\nC2\tgoal\texit:0\t900\techo $$ > %s/mark; exec sleep 600\t오래 걸리는 시험\n' "$d" > "$d/crit.tsv"
+mkloop slow "$d/crit.tsv"
+printf 'x\n' > "$LW/사용자변경.txt"
+for sig in INT TERM; do
+  rm -f "$d/mark"; rc=0; want=130; cmd="round begin"; phase=started
+  [[ "$sig" == INT ]] || { want=143; cmd="finish --reason manual"; phase=stopped; }
+  set -m
+  ( cd "$LW" && TMPDIR="$d/tmp" exec perl -e '$SIG{INT} = "DEFAULT"; exec @ARGV' bash rd-workflow/scripts/goal_loop.sh $cmd ) >"$d/out.$sig" 2>&1 &
+  p=$!
+  set +m
+  for ((i = 0; i < 3000; i++)); do [[ ! -s "$d/mark" ]] && kill -0 "$p" 2>/dev/null || break; sleep 0.1; done
+  c="$(cat "$d/mark" 2>/dev/null)"
+  # 검사용 체크아웃과 끝 두 폴더 이름이 같은 사용자의 worktree. 이름 끝만 보고 등록을 지우면 스테이징한 변경까지 잃는다.
+  other="$d/other-$sig/$(ls "$d/tmp" | head -1)/co"
+  git -C "$R" worktree add -q --detach "$other" main 2>/dev/null && printf 'x\n' > "$other/staged.txt" && git -C "$other" add staged.txt
+  wts="$(git -C "$R" worktree list --porcelain | grep -v "^worktree $d/tmp/" | grep -c '^worktree ')"
+  kill -"$sig" -- "-$p" 2>/dev/null; wait "$p" 2>/dev/null || rc=$?
+  # 남았는지는 kill -0 으로 보고, ps 를 쓸 수 있으면 번호를 새로 받은 남의 프로세스를 거른다.
+  left=""
+  if [[ -n "$c" ]] && kill -0 "$c" 2>/dev/null; then left="$(ps -o command= -p "$c" 2>/dev/null)" || left="sleep 600"; fi
+  [[ -n "$c" && "$rc" -eq "$want" && "$left" != "sleep 600" && -z "$(ls -A "$d/tmp")" && "$(git -C "$R" worktree list --porcelain | grep -c '^worktree ')" == "$wts" \
+     && "$(git -C "$other" diff --cached --name-only 2>/dev/null)" == staged.txt \
+     && -e "$LW/사용자변경.txt" && ! -s "$LD/checks.tsv" && "$(sed -n 's/^phase=//p' "$LD/state")" == "$phase" ]] \
+    && grep -q "검사를 멈춥니다" "$d/out.$sig"
+  ok $(( $? == 0 )) "$sig($cmd): 멈춘다고 알리고 기준 명령을 끝내고 임시 체크아웃을 지우며, 검사 기록을 하나도 적지 않고 같은 신호로 끝남" \
+    "rc=$rc 남은 명령=$left 임시=$(ls -A "$d/tmp") worktree=$(git -C "$R" worktree list | wc -l) checks=$(cat "$LD/checks.tsv" 2>/dev/null) out=$(cat "$d/out.$sig")"
+  [[ "$left" != "sleep 600" ]] || kill -KILL "$c" 2>/dev/null
+done
+# 없으면 새는 실수: 검사를 뒤에서 띄우면서 기준 명령까지 INT 를 무시해, INT 로 끝나야 할 시험이 뒤의 성공 명령까지 가서 통과로 적힌다.
+printf 'C1\tgoal\texit:0\t60\tkill -INT $$; echo survived\t스스로 INT 로 끝나는 시험\n' > "$d/crit2.tsv"
+mkloop selfint "$d/crit2.tsv"
+g_rc=0; g_out="$(cd "$LW" && perl -e '$SIG{INT} = "DEFAULT"; exec @ARGV' bash rd-workflow/scripts/goal_loop.sh check 2>&1)" || g_rc=$?
+[[ "$g_rc" -eq 1 ]] && has "$g_out" "exit=130"
+ok $(( $? == 0 )) "기준 명령이 INT 로 끝나면 통과가 아니라 실패(exit=130)" "rc=$g_rc out=$g_out"
+}
+
 side_judge() {
 echo "== T5 대상 대조(이어서) — 첫 루프 FR =="
 LM1="$(git -C "$R" rev-parse main)"
@@ -242,6 +286,7 @@ ok $(( $? == 0 )) "작업 도구와 다른 판정 도구가 없으면 완료를 
 
 side_start rounds side_rounds
 side_start judge side_judge
+side_start interrupt side_interrupt
 
 echo "== T2 시작 — rd goal start =="
 # 없으면 새는 실수: 지원하지 않는 설정에서 거부한 뒤 브랜치·worktree·기록이 남는 것.

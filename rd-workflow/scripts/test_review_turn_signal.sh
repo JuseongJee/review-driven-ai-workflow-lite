@@ -17,12 +17,21 @@ ck() { # $1=이름 $2=상태(0=통과) $3=실패 시 상세
 TMP="$(mktemp -d)" || { echo "test_review_turn_signal.sh: 임시 디렉터리 생성 실패 (TMPDIR='${TMPDIR:-}')" >&2; exit 1; }
 [[ -n "$TMP" && -d "$TMP" ]] || { echo "test_review_turn_signal.sh: 임시 디렉터리 경로 검증 실패" >&2; exit 1; }
 
+# 대역 sleep 의 길이(약 30분 — 사례의 대기 상한보다 넉넉하고, ps 를 쓸 수 없어 정리하지 못해도 곧 스스로 끝난다). 소수부가 실행마다 달라, 명령줄만 보고도 이 실행이 띄운 것인지 가린다(함께 도는 다른 실행의 대역과 섞이지 않는다).
+CHILD_SLEEP="1817.$(printf '%05d%05d' "$(( $$ % 100000 ))" "$RANDOM")"
+# bgalive <PID>: 이 셸이 띄워 아직 도는 자식인가. 끝난 자식의 PID 는 다른 시험이 새로 받을 수 있고 kill -0 은 그것과 구별하지 못해, 셸의 작업표로 가린다.
+bgalive() { [ -n "$1" ] || return 1; case $'\n'"$(jobs -pr)"$'\n' in *$'\n'"$1"$'\n'*) return 0 ;; esac; return 1; }
 # 남은 프로세스 정리: PID 파일에 기록된 프로세스만 (이름 매칭 금지)
+# 기록한 PID 는 대부분 이미 끝났고 그 번호를 다른 시험이 새로 받았을 수 있다. 이 셸의 자식이 아니면 명령줄에 이 실행의 임시 폴더나
+# 이 실행의 sleep 길이가 있을 때만 끝낸다(sleep 대역을 거치면 명령이 /bin/sleep 으로 보인다). ps 를 쓸 수 없으면 확인할 수 없으므로 신호를 보내지 않는다.
 cleanup() {
   local f p
   for f in $(find "$TMP" -name '*.pid' 2>/dev/null); do
     p="$(cat "$f" 2>/dev/null)"
     [[ "$p" =~ ^[0-9]+$ ]] || continue
+    if ! bgalive "$p"; then
+      case "$(ps -ww -o command= -p "$p" 2>/dev/null)" in *"$TMP/"*|*"sleep $CHILD_SLEEP") ;; *) continue ;; esac
+    fi
     { kill -KILL "$p"; wait "$p"; } 2>/dev/null || true
   done
   rm -rf "$TMP"
@@ -104,8 +113,9 @@ EOF
 
 # 가짜 어댑터 본문. $1=케이스 디렉터리 $2=MODE(trap|ignore) $3=TERM trap 지연 초
 # trap: TERM 을 받으면 term_seen 을 만들고 지연 뒤 자식을 죽이고 143 종료.
-# ignore: TERM 을 무시. 자식 PID 기록·trap 설치가 끝난 **뒤에** ready 를 만든다.
-# 자식 sleep 은 무관한 bystander 와 구분하려고 고유한 길이(30417초)를 쓴다.
+# ignore: TERM 을 무시. 자식 PID 기록·trap 설치가 끝난 **뒤에** ready 를 만든다. 부모가 KILL 로 끝내 자식이 남고, 프로세스 조회가 막힌
+#   환경에서는 cleanup 도 그 자식을 찾아 끝낼 수 없다. 그래서 자식은 hold 가 있는 동안만 살고, 임시 폴더가 지워지면 1초 안에 스스로 끝난다.
+# 자식 sleep 은 무관한 bystander 와 구분하려고 고유한 길이(CHILD_SLEEP)를 쓴다.
 adapter_body() {
   local d="$1" mode="$2" delay="$3" xrc="${4:-143}"
   printf 'echo $$ > "%s/adapter.pid"\n' "$d"
@@ -115,7 +125,12 @@ adapter_body() {
   else
     printf "trap 'touch \"%s/term_seen\"; sleep %s; kill \$child 2>/dev/null; exit %s' TERM\n" "$d" "$delay" "$xrc"
   fi
-  printf 'sleep 30417 &\nchild=$!\necho $child > "%s/child.pid"\n' "$d"
+  if [ "$mode" = "ignore" ]; then
+    printf ': > "%s/hold"\nwhile [ -e "%s/hold" ]; do /bin/sleep 1; done &\n' "$d" "$d"   # /bin/sleep: 호출을 적는 sleep 대역(TICK_LOG)을 거치지 않는다
+  else
+    printf 'sleep %s &\n' "$CHILD_SLEEP"
+  fi
+  printf 'child=$!\necho $child > "%s/child.pid"\n' "$d"
   printf 'touch "%s/ready"\nwait\n' "$d"
 }
 
@@ -168,8 +183,12 @@ EOF
   wait_file "$d/ready" 60
 }
 
+sig_parent() { # $1=케이스 디렉터리 $2=신호 — 부모가 이미 끝났으면(parent.rc 있음) 보내지 않는다
+  [ -e "$1/parent.rc" ] || kill -"$2" "$(pidof_file "$1/parent.pid")" 2>/dev/null
+}
+
 start_bystander() { # $1=PID 파일
-  sleep 30417 &
+  sleep "$CHILD_SLEEP" &
   echo $! > "$1"
 }
 
@@ -182,7 +201,7 @@ for sig in HUP INT TERM; do
   start_bystander "$d/bystander.pid"
   [ -e "$d/ready" ] || ck "t1.ready[$sig]" 1 "(어댑터 ready 없음)"
   t0="$(now)"
-  kill -"$sig" "$(pidof_file "$d/parent.pid")" 2>/dev/null
+  sig_parent "$d" "$sig"
   wait_file "$d/parent.rc" 40; t1="$(now)"
   elapsed="$(awk -v a="$t0" -v b="$t1" 'BEGIN{printf "%.2f", b-a}')"
   apid="$(pidof_file "$d/adapter.pid")"; cpid="$(pidof_file "$d/child.pid")"
@@ -199,21 +218,21 @@ done
 echo "=== T1n: TERM trap 이 2초 지연돼도 알림은 정리 시작 전에 나옴 ==="
 start_case t1n trap 2 15
 d="$CASE_D"
-kill -TERM "$(pidof_file "$d/parent.pid")" 2>/dev/null
-wait_file "$d/term_seen" 5
+sig_parent "$d" TERM
+wait_file "$d/term_seen" 60
 if [ ! -e "$d/parent.rc" ] && grep -qF "어댑터 정리 중" "$d/err" 2>/dev/null; then
   ck "t1n.notice_early" 0
 else
   ck "t1n.notice_early" 1 "(term_seen 시점에 알림 없음 또는 부모 이미 종료)"
 fi
-wait_file "$d/parent.rc" 10
+wait_file "$d/parent.rc" 60
 
 echo "=== T2: TERM 무시 어댑터 (GRACE=2) ==="
 TICK_LOG=1 start_case t2 ignore 0 2
 d="$CASE_D"
 : > "$d/sleep.log"   # 준비 중 호출은 세지 않는다 — TERM 뒤 부모의 sleep 만 센다
 t0="$(now)"
-kill -TERM "$(pidof_file "$d/parent.pid")" 2>/dev/null
+sig_parent "$d" TERM
 # TERM 을 무시하는 어댑터는 KILL 이 없으면 끝나지 않으므로, 부모가 끝났는지는 t2.rc 가 봅니다. 상한은 멈춤 방지용입니다.
 wait_file "$d/parent.rc" 60; t1="$(now)"
 elapsed="$(awk -v a="$t0" -v b="$t1" 'BEGIN{printf "%.2f", b-a}')"
@@ -222,13 +241,13 @@ if wait_dead "$apid" 2; then ck "t2.killed" 0; else ck "t2.killed" 1 "(어댑터
 if fcmp "$elapsed" '>=' 2; then ck "t2.lower" 0; else ck "t2.lower" 1 "(경과 ${elapsed}s)"; fi
 # 벽시계 상한은 부하에서 흔들리므로, TERM 뒤 어댑터가 살아 있는 동안 부모가 요청한 sleep 시간의 합을 본다(GRACE=2 → 2초).
 # 폴링 간격이 바뀌어도 합은 같다. 유예를 무시하거나, KILL 앞에 대기를 더하거나, 일찍 KILL 하고 그 뒤에 기다리면 합이 달라진다.
-# 스케줄 지연은 합에 들어가지 않는다. 어댑터 자식의 sleep 30417 은 ready 뒤에 기록될 수 있어(백그라운드 기동 경쟁) 고유 길이로 거른다.
+# 스케줄 지연은 합에 들어가지 않는다.
 if grep -q ' unknown$' "$d/sleep.log" 2>/dev/null; then
   echo "SKIP t2.slept (ps 로 어댑터 상태를 볼 수 없음)"
   # self_test 가 환경 제약 건너뜀으로 집계하도록 env-skip 표식을 stderr 에 낸다.
   printf 'env-skip: test_review_turn_signal t2.slept — ps 로 어댑터 상태를 볼 수 없음\n' >&2
 else
-  slept="$(awk '$1 != 30417 && $2 == "run" { t += $1 } END { printf "%g", t + 0 }' "$d/sleep.log" 2>/dev/null)"
+  slept="$(awk '$2 == "run" { t += $1 } END { printf "%g", t + 0 }' "$d/sleep.log" 2>/dev/null)"
   if [ "$slept" = 2 ]; then ck "t2.slept" 0; else ck "t2.slept" 1 "(TERM 뒤 어댑터 생존 중 요청한 sleep 합 ${slept:-없음}초, 기대 2초)"; fi
 fi
 rc="$(pidof_file "$d/parent.rc")"
@@ -255,9 +274,10 @@ mk_adapter_file() { # $1=디렉터리 $2=TERM trap 지연 초 $3=TERM trap 종�
   { printf '#!/usr/bin/env bash\n'; adapter_body "$1" trap "$2" "${3:-143}"; } > "$1/adapter.sh"
 }
 
+# 기다리는 상한(60초)은 멈춤 방지용이다. 드라이버와 어댑터의 기동이 느린 컴퓨터에서 각각 10초를 넘길 수 있다.
 run_driver() { # $1=디렉터리 — 드라이버를 띄우고 driver.pid 가 생길 때까지 기다린다
   bash "$1/driver.sh" >/dev/null 2>"$1/err" &
-  wait_file "$1/driver.pid" 5
+  wait_file "$1/driver.pid" 60
 }
 
 echo "=== T2o: 선행 0 grace (08·010) 는 10진수로 해석된다 ==="
@@ -265,12 +285,12 @@ echo "=== T2o: 선행 0 grace (08·010) 는 10진수로 해석된다 ==="
   source "$SUBJECT" 2>/dev/null
   set +e
   RD_REVIEW_TERM_GRACE=08
-  bash -c 'trap "exit 143" TERM; while :; do sleep 0.2; done' &
+  bash -c 'trap "exit 143" TERM; : > "$1"; while :; do sleep 0.2; done' _ "$TMP/o.ready" &
   rr_pid=$!
-  sleep 0.5
+  wait_file "$TMP/o.ready" 60
   rr_terminate_adapter 2>"$TMP/o.err" >/dev/null
   echo "$?" > "$TMP/o.rc"
-  if kill -0 "$rr_pid" 2>/dev/null; then echo alive > "$TMP/o.alive"; kill -9 "$rr_pid" 2>/dev/null; else echo dead > "$TMP/o.alive"; fi
+  if bgalive "$rr_pid"; then echo alive > "$TMP/o.alive"; kill -9 "$rr_pid" 2>/dev/null; else echo dead > "$TMP/o.alive"; fi
   RD_REVIEW_TERM_GRACE=010; rr_term_grace > "$TMP/o.g010"
 )
 if [ "$(cat "$TMP/o.alive" 2>/dev/null)" = dead ] && [ "$(cat "$TMP/o.rc" 2>/dev/null)" = 0 ] && ! grep -q 'value too great' "$TMP/o.err"; then ck "t2.grace08" 0; else ck "t2.grace08" 1 "(alive=$(cat "$TMP/o.alive" 2>/dev/null) rc=$(cat "$TMP/o.rc" 2>/dev/null))"; fi
@@ -296,7 +316,7 @@ echo \$? > "$d/rc"
 trap -p TERM > "$d/trap_after"
 touch "$d/done"
 EOF
-run_driver "$d"; wait_file "$d/done" 10
+run_driver "$d"; wait_file "$d/done" 60
 if [ ! -e "$d/spawn_called" ] && [ ! -e "$d/adapter.pid" ]; then ck "t5a.notspawned" 0; else ck "t5a.notspawned" 1 "(어댑터가 기동됨)"; fi
 rc="$(pidof_file "$d/rc")"
 if [ "$rc" = 143 ]; then ck "t5a.rc" 0; else ck "t5a.rc" 1 "(rc=${rc:-없음})"; fi
@@ -321,16 +341,17 @@ echo "\$rc" > "$d/rc"
 touch "$d/done"
 EOF
 run_driver "$d"
-if wait_file "$d/term_seen" 10; then
+if wait_file "$d/term_seen" 60; then
   sleep 0.3
   # 정리 도중(어댑터 TERM trap 이 2초 지연) 알림이 이미 있어야 한다
   if [ ! -e "$d/done" ] && grep -qF "어댑터 정리 중" "$d/err" 2>/dev/null; then ck "t5b.notice" 0; else ck "t5b.notice" 1 "(정리 도중 알림 없음)"; fi
   # 정리 도중 두 번째 TERM: 잠겨 있어야 한다. (정리가 시작되지 않았으면 보내지 않는다 — 구제가 되어 유실을 가린다)
-  kill -TERM "$(pidof_file "$d/driver.pid")" 2>/dev/null
+  dpid="$(pidof_file "$d/driver.pid")"
+  if bgalive "$dpid"; then kill -TERM "$dpid" 2>/dev/null; fi
 else
   ck "t5b.notice" 1 "(정리가 시작되지 않음: 어댑터가 TERM 을 받지 못함)"
 fi
-wait_file "$d/done" 10
+wait_file "$d/done" 60
 apid="$(pidof_file "$d/adapter.pid")"; cpid="$(pidof_file "$d/child.pid")"
 wait_dead "$apid" 2; ad=$?; wait_dead "$cpid" 2; cd_=$?
 if [ "$ad" -eq 0 ] && [ "$cd_" -eq 0 ]; then ck "t5b.dead" 0; else ck "t5b.dead" 1 "(어댑터 dead=$ad 자식 dead=$cd_)"; fi
@@ -358,7 +379,7 @@ rr_finish
 echo "\$rc" > "$d/rc"
 touch "$d/done"
 EOF
-run_driver "$d"; wait_file "$d/done" 10
+run_driver "$d"; wait_file "$d/done" 60
 n_notice="$(count_lines "$d/err" "어댑터 정리 중")"; n_result="$(count_lines "$d/err" "어댑터 정리 결과")"
 if [ "$n_notice" = 1 ] && [ "$n_result" = 1 ]; then ck "t5c.once" 0; else ck "t5c.once" 1 "(알림=$n_notice 결과=$n_result)"; fi
 rc="$(pidof_file "$d/rc")"
@@ -383,7 +404,7 @@ rr_spawn_and_wait bash "$d/adapter.sh"
 echo \$? > "$d/rc"
 touch "$d/done"
 EOF
-run_driver "$d"; wait_file "$d/done" 10
+run_driver "$d"; wait_file "$d/done" 60
 rc="$(pidof_file "$d/rc")"
 if [ "$rc" = 143 ]; then ck "t5d.rc" 0; else ck "t5d.rc" 1 "(rc=${rc:-없음})"; fi
 
