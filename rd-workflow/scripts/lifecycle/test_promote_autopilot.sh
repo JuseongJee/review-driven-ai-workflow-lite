@@ -11,6 +11,8 @@ export HERDR_ENV=
 export HC_TERMINAL_ID=
 export ORCA_AGENT_SESSION_ID= ORCA_TERMINAL_HANDLE=
 export RD_CHILD_SESSION=1
+# 감시 데몬: 이 파일을 직접 불러도 임시 저장소를 실제 사용자 데몬에 등록하지 않게 끈다(self_test.sh 를 거치면 이미 꺼져 있다).
+export RD_WATCHD_DISABLE=1
 # 제품의 짧은 호출 상한(기본 5초)을 풀어 둔다. 대역은 늘 바로 끝나는데, 지연으로 늦으면 제품이 조회를 끊어 probe=unknown 이 된다.
 export RD_LAUNCH_TIMEOUT=600
 source "$SCRIPT_DIR/_lifecycle_common.sh"

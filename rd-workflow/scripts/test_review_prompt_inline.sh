@@ -249,6 +249,11 @@ grep -qF -- '- 20261120_130000_spec-plan-review 턴 008: 범위 밖: a.sh:3 — 
 ! grep -q '다른 작업 결정' "$TMP/d2.txt"; chk $? "범위 밖: short-title 이 다른 세션의 줄은 제외"
 ! grep -q '여기는 AC 절' "$TMP/d2.txt"; chk $? "범위 밖: Constraints 밖의 줄은 제외"
 grep -q 'Exception: if new evidence shows data loss' "$TMP/d2.txt"; chk $? "범위 밖: 새 근거의 보호 범주 결함은 이의 허용"
+# 세션마다 자식 프로세스를 띄우면 세션이 쌓인 저장소에서 턴 시작이 느려진다 — awk 는 이름이 나오는 세션에만 부른다
+( eval "real$(declare -f _rc_short_title)"
+  _rc_short_title() { printf '%s\n' "$1" >> "$TMP/st_calls.txt"; real_rc_short_title "$1"; }
+  decided_out_of_scope "$TMP/$SD" "$TMP/REQUEST.md" ) >/dev/null 2>&1
+grep -q '/20261120_130000_' "$TMP/st_calls.txt" && ! grep -q '/20261120_140000_' "$TMP/st_calls.txt"; chk $? "범위 밖: 이름이 나오지 않는 세션에는 자식 프로세스를 띄우지 않음"
 # 기록 커밋 뒤 리뷰는 보관본을 읽지만, 그 뒤 사람 결정은 루트 REQUEST.md 에 적힌다
 printf '# Change Request\n\n## Constraints\n-\n' > "$TMP/archived.md"
 REVIEW_REQUEST_FILE=archived.md gen_turn "$TMP/d3.txt" 002

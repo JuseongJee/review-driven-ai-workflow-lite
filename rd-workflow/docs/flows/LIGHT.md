@@ -21,7 +21,7 @@
 2. 구현 → 고친 영역 검증.
 3. 커밋 전 재분류 — `bash rd-workflow/scripts/rd pr light-check` 를 실행하고 결과 줄(`standard 로 상향 — …` / `light 유지 — …` / `반영 대상 없음`)을 시작 보고·종료 보고와 tier-log 근거 신호에 옮깁니다. 종료 코드 3 이면 상향이므로 [`WORKFLOW.md`](WORKFLOW.md) 「커밋 전 재분류와 상향」 의 상향 절차로 갑니다. → tier-log 에 확정 행 1개 append(최종 등급 `light`, 변경 파일 요약). 상향이면 그 절차로(행은 `standard` / `light → standard` 로 append).
 4. 기존 FR 이 있으면 done 처리(인덱스 행 삭제 + 상세 `status: done`).
-5. 커밋 1회(한국어 한 줄 요약) → 원격 모드면 push(`push 예정` 이 보류였고 채택이 없으면 push 하지 않고 "미push" 로 보고). push 가 성공했고 FR 상세의 `github-issue` 가 `-` 가 아니면 `issue_queue.sh close-fr <상세> --commit-url "$(issue_queue.sh commit-url <sha>)"` 를 부릅니다. 실패해도 마감은 유지하고 종료 보고에 적습니다. → 종료 보고 블록.
+5. 커밋 1회(한국어 한 줄 요약) → 원격 모드면 push(`push 예정` 이 보류였고 채택이 없으면 push 하지 않고 "미push" 로 보고). push 가 성공했고 FR 상세의 `github-issue` 가 `-` 가 아니면 `issue_queue.sh close-fr <상세> --commit-url "$(issue_queue.sh commit-url <sha>)"` 를 부릅니다. 실패해도 마감은 유지하고 종료 보고에 적습니다. → 종료 보고 블록(필드는 [`WORKFLOW.md`](WORKFLOW.md) 위험 등급 절의 「마감」).
 
 ## light 줄기 체크리스트
 
@@ -35,7 +35,7 @@
    - 충돌, 사용자 파일(미커밋·무시 파일, submodule 안 포함)과 겹침, 기본 브랜치의 이동을 만나면 아무것도 덮어쓰지 않고 멈춥니다. 출력의 순서대로 해소한 뒤 같은 명령을 다시 실행합니다.
    - submodule 커밋은 기본 체크아웃의 submodule 로 옮기고, 팀 원격에 없으면 브랜치 `rd-light/<slug>` 로 남깁니다. 팀 저장소 반영은 지금처럼 사용자 몫입니다.
    - push 는 반영한 커밋 하나만 올립니다. 원격에 없는 일반 커밋이 그 아래에 있으면 보류하고 채택 명령(`--adopt-ahead <커밋>`)을 보입니다. 채택은 그 커밋과 조상까지만입니다.
-5. push 가 성공했고 FR 상세의 `github-issue` 가 `-` 가 아니면 위 체크리스트 5항대로 Issue 를 닫습니다. → 종료 보고 블록.
+5. push 가 성공했고 FR 상세의 `github-issue` 가 `-` 가 아니면 위 체크리스트 5항대로 Issue 를 닫습니다. → 종료 보고 블록(필드는 [`WORKFLOW.md`](WORKFLOW.md) 위험 등급 절의 「마감」).
 6. 탭·worktree·브랜치 정리는 원래 세션의 `rd task list` 가 합니다(반영과 push 가 끝난 줄기만). 마지막 응답에 정리 명령을 적지 않습니다.
 
 **상향**: 재분류에서 등급이 올라가면 같은 worktree·탭에서 `bash rd-workflow/scripts/rd light upgrade --to <standard|full> --source-fr <경로|->` 를 실행합니다. 브랜치 이름이 `fr/<slug>` 로 바뀌고 작업 상태가 생깁니다. 미커밋 변경은 그대로입니다. 원격에 없는 일반 커밋이 줄기에서 닿으면 아무것도 바꾸지 않고 멈춥니다.
@@ -74,7 +74,7 @@ REQUEST·CURRENT_TASK·seal·발행 요청 큐·완료 보고를 쓰지 않습�
 
 1. 기록을 읽고 구현해 커밋합니다. 커밋은 여러 개여도 됩니다. 마감이 하나로 합칩니다. `--repo` 작업은 그 submodule 안에서 커밋하고 바깥 저장소에는 커밋하지 않습니다. `full` 신호가 새로 보이면 바로 알리고 아래 「올리기」 로 갑니다.
 2. `bash rd-workflow/scripts/rd light verify -- <검증 명령>` — 통과한 커밋을 기록합니다. `verify_record.sh` 로 감싸지 않습니다(추적 파일을 바꿉니다).
-3. 기록의 「변경 내용」 에 요약, 돌린 검증과 결과, 「맞닿은 곳」 목록을 씁니다. 검증 명령에 비밀값을 넘겼으면 그 값은 적지 않습니다(`verify` 는 명령을 기록하지 않습니다). 이 절이 리뷰어가 읽는 PR 본문이고, PR 을 여는 저장소에서는 실제 PR 본문입니다. 안의 제목은 `###` 부터 씁니다.
+3. 기록의 「변경 내용」 에 요약, 돌린 검증과 결과, 「맞닿은 곳」 목록, 「요청에 없이 지우거나 바꾼 것」(`PR_TEMPLATE.md` 의 같은 항목)을 씁니다. 검증 명령에 비밀값을 넘겼으면 그 값은 적지 않습니다(`verify` 는 명령을 기록하지 않습니다). 이 절이 리뷰어가 읽는 PR 본문이고, PR 을 여는 저장소에서는 실제 PR 본문입니다. 안의 제목은 `###` 부터 씁니다.
 4. `bash rd-workflow/scripts/rd light review` — 다른 모델의 최종 리뷰를 끝까지 돌립니다.
    - 종료 코드 5: 변경이 `standard` 기준보다 큽니다(폴더 3개 이상, 파일 15개 초과, 600줄 초과, 데이터 형식·공개 인터페이스 파일. 기록·생성 파일은 세지 않음). `full` 로 올리거나, 올리지 않을 이유를 `--keep-standard "<이유>"` 로 적고 이어 갑니다.
    - 이의가 남으면 고쳐 커밋하고 다시 검증한 뒤, 출력이 알려 준 파일에 답(`- F1 — 수용. …`)을 쓰고 같은 명령을 다시 실행합니다. 이의에 답하는 규칙은 [`FILE_BASED_REVIEW_PIPELINE.md`](FILE_BASED_REVIEW_PIPELINE.md) 「턴 규칙」 과 같습니다.

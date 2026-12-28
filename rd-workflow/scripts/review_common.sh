@@ -544,10 +544,17 @@ decided_out_of_scope() {
     session_out_of_scope "$sd" | sed "s|^|$(basename "$sd") |"
     return 0
   fi
-  local rootp rel seen=" "
+  local rootp rel seen=" " sp
   rootp="$(cd "$root" 2>/dev/null && pwd -P)" || return 0
-  for d in "${rootp}/rd-workflow-workspace/handoffs/review_pipeline"/*/ "$(dirname "$sd")"/*/; do
-    d="${d%/}"; dn="$(basename "$d")"
+  local -a dirs
+  dirs=("${rootp}/rd-workflow-workspace/handoffs/review_pipeline")
+  sp="$(cd "$(dirname "$sd")" 2>/dev/null && pwd -P)" || sp=""
+  # 기본 폴더 자체가 링크일 수 있어 실제 경로끼리 비교한다.
+  [[ -z "$sp" || "$sp" == "$(cd "${dirs[0]}" 2>/dev/null && pwd -P)" ]] || dirs+=("$sp")
+  # 세션마다 자식 프로세스를 띄우면 세션 수에 비례해 느려진다. short-title 값이 들어 있는 SESSION.md 만 grep 으로
+  # 먼저 추리고(인자 길이 한도는 xargs 가 나눈다), 같은 작업인지는 추린 세션에서만 아래 규칙으로 정한다.
+  while IFS= read -r -d '' d; do
+    d="${d%/SESSION.md}"; dn="${d##*/}"
     [[ -f "${d}/SESSION.md" ]] || continue
     rel="$(cd "$d" 2>/dev/null && pwd -P)" || continue
     [[ "$rel" == "${rootp}/"* ]] || continue
@@ -558,7 +565,8 @@ decided_out_of_scope() {
     rel="${rel#"${rootp}"/}"
     git -C "$root" cat-file -e "${base}:${rel}/SESSION.md" 2>/dev/null && continue
     session_out_of_scope "$d" | sed "s|^|${dn} |"
-  done
+  done < <(for d in "${dirs[@]}"; do for d in "$d"/*/; do printf '%s\0' "${d}SESSION.md"; done; done \
+    | LC_ALL=C xargs -0 grep -lF --null -- "$st" 2>/dev/null)
   return 0
 }
 

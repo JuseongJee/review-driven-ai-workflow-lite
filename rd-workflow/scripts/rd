@@ -149,6 +149,31 @@ _rd_session_bc() {
   ' "$sf"
 }
 
+# _rd_session_bc_pair <session-path> — `_rd_session_bc` 의 fr-branch·short-title 을 _RD_BC_FR·_RD_BC_ST 에 담습니다(없으면 빈 값).
+# 모든 세션을 훑는 곳에서 씁니다. 세션마다 자식 프로세스를 띄우면 세션 수에 비례해 느려지므로 bash 내장 명령만 씁니다.
+# 읽는 규칙은 `_rd_session_bc` 와 같아야 합니다.
+_rd_session_bc_pair() {
+  local l v in_bc="" has_fr="" has_st=""
+  _RD_BC_FR=""; _RD_BC_ST=""
+  while IFS= read -r l || [[ -n "$l" ]]; do
+    case "$l" in
+      "## Branch Context"*) in_bc=1; continue ;;
+      "## "*) [[ -z "$in_bc" ]] || break; continue ;;
+      "- fr-branch:"*) [[ -n "$in_bc" && -z "$has_fr" ]] || continue ;;
+      "- short-title:"*) [[ -n "$in_bc" && -z "$has_st" ]] || continue ;;
+      *) continue ;;
+    esac
+    v="${l#*:}"
+    v="${v#"${v%%[!$' \t']*}"}"; v="${v%"${v##*[!$' \t']}"}"
+    case "$l" in
+      "- fr-branch:"*) _RD_BC_FR="$v"; has_fr=1 ;;
+      *) _RD_BC_ST="$v"; has_st=1 ;;
+    esac
+    [[ -z "$has_fr" || -z "$has_st" ]] || break
+  done 2>/dev/null < "$1/SESSION.md"
+  return 0
+}
+
 # _rd_seal_body <file> — sealed-at 을 뺀 본문 (재실행 no-op 판정용, §3.2)
 # sealed-at 은 실행 시각이라 매번 달라집니다. 그 한 줄 때문에 마커를 교체하면
 # "내용이 같으면 no-op" 계약이 사실상 사라지므로 비교에서 제외합니다.
@@ -602,26 +627,24 @@ _rd_seal_close_sessions() {
   fi
   if [[ -n "$slug" ]] || [[ -n "$fr" && "$fr" != "null" ]]; then
     for d in "$(dirname "$sealed")"/*/; do
-      d="${d%/}"; b="$(basename "$d")"
+      d="${d%/}"; b="${d##*/}"
       [[ "$d" == "$sealed" || ! -f "$d/SESSION.md" ]] && continue
-      sfr="$(_rd_session_bc "$d" "fr-branch" 2>/dev/null)" || sfr=""
+      _rd_session_bc_pair "$d"; sfr="$_RD_BC_FR"; sst="$_RD_BC_ST"
       if [[ "$fr" == "null" ]]; then
         [[ "$sfr" == "null" ]] || continue
-        sst="$(_rd_session_bc "$d" "short-title" 2>/dev/null)" || sst=""
-        if [[ "$sst" == "$slug" ]]; then
-          cands+=("$d")
-        elif [[ "$sst" == "unknown" && -n "$name_slug" \
-                && "$b" == [0-9]*_[0-9][0-9][0-9][0-9]-"$name_slug"-spec-plan-review ]] \
-             && _rd_seal_plan_name_is "$d" "$slug"; then
-          cands+=("$d")
+        if [[ "$sst" != "$slug" ]]; then
+          [[ "$sst" == "unknown" && -n "$name_slug" \
+             && "$b" == [0-9]*_[0-9][0-9][0-9][0-9]-"$name_slug"-spec-plan-review ]] || continue
+          _rd_seal_plan_name_is "$d" "$slug" || continue
         fi
-      elif [[ "$sfr" == "$fr" ]]; then
-        cands+=("$d")
-      elif [[ "$sfr" == "null" && -n "$slug" ]]; then
-        if [[ "$b" == [0-9]*_[0-9][0-9][0-9][0-9]-"$slug"-spec-plan-review ]]; then
-          cands+=("$d")
-        fi
+        [[ "$(_rd_session_bc "$d" "short-title" 2>/dev/null)" == "$sst" ]] || continue
+      elif [[ "$sfr" != "$fr" ]]; then
+        [[ "$sfr" == "null" && -n "$slug" \
+           && "$b" == [0-9]*_[0-9][0-9][0-9][0-9]-"$slug"-spec-plan-review ]] || continue
       fi
+      # 고른 세션만 _rd_session_bc 로 다시 확인합니다. awk 가 읽지 못하는 파일(깨진 UTF-8)은 닫는 awk 도 실패하므로 고르지 않습니다.
+      [[ "$(_rd_session_bc "$d" "fr-branch" 2>/dev/null)" == "$sfr" ]] || continue
+      cands+=("$d")
     done
   fi
   for d in "${cands[@]}"; do

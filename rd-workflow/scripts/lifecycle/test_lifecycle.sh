@@ -65,6 +65,8 @@ export HERDR_ENV=
 export HC_TERMINAL_ID=
 export ORCA_AGENT_SESSION_ID= ORCA_TERMINAL_HANDLE=
 export RD_CHILD_SESSION=1
+# 감시 데몬: 이 파일을 직접 불러도 임시 저장소를 실제 사용자 데몬에 등록하지 않게 끈다(self_test.sh 를 거치면 이미 꺼져 있다).
+export RD_WATCHD_DISABLE=1
 # 부모 세션 상속(모델·effort)이 실제 transcript 를 읽지 않게 파일 전역에서 비운다.
 export CLAUDE_CODE_SESSION_ID=
 
@@ -4150,6 +4152,7 @@ eg_int rollback 안내 promote_rollback.sh --task eg-a
 for eg_sh in publish_queue.sh team_publish.sh direct_pr.sh; do eg_int main 안내없음 "$eg_sh" status; done
 eg_int dpr-lock 안내 direct_pr.sh status
 # submodule 을 팀 원격과 비교하며 기다리는 동안의 Ctrl-C. 비교는 셸을 130 으로 끝내는데, 부른 쪽이 신호 2 를 보지 못하면 다음 명령으로 간다.
+#   130 으로 끝나는 종료 정리가 작업 락도 푸는지 함께 본다. 없으면 새는 실수: 주인이 죽은 락이 남아 다음 명령이 막힌다.
 #   스크립트에서 비교 함수와 종료 정리 함수만 꺼내 부른다. 원격 명령 그룹이 KILL 전에 이미 끝난 경우를 늘 만든다(kill 대역).
 cat > "$EGREPO/.git/eg-lag.sh" <<'EOF_LAG'
 set -euo pipefail
@@ -4163,6 +4166,8 @@ kill() { [[ "$1" != -KILL ]] || sleep 0.5; builtin kill "$@"; }
 tp_manual_lag() { local rc=0; _tp_run_bounded 5 perl -e 'kill INT => getppid(); sleep 5' || rc=$?; return "$rc"; }
 trap 'trap - INT; kill -INT $$' INT
 trap "$onexit" EXIT
+tasks_lock_acquire eg-lag t
+[[ ! -e "$project_root/.git/rd-workflow/tasks.lock" ]] || echo "락 잡음"
 "$lag" "$project_root" HEAD
 echo "INT 뒤 계속"
 EOF_LAG
@@ -4170,8 +4175,9 @@ git -C "$EGREPO" update-index --add --cacheinfo "160000,$(git -C "$EGREPO" rev-p
 git -C "$EGREPO" commit -qm "exit-guard gitlink"
 for eg_lag in "archive.sh archive_manual_gitlink_notice _archive_on_exit" "promote.sh _promote_manual_lag_notice _promote_on_exit"; do
   eg_out="$(perl -e '$SIG{INT} = "DEFAULT"; my $rc = system { $ARGV[0] } @ARGV; print "\n끝=", $rc & 127, "\n"' bash "$EGREPO/.git/eg-lag.sh" $eg_lag "$EGREPO" "$EGLC" 2>&1)" || true
-  assert_eq "$([[ "$eg_out" == *"비교합니다"* ]] && echo 비교함)|$([[ "$eg_out" == *"끝=2"* ]] && echo 신호2 || echo 다른종료)|$([[ "$eg_out" == *"INT 뒤 계속"* ]] && echo 계속 || echo 멈춤)|$([[ "$eg_out" == *"중간에 멈췄습니다"* ]] && echo 안내 || echo 안내없음)" \
-    "비교함|신호2|멈춤|안내" "${eg_lag%% *}: submodule 을 팀 원격과 비교하는 동안의 Ctrl-C 에도 신호 2 로 멈춤"
+  assert_eq "$([[ "$eg_out" == *"비교합니다"* ]] && echo 비교함)|$([[ "$eg_out" == *"끝=2"* ]] && echo 신호2 || echo 다른종료)|$([[ "$eg_out" == *"INT 뒤 계속"* ]] && echo 계속 || echo 멈춤)|$([[ "$eg_out" == *"중간에 멈췄습니다"* ]] && echo 안내 || echo 안내없음)|$([[ "$eg_out" == *"락 잡음"* ]] && echo 락잡음)|$([[ -e "$EGREPO/.git/rd-workflow/tasks.lock" ]] && echo 락남음 || echo 락없음)" \
+    "비교함|신호2|멈춤|안내|락잡음|락없음" "${eg_lag%% *}: submodule 을 팀 원격과 비교하는 동안의 Ctrl-C 에도 신호 2 로 멈추고 락을 풂"
+  rm -rf "$EGREPO/.git/rd-workflow/tasks.lock"   # 남은 락이 다음 사례를 막지 않게 한다
 done
 _blk_leave
 ) >"$_BLK_DIR/exit-guard.out" 2>"$_BLK_DIR/exit-guard.err" &

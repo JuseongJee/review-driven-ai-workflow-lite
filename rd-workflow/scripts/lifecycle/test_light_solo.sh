@@ -12,6 +12,8 @@ export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@e.com GIT_COMMITTER_NAME=t GIT_COMMI
 unset project_root RD_AGENT RD_CHILD_SESSION RD_AUTOPILOT HC_TERMINAL_ID ORCA_TERMINAL_HANDLE ORCA_AGENT_SESSION_ID REVIEW_TURN_LIMIT 2>/dev/null
 # HERDR_PANE_ID 가 있으면 호출 세션이 띄운 줄기로 기록돼 publish_approval=caller 에서 묻지 않는다.
 export HERDR_ENV=1 HERDR_PANE_ID=p0 CLAUDE_CODE_ENTRYPOINT=cli
+# 감시 데몬: 이 파일을 직접 불러도 임시 저장소를 실제 사용자 데몬에 등록하지 않게 끈다(self_test.sh 를 거치면 이미 꺼져 있다).
+export RD_WATCHD_DISABLE=1
 T="$(mktemp -d)" || { echo "test_light_solo.sh: 임시 디렉터리 생성 실패 (mktemp rc≠0, TMPDIR='${TMPDIR:-}')" >&2; exit 1; }
 [[ -n "$T" && -d "$T" ]] || { echo "test_light_solo.sh: 임시 디렉터리 경로 검증 실패 (TMPDIR='${TMPDIR:-}')" >&2; exit 1; }
 T="$(cd "$T" && pwd -P)"
@@ -96,10 +98,13 @@ ok "기록의 FR 이 시작점에 없으면 만들지 않는다" t
 
 echo "== 크기 기준과 등급 올리기"
 start sz -; mkdir -p "$W/x" "$W/y"
-for f in a.txt x/1.sh y/1.sh; do echo n > "$W/$f"; done; git -C "$W" mv db/migrations/1.js old.js; git -C "$W" mv gen gen2; echo 'db/migrations/** linguist-generated' > "$W/.gitattributes"; git -C "$W" add -A; git -C "$W" commit -q -m "fix: 여러 곳"
+for f in a.txt x/1.sh y/1.sh; do echo n > "$W/$f"; done; git -C "$W" add -A; git -C "$W" commit -q -m "fix: 세 폴더"; rd "$W" light review
+t() { [[ "$RC" == 5 && "$OUT" == *"바뀐 폴더 3개(기준 2개까지)"* && "$OUT" != *"데이터 형식"* && -z "$(lrow sz review-session)" ]]; }
+ok "마이그레이션 없이 폴더 셋만 바꿔도 리뷰를 시작하지 않는다" t
+git -C "$W" mv db/migrations/1.js old.js; git -C "$W" mv gen gen2; echo 'db/migrations/** linguist-generated' > "$W/.gitattributes"; git -C "$W" add -A; git -C "$W" commit -q -m "fix: 여러 곳"
 verify; rd "$W" light review
 t() { [[ "$RC" == 5 && "$OUT" != *gen/migrations* && "$OUT" != *gen2/migrations* && "$OUT" == *"db/migrations/1.js"*"upgrade --to full"*"--keep-standard"* && -z "$(lrow sz review-session)" ]]; }
-ok "폴더 셋 이상이나 옮겨서 없앤 마이그레이션이 있으면 리뷰를 시작하지 않고 두 길을 보인다(생성 여부는 옮기기 전후 각 커밋의 속성으로 봄)" t
+ok "옮겨서 없앤 마이그레이션이 있으면 리뷰를 시작하지 않고 두 길을 보인다(생성 여부는 옮기기 전후 각 커밋의 속성으로 봄)" t
 rd "$W" light review --keep-standard "한 기능의 세 파일"
 t() { [[ "$RC" == 0 ]] && grep -q '한 기능의 세 파일' "$W/rd-workflow-workspace/.lifecycle/handoff.md"; }
 ok "이유를 적으면 이어 가고 이유가 기록에 남는다" t
