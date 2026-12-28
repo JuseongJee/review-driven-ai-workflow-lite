@@ -810,8 +810,8 @@ build_judge_prompt() {
   lang="$(get_review_response_language)"
   case "$trigger" in
     round)     reason="the Reviewer has now written ${JUDGE_ROUND:-several} turns in this session and objections are still open (periodic judgement of every open objection)" ;;
-    oos)       reason='the Author asked to move the target(s) out of scope ("범위 밖 요청") and the Reviewer did not accept' ;;
-    *)         reason="the Reviewer has now written ${JUDGE_ROUND:-several} turns with objections still open, and the Author asked to move an objection out of scope (\"범위 밖 요청\") which the Reviewer did not accept" ;;
+    oos)       reason='the Author asked to move the target(s), or some of the places they cover, out of scope ("범위 밖 요청"), and the target(s) are still open after the Reviewer turn. Read that turn to see what the Reviewer accepted and what is still open' ;;
+    *)         reason="the Reviewer has now written ${JUDGE_ROUND:-several} turns with objections still open, and the Author asked to move an objection, or some of the places it covers, out of scope (\"범위 밖 요청\") while it is still open. Read the Reviewer turn to see what the Reviewer accepted and what is still open" ;;
   esac
 
   # 기록 파일: SESSION·CHECKPOINT·최신 리뷰어 턴·직전 작성자 턴. 인라인 상한을 넘으면 경로만 적는다.
@@ -871,6 +871,7 @@ Rules:
 - A "걷어냄" line must fill "장치:" with the mechanism to remove and what replaces it.
 - Every line must fill "근거:" with one or two sentences.
 - If an objection can only be settled by changing the requirement or the scope, do not move it out. Leave that target without a verdict line and say so in Reasoning; the Author takes that choice to the user.
+- One target can cover several places with the same cause. Judge only the places that its CHECKPOINT Open Issues entry still lists. Places already fixed or moved to a "범위 밖:" line are settled.
 - Human decisions rank above yours: a "결정: 사람" line in the REQUEST, a user decision recorded in SESSION and an override closure apply even when you would decide otherwise. Do not judge against them.
 - Look at the trajectory, not only the latest turn: is each Author fix closing the objection, or producing the next one? Are the Reviewer's new cases the same root cause, or unrelated?
 - Decide from the record. You may read the repository only to check a claim made in the record (the cited code, a reproduction). Do not look for new problems.
@@ -1502,6 +1503,15 @@ ${_rp_contact_line}- The Author does not fix "범위 밖:" items in this task. T
 - If an open objection from an earlier turn falls out of scope by this rule (including when the Author shows it occurs only in an uncommon environment and you accept that), remove it from Open Issues and write it as a "범위 밖:" line. Do not ask the user.
 - If the Author marked an objection "범위 밖 요청" and you do not accept it, keep it open and write why.
 ${_rp_judge_scope_line}- If only non-blocking points remain (record or format notes, pre-existing defects outside the scope, uncommon environments), close the review with no objections in this turn. If any objection in (1)-(3) remains, keep it open until the Author fixes it or refutes it with evidence you accept.
+
+EOF
+    # 같은 원인 묶기: 정본은 FILE_BASED_REVIEW_PIPELINE.md 「턴 규칙」. 그 문서는 인라인 한도를 넘어 지시문에 실리지 않으므로 여기에 넣는다.
+    cat <<EOF
+SAME-CAUSE RULE (every reviewer turn):
+- When you find a defect, look for other places with the same cause before you write the turn, and report all of them in one finding. Same cause means the same mistake repeated for the same reason. Sharing a file or showing a similar symptom is not enough.
+- Search only this change and what it directly touches: its callers, existing logic that receives its values, external behaviour it relies on and, in a final diff review, the places listed in the PR body. Do not sweep the whole repository.
+- Give each place its own "근거:" line. Apply the objection threshold and SCOPE RULES to each place separately. A place that does not pass goes to a "메모:" or "범위 밖:" line, not into the finding.
+- If only some of the places are settled (fixed, refuted with evidence you accept, or moved out of scope), keep the same number open and list only the remaining places in its 해소 조건. Add a place with the same cause that you find later to the same number. A judge verdict on that number does not cover a place added after the verdict.
 
 EOF
     cat <<EOF

@@ -48,7 +48,7 @@ usage() {
 --extend-turns <N>: 턴 한도에 도달한 세션의 한도를 N 턴 늘리고 Reviewer 턴을 이어 돌립니다. 한도에 도달하지 않은 세션과
   --override(종결) 에는 쓰지 않습니다.
 
-판정 턴: Reviewer 4회째부터 이의가 남거나 Author 의 「범위 밖 요청」 을 Reviewer 가 받아들이지 않으면, Reviewer 턴 뒤에
+판정 턴: Reviewer 4회째부터 이의가 남거나 Author 가 「범위 밖 요청」 한 이의가 아직 열려 있으면, Reviewer 턴 뒤에
   판정 턴이 자동으로 돕니다(옵션 없음). 끄려면 rd-workflow/config/models.json 에 "judge": {"enabled": false} 를 적습니다.
   herdr pane 안에서 실행하면 판정이 도는 동안 그 과정을 옆 pane 에 보이고 판정이 끝나면 닫습니다(무인 실행·herdr 밖에서는
   뜨지 않음). 보이지 않게 하려면 RD_JUDGE_PANE=0 을 붙여 실행합니다.
@@ -2272,7 +2272,7 @@ parallel_build_block() {
 ${n} reviewer(s) reviewed this same target independently and in parallel before this turn. Each one wrote a full reviewer turn in a private copy of the session:
 ${lines}Your task in this turn is to merge these reviews into the single Reviewer turn of this session (EXPECTED_TURN_FILE, CHECKPOINT_FILE and SESSION_FILE, as described below). Do not review the target again from scratch.
 - Read every file listed above. Before you carry a finding over, open the lines it cites and check that the citation is real.
-- Findings that describe the same defect (the same cause at the same place) become one finding. Keep the strongest evidence lines.
+- Findings with the same cause become one finding, even when they name different places. Keep the strongest evidence line for each place.
 - Under each finding add two lines: \"  - 출처: R1 codex, R2 agy\" (the reviewers that raised it) and \"  - 신뢰도: 높음\" when two or more reviewers raised it, otherwise \"  - 신뢰도: 보통\".
 - Do not drop a finding because only one reviewer raised it. Leave a finding out only when (a) UNWANTED POINTS forbids it, (b) SCOPE RULES turn it into a \"범위 밖:\" or \"메모:\" line, or (c) you checked its citation and the stated fact is wrong. For (c), write one line in Disagreement: \"기각: R2 agy 의 <finding title> — <what you checked>\".
 - If the reviewers disagree on whether something is a defect, keep it as a finding and state the disagreement inside that finding. Do not settle it yourself and do not ask the user: the Author answers it, and a judge turn decides it if it stays open.

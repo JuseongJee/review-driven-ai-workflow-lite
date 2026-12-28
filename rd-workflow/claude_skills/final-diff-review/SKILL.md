@@ -47,7 +47,7 @@ Execution rules:
   5. 새 세션의 `turns/001_author.md`(PR 본문 포함)를 쓰고 `run_review_turn.sh <새 세션>` 으로 잇는다. 종결되면 `rd review seal <새 세션>` 으로 seal 한다.
   `run_review_turn.sh` 의 closed 거부 안내와 커밋 게이트의 차단 안내가 같은 순서와 `--base` 값을 알려 준다.
 - 기록 커밋(REQUEST.md 비우기·보관본 추가) 뒤에 여는 리뷰는 구간에 추가된 `request-archive/` 보관본을 완료 기준과 리뷰 effort 의 출처로 쓴다. 세션 준비와 리뷰 턴이 보관본 경로를 자동으로 찾아 리뷰어에게 알린다.
-- Author 턴은 Reviewer 지적에 응답하기 전에 지적마다 사실을 확인하고 「수용 / 반박 / 보류」 와 근거를 적는다 (`FILE_BASED_REVIEW_PIPELINE.md` 턴 규칙).
+- Author 턴은 Reviewer 지적에 응답하기 전에 지적마다 사실을 확인하고 「수용 / 반박 / 보류」 와 근거를 적는다. 수용한 지적은 같은 원인의 다른 자리도 찾아 함께 고치고, 찾아본 범위를 응답 줄에 적는다 (`FILE_BASED_REVIEW_PIPELINE.md` 턴 규칙).
   - 드문 환경에서만 생기는 지적이라고 보면 고치지 않고 `- F2 — 범위 밖 요청. 근거: <생기는 조건>` 으로 적는다. 리뷰가 길어지거나 범위 밖 요청이 열려 있으면 `run_review_turn.sh` 가 Reviewer 턴 뒤에 판정 턴을 스스로 부르며 따로 실행할 명령은 없다. 판정 턴이 정한 이의는 `지금 고침` 이면 고치고, `알려진 한계` 는 `- F3 — 판정(알려진 한계). 고치지 않음`, `걷어냄` 은 장치를 걷어낸 뒤 `- F7 — 판정(걷어냄). <걷어낸 것과 바꾼 것>` 으로 적는다 (`FILE_BASED_REVIEW_PIPELINE.md` 「판정 턴」).
 - 독립 reviewer가 없어 self-review(claude)로 fallback될 때, 기본 정책 `self_review_policy=block`이면 일반 모드에서 차단된다. 독립 reviewer 없이 진행하려면 `RD_SELF_REVIEW_APPROVE=1`로 재실행하거나 `review-tools.json`에서 정책을 `warn`/`off`로 바꾼다.
 - **범위 밖 항목**: 리뷰어는 첫 Reviewer 턴부터 드문 환경에서만 생기는 문제를 이의가 아니라 `범위 밖:` 줄로 적는다(`FILE_BASED_REVIEW_PIPELINE.md` 「범위 규칙」). Author 는 이 줄의 항목을 이 작업에서 고치지 않는다. 한두 줄로 끝나는 수정도 고치지 않는다. `run_review_turn.sh` 가 Reviewer 턴 뒤에 출력하는 「범위 밖으로 돌린 항목」 목록을 세션이 끝날 때 리뷰 보고서(`rd-workflow-workspace/reports/reviews/`)에 옮기고, completion report 「정리 후보」 에도 옮긴다.

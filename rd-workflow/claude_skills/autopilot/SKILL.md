@@ -316,6 +316,7 @@ bash rd-workflow/scripts/run_review_turn.sh <session-path>
 
 - 구현은 이 세션이 직접 한다. plan 이 파일이 겹치지 않는 task 여럿으로 나뉠 때만 subagent 로 나눈다(`.claude/rules/rd-workflow/core.md` 「Workflow 우선순위」).
 - 테스트 실패, 빌드 에러 발생 시 원인을 재현·확인하며 자율 디버깅한다
+- `bugfix` 의 버그를 재현하지 못하면 `rd-workflow/docs/flows/WORKFLOW.md` 「고치기 전 증거 — 버그 재현과 옛 구현 비교」 의 「재현하지 못했을 때」 항목 가운데 무인 실행 규칙을 따른다
 - 디버깅 3회 실패 시 현재 상태를 보고하고 사용자에게 넘긴다
 - **subagent 모델·effort**: 첫 subagent dispatch 전에 `bash rd-workflow/scripts/model_select.sh show subagent` 를 한 번 실행하고, 이 skill 이 하는 모든 subagent dispatch(구현자·task reviewer)에 아래대로 subagent 를 띄우는 도구(Claude Code 의 Agent 도구)의 인자를 넘긴다. 이 값은 Claude Code 모델 별칭이므로, Claude Code 가 아닌 실행(Codex·Gemini 등)에서는 넘기지 않고 그 실행의 기본값으로 띄운다. subagent 를 띄우는 도구가 없으면 task 를 이 세션이 차례로 직접 구현한다.
   - `model=` 줄에 값이 있으면 `model` 인자로 넘긴다. 비어 있으면 `model` 인자를 넘기지 않는다.
@@ -440,6 +441,9 @@ compact 후에도 한계에 가까워지면:
 | 실행 모드 | [모드 A/모드 B] (등급: [full/standard/light] — 근거 신호) | [다른 모드] | [등급 판정 결과. 사용자 override·중간 승격 시 사유 병기] |
 | 마무리 방식 | [merge/PR/...] | [다른 옵션들] | [이유] |
 | ... | ... | ... | ... |
+
+## 사용자에게 부탁할 자료
+<!-- 버그를 재현하지 못한 작업에만 둔다. REQUEST 「고치기 전 재현」 에 적은 해 본 것과 부탁할 것을 옮긴다. 해당 없으면 절을 뺀다. -->
 
 ## 리뷰 요약
 <!-- 모드 B에서 생략된 리뷰는 `생략 (모드 B)`로 표기하고 링크 대신 `-`를 적는다. Final diff review는 모든 모드에서 필수 (링크 생략 불가). 중간 승격 시 Spec/Plan review는 수행되므로 링크를 기록한다. -->
